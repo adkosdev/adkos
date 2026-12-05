@@ -1,10 +1,9 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_user::{
-    Dma, Error, block, clock, pause, port_read,
+    Dma, Error, block, clock, deadline, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
 
@@ -64,7 +63,7 @@ impl Disk {
         header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&sector.to_le_bytes());
         let incoming = if kind == READ { DEVICE_WRITES } else { 0 };
-        let at = |offset: usize| self.buffer.physical + offset as u64;
+        let at = |offset: usize| self.buffer.physical.saturating_add(offset as u64);
         let (header_at, data_at, result_at) = (at(HEADER), at(DATA), at(RESULT));
         let ready = self.buffer.write(HEADER, &header)
             && self.buffer.write(RESULT, &[0xff])
@@ -81,7 +80,7 @@ impl Disk {
             return Err(Error::BadAddress);
         }
         self.queue.offer(0)?;
-        let limit = clock() + if kind == FLUSH { FLUSH_LIMIT } else { LIMIT };
+        let limit = deadline(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
         while clock() < limit {
             if self.queue.take().is_some() {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
@@ -113,8 +112,8 @@ fn serve(interrupts: bool) -> u64 {
         return 1;
     };
     let capacity = virtio::config(interrupts);
-    let capacity =
-        [capacity, capacity + 4].map(|offset| port_read(DEVICE, offset, 4).map(u64::from));
+    let capacity = [capacity, capacity.saturating_add(4)]
+        .map(|offset| port_read(DEVICE, offset, 4).map(u64::from));
     let [Ok(low), Ok(high)] = capacity else {
         return 2;
     };

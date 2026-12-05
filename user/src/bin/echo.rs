@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_user::socket::{self, Failure, Fault, Request};
 use adkos_user::{Error, sleep, write};
@@ -36,10 +35,11 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
     let mut data = [0; socket::MAX_DATA];
     let read = Request::Read(socket::ReadRequest::default().with_id(id).with_patience(0));
-    let len = match call::<socket::ReadResponse<'_>>(&read, &mut buffer, &mut slot) {
+    let received: &[u8] = match call::<socket::ReadResponse<'_>>(&read, &mut buffer, &mut slot) {
         Ok(read) => {
-            data[..read.data.0.len()].copy_from_slice(read.data.0);
-            read.data.0.len()
+            let received = data.get_mut(..read.data.0.len()).ok_or(Error::BadAddress)?;
+            received.copy_from_slice(read.data.0);
+            received
         }
         Err(fault) => {
             gone(fault)?;
@@ -48,22 +48,27 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
             return Ok(None);
         }
     };
-    let mut sent = 0;
-    while sent < len {
+    let mut rest = received;
+    while !rest.is_empty() {
         let write = Request::Write(
             socket::WriteRequest::default()
                 .with_id(id)
-                .with_data(Bytes(&data[sent..len])),
+                .with_data(Bytes(rest)),
         );
         match call::<socket::WriteResponse>(&write, &mut buffer, &mut slot) {
-            Ok(written) => sent += usize::from(written.written),
+            Ok(written) => {
+                let (_, unsent) = rest
+                    .split_at_checked(usize::from(written.written))
+                    .ok_or(Error::BadAddress)?;
+                rest = unsent;
+            }
             Err(fault) => return gone(fault).map(|()| None),
         }
-        if sent < len {
+        if !rest.is_empty() {
             sleep(1);
         }
     }
-    Ok(Some(len))
+    Ok(Some(received.len()))
 }
 
 fn run() -> Result<(), Error> {

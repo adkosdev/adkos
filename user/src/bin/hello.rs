@@ -1,13 +1,12 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
 use adkos_user::{
-    Error, FOREVER, VERSION, call, checked, clock, close, duplicate, duplicate_until, entropy,
-    pressure, pressure_level, rights, sleep, version, wait_any, write,
+    Error, FOREVER, VERSION, call, checked, clock, close, deadline, duplicate, duplicate_until,
+    entropy, pressure, pressure_level, rights, sleep, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -34,7 +33,7 @@ fn main(_: u64) -> u64 {
         heap(),
         own_pressure(),
         version() == VERSION,
-        copy.is_ok() && limited == Ok(one + 1),
+        copy.is_ok() && limited == Ok(one.saturating_add(1)),
         write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),
@@ -49,7 +48,7 @@ fn main(_: u64) -> u64 {
     checks
         .iter()
         .position(|passed| !passed)
-        .map_or(0, |failed| failed as u64 + 1)
+        .map_or(0, |failed| (failed as u64).saturating_add(1))
 }
 
 fn own_pressure() -> bool {
@@ -63,11 +62,11 @@ fn own_pressure() -> bool {
 fn slept() -> bool {
     let start = clock();
     sleep(50);
-    clock() >= start + 50
+    clock() >= start.saturating_add(50)
 }
 
 fn expires() -> bool {
-    let Ok(lent) = duplicate_until(CONSOLE, rights::READ, clock() + 20) else {
+    let Ok(lent) = duplicate_until(CONSOLE, rights::READ, deadline(20)) else {
         return false;
     };
     let live = wait_any(&[lent], 0) == Err(Error::WrongObject);
@@ -79,7 +78,7 @@ fn mapping_expires() -> bool {
     let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
         return false;
     };
-    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, clock() + 200);
+    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(200));
     let mut pages = 0_u64;
     let pages_at = (&raw mut pages).addr() as u64;
     let Ok(address) = lent.and_then(|lent| checked(call::MAP, [lent, 0, pages_at, 0])) else {
@@ -99,6 +98,10 @@ fn heap_returns() -> bool {
     filled && checked(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "fixed offsets inside allocations of known size"
+)]
 fn heap() -> bool {
     let small: alloc::vec::Vec<u64> = (0..1000).collect();
     let mut large = alloc::vec![7_u8; 3 << 20];

@@ -1,9 +1,8 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use adkos_user::{FOREVER, clock, input, port_in, port_out, sleep, wait_any};
+use adkos_user::{FOREVER, clock, deadline, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
 
@@ -46,7 +45,7 @@ const BUSY: u8 = 1 << 1;
 const SETTLE: u64 = 100;
 
 fn settle(full: bool) -> Option<()> {
-    let limit = clock() + SETTLE;
+    let limit = deadline(SETTLE);
     loop {
         let status = port_in(KEYBOARD, STATUS).ok()?;
         let ready = if full {
@@ -144,8 +143,9 @@ fn serial() -> Option<u8> {
 }
 
 fn main(argument: u64) -> u64 {
-    let count = usize::try_from(argument).unwrap_or(0).min(LINES.len());
-    let lines = &LINES[..count];
+    let wanted = usize::try_from(argument).unwrap_or(0);
+    let lines = LINES.get(..wanted).unwrap_or(&LINES);
+    let count = lines.len();
     if count > 0 && enable_keyboard_interrupt().is_none() {
         return 2;
     }
@@ -163,9 +163,9 @@ fn main(argument: u64) -> u64 {
         }
         if idle && waiting() {
             let _ = match count {
-                0 => wait_any(&[], clock() + PAUSE),
+                0 => wait_any(&[], deadline(PAUSE)),
                 2 => wait_any(lines, FOREVER),
-                _ => wait_any(lines, clock() + PAUSE),
+                _ => wait_any(lines, deadline(PAUSE)),
             };
         }
     }

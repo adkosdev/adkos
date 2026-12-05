@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{Error, Ring, Shared, duplicate, protocol, rights, write};
@@ -78,7 +77,7 @@ fn main(_: u64) -> u64 {
         return 5;
     }
     for round in 0..ROUNDS {
-        let transaction = u32::try_from(round + 2).unwrap_or(0);
+        let transaction = u32::try_from(round.saturating_add(2)).unwrap_or(0);
         if send(
             &Request::Ping(PingRequest::default().with_round(round)),
             transaction,
@@ -111,7 +110,7 @@ fn share(level: u32) -> u64 {
         return 10;
     };
     for index in 0..RING_MESSAGES {
-        if !ring.push(&[b'r', b'i', b'n', b'g', b'0' + index]) {
+        if !ring.push(&[b'r', b'i', b'n', b'g', b'0'.saturating_add(index)]) {
             return 11;
         }
     }
