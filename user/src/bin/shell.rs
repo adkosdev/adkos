@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -50,19 +49,27 @@ impl Write for Console {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for &byte in text.as_bytes() {
             if byte == b'\n' {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "len only grows through get_mut below, so it stays within the line"
+                )]
                 let line = &self.line[..self.len];
                 write(CONSOLE, line).map_err(|_| fmt::Error)?;
                 self.screen = self.screen && show(line);
                 self.len = 0;
             } else if let Some(slot) = self.line.get_mut(self.len) {
                 *slot = byte;
-                self.len += 1;
+                self.len = self.len.saturating_add(1);
             }
         }
         Ok(())
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the console passes at most 2 * LINE bytes, one less than the buffer"
+)]
 fn show(line: &[u8]) -> bool {
     let mut text = [0; 2 * LINE + 1];
     text[..line.len()].copy_from_slice(line);
@@ -88,7 +95,7 @@ fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
                         "name={} kind={kind} size={}",
                         entry.name.0, entry.size
                     );
-                    start += 1;
+                    start = start.saturating_add(1);
                 })?;
                 if !more {
                     break;
@@ -137,7 +144,7 @@ fn run(
         arguments: core::str::from_utf8(text.as_bytes()).unwrap_or_default(),
         handles: &[output],
         quota: Quota {
-            pages: launched.memory * PAGES_PER_MIB,
+            pages: launched.memory.saturating_mul(PAGES_PER_MIB),
             ..Quota::default()
         },
     };
@@ -179,8 +186,9 @@ fn run(
             sleep(1);
             continue;
         };
-        let request = wire::Header::decode(&reply[..len])
-            .ok()
+        let request = reply
+            .get(..len)
+            .and_then(|message| wire::Header::decode(message).ok())
             .filter(|(header, _)| header.kind == wire::Kind::Request);
         let carried = moved
             .filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
@@ -311,14 +319,14 @@ fn account_item(
             accounts::call::<accounts::GetResponse<'_>>(session, &call, &mut reply, &mut slot)
                 .map_err(|_| denied)?;
         let bytes = got.data.0;
-        let start = usize::try_from(get.offset)
+        let rest = usize::try_from(get.offset)
             .ok()
-            .filter(|&start| start <= bytes.len())
+            .and_then(|start| bytes.get(start..))
             .ok_or(file::Failure::TooLarge.value())?;
         if header.transaction == 0 {
             return Ok(());
         }
-        let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
+        let data = rest.get(..file::MAX_DATA).unwrap_or(rest);
         let response = file::GetResponse::default().with_data(Bytes(data));
         protocol::answer(child, header, Ok(&response), file::SINCE)
     } else {
@@ -365,11 +373,9 @@ fn forward(
         ..answer
     };
     let sent = (header.transaction != 0).then(|| {
-        let mut message = [0; MAX_MESSAGE];
-        message[..wire::HEADER_SIZE].copy_from_slice(&relayed.encode());
-        let end = wire::HEADER_SIZE + body.len();
-        message[wire::HEADER_SIZE..end].copy_from_slice(body);
-        send(child, &message[..end], handle)
+        let mut message = Vec::from(relayed.encode());
+        message.extend_from_slice(body);
+        send(child, &message, handle)
     });
     if !matches!(sent, Some(Ok(_)))
         && let Some(handle) = handle
@@ -471,7 +477,7 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
         Host::Address(address) => address,
         Host::Name(name) => resolve(name)?,
     };
-    let deadline = clock() + u64::from(PATIENCE);
+    let deadline = adkos_user::deadline(u64::from(PATIENCE));
     let request = socket::Request::Connect(
         socket::ConnectRequest::default()
             .with_address(u32::from_le_bytes(address))
@@ -489,17 +495,21 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     let mut message = Vec::from(text.as_bytes());
     message.push(b'\n');
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-    let mut sent = 0;
-    while sent < message.len() {
-        let end = message.len().min(sent + socket::MAX_DATA);
+    let mut rest = &message[..];
+    while !rest.is_empty() {
+        let chunk = rest.get(..socket::MAX_DATA).unwrap_or(rest);
         let request = socket::Request::Write(
             socket::WriteRequest::default()
                 .with_id(id)
-                .with_data(Bytes(&message[sent..end])),
+                .with_data(Bytes(chunk)),
         );
-        let written = net_call::<socket::WriteResponse>(&request)?.written;
-        sent += usize::from(written);
-        if sent < message.len() {
+        let written = usize::from(net_call::<socket::WriteResponse>(&request)?.written);
+        if written > chunk.len() {
+            return Err(socket::Fault::Channel(Error::BadAddress));
+        }
+        let (_, unsent) = rest.split_at(written);
+        rest = unsent;
+        if !rest.is_empty() {
             let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
             let request = socket::Request::Writable(
                 socket::WritableRequest::default()
@@ -523,7 +533,7 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
             Ok(read) if read.data.0.is_empty() => {
                 return Err(socket::Fault::Failed(socket::Failure::TimedOut));
             }
-            Ok(read) if received.len() + read.data.0.len() <= LARGEST => {
+            Ok(read) if read.data.0.len() <= LARGEST.saturating_sub(received.len()) => {
                 received.extend_from_slice(read.data.0);
             }
             Ok(_) => return Err(socket::Fault::Channel(Error::NoMemory)),
@@ -768,13 +778,14 @@ fn answer_account(
     Ok(shown)
 }
 
+/// Prints why `users` refused a request. A field past its maximum does not
+/// encode, so `BadCall` from the channel means a value was too long.
 fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
     match fault {
         accounts::Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))
         }
         accounts::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
-        // A field past its maximum does not encode.
         accounts::Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
         accounts::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
     }
@@ -823,10 +834,8 @@ fn ask_new<'l>(
 
 /// A line typed by the person, trimmed; an empty one when it is not text.
 fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
-    let len = read_line(line, shown).ok_or(fmt::Error)?;
-    Ok(core::str::from_utf8(&line[..len])
-        .unwrap_or_default()
-        .trim())
+    let typed = read_line(line, shown).ok_or(fmt::Error)?;
+    Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
 }
 
 /// Sets up a new disk: a personal machine with its first user, whose
@@ -972,9 +981,13 @@ fn main(_: u64) -> u64 {
         if edit(&mut editor, console.screen).is_none() {
             return 2;
         }
-        let len = editor.line().len();
-        line[..len].copy_from_slice(editor.line());
-        let text = core::str::from_utf8(&line[..len]).unwrap_or_default();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the editor keeps a line within MAX_LINE, the buffer's length"
+        )]
+        let copied = &mut line[..editor.line().len()];
+        copied.copy_from_slice(editor.line());
+        let text = core::str::from_utf8(copied).unwrap_or_default();
         let echo = format!("{}", Echo(text));
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
         if text.trim().is_empty() {
@@ -1019,10 +1032,15 @@ fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
 
 /// Reads a line into `line`, echoed on the screen when `shown`, with no
 /// history.
-fn read_line(line: &mut [u8; LINE], shown: bool) -> Option<usize> {
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the editor keeps a line within MAX_LINE, the buffer's length"
+)]
+fn read_line(line: &mut [u8; LINE], shown: bool) -> Option<&[u8]> {
     let mut editor = Editor::new();
     edit(&mut editor, shown)?;
     let typed = editor.line();
-    line[..typed.len()].copy_from_slice(typed);
-    Some(typed.len())
+    let copied = &mut line[..typed.len()];
+    copied.copy_from_slice(typed);
+    Some(copied)
 }

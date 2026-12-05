@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -67,6 +66,7 @@ const CRB_RESPONSE: usize = 0x68;
 const CRB_RESPONSE_HIGH: usize = 0x6c;
 const CRB_BUFFERS: usize = 0x80;
 const CRB_PAGE: usize = 0x1000;
+const CRB_PAGE_BYTES: u64 = CRB_PAGE as u64;
 const CRB_BASE: u64 = 0xfed4_0000;
 const GRANTED: u32 = 1;
 const COMMAND_READY: u32 = 1;
@@ -131,13 +131,13 @@ impl Tpm {
             .ok_or("locality")?;
         let inside = |low: usize, high: usize, size: usize| {
             let address = u64::from(tpm.0.read(low)) | u64::from(tpm.0.read(high)) << 32;
-            let offset = usize::try_from(address % CRB_PAGE as u64).ok()?;
+            let offset = usize::try_from(address % CRB_PAGE_BYTES).ok()?;
             let size = usize::try_from(tpm.0.read(size)).ok()?;
-            (address - address % CRB_PAGE as u64 == CRB_BASE
+            (address / CRB_PAGE_BYTES == CRB_BASE / CRB_PAGE_BYTES
                 && offset >= CRB_BUFFERS
                 && size >= HEADER
-                && offset + size <= CRB_PAGE)
-                .then_some((offset, size))
+                && offset.checked_add(size).is_some_and(|end| end <= CRB_PAGE))
+            .then_some((offset, size))
         };
         let (command, command_size) =
             inside(CRB_COMMAND, CRB_COMMAND_HIGH, CRB_COMMAND_SIZE).ok_or("buffer")?;
@@ -167,7 +167,7 @@ impl Tpm {
         self.until(|tpm| tpm.0.read(CRB_REQUEST) & COMMAND_READY == 0)
             .ok_or("not ready")?;
         for (at, &byte) in command.iter().enumerate() {
-            self.0.write_byte(buffers.command + at, byte);
+            self.0.write_byte(buffers.command.saturating_add(at), byte);
         }
         self.0.write(CRB_START, 1);
         let answered = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
@@ -177,7 +177,7 @@ impl Tpm {
             self.0.write(CRB_CANCEL, 0);
         }
         let failed = self.0.read(CRB_STATUS) & CRB_ERROR != 0;
-        let read = |at: usize| self.0.read_byte(buffers.response + at);
+        let read = |at: usize| self.0.read_byte(buffers.response.saturating_add(at));
         let header: Vec<u8> = (0..HEADER).map(read).collect();
         let response = answered
             .filter(|()| !failed)
@@ -192,14 +192,14 @@ impl Tpm {
         self.0.write_byte(STATUS, READY);
         self.until(|tpm| tpm.status() & READY != 0)
             .ok_or("not ready")?;
-        let mut sent = 0;
-        while sent < command.len() {
+        let mut rest = command;
+        while !rest.is_empty() {
             self.until(|tpm| tpm.burst() > 0).ok_or("stalled")?;
-            let burst = self.burst().min(command.len() - sent);
-            for &byte in &command[sent..sent + burst] {
+            let (burst, unsent) = rest.split_at(self.burst().min(rest.len()));
+            for &byte in burst {
                 self.0.write_byte(FIFO, byte);
             }
-            sent += burst;
+            rest = unsent;
         }
         self.until(|tpm| tpm.status() & STATUS_VALID != 0)
             .ok_or("stalled")?;
@@ -214,7 +214,7 @@ impl Tpm {
         let mut wanted = HEADER;
         while response.len() < wanted {
             self.until(|tpm| tpm.burst() > 0).ok_or("stalled")?;
-            let burst = self.burst().min(wanted - response.len());
+            let burst = self.burst().min(wanted.saturating_sub(response.len()));
             response.extend((0..burst).map(|_| self.0.read_byte(FIFO)));
             if response.len() >= HEADER {
                 wanted = adkos_tpm::expected_len(&response)
@@ -345,8 +345,14 @@ impl Tpm {
         sealed: &adkos_tpm::Sealed,
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
-        let nonce = &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()];
-        let fresh = &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()];
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "NONCE is the size of the largest hash"
+        )]
+        let (nonce, fresh) = (
+            &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()],
+            &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()],
+        );
         let (share, salt) = Self::share(hash, &primary.point)?;
         let started = self.call(&adkos_tpm::session(primary.handle, nonce, &share, hash))?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
@@ -1012,7 +1018,10 @@ impl Service {
     /// Fails when account `name` could not be unlocked now, so a step that
     /// unlocks it fails before it changes anything.
     fn room_to_unlock(&self, name: &str) -> Result<(), Failure> {
-        let unlocked = self.unlocked.len() - usize::from(find_key(&self.unlocked, name).is_some());
+        let unlocked = self
+            .unlocked
+            .len()
+            .saturating_sub(usize::from(find_key(&self.unlocked, name).is_some()));
         let known = find_key(&self.kept, name).is_some();
         if unlocked >= MAX_UNLOCKED || (!known && self.kept.len() >= MAX_UNLOCKED) {
             return Err("too many unlocked");
@@ -1444,19 +1453,19 @@ fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut shell = protocol::Session::default();
     loop {
-        let mut channels = Vec::with_capacity(1 + service.sessions.len());
+        let mut channels = Vec::with_capacity(service.sessions.len().saturating_add(1));
         channels.push(SHELL);
         channels.extend(service.sessions.iter().map(|session| session.channel));
         let Ok(ready) = wait_any(&channels, FOREVER) else {
             return 0;
         };
-        if ready == 0 {
+        let Some(index) = ready.checked_sub(1) else {
             if serve_one(service, SHELL, &mut shell, None, &mut buffer).is_err() {
                 return 0;
             }
             continue;
-        }
-        let Some(session) = service.sessions.get(ready - 1) else {
+        };
+        let Some(session) = service.sessions.get(index) else {
             continue;
         };
         let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);

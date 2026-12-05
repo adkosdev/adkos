@@ -1,14 +1,15 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use core::fmt::Write;
 
 use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
     WIDTH, coverage, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
-use adkos_user::{Framebuffer, MAX_MESSAGE, display, protocol, write};
+use adkos_user::{Framebuffer, MAX_MESSAGE, Text, display, protocol, write};
 
 adkos_user::entry!(main);
 
@@ -26,6 +27,11 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "x is below the width, so the bar index is below BARS.len()"
+)]
 fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
     pixel(framebuffer, BARS[x * BARS.len() / framebuffer.width])
 }
@@ -40,11 +46,23 @@ struct Cells<'a> {
 
 impl Cells<'_> {
     fn margin(&self) -> usize {
-        MARGIN * self.scale
+        margin(self.scale)
     }
 }
 
+/// The margin around the grid at `scale`.
+#[expect(clippy::arithmetic_side_effects, reason = "the scale is 1 or 2")]
+const fn margin(scale: usize) -> usize {
+    MARGIN * scale
+}
+
 impl Screen for Cells<'_> {
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "cells lie inside the grid, which fits the framebuffer at a scale of 1 or 2; \
+                  colors are taken modulo the palette's length, and coverage is at most LEVELS"
+    )]
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
         let ink = PALETTE[usize::from(cell.ink) % PALETTE.len()];
         let paper = cell.paper.map_or(BACKGROUND, |paper| {
@@ -71,6 +89,10 @@ impl Screen for Cells<'_> {
         }
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
+    )]
     fn scroll(&mut self) {
         let paper = pixel(self.framebuffer, BACKGROUND);
         let height = HEIGHT * self.scale;
@@ -98,11 +120,7 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     let scale = scale(&framebuffer);
-    let inside = |size: usize| size.saturating_sub(2 * MARGIN * scale);
-    let mut grid = Grid::new(
-        inside(framebuffer.width) / (WIDTH * scale),
-        inside(framebuffer.height) / (HEIGHT * scale),
-    );
+    let mut grid = grid(&framebuffer, scale);
     let (_, rows) = grid.size();
     let paper = pixel(&framebuffer, BACKGROUND);
     for y in 0..framebuffer.height {
@@ -118,9 +136,10 @@ fn main(_: u64) -> u64 {
             rows,
         },
     );
-    let mut line = [0; 96];
-    let len = report(&framebuffer, &grid, scale, &mut line);
-    if write(CONSOLE, &line[..len]).is_err() {
+    let Some(line) = report(&framebuffer, &grid, scale) else {
+        return 3;
+    };
+    if write(CONSOLE, line.as_bytes()).is_err() {
         return 3;
     }
     let mut buffer = [0; MAX_MESSAGE];
@@ -153,36 +172,35 @@ fn scale(framebuffer: &Framebuffer) -> usize {
     if large { 2 } else { 1 }
 }
 
-fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize, line: &mut [u8]) -> usize {
-    let mut len = 0;
-    let mut push = |bytes: &[u8]| {
-        line[len..len + bytes.len()].copy_from_slice(bytes);
-        len += bytes.len();
-    };
-    push(b"display ok ");
-    decimal(framebuffer.width, &mut push);
-    push(b"x");
-    decimal(framebuffer.height, &mut push);
-    push(if framebuffer.format == display::RGB {
-        b" rgb"
-    } else {
-        b" bgr"
-    });
-    let (columns, rows) = grid.size();
-    push(b" text=");
-    decimal(columns, &mut push);
-    push(b"x");
-    decimal(rows, &mut push);
-    push(b" scale=");
-    decimal(scale, &mut push);
-    push(b" margin=");
-    decimal(MARGIN * scale, &mut push);
-    len
+/// The grid of cells that fits inside the margins of `framebuffer`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the scale is 1 or 2, so the margins and cell sizes are small constants"
+)]
+fn grid(framebuffer: &Framebuffer, scale: usize) -> Grid {
+    let inside = |size: usize| size.saturating_sub(2 * margin(scale));
+    Grid::new(
+        inside(framebuffer.width) / (WIDTH * scale),
+        inside(framebuffer.height) / (HEIGHT * scale),
+    )
 }
 
-fn decimal(value: usize, push: &mut impl FnMut(&[u8])) {
-    if value >= 10 {
-        decimal(value / 10, push);
-    }
-    push(&[b"0123456789"[value % 10]]);
+/// The line that reports the screen's size, format and text grid.
+fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize) -> Option<Text<96>> {
+    let (columns, rows) = grid.size();
+    let format = if framebuffer.format == display::RGB {
+        "rgb"
+    } else {
+        "bgr"
+    };
+    let mut line = Text::new();
+    write!(
+        line,
+        "display ok {}x{} {format} text={columns}x{rows} scale={scale} margin={}",
+        framebuffer.width,
+        framebuffer.height,
+        margin(scale),
+    )
+    .ok()?;
+    Some(line)
 }
