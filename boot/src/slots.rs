@@ -62,9 +62,8 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
         if !recorded {
             return Err(BootError::SlotUnrecorded);
         }
-        let (Some(&index), Some(chosen)) = (indices.get(chosen), slots.get_mut(chosen)) else {
-            return Err(BootError::NoBootableSlot);
-        };
+        #[expect(clippy::indexing_slicing, reason = "start returns an index into slots")]
+        let (index, chosen) = (indices[chosen], &mut slots[chosen]);
         let slot = *chosen;
         let result = read(firmware, &mut disk, &table, index, slot.successful)
             .and_then(|image| check(firmware, list, &image).map(|()| image));

@@ -10,7 +10,7 @@ use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
-use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
+use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
 
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
@@ -24,8 +24,7 @@ const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 const KASLR_SPAN: u64 = 1 << 30;
-const KASLR_ALIGN: u64 = PAGE_SIZE as u64;
-const PAGE_OFFSET: u64 = PAGE_SIZE as u64 - 1;
+const KASLR_ALIGN: u64 = PAGE;
 
 #[derive(Debug)]
 enum BootError {
@@ -299,7 +298,7 @@ fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
         })
         .map_err(BootError::KernelInvalid)?;
     let (start, end) = executable.span();
-    let base = start & !PAGE_OFFSET;
+    let base = start & !(PAGE - 1);
     let size = end.checked_sub(base).ok_or(OVERFLOW)?;
     let pages = to_usize(size)?.div_ceil(PAGE_SIZE);
     let room = size
@@ -317,8 +316,8 @@ fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
 
 const OVERFLOW: BootError = BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow);
 
-/// The `len` bytes of the kernel's `image` at `address`, which the image
-/// starts at `base`.
+/// The `len` bytes of `image` at virtual `address`, where `image` starts at
+/// `base`.
 fn place(image: &mut [u8], base: u64, address: u64, len: usize) -> Result<&mut [u8], BootError> {
     let offset = to_usize(address.checked_sub(base).ok_or(OVERFLOW)?)?;
     image

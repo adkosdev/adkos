@@ -258,6 +258,10 @@ pub struct BlockDisk {
 }
 
 impl adkos_gpt::Disk for BlockDisk {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the bounce buffer holds a page, the largest chunk"
+    )]
     fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
         data.chunks_mut(PAGE_SIZE)
             .zip((block..).step_by(PAGE_SIZE / adkos_gpt::BLOCK))
@@ -274,22 +278,22 @@ impl adkos_gpt::Disk for BlockDisk {
                         self.bounce.as_mut_ptr().cast(),
                     )
                 };
-                status.result().is_ok()
-                    && self.bounce.get(..chunk.len()).is_some_and(|read| {
-                        chunk.copy_from_slice(read);
-                        true
-                    })
+                status.result().is_ok() && {
+                    chunk.copy_from_slice(&self.bounce[..chunk.len()]);
+                    true
+                }
             })
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the bounce buffer holds a page, checked above"
+    )]
     fn write(&mut self, block: u64, data: &[u8]) -> bool {
         if !data.len().is_multiple_of(adkos_gpt::BLOCK) || data.len() > PAGE_SIZE {
             return false;
         }
-        let Some(bounce) = self.bounce.get_mut(..data.len()) else {
-            return false;
-        };
-        bounce.copy_from_slice(data);
+        self.bounce[..data.len()].copy_from_slice(data);
         // SAFETY: `io` is the firmware's block protocol for this disk, and the bounce buffer
         // is page aligned and holds `data.len()` bytes.
         unsafe {
@@ -376,6 +380,7 @@ const END_OF_FILE: u64 = u64::MAX;
 const ALLOCATE_ANY_PAGES: u32 = 0;
 const LOADER_DATA: u32 = 2;
 pub const PAGE_SIZE: usize = 4096;
+pub const PAGE: u64 = PAGE_SIZE as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
@@ -436,18 +441,21 @@ pub struct MemoryMap {
 }
 
 impl MemoryMap {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the firmware calls refuse a zero descriptor size"
+    )]
     pub fn capacity(&self) -> usize {
-        self.buffer
-            .len()
-            .checked_div(self.descriptor_size)
-            .unwrap_or(0)
+        self.buffer.len() / self.descriptor_size
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "read_memory_map keeps the size within the buffer"
+    )]
     pub fn descriptors(&self) -> impl Iterator<Item = MemoryDescriptor> + Clone + '_ {
-        self.buffer
-            .get(..self.size)
-            .unwrap_or_default()
-            .chunks_exact(self.descriptor_size.max(1))
+        self.buffer[..self.size]
+            .chunks_exact(self.descriptor_size)
             .filter_map(|raw| {
                 let field = |offset: usize| raw.get(offset..)?.first_chunk().copied();
                 Some(MemoryDescriptor {
@@ -489,8 +497,8 @@ impl Firmware {
             .peekable();
         while units.peek().is_some() {
             let mut buffer = [0u16; 128];
-            let last = buffer.len().saturating_sub(1);
-            for (slot, unit) in buffer.iter_mut().take(last).zip(units.by_ref()) {
+            let [text @ .., _null] = &mut buffer;
+            for (slot, unit) in text.iter_mut().zip(units.by_ref()) {
                 *slot = unit;
             }
             self.output(&buffer);
@@ -835,6 +843,9 @@ impl Firmware {
             )
         }
         .result()?;
+        if size > map.buffer.len() || map.descriptor_size == 0 {
+            return Err(Status::LOAD_ERROR);
+        }
         map.size = size;
         Ok(key)
     }

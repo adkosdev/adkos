@@ -5,12 +5,13 @@ use adkos_bootinfo::{
     PHYSICAL_WINDOW_AREA, Span, covers, normalize, slide,
 };
 
-use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE_SIZE, Status};
+use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
-const PAGE: u64 = PAGE_SIZE as u64;
+const GIB_STEP: usize = 1 << 30;
+const LARGE_STEP: usize = 1 << 21;
 
 /// A kernel built for KASAN keeps its shadow at `0xffff_9000_0000_0000`, so
 /// its loader (`ADKOS_KASAN` set at build time) keeps the window below it.
@@ -152,14 +153,13 @@ fn map_physical_memory(
 ) -> Result<u64, Status> {
     let flags = PRESENT | WRITABLE | NO_EXECUTE;
     let mut huge = 0u64;
-    for gibibyte in (0..top / GIB).map(|index| index.saturating_mul(GIB)) {
+    for gibibyte in (0..top).step_by(GIB_STEP) {
         if huge_pages && covers(ram, &(gibibyte..gibibyte.saturating_add(GIB))) {
             address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, flags)?;
             huge = huge.saturating_add(1);
             continue;
         }
-        let large_pages = (0..GIB / LARGE_PAGE).map(|index| index.saturating_mul(LARGE_PAGE));
-        for physical in large_pages.map(|step| gibibyte.saturating_add(step)) {
+        for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
             address_space.map_large(offset.saturating_add(physical), physical, flags)?;
         }
     }
