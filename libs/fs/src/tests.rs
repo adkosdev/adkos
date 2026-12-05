@@ -849,7 +849,7 @@ fn an_older_journal_put_back_is_not_replayed() {
 fn a_replayed_mount_takes_its_name_key_from_the_genuine_superblock() {
     let mut disk = uncleared_journal();
     let genuine = Fs::mount_sealed(&mut disk.clone(), SEAL).unwrap().key;
-    disk.blocks[0][super::KEY..super::KEY + 16].fill(0xee);
+    disk.blocks[0][32..48].fill(0xee);
     let fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
     assert!(fs.recovered());
     assert_eq!(fs.key, genuine);

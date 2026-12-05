@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use seal::Seal;
 
 mod seal;
+mod superblock;
 
 pub const BLOCK: usize = 512;
 const BLOCK_BYTES: u64 = BLOCK as u64;
@@ -17,7 +18,7 @@ pub const MAX_NAME: usize = 255;
 pub const MAX_BLOCKS: u64 = 1 << 48;
 pub const MAX_FILE: u64 = 1 << 56;
 /// The length of the key that tags the blocks of a sealed volume.
-pub const SEAL_KEY: usize = seal::KEY;
+pub const SEAL_KEY: usize = seal::KEY_SIZE;
 
 const MAGIC: [u8; 8] = *b"adkfs\0\0\x05";
 const PREVIOUS_MAGIC: [u8; 8] = *b"adkfs\0\0\x04";
@@ -45,8 +46,6 @@ const BITS: u64 = (BLOCK * 8) as u64;
 const ROOT: u32 = 0;
 const FREE: u8 = 0;
 const ORPHAN: u8 = 3;
-const ORPHANS: usize = 28;
-const KEY: usize = 32;
 const PAGE_BLOCKS: usize = 8;
 const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 const PAGES: u64 = 64;
@@ -310,7 +309,7 @@ impl<D: Device> Fs<D> {
         device: D,
         blocks: u64,
         key: [u8; 16],
-        seal: Option<[u8; seal::KEY]>,
+        seal: Option<[u8; SEAL_KEY]>,
     ) -> Result<Self> {
         if blocks > MAX_BLOCKS {
             return Err(Error::TooLarge);
@@ -345,12 +344,9 @@ impl<D: Device> Fs<D> {
         };
         fs.store(ROOT, &mut root)?;
         let mut first = [0; BLOCK];
-        first[..8].copy_from_slice(&MAGIC);
-        first[8..16].copy_from_slice(&blocks.to_le_bytes());
-        first[16..20].copy_from_slice(&inodes.to_le_bytes());
-        first[20..28].copy_from_slice(&journal.to_le_bytes());
-        first[KEY..KEY + 8].copy_from_slice(&key[0].to_le_bytes());
-        first[KEY + 8..KEY + 16].copy_from_slice(&key[1].to_le_bytes());
+        first[superblock::MAGIC].copy_from_slice(&MAGIC);
+        superblock::set_geometry(&mut first, blocks, inodes, journal);
+        superblock::set_name_key(&mut first, key);
         if fs.sealed() {
             fs.put(0, &first)?;
             fs.seal_pending()?;
@@ -389,26 +385,26 @@ impl<D: Device> Fs<D> {
     /// On a sealed volume the name key is taken again from the superblock in
     /// force after replay, as the one read first may come from a superblock
     /// that replay replaced.
-    fn mount_volume(mut device: D, seal: Option<[u8; seal::KEY]>) -> Result<Self> {
+    fn mount_volume(mut device: D, seal: Option<[u8; SEAL_KEY]>) -> Result<Self> {
         let mut first = [0; BLOCK];
         if !device.read(0, &mut first) {
             return Err(Error::Device);
         }
-        let (keyed, seal) = match (first[..8].try_into(), seal) {
+        let (keyed, seal) = match (first[superblock::MAGIC].try_into(), seal) {
             (Ok(seal::SEALED_MAGIC), Some(seal)) => (true, Some(seal)),
             (Ok(MAGIC), None) => (true, None),
             (Ok(PREVIOUS_MAGIC), None) => (false, None),
             (Ok(seal::SEALED_MAGIC | MAGIC | PREVIOUS_MAGIC), _) => return Err(Error::Denied),
             _ => return Err(Error::Corrupt),
         };
-        let blocks = long::<8, _>(&first);
-        let inodes = word::<16, _>(&first);
-        let journal = long::<20, _>(&first);
+        let blocks = superblock::blocks(&first);
+        let inodes = superblock::inodes(&first);
+        let journal = superblock::journal(&first);
         let journal_fits = (DESCRIPTORS + MIN_TRANSACTION..=MAX_JOURNAL).contains(&journal);
         if inodes < INODES_PER_BLOCK || !journal_fits || blocks > MAX_BLOCKS {
             return Err(Error::Corrupt);
         }
-        let key = keyed.then(|| [long::<KEY, _>(&first), long::<{ KEY + 8 }, _>(&first)]);
+        let key = keyed.then(|| superblock::name_key(&first));
         let mut fs = Self::new(device, blocks, inodes, journal, key);
         fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
         if fs.data_start() >= blocks
@@ -427,13 +423,13 @@ impl<D: Device> Fs<D> {
         fs.replay(current)?;
         if let Some(seal) = &fs.seal {
             let first = seal.first;
-            let same = long::<8, _>(&first) == blocks
-                && word::<16, _>(&first) == inodes
-                && long::<20, _>(&first) == journal;
+            let same = superblock::blocks(&first) == blocks
+                && superblock::inodes(&first) == inodes
+                && superblock::journal(&first) == journal;
             if !seal.genuine(&first) || !same {
                 return Err(Error::Corrupt);
             }
-            fs.key = Some([long::<KEY, _>(&first), long::<{ KEY + 8 }, _>(&first)]);
+            fs.key = Some(superblock::name_key(&first));
         }
         fs.reap()?;
         Ok(fs)
@@ -1258,13 +1254,13 @@ impl<D: Device> Fs<D> {
     fn orphans(&mut self) -> Result<u32> {
         let mut first = [0; BLOCK];
         self.get(0, &mut first)?;
-        Ok(word::<ORPHANS, _>(&first))
+        Ok(superblock::orphans(&first))
     }
 
     fn set_orphans(&mut self, head: u32) -> Result<()> {
         let mut first = [0; BLOCK];
         self.get(0, &mut first)?;
-        first[ORPHANS..ORPHANS + 4].copy_from_slice(&head.to_le_bytes());
+        superblock::set_orphans(&mut first, head);
         self.put(0, &first)
     }
 
