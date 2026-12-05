@@ -602,3 +602,17 @@ fn amd_units_keep_the_order_their_base_first_appears_in() {
     amd_remapping(&memory, RSDP, |unit| units.push((unit.base, unit.kind))).unwrap();
     assert_eq!(units, [(0xfeb8_0000, 0x11), (0xfeb9_0000, 0x10)]);
 }
+
+#[test]
+fn a_port_block_needs_a_base_and_a_length_inside_the_port_space() {
+    let block = |base: u32, length: u8| {
+        let mut fadt = [0; 17];
+        fadt[..4].copy_from_slice(&base.to_le_bytes());
+        fadt[16] = length;
+        port_block(&fadt, 0, 4, 16)
+    };
+    assert_eq!(block(0, 4), (0, 0), "no base");
+    assert_eq!(block(0x400, 0), (0, 0), "no length");
+    assert_eq!(block(0x1_0000, 4), (0, 0), "past the port space");
+    assert_eq!(block(0xffff, 1), (0xff80, 0x80), "the last port");
+}
