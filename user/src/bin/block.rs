@@ -63,8 +63,13 @@ impl Disk {
         header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&sector.to_le_bytes());
         let incoming = if kind == READ { DEVICE_WRITES } else { 0 };
-        let at = |offset: usize| self.buffer.physical.saturating_add(offset as u64);
-        let (header_at, data_at, result_at) = (at(HEADER), at(DATA), at(RESULT));
+        let at = |offset: usize| {
+            self.buffer
+                .physical
+                .checked_add(offset as u64)
+                .ok_or(Error::BadAddress)
+        };
+        let (header_at, data_at, result_at) = (at(HEADER)?, at(DATA)?, at(RESULT)?);
         let ready = self.buffer.write(HEADER, &header)
             && self.buffer.write(RESULT, &[0xff])
             && if data.is_empty() {

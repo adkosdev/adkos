@@ -33,7 +33,7 @@ fn main(_: u64) -> u64 {
         heap(),
         own_pressure(),
         version() == VERSION,
-        copy.is_ok() && limited == Ok(one.saturating_add(1)),
+        copy.is_ok() && one.checked_add(1).map(Ok) == Some(limited),
         write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
         duplicate(one, rights::ALL) == Err(Error::AccessDenied),
         duplicate(two, rights::ALL) == Err(Error::AccessDenied),

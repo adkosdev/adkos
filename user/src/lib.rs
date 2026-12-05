@@ -1975,8 +1975,9 @@ pub fn clock() -> u64 {
     syscall(call::CLOCK, [0; 4])
 }
 
-/// The clock reading `after` milliseconds from now, for `wait_any` and
-/// `duplicate_until`.
+/// The clock reading `after` milliseconds from now, saturating at
+/// `FOREVER`: a deadline for `wait_any` and `duplicate_until`, or a limit
+/// for polling.
 #[must_use]
 pub fn deadline(after: u64) -> u64 {
     clock().saturating_add(after)

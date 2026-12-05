@@ -37,7 +37,11 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
     let read = Request::Read(socket::ReadRequest::default().with_id(id).with_patience(0));
     let received: &[u8] = match call::<socket::ReadResponse<'_>>(&read, &mut buffer, &mut slot) {
         Ok(read) => {
-            let received = data.get_mut(..read.data.0.len()).ok_or(Error::BadAddress)?;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "decoding bounds the data by MAX_DATA, the buffer's length"
+            )]
+            let received = &mut data[..read.data.0.len()];
             received.copy_from_slice(read.data.0);
             received
         }
