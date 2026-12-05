@@ -1,4 +1,5 @@
-use super::{DESCRIPTOR, DESCRIPTORS, Step, journaled, steps, target};
+use super::journal::{Step, journaled, steps, target};
+use super::{DESCRIPTOR, DESCRIPTORS};
 
 const MOST: usize = 3;
 

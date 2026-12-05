@@ -4,11 +4,15 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use seal::Seal;
 
+use cache::place;
+use names::{entries, segments, set_used, used};
+mod cache;
+mod journal;
+mod names;
 mod seal;
 mod superblock;
 
@@ -22,7 +26,6 @@ pub const SEAL_KEY: usize = seal::KEY_SIZE;
 
 const MAGIC: [u8; 8] = *b"adkfs\0\0\x05";
 const PREVIOUS_MAGIC: [u8; 8] = *b"adkfs\0\0\x04";
-const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
 const JOURNAL_START: u64 = 1;
 const DESCRIPTORS: u64 = 4;
 const DESCRIPTOR: usize = 4 * BLOCK;
@@ -31,8 +34,6 @@ const DESCRIPTOR_HEADER: usize = 24;
 const MAX_TRANSACTION: usize = (DESCRIPTOR - DESCRIPTOR_HEADER) / 8;
 const MIN_TRANSACTION: u64 = 8;
 const MAX_JOURNAL: u64 = DESCRIPTORS + MAX_TRANSACTION as u64;
-/// The first journal slot, where the copy of the first pending block goes.
-const SLOTS: u64 = JOURNAL_START + DESCRIPTORS;
 const INODE: usize = 128;
 const INODES_PER_BLOCK: u32 = 4;
 const INODE_EXTENTS: usize = 24;
@@ -46,8 +47,6 @@ const BITS: u64 = (BLOCK * 8) as u64;
 const ROOT: u32 = 0;
 const FREE: u8 = 0;
 const ORPHAN: u8 = 3;
-const PAGE_BLOCKS: usize = 8;
-const PAGE_SPAN: u64 = PAGE_BLOCKS as u64;
 const PAGES: u64 = 64;
 const RESERVE: usize = 8;
 const LEAF: u8 = 1;
@@ -55,7 +54,6 @@ const INNER: u8 = 2;
 const NODE_HEADER: usize = 4;
 const ENTRY_HEADER: usize = 5;
 const FANOUT: usize = 16;
-const LEVELS: u32 = 16;
 const _: () = assert!(NODE_HEADER + ENTRY_HEADER + MAX_NAME <= BLOCK);
 const _: () = assert!(NODE_HEADER + 4 * FANOUT <= BLOCK);
 
@@ -199,66 +197,6 @@ impl Inode {
     fn small(&self) -> bool {
         self.chain == 0 && self.extents.iter().map(|e| u64::from(e.len)).sum::<u64>() <= BITS
     }
-}
-
-/// One device operation of a commit, in the order `commit` issues them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    /// Copy pending block `n` into journal slot `n`.
-    Copy(usize),
-    /// Write descriptor block `n`; block 0 carries the magic and goes last.
-    Descriptor(usize),
-    /// Write pending block `n` to its home.
-    Home(usize),
-    /// Clear descriptor block 0, ending the transaction.
-    Clear,
-    /// Wait until every write before is on stable storage. Between two
-    /// flushes a disk with a write cache may land writes in any order or not
-    /// at all, so the checksum guards the journal and the flushes keep the
-    /// homes after it and the clear after them.
-    Flush,
-}
-
-fn steps(count: usize) -> impl Iterator<Item = Step> {
-    (0..count)
-        .map(Step::Copy)
-        .chain((0..DESCRIPTOR / BLOCK).rev().map(Step::Descriptor))
-        .chain(core::iter::once(Step::Flush))
-        .chain((0..count).map(Step::Home))
-        .chain([Step::Flush, Step::Clear])
-}
-
-/// The number of blocks a journal descriptor claims, if it holds a transaction at all.
-fn journaled(descriptor: &[u8; DESCRIPTOR], capacity: usize) -> Option<usize> {
-    let count = word::<16, _>(descriptor) as usize;
-    (descriptor[..8] == JOURNAL_MAGIC && (1..=capacity.min(MAX_TRANSACTION)).contains(&count))
-        .then_some(count)
-}
-
-/// Target of journaled block `index`; never the journal itself nor past the volume.
-fn target(
-    descriptor: &[u8; DESCRIPTOR],
-    index: usize,
-    journal_end: u64,
-    blocks: u64,
-) -> Result<u64> {
-    let target = homes(descriptor)
-        .get(index)
-        .map(|target| u64::from_le_bytes(*target))
-        .ok_or(Error::Corrupt)?;
-    if (1..journal_end).contains(&target) || target >= blocks {
-        return Err(Error::Corrupt);
-    }
-    Ok(target)
-}
-
-/// The home blocks a journal descriptor lists, one per journaled block.
-fn homes(descriptor: &[u8; DESCRIPTOR]) -> &[[u8; 8]] {
-    descriptor[DESCRIPTOR_HEADER..].as_chunks().0
-}
-
-fn homes_mut(descriptor: &mut [u8; DESCRIPTOR]) -> &mut [[u8; 8]] {
-    descriptor[DESCRIPTOR_HEADER..].as_chunks_mut().0
 }
 
 #[derive(Debug)]
@@ -435,11 +373,6 @@ impl<D: Device> Fs<D> {
         Ok(fs)
     }
 
-    fn hash(&self, name: &str) -> u64 {
-        self.key
-            .map_or_else(|| unkeyed(name), |key| hash(key, name))
-    }
-
     fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
         Self {
             device,
@@ -473,126 +406,6 @@ impl<D: Device> Fs<D> {
     #[must_use]
     pub const fn blocks(&self) -> u64 {
         self.blocks
-    }
-
-    fn transaction<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.failed {
-            return Err(Error::Device);
-        }
-        let result = work(self);
-        if result.is_err() {
-            self.pending.clear();
-            if let Some(seal) = self.seal.as_mut() {
-                seal.dirty.clear();
-            }
-            return result;
-        }
-        self.commit()?;
-        result
-    }
-
-    /// Drops changes that never reached the device, so that reads do not see
-    /// them, and marks the volume failed.
-    fn discard_pending(&mut self) {
-        self.pending.clear();
-        if let Some(seal) = self.seal.as_mut() {
-            seal.dirty.clear();
-        }
-        self.failed = true;
-    }
-
-    /// Writes the pending blocks through the journal. When sealing them
-    /// fails nothing has reached the device, so the changes are dropped.
-    fn commit(&mut self) -> Result<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        if let Err(error) = self.seal_pending() {
-            self.discard_pending();
-            return Err(error);
-        }
-        let pending = core::mem::take(&mut self.pending);
-        self.sequence = self.sequence.wrapping_add(1);
-        let mut descriptor = [0; DESCRIPTOR];
-        descriptor[..8].copy_from_slice(&JOURNAL_MAGIC);
-        descriptor[8..16].copy_from_slice(&self.sequence.to_le_bytes());
-        let count = u32::try_from(pending.len()).map_err(|_| Error::TooLarge)?;
-        descriptor[16..20].copy_from_slice(&count.to_le_bytes());
-        let homes = homes_mut(&mut descriptor);
-        for (index, &block) in pending.keys().enumerate() {
-            *homes.get_mut(index).ok_or(Error::TooLarge)? = block.to_le_bytes();
-        }
-        let sum = checksum(&descriptor, pending.values());
-        descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
-        let blocks: Vec<(u64, &[u8; BLOCK])> =
-            pending.iter().map(|(&at, data)| (at, data)).collect();
-        let parts = descriptor.as_chunks::<BLOCK>().0;
-        for step in steps(blocks.len()) {
-            #[expect(
-                clippy::indexing_slicing,
-                clippy::arithmetic_side_effects,
-                reason = "`steps(blocks.len())` yields indices below `blocks.len()` and `DESCRIPTORS`"
-            )]
-            let written = match step {
-                Step::Copy(index) => self.device_write(SLOTS + index as u64, blocks[index].1),
-                Step::Descriptor(index) => {
-                    self.device_write(JOURNAL_START + index as u64, &parts[index])
-                }
-                Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
-                Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
-                Step::Flush => self.device.flush(),
-            };
-            if !written {
-                self.failed = true;
-                return Err(Error::Device);
-            }
-        }
-        drop(blocks);
-        self.sealed_written(&pending);
-        Ok(())
-    }
-
-    fn replay(&mut self, current: bool) -> Result<()> {
-        let mut descriptor = [0; DESCRIPTOR];
-        for (part, slot) in descriptor.as_chunks_mut().0.iter_mut().zip(JOURNAL_START..) {
-            self.get(slot, part)?;
-        }
-        let Some(count) = journaled(&descriptor, self.capacity()) else {
-            return Ok(());
-        };
-        let stored = word::<20, _>(&descriptor);
-        let mut blocks = vec![[0; BLOCK]; count];
-        for (data, slot) in blocks.iter_mut().zip(SLOTS..) {
-            self.get(slot, data)?;
-        }
-        descriptor[20..24].fill(0);
-        if checksum(&descriptor, blocks.iter()) != stored {
-            return Ok(());
-        }
-        let mut targets = Vec::with_capacity(count);
-        for (index, data) in blocks.into_iter().enumerate() {
-            let at = target(&descriptor, index, self.bitmap_start(), self.blocks)?;
-            targets.push((at, data));
-        }
-        if !self.replayable(&targets, current) {
-            return Ok(());
-        }
-        for (at, data) in &targets {
-            self.raw_put(*at, data)?;
-        }
-        self.barrier()?;
-        self.raw_put(JOURNAL_START, &[0; BLOCK])?;
-        for page in &mut self.cache {
-            page.checked.fill(false);
-        }
-        if let Some(seal) = self.seal.as_mut() {
-            seal.forget();
-            if let Some((_, first)) = targets.iter().find(|(at, _)| *at == 0) {
-                seal.first = *first;
-            }
-        }
-        self.recovered = true;
-        Ok(())
     }
 
     fn capacity(&self) -> usize {
@@ -865,125 +678,6 @@ impl<D: Device> Fs<D> {
         self.release(&mut node)?;
         node.kind = FREE;
         self.store(inode, &mut node)
-    }
-
-    fn parent<'p>(&mut self, path: &'p str) -> Result<(u32, &'p str)> {
-        let path = path.trim_end_matches('/');
-        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if !valid_name(name) {
-            return Err(Error::BadName);
-        }
-        let (parent, kind, _) = self.lookup(directory)?;
-        if kind != Kind::Directory {
-            return Err(Error::NotDirectory);
-        }
-        Ok((parent, name))
-    }
-
-    fn node(&mut self, directory: u32, block: u64) -> Result<[u8; BLOCK]> {
-        let mut data = [0; BLOCK];
-        let offset = block.checked_mul(BLOCK as u64).ok_or(Error::Corrupt)?;
-        if self.read(directory, offset, &mut data)? != BLOCK {
-            return Err(Error::Corrupt);
-        }
-        Ok(data)
-    }
-
-    fn put_node(&mut self, directory: u32, block: u64, data: &[u8; BLOCK]) -> Result<()> {
-        let offset = block.checked_mul(BLOCK_BYTES).ok_or(Error::Corrupt)?;
-        self.write_range(directory, offset, data)
-    }
-
-    /// Finds `name` in a directory: its leaf block, its offset there and its inode.
-    fn find(&mut self, directory: u32, name: &str) -> Result<Option<(u64, usize, u32)>> {
-        let node = self.load(directory)?;
-        if node.kind() != Some(Kind::Directory) {
-            return Err(Error::NotDirectory);
-        }
-        if node.size == 0 {
-            return Ok(None);
-        }
-        let key = self.hash(name);
-        let mut block = 0;
-        for level in 0..=LEVELS {
-            let data = self.node(directory, block)?;
-            match data[0] {
-                INNER if level < LEVELS => {
-                    block = child(&data, nibble(key, level))?;
-                    if block == 0 {
-                        return Ok(None);
-                    }
-                }
-                LEAF => {
-                    return Ok(entries(&data)?
-                        .into_iter()
-                        .find(|record| record.name == name)
-                        .map(|record| (block, record.at, record.inode)));
-                }
-                _ => break,
-            }
-        }
-        Err(Error::Corrupt)
-    }
-
-    /// Adds an entry to the directory's hash trie: a full leaf becomes an inner node
-    /// whose 16 children split its entries by the next four bits of their hashes.
-    fn insert(&mut self, directory: u32, name: &str, inode: u32) -> Result<()> {
-        let key = self.hash(name);
-        let entry = entry_bytes(inode, name)?;
-        loop {
-            let end = self.load(directory)?.size / BLOCK_BYTES;
-            if end == 0 {
-                return self.put_node(directory, 0, &leaf(core::slice::from_ref(&entry))?);
-            }
-            let (mut block, mut level) = (0, 0);
-            let mut data = self.node(directory, block)?;
-            while data[0] == INNER && level < LEVELS {
-                let next = child(&data, nibble(key, level))?;
-                if next == 0 {
-                    set_child(&mut data, nibble(key, level), end)?;
-                    self.put_node(directory, end, &leaf(core::slice::from_ref(&entry))?)?;
-                    return self.put_node(directory, block, &data);
-                }
-                (block, level) = (next, level.saturating_add(1));
-                data = self.node(directory, block)?;
-            }
-            if data[0] != LEAF {
-                return Err(Error::Corrupt);
-            }
-            let used = used(&data);
-            if let Some(free) = data[NODE_HEADER..]
-                .get_mut(used..)
-                .and_then(|free| free.get_mut(..entry.len()))
-            {
-                free.copy_from_slice(&entry);
-                set_used(&mut data, used.saturating_add(entry.len()));
-                return self.put_node(directory, block, &data);
-            }
-            if level >= LEVELS {
-                return Err(Error::Full);
-            }
-            let mut groups: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
-            for record in entries(&data)? {
-                groups
-                    .entry(nibble(self.hash(record.name), level))
-                    .or_default()
-                    .push(entry_bytes(record.inode, record.name)?);
-            }
-            let mut inner = [0; BLOCK];
-            inner[0] = INNER;
-            for (fresh, (&slot, group)) in (end..).zip(&groups) {
-                set_child(&mut inner, slot, fresh)?;
-                self.put_node(directory, fresh, &leaf(group)?)?;
-            }
-            self.put_node(directory, block, &inner)?;
-        }
-    }
-
-    fn unlink(&mut self, directory: u32, block: u64, at: usize) -> Result<()> {
-        let mut data = self.node(directory, block)?;
-        cut(&mut data, at).ok_or(Error::Corrupt)?;
-        self.put_node(directory, block, &data)
     }
 
     fn write_range(&mut self, inode: u32, offset: u64, data: &[u8]) -> Result<()> {
@@ -1404,117 +1098,6 @@ impl<D: Device> Fs<D> {
     fn data_start(&self) -> u64 {
         self.tree_end()
     }
-
-    fn get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
-        if let Some(pending) = self.pending.get(&block) {
-            *data = *pending;
-            return Ok(());
-        }
-        if let (0, Some(seal)) = (block, &self.seal) {
-            *data = seal.first;
-            return Ok(());
-        }
-        let cached = self.raw_get(block, data)?;
-        if !self.covered(block) {
-            return Ok(());
-        }
-        let slot = page(&mut self.cache, block);
-        if cached && slot.checked.get(within(block)) == Some(&true) {
-            return Ok(());
-        }
-        self.verify(block, data)?;
-        let slot = page(&mut self.cache, block);
-        let line_still_holds_block = slot.first == page_start(block);
-        if cached && line_still_holds_block {
-            let at = within(block);
-            if let (Some(copy), Some(checked)) = (slot.blocks.get_mut(at), slot.checked.get_mut(at))
-            {
-                *copy = *data;
-                *checked = true;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads `block` through the page cache, unchecked; true when the block
-    /// is in the cache.
-    fn raw_get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<bool> {
-        if block >= self.blocks {
-            return Err(Error::Device);
-        }
-        let first = page_start(block);
-        let slot = page(&mut self.cache, block);
-        if slot.first != first {
-            let count = usize::try_from(self.blocks.saturating_sub(first))
-                .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
-            slot.blocks.resize(count, [0; BLOCK]);
-            slot.checked.clear();
-            slot.checked.resize(count, false);
-            slot.first = u64::MAX;
-            if !self.device.read_blocks(first, &mut slot.blocks) {
-                return if self.device.read(block, data) {
-                    Ok(false)
-                } else {
-                    Err(Error::Device)
-                };
-            }
-            slot.first = first;
-        }
-        *data = *slot.blocks.get(within(block)).ok_or(Error::Corrupt)?;
-        Ok(true)
-    }
-
-    fn put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
-        if !self.journaling && self.sealed() {
-            self.pending.insert(block, *data);
-            return Ok(());
-        }
-        if !self.journaling {
-            return self.raw_put(block, data);
-        }
-        if block >= self.blocks || (1..self.bitmap_start()).contains(&block) {
-            return Err(Error::Corrupt);
-        }
-        if !self.pending.contains_key(&block) && !self.reserve_path(block) {
-            return Err(Error::TooLarge);
-        }
-        self.pending.insert(block, *data);
-        Ok(())
-    }
-
-    /// Waits until every write so far is on stable storage.
-    fn barrier(&mut self) -> Result<()> {
-        if self.device.flush() {
-            Ok(())
-        } else {
-            self.failed = true;
-            Err(Error::Device)
-        }
-    }
-
-    fn raw_put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
-        if block < self.blocks && self.device_write(block, data) {
-            Ok(())
-        } else {
-            Err(Error::Device)
-        }
-    }
-
-    fn device_write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let written = self.device.write(block, data);
-        let slot = page(&mut self.cache, block);
-        if slot.first == page_start(block) {
-            let at = within(block);
-            match (slot.blocks.get_mut(at), slot.checked.get_mut(at)) {
-                (Some(cached), Some(checked)) if written => {
-                    *cached = *data;
-                    *checked = false;
-                }
-                _ => slot.first = u64::MAX,
-            }
-        }
-        written
-    }
 }
 
 /// The `LEN` bytes at `AT` of `raw`; a field past the end does not compile.
@@ -1533,35 +1116,6 @@ fn word<const AT: usize, const N: usize>(raw: &[u8; N]) -> u32 {
 /// The little-endian `u64` at `AT` of `raw`.
 fn long<const AT: usize, const N: usize>(raw: &[u8; N]) -> u64 {
     u64::from_le_bytes(field::<AT, 8, N>(raw))
-}
-
-fn place(position: u64) -> (u64, usize) {
-    (
-        position / BLOCK_BYTES,
-        usize::try_from(position % BLOCK_BYTES).unwrap_or(0),
-    )
-}
-
-fn within(block: u64) -> usize {
-    usize::try_from(block % PAGE_SPAN).unwrap_or(0)
-}
-
-fn line(block: u64) -> usize {
-    usize::try_from(block / PAGE_SPAN % PAGES).unwrap_or(0)
-}
-
-/// The first block of the cache page that holds `block`.
-fn page_start(block: u64) -> u64 {
-    block.saturating_sub(block % PAGE_SPAN)
-}
-
-/// The cache page that holds `block` when it is cached.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the cache holds PAGES pages from `new` on and `line` is below PAGES"
-)]
-fn page(cache: &mut [Page], block: u64) -> &mut Page {
-    &mut cache[line(block)]
 }
 
 /// The record of `inode` in its block of the inode table.
@@ -1608,174 +1162,6 @@ fn chain_extents(chain: &[u8; BLOCK]) -> impl Iterator<Item = Extent> + '_ {
         .map(Extent::read)
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "evaluated at compile time, where an index past the end fails the build"
-)]
-const CRC: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut index: u32 = 0;
-    while index < 256 {
-        let mut crc = index;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-            bit += 1;
-        }
-        table[index as usize] = crc;
-        index += 1;
-    }
-    table
-};
-
-fn checksum<'a>(descriptor: &[u8], blocks: impl Iterator<Item = &'a [u8; BLOCK]>) -> u32 {
-    let mut crc = u32::MAX;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            crc = crc_byte(crc, byte);
-        }
-    };
-    feed(descriptor);
-    for block in blocks {
-        feed(block);
-    }
-    !crc
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the index is masked to a byte, below the 256 entries of the table"
-)]
-fn crc_byte(crc: u32, byte: u8) -> u32 {
-    (crc >> 8) ^ CRC[((crc ^ u32::from(byte)) & 0xff) as usize]
-}
-
-fn segments(path: &str) -> impl Iterator<Item = &str> {
-    path.split('/').filter(|segment| !segment.is_empty())
-}
-
-/// Names are 1 to 255 bytes of UTF-8 without `/`, white space or control characters,
-/// and never `.` or `..`.
-fn valid_name(name: &str) -> bool {
-    (1..=MAX_NAME).contains(&name.len())
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c != '/' && !c.is_whitespace() && !c.is_control())
-}
-
-/// SipHash-2-4 of `name` under the volume's key.
-fn unkeyed(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-fn hash(key: [u64; 2], name: &str) -> u64 {
-    fn round(v: &mut [u64; 4]) {
-        v[0] = v[0].wrapping_add(v[1]);
-        v[1] = v[1].rotate_left(13) ^ v[0];
-        v[0] = v[0].rotate_left(32);
-        v[2] = v[2].wrapping_add(v[3]);
-        v[3] = v[3].rotate_left(16) ^ v[2];
-        v[0] = v[0].wrapping_add(v[3]);
-        v[3] = v[3].rotate_left(21) ^ v[0];
-        v[2] = v[2].wrapping_add(v[1]);
-        v[1] = v[1].rotate_left(17) ^ v[2];
-        v[2] = v[2].rotate_left(32);
-    }
-    fn compress(v: &mut [u64; 4], m: u64, rounds: usize) {
-        v[3] ^= m;
-        for _ in 0..rounds {
-            round(v);
-        }
-        v[0] ^= m;
-    }
-    let mut v = [
-        key[0] ^ 0x736f_6d65_7073_6575,
-        key[1] ^ 0x646f_7261_6e64_6f6d,
-        key[0] ^ 0x6c79_6765_6e65_7261,
-        key[1] ^ 0x7465_6462_7974_6573,
-    ];
-    let bytes = name.as_bytes();
-    let (chunks, rest) = bytes.as_chunks();
-    for chunk in chunks {
-        compress(&mut v, u64::from_le_bytes(*chunk), 2);
-    }
-    let mut last = [0; 8];
-    for (to, from) in last.iter_mut().zip(rest) {
-        *to = *from;
-    }
-    last[7] = bytes.len().to_le_bytes()[0];
-    compress(&mut v, u64::from_le_bytes(last), 2);
-    v[2] ^= 0xff;
-    for _ in 0..4 {
-        round(&mut v);
-    }
-    v[0] ^ v[1] ^ v[2] ^ v[3]
-}
-
-fn nibble(hash: u64, level: u32) -> usize {
-    usize::try_from((hash >> level.saturating_mul(4)) & 0xf).unwrap_or(0)
-}
-
-fn child_slots(inner: &[u8; BLOCK]) -> &[[u8; 4]] {
-    inner[NODE_HEADER..].as_chunks().0
-}
-
-/// The child of an inner node in `slot`, 0 for none.
-fn child(inner: &[u8; BLOCK], slot: usize) -> Result<u64> {
-    child_slots(inner)
-        .get(slot)
-        .map(|child| u64::from(u32::from_le_bytes(*child)))
-        .ok_or(Error::Corrupt)
-}
-
-fn set_child(inner: &mut [u8; BLOCK], slot: usize, block: u64) -> Result<()> {
-    let block = u32::try_from(block).map_err(|_| Error::TooLarge)?;
-    *inner[NODE_HEADER..]
-        .as_chunks_mut()
-        .0
-        .get_mut(slot)
-        .ok_or(Error::Corrupt)? = block.to_le_bytes();
-    Ok(())
-}
-
-fn used(leaf: &[u8; BLOCK]) -> usize {
-    usize::from(u16::from_le_bytes([leaf[2], leaf[3]]))
-}
-
-fn set_used(leaf: &mut [u8; BLOCK], used: usize) {
-    leaf[2..4].copy_from_slice(&u16::try_from(used).unwrap_or(u16::MAX).to_le_bytes());
-}
-
-/// The bytes of a directory entry: the inode, the length of the name and the name.
-fn entry_bytes(inode: u32, name: &str) -> Result<Vec<u8>> {
-    let len = u8::try_from(name.len()).map_err(|_| Error::BadName)?;
-    let mut entry = Vec::with_capacity(ENTRY_HEADER.saturating_add(name.len()));
-    entry.extend_from_slice(&inode.to_le_bytes());
-    entry.push(len);
-    entry.extend_from_slice(name.as_bytes());
-    Ok(entry)
-}
-
-fn leaf(entries: &[Vec<u8>]) -> Result<[u8; BLOCK]> {
-    let mut data = [0; BLOCK];
-    data[0] = LEAF;
-    let mut used: usize = 0;
-    for entry in entries {
-        let end = used.saturating_add(entry.len());
-        data[NODE_HEADER..]
-            .get_mut(used..end)
-            .ok_or(Error::Corrupt)?
-            .copy_from_slice(entry);
-        used = end;
-    }
-    set_used(&mut data, used);
-    Ok(data)
-}
-
 /// One entry of a directory leaf.
 #[derive(Debug, Clone, Copy)]
 struct Record<'a> {
@@ -1783,30 +1169,6 @@ struct Record<'a> {
     at: usize,
     inode: u32,
     name: &'a str,
-}
-
-/// The entries of a leaf, refusing any that overrun it.
-fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<Record<'_>>> {
-    let end = NODE_HEADER.saturating_add(used(leaf));
-    let mut rest = leaf.get(NODE_HEADER..end).ok_or(Error::Corrupt)?;
-    let mut found = Vec::new();
-    while !rest.is_empty() {
-        let at = end.saturating_sub(rest.len());
-        let (&[i0, i1, i2, i3, len], tail) = rest
-            .split_first_chunk::<ENTRY_HEADER>()
-            .ok_or(Error::Corrupt)?;
-        let (name, tail) = tail
-            .split_at_checked(usize::from(len))
-            .filter(|_| len != 0)
-            .ok_or(Error::Corrupt)?;
-        found.push(Record {
-            at,
-            inode: u32::from_le_bytes([i0, i1, i2, i3]),
-            name: core::str::from_utf8(name).map_err(|_| Error::Corrupt)?,
-        });
-        rest = tail;
-    }
-    Ok(found)
 }
 
 /// Removes the entry at `at` from a leaf and closes the gap; `None` when no
