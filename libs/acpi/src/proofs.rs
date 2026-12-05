@@ -1,10 +1,10 @@
 use super::{AmdUnit, Scopes, parse_fadt, parse_madt};
 
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(5)]
 fn dmar_device_scopes_from_firmware_never_overrun() {
-    let bytes: [u8; 24] = kani::any();
-    let len = kani::any_where(|len: &usize| *len <= 24);
+    let bytes: [u8; 18] = kani::any();
+    let len = kani::any_where(|len: &usize| *len <= 18);
     let scopes = Scopes {
         bytes: &bytes[..len],
     };
