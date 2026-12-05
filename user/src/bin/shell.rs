@@ -66,15 +66,15 @@ impl Write for Console {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the console passes at most 2 * LINE bytes, one less than the buffer"
+)]
 fn show(line: &[u8]) -> bool {
     let mut text = [0; 2 * LINE + 1];
-    let Some(shown) = text.get_mut(..=line.len()) else {
-        return false;
-    };
-    let (body, end) = shown.split_at_mut(line.len());
-    body.copy_from_slice(line);
-    end.fill(b'\n');
-    screen::text(SCREEN, shown).is_ok()
+    text[..line.len()].copy_from_slice(line);
+    text[line.len()] = b'\n';
+    screen::text(SCREEN, &text[..=line.len()]).is_ok()
 }
 
 /// What a file command answers: the records of a listing or the bytes of a file.

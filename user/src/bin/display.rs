@@ -45,19 +45,24 @@ struct Cells<'a> {
 }
 
 impl Cells<'_> {
-    #[expect(clippy::arithmetic_side_effects, reason = "the scale is 1 or 2")]
     fn margin(&self) -> usize {
-        MARGIN * self.scale
+        margin(self.scale)
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "cells lie inside the grid, which fits the framebuffer at a scale of 1 or 2, and \
-              colors are taken modulo the palette's length"
-)]
+/// The margin around the grid at `scale`.
+#[expect(clippy::arithmetic_side_effects, reason = "the scale is 1 or 2")]
+const fn margin(scale: usize) -> usize {
+    MARGIN * scale
+}
+
 impl Screen for Cells<'_> {
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "cells lie inside the grid, which fits the framebuffer at a scale of 1 or 2; \
+                  colors are taken modulo the palette's length, and coverage is at most LEVELS"
+    )]
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
         let ink = PALETTE[usize::from(cell.ink) % PALETTE.len()];
         let paper = cell.paper.map_or(BACKGROUND, |paper| {
@@ -84,6 +89,10 @@ impl Screen for Cells<'_> {
         }
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
+    )]
     fn scroll(&mut self) {
         let paper = pixel(self.framebuffer, BACKGROUND);
         let height = HEIGHT * self.scale;
@@ -169,7 +178,7 @@ fn scale(framebuffer: &Framebuffer) -> usize {
     reason = "the scale is 1 or 2, so the margins and cell sizes are small constants"
 )]
 fn grid(framebuffer: &Framebuffer, scale: usize) -> Grid {
-    let inside = |size: usize| size.saturating_sub(2 * MARGIN * scale);
+    let inside = |size: usize| size.saturating_sub(2 * margin(scale));
     Grid::new(
         inside(framebuffer.width) / (WIDTH * scale),
         inside(framebuffer.height) / (HEIGHT * scale),
@@ -190,7 +199,7 @@ fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize) -> Option<Text<9
         "display ok {}x{} {format} text={columns}x{rows} scale={scale} margin={}",
         framebuffer.width,
         framebuffer.height,
-        MARGIN.saturating_mul(scale),
+        margin(scale),
     )
     .ok()?;
     Some(line)
