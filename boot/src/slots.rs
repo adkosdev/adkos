@@ -4,7 +4,7 @@ use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
-use crate::{BootError, Console, Image, RELEASE, check};
+use crate::{BootError, Console, Image, check};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
@@ -31,48 +31,49 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
     let mut table = Table::load(&mut disk, buffer).ok_or(BootError::SlotTable)?;
     let mut indices = [0; MAX_SLOTS];
     let mut slots = [Slot::from_attributes(0); MAX_SLOTS];
-    let mut count = 0;
-    for (index, partition) in table.slots().take(MAX_SLOTS) {
-        indices[count] = index;
-        slots[count] = Slot::from_attributes(partition.attributes);
-        count += 1;
+    let mut count = 0usize;
+    for ((index, partition), (entry, slot)) in
+        table.slots().zip(indices.iter_mut().zip(slots.iter_mut()))
+    {
+        *entry = index;
+        *slot = Slot::from_attributes(partition.attributes);
+        count = count.saturating_add(1);
     }
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the zip above stops count at MAX_SLOTS"
+    )]
     let slots = &mut slots[..count];
     loop {
         let mut before = [Slot::from_attributes(0); MAX_SLOTS];
-        before[..count].copy_from_slice(slots);
+        for (old, slot) in before.iter_mut().zip(slots.iter()) {
+            *old = *slot;
+        }
         let Some(chosen) = adkos_gpt::start(slots) else {
             return Err(BootError::NoBootableSlot);
         };
         let mut recorded = true;
-        for (at, slot) in slots.iter().enumerate() {
-            if *slot != before[at] {
-                let partition = table.partition(indices[at]).ok_or(BootError::SlotTable)?;
-                recorded &= table.set(
-                    &mut disk,
-                    indices[at],
-                    slot.attributes(partition.attributes),
-                );
+        for ((slot, old), &index) in slots.iter().zip(before).zip(&indices) {
+            if *slot != old {
+                let partition = table.partition(index).ok_or(BootError::SlotTable)?;
+                recorded &= table.set(&mut disk, index, slot.attributes(partition.attributes));
             }
         }
-        let slot = slots[chosen];
         if !recorded {
             return Err(BootError::SlotUnrecorded);
         }
-        let result = read(
-            firmware,
-            &mut disk,
-            &table,
-            indices[chosen],
-            slot.successful,
-        )
-        .and_then(|image| check(firmware, list, &image).map(|()| image));
+        let (Some(&index), Some(chosen)) = (indices.get(chosen), slots.get_mut(chosen)) else {
+            return Err(BootError::NoBootableSlot);
+        };
+        let slot = *chosen;
+        let result = read(firmware, &mut disk, &table, index, slot.successful)
+            .and_then(|image| check(firmware, list, &image).map(|()| image));
         match result {
             Ok(image) => {
                 let _ = writeln!(
                     Console(firmware),
                     "adkos-boot: slot {} {}",
-                    indices[chosen],
+                    index,
                     if slot.successful {
                         "confirmed"
                     } else {
@@ -86,26 +87,19 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
             Err(error) => {
                 let _ = writeln!(
                     Console(firmware),
-                    "adkos-boot: slot {} refused: {error}",
-                    indices[chosen]
+                    "adkos-boot: slot {index} refused: {error}"
                 );
                 let refused = Slot {
                     priority: 0,
                     trying: false,
-                    ..slots[chosen]
+                    ..slot
                 };
-                slots[chosen] = refused;
+                *chosen = refused;
                 if slot.successful {
                     continue;
                 }
-                let partition = table
-                    .partition(indices[chosen])
-                    .ok_or(BootError::SlotTable)?;
-                if !table.set(
-                    &mut disk,
-                    indices[chosen],
-                    refused.attributes(partition.attributes),
-                ) {
+                let partition = table.partition(index).ok_or(BootError::SlotTable)?;
+                if !table.set(&mut disk, index, refused.attributes(partition.attributes)) {
                     return Err(BootError::SlotUnrecorded);
                 }
             }
@@ -126,10 +120,10 @@ fn read(
         return Err(BootError::SlotImage);
     }
     let length = |at: usize| {
-        first[at..at + 8]
-            .try_into()
-            .ok()
-            .map(u64::from_le_bytes)
+        first
+            .get(at..)
+            .and_then(<[u8]>::first_chunk)
+            .map(|bytes| u64::from_le_bytes(*bytes))
             .and_then(|value| usize::try_from(value).ok())
     };
     let (kernel, initrd) = (
@@ -141,24 +135,41 @@ fn read(
         .and_then(|kernel| KERNEL_AT.checked_add(kernel))
         .ok_or(BootError::SlotImage)?;
     let total = initrd_at.checked_add(initrd).ok_or(BootError::SlotImage)?;
-    let capacity = (partition.last - partition.first + 1).saturating_mul(BLOCK as u64);
+    let capacity = partition
+        .last
+        .checked_sub(partition.first)
+        .and_then(|blocks| blocks.checked_add(1))
+        .ok_or(BootError::SlotImage)?
+        .saturating_mul(BLOCK as u64);
     if u64::try_from(total).map_or(true, |total| total > capacity) {
         return Err(BootError::SlotImage);
     }
     let image = firmware.allocate_pages(MemoryType::LoaderData, total.div_ceil(PAGE_SIZE))?;
-    if !disk.read(partition.first, &mut image[..total.next_multiple_of(BLOCK)]) {
+    let blocks = total
+        .checked_next_multiple_of(BLOCK)
+        .and_then(|end| image.get_mut(..end))
+        .ok_or(BootError::SlotImage)?;
+    if !disk.read(partition.first, blocks) {
         return Err(BootError::SlotImage);
     }
     let image: &'static [u8] = image;
+    let part = |start: usize, len: usize| {
+        image
+            .get(start..)
+            .and_then(|rest| rest.get(..len))
+            .ok_or(BootError::SlotImage)
+    };
     Ok(Image {
-        kernel: &image[KERNEL_AT..KERNEL_AT + kernel],
-        initrd: &image[initrd_at..total],
-        release: image[32..32 + RELEASE]
-            .try_into()
-            .map_err(|_| BootError::SlotImage)?,
-        signature: image[SIGNATURE_AT..SIGNATURE_AT + adkos_sign::SIGNATURE]
-            .try_into()
-            .map_err(|_| BootError::SlotImage)?,
+        kernel: part(KERNEL_AT, kernel)?,
+        initrd: part(initrd_at, initrd)?,
+        release: image
+            .get(32..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or(BootError::SlotImage)?,
+        signature: image
+            .get(SIGNATURE_AT..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or(BootError::SlotImage)?,
         confirmed,
         token: if confirmed { 0 } else { partition.token() },
     })
