@@ -571,3 +571,24 @@ fn chipset_ports_cover_whole_power_management_blocks() {
         Ok([(0, 0); 8])
     );
 }
+
+#[test]
+fn a_scope_list_with_a_stray_byte_is_incomplete() {
+    let memory = with_dmar(&[unit(0, 0, &[&[1, 8, 0, 0, 0, 0, 3, 0], &[1]])]);
+    let mut units = Vec::new();
+    remapping(&memory, RSDP, |unit| units.push(unit)).unwrap();
+    assert!(!complete(&units[0]));
+}
+
+#[test]
+fn amd_units_keep_the_order_their_base_first_appears_in() {
+    let mut body = std::vec![0; 12];
+    body.extend(ivhd(0x10, 0xfeb8_0000, &[]));
+    body.extend(ivhd(0x10, 0xfeb9_0000, &[]));
+    body.extend(ivhd(0x11, 0xfeb8_0000, &[]));
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, sdt(*b"IVRS", &body));
+    let mut units = Vec::new();
+    amd_remapping(&memory, RSDP, |unit| units.push((unit.base, unit.kind))).unwrap();
+    assert_eq!(units, [(0xfeb8_0000, 0x11), (0xfeb9_0000, 0x10)]);
+}

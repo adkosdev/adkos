@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use core::cmp::Reverse;
+
 const HEADER: usize = 36;
 const RSDP_V1: usize = 20;
 const RSDP_V2: usize = 36;
@@ -164,9 +166,10 @@ pub struct RemappingUnit<'a> {
 }
 
 /// The device scopes of a VT-d unit, read from the table as they are
-/// needed. An endpoint or bridge entry that cannot be read comes out as
-/// `None`, so the unit's list is known to be incomplete; other unreadable
-/// entries are skipped.
+/// needed. `None` marks the unit's list as incomplete: it stands for an
+/// endpoint or bridge entry with an empty or odd path, and for a tail that
+/// holds no whole entry, which ends the list. Other entries the kernel does
+/// not use are skipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scopes<'a> {
     bytes: &'a [u8],
@@ -177,14 +180,11 @@ impl<'a> Iterator for Scopes<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let [kind, len, ..] = *self.bytes else {
+            let [kind, ..] = *self.bytes else {
                 return None;
             };
-            let Some((entry, rest)) = self
-                .bytes
-                .split_at_checked(usize::from(len))
-                .filter(|_| len >= 6)
-            else {
+            let len = self.bytes.get(1).map_or(0, |&len| usize::from(len));
+            let Some((entry, rest)) = self.bytes.split_at_checked(len).filter(|_| len >= 6) else {
                 self.bytes = &[];
                 return Some(None);
             };
@@ -328,9 +328,9 @@ fn device_entry_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// Calls `unit` with each AMD-Vi unit the IVRS table lists. A unit listed by
-/// several blocks is given once, by the block of the highest type, the first
-/// of them when two share it.
+/// Calls `unit` with each AMD-Vi unit the IVRS table lists, in the order its
+/// base first appears. A unit listed by several blocks is given once, by the
+/// block of the highest type, the first of them when two share it.
 pub fn amd_remapping<'a>(
     memory: &'a impl PhysicalMemory,
     rsdp: u64,
@@ -348,13 +348,15 @@ pub fn amd_remapping<'a>(
     let units = blocks
         .flatten()
         .filter_map(|(kind, block)| amd_unit(kind, block));
-    for (at, found) in units.clone().enumerate() {
-        let outranked = units.clone().enumerate().any(|(other_at, other)| {
-            other.base == found.base
-                && (other.kind > found.kind || (other.kind == found.kind && other_at < at))
-        });
-        if !outranked {
-            unit(found);
+    for (at, first) in units.clone().enumerate() {
+        let same_base = |other: &AmdUnit<'_>| other.base == first.base;
+        if !units.clone().take(at).any(|earlier| same_base(&earlier)) {
+            let listings = units.clone().filter(same_base);
+            unit(
+                listings
+                    .min_by_key(|other| Reverse(other.kind))
+                    .unwrap_or(first),
+            );
         }
     }
     Ok(true)
