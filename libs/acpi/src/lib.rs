@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use core::cmp::Reverse;
 
@@ -15,24 +14,23 @@ pub const MAX_IO_APICS: usize = 4;
 pub const ISA_LINES: usize = 16;
 const ENABLED: u32 = 1;
 const PM_TIMER_BLOCK: usize = 76;
-/// The FADT's fixed hardware port blocks and the offsets of their lengths: the first and second
+/// The FADT's fixed hardware port blocks as the offsets of their legacy form, of their extended
+/// (generic address) form, which takes precedence, and of their length: the first and second
 /// power management event blocks, the first and second control blocks, the second power
 /// management control block, the PM timer and the two general purpose event blocks.
-const PORT_BLOCKS: [(usize, usize); 8] = [
-    (56, 88),
-    (60, 88),
-    (64, 89),
-    (68, 89),
-    (72, 90),
-    (76, 91),
-    (80, 92),
-    (84, 93),
+const PORT_BLOCKS: [(usize, usize, usize); 8] = [
+    (56, 148, 88),
+    (60, 160, 88),
+    (64, 172, 89),
+    (68, 184, 89),
+    (72, 196, 90),
+    (76, 208, 91),
+    (80, 220, 92),
+    (84, 232, 93),
 ];
 /// Chipsets group their power management ports in blocks of this many; on Intel the block that
 /// holds the first event block also holds the TCO watchdog.
 const PORT_BLOCK_ALIGN: u64 = 0x80;
-/// The extended (generic address) forms of the same blocks, which take precedence, start here.
-const EXTENDED_PORT_BLOCKS: usize = 148;
 const ADDRESS_SIZE: usize = 12;
 const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
@@ -108,6 +106,15 @@ impl Topology {
                 level: false,
             }),
         }
+    }
+
+    /// Records an I/O APIC in the first free slot, if any, and counts it. A
+    /// table of at most `u32::MAX` bytes cannot list enough to saturate.
+    fn add_io_apic(&mut self, controller: IoApic) {
+        if let Some(slot) = self.controllers.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(controller);
+        }
+        self.io_apics = self.io_apics.saturating_add(1);
     }
 }
 
@@ -227,26 +234,33 @@ pub fn remapping<'a>(
         return Ok(false);
     };
     let mut entries = dmar.get(DMAR_STRUCTURES..).unwrap_or_default();
-    while entries.len() >= 4 {
-        let kind = u16::from_le_bytes([entries[0], entries[1]]);
-        let len = usize::from(u16::from_le_bytes([entries[2], entries[3]]));
-        let entry = entries
-            .get(..len)
+    while let [kind_low, kind_high, len_low, len_high, ..] = *entries {
+        let len = usize::from(u16::from_le_bytes([len_low, len_high]));
+        let (entry, rest) = entries
+            .split_at_checked(len)
             .filter(|_| len >= 4)
             .ok_or(Error::Truncated(address))?;
-        if kind == HARDWARE_UNIT && len >= 16 {
-            unit(RemappingUnit {
-                base: u64_at(entry, 8),
-                segment: u16::from_le_bytes([entry[6], entry[7]]),
-                all: entry[4] & INCLUDE_ALL != 0,
-                scopes: Scopes {
-                    bytes: &entry[16..],
-                },
-            });
+        if u16::from_le_bytes([kind_low, kind_high]) == HARDWARE_UNIT
+            && let Some(found) = hardware_unit(entry)
+        {
+            unit(found);
         }
-        entries = &entries[len..];
+        entries = rest;
     }
     Ok(true)
+}
+
+/// The VT-d unit a DMAR hardware unit entry describes, or `None` when the
+/// entry is shorter than its 16-byte header.
+fn hardware_unit(entry: &[u8]) -> Option<RemappingUnit<'_>> {
+    let (header, scopes) = entry.split_first_chunk::<16>()?;
+    let [_, _, _, _, flags, _, segment_low, segment_high, base @ ..] = *header;
+    Some(RemappingUnit {
+        base: u64::from_le_bytes(base),
+        segment: u16::from_le_bytes([segment_low, segment_high]),
+        all: flags & INCLUDE_ALL != 0,
+        scopes: Scopes { bytes: scopes },
+    })
 }
 
 /// Whether the firmware announces that it protected memory from DMA before the handover: the
@@ -422,20 +436,25 @@ pub fn chipset_ports(memory: &impl PhysicalMemory, rsdp: u64) -> Result<[(u16, u
 }
 
 fn parse_ports(fadt: &[u8]) -> [(u16, u16); 8] {
-    core::array::from_fn(|index| {
-        let (legacy, length) = PORT_BLOCKS[index];
-        let base = io_port(fadt, EXTENDED_PORT_BLOCKS + ADDRESS_SIZE * index, legacy);
-        let length = u64::from(fadt.get(length).copied().unwrap_or(0));
-        if base == 0 || length == 0 || base > u64::from(u16::MAX) {
-            return (0, 0);
-        }
-        let start = base & !(PORT_BLOCK_ALIGN - 1);
-        let end = (base + length)
-            .next_multiple_of(PORT_BLOCK_ALIGN)
-            .min(0x1_0000);
-        let count = u16::try_from(end - start).unwrap_or(u16::MAX);
-        (u16::try_from(start).unwrap_or(0), count)
-    })
+    PORT_BLOCKS.map(|(legacy, extended, length)| port_block(fadt, legacy, extended, length))
+}
+
+/// One FADT port block as a base and a count of ports rounded out to whole
+/// blocks, or `(0, 0)`. The base is at most `u16::MAX` and the length at
+/// most 255, so the arithmetic below never saturates.
+fn port_block(fadt: &[u8], legacy: usize, extended: usize, length: usize) -> (u16, u16) {
+    let base = io_port(fadt, extended, legacy);
+    let length = u64::from(fadt.get(length).copied().unwrap_or(0));
+    if base == 0 || length == 0 || base > u64::from(u16::MAX) {
+        return (0, 0);
+    }
+    let start = base & !(PORT_BLOCK_ALIGN - 1);
+    let end = base
+        .saturating_add(length)
+        .next_multiple_of(PORT_BLOCK_ALIGN)
+        .min(0x1_0000);
+    let count = u16::try_from(end.saturating_sub(start)).unwrap_or(u16::MAX);
+    (u16::try_from(start).unwrap_or(0), count)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,8 +463,8 @@ pub struct Tpm {
     pub crb: bool,
 }
 
-/// The TPM the firmware describes, if any. A table too short for its start
-/// method reads 0 there, which is no interface.
+/// The TPM the TPM2 table lists, if it sits at the standard registers. A
+/// table too short for its start method reads 0 there, which is no interface.
 pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
     let Some((table, _)) = find(memory, rsdp, *b"TPM2")? else {
         return Ok(None);
@@ -455,12 +474,12 @@ pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error
             base: TPM_REGISTERS,
             crb: false,
         }),
-        TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
-            .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
-            .map(|control| Tpm {
-                base: control - CRB_CONTROL,
+        TPM_CRB => {
+            (u64_at(table, TPM_CONTROL_AREA) == TPM_REGISTERS + CRB_CONTROL).then_some(Tpm {
+                base: TPM_REGISTERS,
                 crb: true,
-            }),
+            })
+        }
         _ => None,
     })
 }
@@ -495,7 +514,7 @@ fn parse_fadt(fadt: &[u8]) -> Option<PmTimer> {
 /// The I/O port of a FADT block: its extended form at `extended` if that is a nonzero I/O
 /// address, otherwise its legacy form at `legacy`.
 fn io_port(fadt: &[u8], extended: usize, legacy: usize) -> u64 {
-    fadt.get(extended..extended + ADDRESS_SIZE)
+    array_at::<ADDRESS_SIZE>(fadt, extended)
         .filter(|gas| gas[0] == SYSTEM_IO)
         .map(|gas| u64_at(gas, 4))
         .filter(|&port| port != 0)
@@ -509,21 +528,21 @@ fn root_tables(
     if rsdp == 0 {
         return Err(Error::MissingRsdp);
     }
-    let pointer = read(memory, rsdp, RSDP_V1)?;
+    let pointer = read_array::<RSDP_V1>(memory, rsdp)?;
     if &pointer[..8] != b"RSD PTR " {
         return Err(Error::BadSignature(rsdp));
     }
     verify(pointer, rsdp)?;
     let extended = pointer[15] >= 2;
     let (root, signature, width) = if extended {
-        let pointer = read(memory, rsdp, RSDP_V2)?;
+        let pointer = read_array::<RSDP_V2>(memory, rsdp)?;
         verify(pointer, rsdp)?;
         (u64_at(pointer, 24), *b"XSDT", 8)
     } else {
         (u64::from(u32_at(pointer, 16)), *b"RSDT", 4)
     };
     let root_table = table(memory, root, signature)?.ok_or(Error::BadSignature(root))?;
-    let entries = root_table[HEADER..].chunks_exact(width);
+    let entries = body(root_table).chunks_exact(width);
     Ok(entries.map(move |entry| {
         if width == 8 {
             u64_at(entry, 0)
@@ -538,7 +557,7 @@ fn table(
     address: u64,
     signature: [u8; 4],
 ) -> Result<Option<&[u8]>, Error> {
-    let header = read(memory, address, HEADER)?;
+    let header = read_array::<HEADER>(memory, address)?;
     if header[..4] != signature {
         return Ok(None);
     }
@@ -551,6 +570,17 @@ fn table(
     Ok(Some(table))
 }
 
+/// The bytes of a table after its header.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`table` refuses a table shorter than its header"
+)]
+fn body(table: &[u8]) -> &[u8] {
+    &table[HEADER..]
+}
+
+/// Reads the MADT's processors, I/O APICs and ISA overrides. Its counts
+/// cannot saturate: a table of at most `u32::MAX` bytes holds fewer entries.
 fn parse_madt(
     madt: &[u8],
     address: u64,
@@ -560,51 +590,87 @@ fn parse_madt(
     let mut entries = madt.get(HEADER + 8..).unwrap_or_default();
     while let [kind, len, ..] = *entries {
         let len = usize::from(len);
-        let entry = entries
-            .get(..len)
+        let (entry, rest) = entries
+            .split_at_checked(len)
             .filter(|_| len >= 2)
             .ok_or(Error::Truncated(address))?;
-        let enabled = match (kind, len) {
-            (LOCAL_APIC, 8..) => Some((u32::from(entry[3]), u32_at(entry, 4))),
-            (LOCAL_X2APIC, 16..) => Some((u32_at(entry, 4), u32_at(entry, 8))),
-            (IO_APIC, 12..) => {
-                let slot = topology.controllers.iter_mut().find(|slot| slot.is_none());
-                if let Some(slot) = slot {
-                    *slot = Some(IoApic {
-                        id: entry[2],
-                        address: u64::from(u32_at(entry, 4)),
-                        base: u32_at(entry, 8),
-                    });
+        let enabled = match kind {
+            LOCAL_APIC => local_apic(entry),
+            LOCAL_X2APIC => local_x2apic(entry),
+            IO_APIC => {
+                if let Some(controller) = io_apic(entry) {
+                    topology.add_io_apic(controller);
                 }
-                topology.io_apics += 1;
                 None
             }
-            (OVERRIDE, 10..) => {
-                let flags = u16::from_le_bytes([entry[8], entry[9]]);
-                if let Some(route) = topology.isa.get_mut(usize::from(entry[3])) {
-                    *route = Route {
-                        gsi: u32_at(entry, 4),
-                        low_active: flags & 3 == 3,
-                        level: flags >> 2 & 3 == 3,
-                    };
+            OVERRIDE => {
+                if let Some((line, route)) = isa_override(entry)
+                    && let Some(slot) = topology.isa.get_mut(usize::from(line))
+                {
+                    *slot = route;
                 }
                 None
             }
             _ => None,
         };
         if let Some((id, _)) = enabled.filter(|(_, flags)| flags & ENABLED != 0) {
-            topology.processors += 1;
+            topology.processors = topology.processors.saturating_add(1);
             processor(id);
         }
-        entries = &entries[len..];
+        entries = rest;
     }
     Ok(topology)
+}
+
+/// The ID and flags of a MADT local APIC entry, or `None` if it is short.
+fn local_apic(entry: &[u8]) -> Option<(u32, u32)> {
+    let [_, _, _, id, flags @ ..] = *entry.first_chunk::<8>()?;
+    Some((u32::from(id), u32::from_le_bytes(flags)))
+}
+
+/// The ID and flags of a MADT local x2APIC entry, or `None` if it is short.
+fn local_x2apic(entry: &[u8]) -> Option<(u32, u32)> {
+    let [_, _, _, _, id @ .., f0, f1, f2, f3, _, _, _, _] = *entry.first_chunk::<16>()?;
+    Some((u32::from_le_bytes(id), u32::from_le_bytes([f0, f1, f2, f3])))
+}
+
+/// The I/O APIC a MADT entry describes, or `None` if it is short.
+fn io_apic(entry: &[u8]) -> Option<IoApic> {
+    let [_, _, id, _, a0, a1, a2, a3, base @ ..] = *entry.first_chunk::<12>()?;
+    Some(IoApic {
+        id,
+        address: u64::from(u32::from_le_bytes([a0, a1, a2, a3])),
+        base: u32::from_le_bytes(base),
+    })
+}
+
+/// The ISA line a MADT interrupt source override replaces and its new
+/// route, or `None` if the entry is short.
+fn isa_override(entry: &[u8]) -> Option<(u8, Route)> {
+    let [_, _, _, line, g0, g1, g2, g3, flags_low, flags_high] = *entry.first_chunk::<10>()?;
+    let flags = u16::from_le_bytes([flags_low, flags_high]);
+    let route = Route {
+        gsi: u32::from_le_bytes([g0, g1, g2, g3]),
+        low_active: flags & 3 == 3,
+        level: flags >> 2 & 3 == 3,
+    };
+    Some((line, route))
 }
 
 fn read(memory: &impl PhysicalMemory, address: u64, len: usize) -> Result<&[u8], Error> {
     memory
         .read(address, len)
         .filter(|bytes| bytes.len() == len)
+        .ok_or(Error::Unreadable(address))
+}
+
+fn read_array<const N: usize>(
+    memory: &impl PhysicalMemory,
+    address: u64,
+) -> Result<&[u8; N], Error> {
+    memory
+        .read(address, N)
+        .and_then(|bytes| bytes.try_into().ok())
         .ok_or(Error::Unreadable(address))
 }
 
@@ -617,18 +683,17 @@ fn verify(bytes: &[u8], address: u64) -> Result<(), Error> {
     }
 }
 
+/// The `N` bytes at `offset`, or `None` if they run past the end.
+fn array_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<&[u8; N]> {
+    bytes.get(offset..)?.first_chunk()
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    bytes
-        .get(offset..offset + 4)
-        .and_then(|slice| slice.try_into().ok())
-        .map_or(0, u32::from_le_bytes)
+    array_at(bytes, offset).map_or(0, |bytes| u32::from_le_bytes(*bytes))
 }
 
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    bytes
-        .get(offset..offset + 8)
-        .and_then(|slice| slice.try_into().ok())
-        .map_or(0, u64::from_le_bytes)
+    array_at(bytes, offset).map_or(0, |bytes| u64::from_le_bytes(*bytes))
 }
 
 #[cfg(test)]

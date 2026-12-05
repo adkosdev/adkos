@@ -16,8 +16,8 @@ struct Memory(BTreeMap<u64, Vec<u8>>);
 impl PhysicalMemory for Memory {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]> {
         let (start, bytes) = self.0.range(..=address).next_back()?;
-        let offset = usize::try_from(address - start).ok()?;
-        bytes.get(offset..offset + len)
+        let offset = usize::try_from(address.checked_sub(*start)?).ok()?;
+        bytes.get(offset..offset.checked_add(len)?)
     }
 }
 
@@ -29,7 +29,11 @@ fn checksum(bytes: &mut [u8], at: usize) {
 
 fn sdt(signature: [u8; 4], body: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::from(signature);
-    bytes.extend_from_slice(&u32::try_from(HEADER + body.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(
+        &u32::try_from(HEADER.checked_add(body.len()).unwrap())
+            .unwrap()
+            .to_le_bytes(),
+    );
     bytes.resize(HEADER, 0);
     bytes.extend_from_slice(body);
     checksum(&mut bytes, 9);
@@ -238,7 +242,9 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
 }
 
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
-    let len = 16 + scopes.iter().map(|scope| scope.len()).sum::<usize>();
+    let len = scopes.iter().fold(16, |len: usize, scope| {
+        len.checked_add(scope.len()).unwrap()
+    });
     let mut entry = Vec::from(0u16.to_le_bytes());
     entry.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes());
     entry.extend_from_slice(&[flags, 0, 0, 0]);
@@ -373,7 +379,11 @@ fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
     let header = if kind == 0x10 { 24 } else { 40 };
     let mut block = std::vec![0; header];
     block[0] = kind;
-    block[2..4].copy_from_slice(&u16::try_from(header + devices.len()).unwrap().to_le_bytes());
+    block[2..4].copy_from_slice(
+        &u16::try_from(header.checked_add(devices.len()).unwrap())
+            .unwrap()
+            .to_le_bytes(),
+    );
     block[8..16].copy_from_slice(&base.to_le_bytes());
     block.extend_from_slice(devices);
     block
