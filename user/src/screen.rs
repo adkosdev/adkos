@@ -1,0 +1,15 @@
+//! Text for the display over the `screen` protocol, at its first level. The
+//! channel runs one way, so nothing answers.
+
+pub use adkos_proto::screen::*;
+use adkos_wire::Bytes;
+
+use super::{Error, protocol};
+
+/// Sends `data` to draw, waiting while the channel is full.
+pub fn text(channel: u64, data: &[u8]) -> Result<(), Error> {
+    protocol::send_waiting(channel, |bytes, handles| {
+        Request::Text(TextRequest::default().with_data(Bytes(data)))
+            .encode(0, SINCE, bytes, handles)
+    })
+}

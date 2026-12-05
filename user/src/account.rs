@@ -1,0 +1,53 @@
+//! Calls to the users service over the `account` protocol, at its first level.
+
+pub use adkos_proto::account::*;
+use adkos_wire::MAX_MESSAGE;
+
+use super::protocol;
+
+/// Why a call did not succeed.
+pub type Fault = protocol::Fault<Failure>;
+
+/// Sends `request` to the users service on `channel` and decodes its answer as `T`.
+pub fn call<'b, T: adkos_wire::Wire<'b>>(
+    channel: u64,
+    request: &Request<'_>,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+    slot: &'b mut u64,
+) -> Result<T, Fault> {
+    protocol::ask(
+        channel,
+        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        (buffer, slot),
+        SINCE,
+        Failure::from_value,
+    )
+}
+
+/// The reason the shell prints for a failure.
+#[must_use]
+pub const fn reason(failure: Failure) -> &'static str {
+    match failure {
+        Failure::BadRequest => "bad request",
+        Failure::BadName => "bad name",
+        Failure::Exists => "exists",
+        Failure::NotFound => "not found",
+        Failure::Locked => "locked",
+        Failure::WrongPassword => "wrong password",
+        Failure::TooManyAttempts => "too many attempts, wait",
+        Failure::TooManyUnlocked => "too many unlocked",
+        Failure::TooLarge => "too large",
+        Failure::PastTheEnd => "past the end",
+        Failure::Tampered => "tampered",
+        Failure::Storage => "storage",
+        Failure::StorageFull => "storage full",
+        Failure::StorageDevice => "storage device",
+        Failure::StorageCorrupt => "storage corrupt",
+        Failure::NoStorage => "no storage",
+        Failure::Unavailable => "unavailable",
+        Failure::WeakPassword => "weak password, use eight characters with letters and digits",
+        Failure::TpmChanged => "tpm changed, type the recovery code",
+        Failure::NotOwner => "only the owner, with the disk password or recovery code",
+        _ => "unknown failure",
+    }
+}

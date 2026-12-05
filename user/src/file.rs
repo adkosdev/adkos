@@ -1,0 +1,136 @@
+//! Calls to a file service over the `file` protocol, at its first level.
+
+pub use adkos_proto::file::*;
+use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
+
+use super::protocol;
+
+/// Why a call did not succeed.
+pub type Fault = protocol::Fault<Failure>;
+
+fn call<'b, T: Wire<'b>>(
+    channel: u64,
+    request: &Request<'_>,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+    slot: &'b mut u64,
+) -> Result<T, Fault> {
+    protocol::ask(
+        channel,
+        |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+        (buffer, slot),
+        SINCE,
+        Failure::from_value,
+    )
+}
+
+fn done(channel: u64, request: &Request<'_>) -> Result<(), Fault> {
+    let mut buffer = [0; MAX_MESSAGE];
+    call::<NewResponse>(channel, request, &mut buffer, &mut 0).map(drop)
+}
+
+fn text(path: &str) -> Text<'_, MAX_PATH> {
+    Text(path)
+}
+
+pub use adkos_serve::file::path;
+
+/// Calls `each` with the entries of `path` from the `start`th on, one
+/// page at most, and says whether more follow. A file lists as itself.
+pub fn list(
+    channel: u64,
+    at: &str,
+    start: u32,
+    mut each: impl FnMut(&Entry<'_>),
+) -> Result<bool, Fault> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let request = Request::List(ListRequest::default().with_path(text(at)).with_start(start));
+    let mut slot = 0;
+    let page = call::<ListResponse<'_>>(channel, &request, &mut buffer, &mut slot)?;
+    page.entries.as_slice().iter().for_each(&mut each);
+    Ok(page.more)
+}
+
+/// Appends to `out` the bytes of `at` from `offset` on, at most
+/// [`MAX_DATA`] of them, and returns how many; 0 means the end.
+pub fn get(
+    channel: u64,
+    at: &str,
+    offset: u64,
+    out: &mut alloc::vec::Vec<u8>,
+) -> Result<usize, Fault> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let request = Request::Get(
+        GetRequest::default()
+            .with_path(text(at))
+            .with_offset(offset),
+    );
+    let mut slot = 0;
+    let data = call::<GetResponse<'_>>(channel, &request, &mut buffer, &mut slot)?
+        .data
+        .0;
+    out.extend_from_slice(data);
+    Ok(data.len())
+}
+
+/// Creates an empty file, or a directory.
+pub fn new(channel: u64, at: &str, directory: bool) -> Result<(), Fault> {
+    let request = if directory {
+        Request::NewDirectory(NewDirectoryRequest::default().with_path(text(at)))
+    } else {
+        Request::New(NewRequest::default().with_path(text(at)))
+    };
+    done(channel, &request)
+}
+
+/// Replaces the contents of a file, creating it if needed.
+pub fn set(channel: u64, at: &str, data: &[u8]) -> Result<(), Fault> {
+    let data = Bytes(data);
+    done(
+        channel,
+        &Request::Set(SetRequest::default().with_path(text(at)).with_data(data)),
+    )
+}
+
+/// Writes `data` at `offset`, which may be at most the file's size.
+pub fn write(channel: u64, at: &str, offset: u64, data: &[u8]) -> Result<(), Fault> {
+    let data = Bytes(data);
+    done(
+        channel,
+        &Request::Write(
+            WriteRequest::default()
+                .with_path(text(at))
+                .with_offset(offset)
+                .with_data(data),
+        ),
+    )
+}
+
+/// Removes a file or an empty directory.
+pub fn remove(channel: u64, at: &str) -> Result<(), Fault> {
+    done(
+        channel,
+        &Request::Remove(RemoveRequest::default().with_path(text(at))),
+    )
+}
+
+/// Moves `at` to `to`.
+pub fn rename(channel: u64, at: &str, to: &str) -> Result<(), Fault> {
+    let request = Request::Rename(
+        RenameRequest::default()
+            .with_path(text(at))
+            .with_to(text(to)),
+    );
+    done(channel, &request)
+}
+
+/// Copies the file into the shared memory `into` lends with the write
+/// right, as far as it fits, and returns the file's size.
+pub fn map(channel: u64, at: &str, into: u64) -> Result<u64, Fault> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let request = Request::Map(
+        MapRequest::default()
+            .with_path(text(at))
+            .with_into(Handle(into)),
+    );
+    call::<MapResponse>(channel, &request, &mut buffer, &mut 0).map(|mapped| mapped.size)
+}
