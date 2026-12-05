@@ -1,5 +1,4 @@
 #![no_std]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -45,6 +44,11 @@ struct Queue([AtomicU64; queue::WORDS]);
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "slot numbers are taken modulo SLOTS, so every index stays inside the queue"
+)]
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {
         return enter(number, arguments);
@@ -207,7 +211,7 @@ impl Child {
 
     pub fn ended(self, buffer: &mut [u8]) -> Result<Ended<'_>, Error> {
         let (len, _) = receive(self.process, buffer)?;
-        match process_event(&buffer[..len])? {
+        match process_event(buffer.get(..len).ok_or(Error::BadAddress)?)? {
             ProcessEvent::Exited(event) => Ok(Ended::Exited(event.code)),
             ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault.0)),
             _ => Err(Error::BadAddress),
@@ -259,7 +263,7 @@ pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
         return Ok("");
     }
     let (len, _) = wait(u64::from(start.parent), buffer)?;
-    match process_event(&buffer[..len])? {
+    match process_event(buffer.get(..len).ok_or(Error::BadAddress)?)? {
         ProcessEvent::Arguments(event) => Ok(event.text.0),
         _ => Err(Error::BadAddress),
     }
@@ -274,7 +278,8 @@ fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
 fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
     loop {
         let (len, received) = wait(handle, buffer)?;
-        let arguments = adkos_wire::Header::decode(&buffer[..len]).is_ok_and(|(header, _)| {
+        let message = buffer.get(..len).ok_or(Error::BadAddress)?;
+        let arguments = adkos_wire::Header::decode(message).is_ok_and(|(header, _)| {
             header.protocol == adkos_proto::process::PROTOCOL
                 && header.kind == adkos_wire::Kind::Event
                 && header.method == adkos_proto::process::ARGUMENTS
@@ -398,7 +403,10 @@ impl Dma {
             base: core::ptr::with_exposed_provenance_mut(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
             ),
-            len: usize::try_from(pages * 4096).map_err(|_| Error::BadAddress)?,
+            len: pages
+                .checked_mul(4096)
+                .and_then(|len| usize::try_from(len).ok())
+                .ok_or(Error::BadAddress)?,
             physical,
         })
     }
@@ -408,7 +416,7 @@ impl Dma {
         (offset.checked_add(N)? <= self.len).then(|| {
             core::array::from_fn(|index| {
                 // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-                unsafe { self.base.add(offset + index).read_volatile() }
+                unsafe { self.base.add(offset).add(index).read_volatile() }
             })
         })
     }
@@ -434,7 +442,7 @@ impl Dma {
         }
         for (index, byte) in bytes.iter_mut().enumerate() {
             // SAFETY: the kernel mapped `len` readable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-            *byte = unsafe { self.base.add(offset + index).read_volatile() };
+            *byte = unsafe { self.base.add(offset).add(index).read_volatile() };
         }
         true
     }
@@ -448,7 +456,7 @@ impl Dma {
         }
         for (index, &byte) in bytes.iter().enumerate() {
             // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
-            unsafe { self.base.add(offset + index).write_volatile(byte) };
+            unsafe { self.base.add(offset).add(index).write_volatile(byte) };
         }
         true
     }
@@ -473,40 +481,58 @@ impl Shared {
             base: core::ptr::with_exposed_provenance(
                 usize::try_from(address).map_err(|_| Error::BadAddress)?,
             ),
-            words: usize::try_from(pages * 1024).map_err(|_| Error::BadAddress)?,
+            words: pages
+                .checked_mul(1024)
+                .and_then(|words| usize::try_from(words).ok())
+                .ok_or(Error::BadAddress)?,
         })
     }
 
     /// Copies the bytes from `offset` into `out`, as many as fit and exist, and returns how many.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`at % 4` picks one of a word's four bytes"
+    )]
     pub fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
         let words = self.words();
-        let len = out.len().min((words.len() * 4).saturating_sub(offset));
-        for (index, byte) in out[..len].iter_mut().enumerate() {
-            let at = offset + index;
-            let word = words[at / 4].load(core::sync::atomic::Ordering::Relaxed);
-            *byte = word.to_le_bytes()[at % 4];
+        let mut read = 0_usize;
+        for (index, byte) in out.iter_mut().enumerate() {
+            let Some((at, word)) = word_at(words, offset, index) else {
+                break;
+            };
+            *byte = word
+                .load(core::sync::atomic::Ordering::Relaxed)
+                .to_le_bytes()[at % 4];
+            read = read.saturating_add(1);
         }
-        len
+        read
     }
 
     /// Stores `bytes` from `offset`, as many as fit, and returns how many.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`at % 4` picks one of a word's four bytes"
+    )]
     pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
         let words = self.words();
-        let len = bytes.len().min((words.len() * 4).saturating_sub(offset));
-        for (index, &byte) in bytes[..len].iter().enumerate() {
-            let at = offset + index;
-            let mut word = words[at / 4]
+        let mut written = 0_usize;
+        for (index, &byte) in bytes.iter().enumerate() {
+            let Some((at, word)) = word_at(words, offset, index) else {
+                break;
+            };
+            let mut value = word
                 .load(core::sync::atomic::Ordering::Relaxed)
                 .to_le_bytes();
-            word[at % 4] = byte;
-            words[at / 4].store(
-                u32::from_le_bytes(word),
+            value[at % 4] = byte;
+            word.store(
+                u32::from_le_bytes(value),
                 core::sync::atomic::Ordering::Relaxed,
             );
+            written = written.saturating_add(1);
         }
-        len
+        written
     }
 
     #[must_use]
@@ -514,6 +540,16 @@ impl Shared {
         // SAFETY: the kernel mapped `words` aligned words at `base` until the process ends, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
+}
+
+/// The byte position `offset + index` and the word of `words` that holds it.
+fn word_at(
+    words: &[core::sync::atomic::AtomicU32],
+    offset: usize,
+    index: usize,
+) -> Option<(usize, &core::sync::atomic::AtomicU32)> {
+    let at = offset.checked_add(index)?;
+    Some((at, words.get(at / 4)?))
 }
 
 #[derive(Debug)]
@@ -545,7 +581,7 @@ impl<const N: usize> Default for Text<N> {
 
 impl<const N: usize> core::fmt::Write for Text<N> {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len + text.len();
+        let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
         self.bytes
             .get_mut(self.len..end)
             .ok_or(core::fmt::Error)?
@@ -562,7 +598,7 @@ pub mod nvme {
     /// reports fewer than the two entries a queue needs.
     #[must_use]
     pub fn queue_depth(capabilities: u64, limit: u16) -> Option<u16> {
-        let entries = (capabilities & 0xffff) + 1;
+        let entries = (capabilities & 0xffff).saturating_add(1);
         let depth = u16::try_from(entries).map_or(limit, |entries| entries.min(limit));
         (depth >= 2).then_some(depth)
     }
@@ -621,6 +657,10 @@ pub mod virtio {
     }
 
     impl Queue {
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        )]
         pub fn open(device: u64, memory: u64, index: u16, interrupts: bool) -> Result<Self, Error> {
             port_write(device, QUEUE_SELECT, index.into(), 2)?;
             if interrupts {
@@ -668,6 +708,10 @@ pub mod virtio {
             slot < self.size && self.ring.write(16 * usize::from(slot), &entry)
         }
 
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        )]
         pub fn offer(&mut self, head: u16) -> Result<(), Error> {
             let at = self.avail + 4 + 2 * usize::from(self.offered % self.size);
             if !self.ring.write(at, &head.to_le_bytes()) {
@@ -682,6 +726,10 @@ pub mod virtio {
             port_write(self.device, QUEUE_NOTIFY, self.index.into(), 2).map(drop)
         }
 
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        )]
         pub fn take(&mut self) -> Option<(u16, usize)> {
             barrier();
             let done = u16::try_from(self.ring.word(self.used)? >> 16).ok()?;
@@ -780,8 +828,9 @@ impl Framebuffer {
             call::DESCRIBE,
             [handle, (&raw mut fields).addr() as u64, 0, 0],
         )?;
-        let field = |index: usize| usize::try_from(fields[index]).map_err(|_| Error::BadAddress);
-        let (width, height, stride) = (field(0)?, field(1)?, field(2)?);
+        let [width, height, stride, format] = fields;
+        let field = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
+        let (width, height, stride) = (field(width)?, field(height)?, field(stride)?);
         if MAPPED.swap(true, Ordering::AcqRel) {
             return Err(Error::AccessDenied);
         }
@@ -792,12 +841,13 @@ impl Framebuffer {
             width,
             height,
             stride,
-            format: fields[3],
+            format,
         })
     }
 
     fn pixel(&self, x: usize, y: usize) -> Option<*mut u32> {
-        (x < self.width && y < self.height).then(|| self.base.wrapping_add(y * self.stride + x))
+        let index = y.checked_mul(self.stride)?.checked_add(x)?;
+        (x < self.width && y < self.height).then(|| self.base.wrapping_add(index))
     }
 
     pub fn set(&mut self, x: usize, y: usize, color: u32) {
@@ -809,6 +859,10 @@ impl Framebuffer {
 
     /// Moves the pixel rows in `area` up by `rows` and paints the rows left
     /// free at the bottom of `area` in `fill`. Rows outside `area` are kept.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "rows and offsets stay within the height, and height * stride pixels are mapped"
+    )]
     pub fn scroll(&mut self, area: core::ops::Range<usize>, rows: usize, fill: u32) {
         let end = area.end.min(self.height);
         let start = area.start.min(end);
@@ -940,7 +994,7 @@ pub mod lane {
         pub fn take<'a>(&self, buffer: &'a mut [u8; MESSAGE]) -> Option<&'a [u8]> {
             let (_, incoming) = self.rings()?;
             let len = incoming.pop(buffer)?;
-            Some(&buffer[..len])
+            buffer.get(..len)
         }
 
         /// Pushes `message` and waits for the bell that brings the answer;
@@ -958,7 +1012,7 @@ pub mod lane {
                 if let Some(moved) = moved {
                     let _ = close(moved);
                 }
-                if Bell::read(&bell[..len], None) == Some(Bell::Kick) {
+                if bell.get(..len).and_then(|bell| Bell::read(bell, None)) == Some(Bell::Kick) {
                     return self.take(reply).ok_or(Error::BadAddress);
                 }
             }
@@ -1143,12 +1197,12 @@ pub mod block {
                 Ok(value) => message(header(Kind::Response), value, SINCE, &mut bytes, &mut []),
                 Err(code) => message(header(Kind::Error), &code, SINCE, &mut bytes, &mut []),
             };
-            let Ok((len, _)) = encoded else {
+            let Some(answer) = encoded.ok().and_then(|(len, _)| bytes.get(..len)) else {
                 return;
             };
             let _ = match self.lane.as_ref().filter(|_| carried) {
-                Some(lane) => lane.push(self.channel, &bytes[..len]),
-                None => send(self.channel, &bytes[..len], None).map(drop),
+                Some(lane) => lane.push(self.channel, answer),
+                None => send(self.channel, answer, None).map(drop),
             };
         }
 
@@ -1157,7 +1211,7 @@ pub mod block {
             let mapped = first
                 .then(|| Shared::map(memory).ok())
                 .flatten()
-                .filter(|buffer| buffer.words().len() * 4 >= MAX_BYTES);
+                .filter(|buffer| buffer.words().len() >= MAX_BYTES.div_ceil(4));
             if mapped.is_none() {
                 let _ = close(memory);
             }
@@ -1216,14 +1270,18 @@ pub mod block {
         if sectors == 0 {
             return None;
         }
-        disk.transfer(false, 0, &mut first[..probe * SECTOR]).ok()?;
+        disk.transfer(false, 0, first.get_mut(..probe.saturating_mul(SECTOR))?)
+            .ok()?;
         let label = first
             .iter()
             .take_while(|byte| byte.is_ascii_graphic())
             .take(32)
             .count();
         let mut line = Text::<96>::new();
-        let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
+        let shown = first
+            .get(..label)
+            .and_then(|label| core::str::from_utf8(label).ok())
+            .unwrap_or_default();
         write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
         super::write(console, line.as_bytes()).ok().map(drop)
     }
@@ -1253,7 +1311,10 @@ pub mod block {
                 Err(Error::PeerClosed | Error::BadHandle) => return 0,
                 Err(_) => return 5,
             };
-            let (bytes, carried) = match Bell::read(&received[..len], moved) {
+            let Some(message) = received.get(..len) else {
+                return 5;
+            };
+            let (bytes, carried) = match Bell::read(message, moved) {
                 Some(Bell::Open(memory)) => {
                     if core::mem::replace(&mut peer.opened, true) {
                         let _ = close(memory);
@@ -1267,7 +1328,7 @@ pub mod block {
                     Some(bytes) => (bytes, true),
                     None => continue,
                 },
-                None => (&received[..len], false),
+                None => (message, false),
             };
             let decoded = Header::decode(bytes)
                 .ok()
@@ -1684,7 +1745,8 @@ pub mod protocol {
         let mut bytes = [0; MAX_MESSAGE];
         let mut handles = [0; 1];
         let (len, count) = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
-        send(channel, &bytes[..len], (count == 1).then_some(handles[0]))
+        let message = bytes.get(..len).ok_or(Error::BadCall)?;
+        send(channel, message, (count == 1).then_some(handles[0]))
     }
 
     /// Sends like [`send_with`] on a one-way channel, waiting while it is full.
@@ -1707,7 +1769,8 @@ pub mod protocol {
         buffer: &mut [u8; MAX_MESSAGE],
     ) -> Result<(Header, &[u8], Option<u64>), Error> {
         let (len, received) = wait_past_arguments(channel, buffer)?;
-        let (header, body) = Header::decode(&buffer[..len]).map_err(|_| Error::BadAddress)?;
+        let message = buffer.get(..len).ok_or(Error::BadAddress)?;
+        let (header, body) = Header::decode(message).map_err(|_| Error::BadAddress)?;
         Ok((header, body, received))
     }
 
@@ -1790,10 +1853,11 @@ pub mod protocol {
         failure: fn(u32) -> Option<F>,
     ) -> Result<T, Fault<F>> {
         let mut bytes = [0; MAX_MESSAGE];
-        let (len, _) = encode(&mut bytes, &mut []).map_err(|_| Fault::Channel(Error::BadCall))?;
-        let answer = lane
-            .call(channel, &bytes[..len], reply)
-            .map_err(Fault::Channel)?;
+        let message = encode(&mut bytes, &mut [])
+            .ok()
+            .and_then(|(len, _)| bytes.get(..len))
+            .ok_or(Fault::Channel(Error::BadCall))?;
+        let answer = lane.call(channel, message, reply).map_err(Fault::Channel)?;
         let (header, body) =
             Header::decode(answer).map_err(|_| Fault::Channel(Error::BadAddress))?;
         if header.transaction != CALL {
@@ -1842,12 +1906,17 @@ pub fn send_message(
     let len = header
         .encode(payload, &mut buffer)
         .ok_or(Error::BadAddress)?;
-    send(handle, &buffer[..len], transfer)
+    send(
+        handle,
+        buffer.get(..len).ok_or(Error::BadAddress)?,
+        transfer,
+    )
 }
 
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
     let (len, received) = wait_past_arguments(handle, buffer)?;
-    let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
+    let message = buffer.get(..len).ok_or(Error::BadAddress)?;
+    let (header, payload) = Header::decode(message).ok_or(Error::BadAddress)?;
     Ok((header, payload, received))
 }
 
