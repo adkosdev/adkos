@@ -621,9 +621,12 @@ fn the_cache_reads_whole_pages_and_follows_writes() {
 fn directory_names_hash_with_siphash_2_4_under_the_volume_key() {
     let key = [0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908];
     let message: String = (0..15u8).map(char::from).collect();
-    assert_eq!(super::hash(key, ""), 0x726f_db47_dd0e_0e31);
-    assert_eq!(super::hash(key, &message), 0xa129_ca61_49be_45e5);
-    assert_ne!(super::hash(key, "a"), super::hash([0, 0], "a"));
+    assert_eq!(super::names::hash(key, ""), 0x726f_db47_dd0e_0e31);
+    assert_eq!(super::names::hash(key, &message), 0xa129_ca61_49be_45e5);
+    assert_ne!(
+        super::names::hash(key, "a"),
+        super::names::hash([0, 0], "a")
+    );
 }
 
 #[test]
@@ -671,7 +674,7 @@ fn format_4_volumes_keep_their_unkeyed_hash() {
     fs.remove("/d/n0").unwrap();
     assert_eq!(fs.lookup("/d/n0").map(drop), Err(Error::NotFound));
     drop(fs);
-    assert_eq!(super::unkeyed("a"), 0xaf63_dc4c_8601_ec8c);
+    assert_eq!(super::names::unkeyed("a"), 0xaf63_dc4c_8601_ec8c);
     disk.blocks[0][7] = 5;
     let mut fs = Fs::mount(&mut disk).unwrap();
     assert!((1..count).any(|at| fs.lookup(&std::format!("/d/n{at}")).is_err()));
@@ -869,7 +872,7 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
     let data = 1 + usize::try_from(super::DESCRIPTORS).unwrap();
     disk.blocks[data + count] = [0x77; BLOCK];
     descriptor[20..24].fill(0);
-    let sum = super::checksum(&descriptor, disk.blocks[data..=data + count].iter());
+    let sum = super::journal::checksum(&descriptor, disk.blocks[data..=data + count].iter());
     descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
     for (part, block) in descriptor.chunks_exact(BLOCK).zip(&mut disk.blocks[1..]) {
         block.copy_from_slice(part);
@@ -1053,7 +1056,7 @@ fn a_directory_of_many_extents_lists_in_linear_time() {
         fs.device.blocks[usize::try_from(base).unwrap() + index] = if index < inner_nodes {
             inner(u32::try_from(16 * index + 1).unwrap())
         } else {
-            super::leaf(&[]).unwrap()
+            super::names::leaf(&[]).unwrap()
         };
     }
     let mut node = fs.load(directory).unwrap();
@@ -1205,7 +1208,10 @@ fn an_older_journal_copied_home_by_hand_brings_back_its_epoch() {
     }
     let copies = usize::try_from(super::DESCRIPTORS).unwrap();
     let count = super::word::<16, _>(&descriptor) as usize;
-    for (index, home) in super::homes(&descriptor)[..count].iter().enumerate() {
+    for (index, home) in super::journal::homes(&descriptor)[..count]
+        .iter()
+        .enumerate()
+    {
         let home = u64::from_le_bytes(*home);
         disk.blocks[usize::try_from(home).unwrap()] = journal[copies + index];
     }

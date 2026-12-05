@@ -1,0 +1,244 @@
+//! The journal: every change is written to the journal first, then to its
+//! home, so a commit cut by a power loss replays whole or not at all.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::{
+    BLOCK, DESCRIPTOR, DESCRIPTOR_HEADER, DESCRIPTORS, Device, Error, Fs, JOURNAL_START,
+    MAX_TRANSACTION, Result, word,
+};
+
+const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
+/// The first journal slot, where the copy of the first pending block goes.
+const SLOTS: u64 = JOURNAL_START + DESCRIPTORS;
+
+impl<D: Device> Fs<D> {
+    pub(crate) fn transaction<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if self.failed {
+            return Err(Error::Device);
+        }
+        let result = work(self);
+        if result.is_err() {
+            self.pending.clear();
+            if let Some(seal) = self.seal.as_mut() {
+                seal.dirty.clear();
+            }
+            return result;
+        }
+        self.commit()?;
+        result
+    }
+
+    /// Drops changes that never reached the device, so that reads do not see
+    /// them, and marks the volume failed.
+    fn discard_pending(&mut self) {
+        self.pending.clear();
+        if let Some(seal) = self.seal.as_mut() {
+            seal.dirty.clear();
+        }
+        self.failed = true;
+    }
+
+    /// Writes the pending blocks through the journal. When sealing them
+    /// fails nothing has reached the device, so the changes are dropped.
+    fn commit(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        if let Err(error) = self.seal_pending() {
+            self.discard_pending();
+            return Err(error);
+        }
+        let pending = core::mem::take(&mut self.pending);
+        self.sequence = self.sequence.wrapping_add(1);
+        let mut descriptor = [0; DESCRIPTOR];
+        descriptor[..8].copy_from_slice(&JOURNAL_MAGIC);
+        descriptor[8..16].copy_from_slice(&self.sequence.to_le_bytes());
+        let count = u32::try_from(pending.len()).map_err(|_| Error::TooLarge)?;
+        descriptor[16..20].copy_from_slice(&count.to_le_bytes());
+        let homes = homes_mut(&mut descriptor);
+        for (index, &block) in pending.keys().enumerate() {
+            *homes.get_mut(index).ok_or(Error::TooLarge)? = block.to_le_bytes();
+        }
+        let sum = checksum(&descriptor, pending.values());
+        descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
+        let blocks: Vec<(u64, &[u8; BLOCK])> =
+            pending.iter().map(|(&at, data)| (at, data)).collect();
+        let parts = descriptor.as_chunks::<BLOCK>().0;
+        for step in steps(blocks.len()) {
+            #[expect(
+                clippy::indexing_slicing,
+                clippy::arithmetic_side_effects,
+                reason = "`steps(blocks.len())` yields indices below `blocks.len()` and `DESCRIPTORS`"
+            )]
+            let written = match step {
+                Step::Copy(index) => self.device_write(SLOTS + index as u64, blocks[index].1),
+                Step::Descriptor(index) => {
+                    self.device_write(JOURNAL_START + index as u64, &parts[index])
+                }
+                Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
+                Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
+                Step::Flush => self.device.flush(),
+            };
+            if !written {
+                self.failed = true;
+                return Err(Error::Device);
+            }
+        }
+        drop(blocks);
+        self.sealed_written(&pending);
+        Ok(())
+    }
+
+    pub(crate) fn replay(&mut self, current: bool) -> Result<()> {
+        let mut descriptor = [0; DESCRIPTOR];
+        for (part, slot) in descriptor.as_chunks_mut().0.iter_mut().zip(JOURNAL_START..) {
+            self.get(slot, part)?;
+        }
+        let Some(count) = journaled(&descriptor, self.capacity()) else {
+            return Ok(());
+        };
+        let stored = word::<20, _>(&descriptor);
+        let mut blocks = vec![[0; BLOCK]; count];
+        for (data, slot) in blocks.iter_mut().zip(SLOTS..) {
+            self.get(slot, data)?;
+        }
+        descriptor[20..24].fill(0);
+        if checksum(&descriptor, blocks.iter()) != stored {
+            return Ok(());
+        }
+        let mut targets = Vec::with_capacity(count);
+        for (index, data) in blocks.into_iter().enumerate() {
+            let at = target(&descriptor, index, self.bitmap_start(), self.blocks)?;
+            targets.push((at, data));
+        }
+        if !self.replayable(&targets, current) {
+            return Ok(());
+        }
+        for (at, data) in &targets {
+            self.raw_put(*at, data)?;
+        }
+        self.barrier()?;
+        self.raw_put(JOURNAL_START, &[0; BLOCK])?;
+        for page in &mut self.cache {
+            page.checked.fill(false);
+        }
+        if let Some(seal) = self.seal.as_mut() {
+            seal.forget();
+            if let Some((_, first)) = targets.iter().find(|(at, _)| *at == 0) {
+                seal.first = *first;
+            }
+        }
+        self.recovered = true;
+        Ok(())
+    }
+}
+
+/// One device operation of a commit, in the order `commit` issues them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Copy pending block `n` into journal slot `n`.
+    Copy(usize),
+    /// Write descriptor block `n`; block 0 carries the magic and goes last.
+    Descriptor(usize),
+    /// Write pending block `n` to its home.
+    Home(usize),
+    /// Clear descriptor block 0, ending the transaction.
+    Clear,
+    /// Wait until every write before is on stable storage. Between two
+    /// flushes a disk with a write cache may land writes in any order or not
+    /// at all, so the checksum guards the journal and the flushes keep the
+    /// homes after it and the clear after them.
+    Flush,
+}
+
+pub(crate) fn steps(count: usize) -> impl Iterator<Item = Step> {
+    (0..count)
+        .map(Step::Copy)
+        .chain((0..DESCRIPTOR / BLOCK).rev().map(Step::Descriptor))
+        .chain(core::iter::once(Step::Flush))
+        .chain((0..count).map(Step::Home))
+        .chain([Step::Flush, Step::Clear])
+}
+
+/// The number of blocks a journal descriptor claims, if it holds a transaction at all.
+pub(crate) fn journaled(descriptor: &[u8; DESCRIPTOR], capacity: usize) -> Option<usize> {
+    let count = word::<16, _>(descriptor) as usize;
+    (descriptor[..8] == JOURNAL_MAGIC && (1..=capacity.min(MAX_TRANSACTION)).contains(&count))
+        .then_some(count)
+}
+
+/// Target of journaled block `index`; never the journal itself nor past the volume.
+pub(crate) fn target(
+    descriptor: &[u8; DESCRIPTOR],
+    index: usize,
+    journal_end: u64,
+    blocks: u64,
+) -> Result<u64> {
+    let target = homes(descriptor)
+        .get(index)
+        .map(|target| u64::from_le_bytes(*target))
+        .ok_or(Error::Corrupt)?;
+    if (1..journal_end).contains(&target) || target >= blocks {
+        return Err(Error::Corrupt);
+    }
+    Ok(target)
+}
+
+pub(crate) fn checksum<'a>(
+    descriptor: &[u8],
+    blocks: impl Iterator<Item = &'a [u8; BLOCK]>,
+) -> u32 {
+    let mut crc = u32::MAX;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            crc = crc_byte(crc, byte);
+        }
+    };
+    feed(descriptor);
+    for block in blocks {
+        feed(block);
+    }
+    !crc
+}
+
+/// The home blocks a journal descriptor lists, one per journaled block.
+pub(crate) fn homes(descriptor: &[u8; DESCRIPTOR]) -> &[[u8; 8]] {
+    descriptor[DESCRIPTOR_HEADER..].as_chunks().0
+}
+
+fn homes_mut(descriptor: &mut [u8; DESCRIPTOR]) -> &mut [[u8; 8]] {
+    descriptor[DESCRIPTOR_HEADER..].as_chunks_mut().0
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "evaluated at compile time, where an index past the end fails the build"
+)]
+const CRC: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut index: u32 = 0;
+    while index < 256 {
+        let mut crc = index;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            bit += 1;
+        }
+        table[index as usize] = crc;
+        index += 1;
+    }
+    table
+};
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the index is masked to a byte, below the 256 entries of the table"
+)]
+fn crc_byte(crc: u32, byte: u8) -> u32 {
+    (crc >> 8) ^ CRC[((crc ^ u32::from(byte)) & 0xff) as usize]
+}
