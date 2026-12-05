@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -15,7 +14,7 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MESSAGE, Text, clock, close, entropy,
+    Dma, Error, MAX_MESSAGE, Text, clock, close, deadline, entropy,
     lane::{self, Bell, Lane},
     pause, port_in, protocol, receive, send,
     virtio::{self, DEVICE_WRITES, Queue},
@@ -39,6 +38,7 @@ const TRIES: u8 = 3;
 const REMEMBER_MISSING: u64 = 5000;
 const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
 const EPHEMERAL: u32 = 49152;
+const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
 const LONGEST_WAIT: u64 = 30_000;
 const MAC_FEATURE: u32 = 1 << 5;
@@ -97,7 +97,10 @@ impl Card {
             .map_err(|_| Error::BadAddress)?
             .min(receive.size());
         for slot in 0..count {
-            let physical = slots.physical + u64::from(slot) * SLOT as u64;
+            let physical = u64::from(slot)
+                .checked_mul(SLOT as u64)
+                .and_then(|offset| slots.physical.checked_add(offset))
+                .ok_or(Error::BadAddress)?;
             if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
                 return Err(Error::BadAddress);
             }
@@ -117,7 +120,10 @@ impl Card {
     }
 
     fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
-        let len = u32::try_from(HEADER + frame.len()).map_err(|_| Error::BadAddress)?;
+        let len = HEADER
+            .checked_add(frame.len())
+            .and_then(|len| u32::try_from(len).ok())
+            .ok_or(Error::BadAddress)?;
         let physical = self.outgoing.physical;
         if !(self.outgoing.write(0, &[0; HEADER])
             && self.outgoing.write(HEADER, frame)
@@ -126,7 +132,7 @@ impl Card {
             return Err(Error::BadAddress);
         }
         self.transmit.offer(0)?;
-        let limit = clock() + LIMIT;
+        let limit = deadline(LIMIT);
         while clock() < limit {
             if self.transmit.take().is_some() {
                 return Ok(());
@@ -141,7 +147,10 @@ impl Card {
             return Ok(None);
         };
         let len = len.saturating_sub(HEADER).min(FRAME);
-        let start = usize::from(slot) * SLOT + HEADER;
+        let start = usize::from(slot)
+            .saturating_mul(SLOT)
+            .saturating_add(HEADER);
+        #[expect(clippy::indexing_slicing, reason = "len is at most FRAME")]
         let read = self.slots.read_into(start, &mut frame[..len]);
         self.receive.offer(slot)?;
         Ok(read.then_some(len))
@@ -171,7 +180,7 @@ fn report(
                 Ip(lease.router)
             ))?;
             let len = stack.resolve(lease.router, out);
-            card.send(&out[..len])
+            card.send(filled(out, len))
         }
         Some(Event::Resolved(address, found)) => say(format_args!(
             "net neighbor {} mac={}",
@@ -199,13 +208,14 @@ struct Pool {
 
 impl Pool {
     fn next(&mut self) -> Result<u32, Error> {
-        if self.used + 4 > self.bytes.len() {
+        loop {
+            if let Some(word) = self.bytes.get(self.used..).and_then(<[u8]>::first_chunk) {
+                self.used = self.used.saturating_add(4);
+                return Ok(u32::from_le_bytes(*word));
+            }
             entropy(&mut self.bytes)?;
             self.used = 0;
         }
-        let word = &self.bytes[self.used..self.used + 4];
-        self.used += 4;
-        Ok(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
     }
 }
 
@@ -238,11 +248,11 @@ fn run(interrupts: bool) -> Result<(), Error> {
         if stack.lease().is_none() && asked.is_none_or(|at| now.wrapping_sub(at) >= RETRY) {
             asked = Some(now);
             let len = stack.start(&mut outgoing);
-            card.send(&outgoing[..len])?;
+            card.send(filled(&outgoing, len))?;
         }
         let (len, event) = stack.tick(now, &mut outgoing);
         if len > 0 {
-            card.send(&outgoing[..len])?;
+            card.send(filled(&outgoing, len))?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
         resolver.poll(now, &mut stack, &mut card, &mut outgoing);
@@ -258,10 +268,10 @@ fn run(interrupts: bool) -> Result<(), Error> {
         let mut index = 0;
         while index < clients.len() {
             match serve(&mut clients, index, &mut net) {
-                Served::Idle => index += 1,
+                Served::Idle => index = index.saturating_add(1),
                 Served::Busy => {
                     served = true;
-                    index += 1;
+                    index = index.saturating_add(1);
                 }
                 Served::Ended => {
                     served = true;
@@ -277,9 +287,9 @@ fn run(interrupts: bool) -> Result<(), Error> {
             continue;
         };
         stack.seed(pool.next()?);
-        let (reply, event) = stack.receive(&incoming[..len], &mut outgoing);
+        let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
         if reply > 0 {
-            card.send(&outgoing[..reply])?;
+            card.send(filled(&outgoing, reply))?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
     }
@@ -311,10 +321,15 @@ impl Deferred {
             body: [0; WAITING],
             len: body.len(),
             carried,
-            deadline: clock() + u64::from(patience).min(LONGEST_WAIT),
+            deadline: deadline(u64::from(patience).min(LONGEST_WAIT)),
         };
         deferred.body.get_mut(..body.len())?.copy_from_slice(body);
         Some(deferred)
+    }
+
+    /// The body of the waiting request.
+    fn body(&self) -> &[u8] {
+        filled(&self.body, self.len)
     }
 }
 
@@ -328,8 +343,8 @@ fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outc
         return;
     };
     let _ = match client.lane.as_ref().filter(|_| carried) {
-        Some(lane) => lane.push(client.channel, &bytes[..len]),
-        None => send(client.channel, &bytes[..len], None).map(drop),
+        Some(lane) => lane.push(client.channel, filled(&bytes, len)),
+        None => send(client.channel, filled(&bytes, len), None).map(drop),
     };
 }
 
@@ -339,7 +354,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
             continue;
         };
         let level = client.session.speak(socket::SINCE);
-        let Ok(request) = Request::decode(&wait.header, &wait.body[..wait.len], &[], level) else {
+        let Ok(request) = Request::decode(&wait.header, wait.body(), &[], level) else {
             client.pending = None;
             continue;
         };
@@ -376,7 +391,7 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     let _ = close(gone.channel);
     while let Some(len) = net.stack.abandon(gone.owner, net.out) {
         if len > 0 {
-            let _ = net.card.send(&net.out[..len]);
+            let _ = net.card.send(filled(net.out, len));
         }
     }
     net.stack.release(gone.owner);
@@ -391,6 +406,12 @@ fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
     }
 }
 
+/// Serves one message from the client at `index`, which is below
+/// `clients.len()`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the caller passes an index below clients.len(), and serve only adds clients"
+)]
 fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     let (channel, owner) = (clients[index].channel, clients[index].owner);
     let mut received = [0; MAX_MESSAGE];
@@ -404,7 +425,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         }
     };
     let mut taken = [0; lane::MESSAGE];
-    let (bytes, carried) = match Bell::read(&received[..len], moved) {
+    let (bytes, carried) = match Bell::read(filled(&received, len), moved) {
         Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
             clients[index].lane = Lane::accept(memory).ok();
             return Served::Busy;
@@ -414,7 +435,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             None => (None, true),
         },
         Some(Bell::Open(_)) => (None, false),
-        None => (Some(&received[..len]), false),
+        None => (Some(filled(&received, len)), false),
     };
     let decoded = bytes
         .and_then(|bytes| Header::decode(bytes).ok())
@@ -516,7 +537,7 @@ impl Net<'_> {
                 }
                 let mut frame = 0;
                 let answer = handle((self.stack, owner), request, data, (self.out, &mut frame));
-                if frame > 0 && self.card.send(&self.out[..frame]).is_err() {
+                if frame > 0 && self.card.send(filled(self.out, frame)).is_err() {
                     return Err(Failure::Refused);
                 }
                 answer
@@ -555,6 +576,12 @@ struct Name {
     lookup: Lookup,
 }
 
+impl Name {
+    fn text(&self) -> &[u8] {
+        filled(&self.text, self.len)
+    }
+}
+
 struct Resolver {
     names: [Option<Name>; NAMES],
     next: usize,
@@ -564,7 +591,7 @@ struct Resolver {
 
 impl Resolver {
     fn new(stack: &mut Stack, pool: &mut Pool) -> Result<Self, Error> {
-        let port = u16::try_from(EPHEMERAL + pool.next()? % (u32::from(u16::MAX) + 1 - EPHEMERAL))
+        let port = u16::try_from(EPHEMERAL.saturating_add(pool.next()? % EPHEMERAL_PORTS))
             .map_err(|_| Error::BadAddress)?;
         stack.grant(RESOLVER, RESOLVING);
         if !stack.bind(RESOLVER, port) {
@@ -602,8 +629,8 @@ impl Resolver {
         let known = self
             .names
             .iter()
-            .position(|entry| entry.is_some_and(|entry| &entry.text[..entry.len] == name));
-        if let Some(Some(entry)) = known.map(|index| self.names[index]) {
+            .position(|entry| entry.is_some_and(|entry| entry.text() == name));
+        if let Some(entry) = known.and_then(|index| self.names.get(index).copied().flatten()) {
             match entry.lookup {
                 Lookup::Found(address, until) if now < until => {
                     return Some(Resolution::Known(address));
@@ -620,14 +647,15 @@ impl Resolver {
         let index = known
             .or_else(|| self.names.iter().position(Option::is_none))
             .unwrap_or_else(|| {
-                self.next = (self.next + 1) % NAMES;
+                self.next = self.next.saturating_add(1) % NAMES;
                 self.next
             });
         let mut text = [0; LONGEST];
-        text[..name.len()].copy_from_slice(name);
+        text.get_mut(..name.len())?.copy_from_slice(name);
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
         let id = u16::from_le_bytes([low, high]);
-        self.names[index] = Some(Name {
+        let slot = self.names.get_mut(index)?;
+        *slot = Some(Name {
             text,
             len: name.len(),
             lookup: Lookup::Pending {
@@ -651,9 +679,9 @@ impl Resolver {
         let target = self.target(stack)?;
         let mut packet = [0; LONGEST + 18];
         let len = dns::query(id, name, &mut packet)?;
-        let (_, frame) = stack.send_to(RESOLVER, self.port, target, &packet[..len], out);
+        let (_, frame) = stack.send_to(RESOLVER, self.port, target, filled(&packet, len), out);
         if frame > 0 {
-            card.send(&out[..frame]).ok()?;
+            card.send(filled(out, frame)).ok()?;
         }
         Some(())
     }
@@ -670,18 +698,20 @@ impl Resolver {
                 let Lookup::Pending { id, .. } = entry.lookup else {
                     continue;
                 };
-                entry.lookup = match dns::answer(id, &entry.text[..entry.len], &packet[..len]) {
-                    Some(Answer::Found(address, ttl)) => Lookup::Found(
-                        address,
-                        now + (u64::from(ttl) * 1000).clamp(REMEMBER_FOUND.0, REMEMBER_FOUND.1),
-                    ),
-                    Some(Answer::Missing) => Lookup::Missing(now + REMEMBER_MISSING),
+                entry.lookup = match dns::answer(id, entry.text(), filled(&packet, len)) {
+                    Some(Answer::Found(address, ttl)) => {
+                        let remembered = u64::from(ttl)
+                            .saturating_mul(1000)
+                            .clamp(REMEMBER_FOUND.0, REMEMBER_FOUND.1);
+                        Lookup::Found(address, now.saturating_add(remembered))
+                    }
+                    Some(Answer::Missing) => Lookup::Missing(now.saturating_add(REMEMBER_MISSING)),
                     None => continue,
                 };
             }
         }
         for index in 0..NAMES {
-            let Some(mut entry) = self.names[index] else {
+            let Some(mut entry) = self.names.get(index).copied().flatten() else {
                 continue;
             };
             let Lookup::Pending { id, at, tries } = entry.lookup else {
@@ -691,16 +721,18 @@ impl Resolver {
                 continue;
             }
             entry.lookup = if tries >= TRIES {
-                Lookup::Missing(now + REMEMBER_MISSING)
+                Lookup::Missing(now.saturating_add(REMEMBER_MISSING))
             } else {
-                let _ = self.send(id, &entry.text[..entry.len], stack, card, out);
+                let _ = self.send(id, entry.text(), stack, card, out);
                 Lookup::Pending {
                     id,
                     at: now,
-                    tries: tries + 1,
+                    tries: tries.saturating_add(1),
                 }
             };
-            self.names[index] = Some(entry);
+            if let Some(slot) = self.names.get_mut(index) {
+                *slot = Some(entry);
+            }
         }
     }
 }
@@ -708,13 +740,23 @@ impl Resolver {
 fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
     match line {
         Some(line) => {
-            let mut handles = Vec::with_capacity(clients.len() + 1);
+            let mut handles = Vec::with_capacity(clients.len().saturating_add(1));
             handles.push(line);
             handles.extend(clients.iter().map(|client| client.channel));
-            let _ = wait_any(&handles, now + PAUSE);
+            let _ = wait_any(&handles, now.saturating_add(PAUSE));
         }
         None => yield_now(),
     }
+}
+
+/// The first `len` bytes of `buffer`, which the code that returned `len`
+/// filled: the network stack, the card, an encoder or the kernel.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every length passed here was returned with the buffer it describes"
+)]
+fn filled(buffer: &[u8], len: usize) -> &[u8] {
+    &buffer[..len]
 }
 
 fn main(argument: u64) -> u64 {
