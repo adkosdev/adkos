@@ -44,31 +44,23 @@ struct Queue([AtomicU64; queue::WORDS]);
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "slot numbers are taken modulo SLOTS, so every index stays inside the queue"
-)]
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {
         return enter(number, arguments);
     }
-    let words = &QUEUE.0;
     if !PLACED.load(Ordering::Relaxed) {
         let placed = enter(
             call::QUEUE,
-            [core::ptr::from_ref(words).addr() as u64, 0, 0, 0],
+            [core::ptr::from_ref(&QUEUE.0).addr() as u64, 0, 0, 0],
         );
         if placed != 0 {
             return placed;
         }
         PLACED.store(true, Ordering::Relaxed);
     }
-    let word = |index: u64| &words[usize::try_from(index).unwrap_or(0)];
     let head = word(0).load(Ordering::Relaxed);
-    let entry = queue::SUBMISSIONS + head % queue::SLOTS * queue::ENTRY_WORDS as u64;
-    for (offset, value) in (0..).zip([head, number].into_iter().chain(arguments)) {
-        word(entry + offset).store(value, Ordering::Relaxed);
+    for (index, value) in (submission(head)..).zip([head, number].into_iter().chain(arguments)) {
+        word(index).store(value, Ordering::Relaxed);
     }
     word(0).store(head.wrapping_add(1), Ordering::Release);
     let submitted = enter(call::SUBMIT, [0; 4]);
@@ -77,10 +69,37 @@ fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
         word(0).store(head, Ordering::Relaxed);
         return submitted;
     }
-    let completion = queue::COMPLETIONS + tail % queue::SLOTS * 2;
-    let value = word(completion + 1).load(Ordering::Relaxed);
+    let value = word(completion_value(tail)).load(Ordering::Relaxed);
     word(3).store(tail.wrapping_add(1), Ordering::Release);
     value
+}
+
+/// The first word of the submission entry that `head` fills.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`head % SLOTS` keeps the entry inside the queue"
+)]
+const fn submission(head: u64) -> u64 {
+    queue::SUBMISSIONS + head % queue::SLOTS * queue::ENTRY_WORDS as u64
+}
+
+/// The word that holds the result in the completion entry at `tail`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`tail % SLOTS` keeps the entry inside the queue"
+)]
+const fn completion_value(tail: u64) -> u64 {
+    queue::COMPLETIONS + tail % queue::SLOTS * 2 + 1
+}
+
+/// The queue word at `index`: a header word, or one that `submission` or
+/// `completion_value` names.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the header and the slot formulas stay below queue::WORDS"
+)]
+fn word(index: u64) -> &'static AtomicU64 {
+    &QUEUE.0[usize::try_from(index).unwrap_or(0)]
 }
 
 pub fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
@@ -994,7 +1013,12 @@ pub mod lane {
         pub fn take<'a>(&self, buffer: &'a mut [u8; MESSAGE]) -> Option<&'a [u8]> {
             let (_, incoming) = self.rings()?;
             let len = incoming.pop(buffer)?;
-            buffer.get(..len)
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "pop returns a length within the buffer"
+            )]
+            let message = &buffer[..len];
+            Some(message)
         }
 
         /// Pushes `message` and waits for the bell that brings the answer;
@@ -1197,9 +1221,14 @@ pub mod block {
                 Ok(value) => message(header(Kind::Response), value, SINCE, &mut bytes, &mut []),
                 Err(code) => message(header(Kind::Error), &code, SINCE, &mut bytes, &mut []),
             };
-            let Some(answer) = encoded.ok().and_then(|(len, _)| bytes.get(..len)) else {
+            let Ok((len, _)) = encoded else {
                 return;
             };
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "the encoder returns a length within `bytes`"
+            )]
+            let answer = &bytes[..len];
             let _ = match self.lane.as_ref().filter(|_| carried) {
                 Some(lane) => lane.push(self.channel, answer),
                 None => send(self.channel, answer, None).map(drop),
@@ -1263,6 +1292,11 @@ pub mod block {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "at most MAX_SECTORS sectors and a 32-byte label, both inside `first`"
+    )]
     fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
         let sectors = disk.sectors();
         let mut first = [0; MAX_BYTES];
@@ -1270,18 +1304,14 @@ pub mod block {
         if sectors == 0 {
             return None;
         }
-        disk.transfer(false, 0, first.get_mut(..probe.saturating_mul(SECTOR))?)
-            .ok()?;
+        disk.transfer(false, 0, &mut first[..probe * SECTOR]).ok()?;
         let label = first
             .iter()
             .take_while(|byte| byte.is_ascii_graphic())
             .take(32)
             .count();
         let mut line = Text::<96>::new();
-        let shown = first
-            .get(..label)
-            .and_then(|label| core::str::from_utf8(label).ok())
-            .unwrap_or_default();
+        let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
         write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
         super::write(console, line.as_bytes()).ok().map(drop)
     }
@@ -1906,11 +1936,12 @@ pub fn send_message(
     let len = header
         .encode(payload, &mut buffer)
         .ok_or(Error::BadAddress)?;
-    send(
-        handle,
-        buffer.get(..len).ok_or(Error::BadAddress)?,
-        transfer,
-    )
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the encoder returns a length within `buffer`"
+    )]
+    let message = &buffer[..len];
+    send(handle, message, transfer)
 }
 
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {

@@ -198,10 +198,10 @@ impl Stream<'_> {
                 .call(&request, &mut reply)
                 .map_err(|_| Error::PeerClosed)?;
             let written = usize::from(written.written);
-            rest = rest
-                .get(written..)
-                .filter(|_| written <= chunk.len())
-                .ok_or(Error::BadAddress)?;
+            if written > chunk.len() {
+                return Err(Error::BadAddress);
+            }
+            rest = rest.get(written..).ok_or(Error::BadAddress)?;
             if !rest.is_empty() {
                 let request = socket::Request::Writable(
                     socket::WritableRequest::default()
