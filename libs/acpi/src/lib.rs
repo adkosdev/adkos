@@ -46,12 +46,9 @@ const ENDPOINT: u8 = 1;
 const BRIDGE: u8 = 2;
 const SCOPE_IO_APIC: u8 = 3;
 const SCOPE_HPET: u8 = 4;
-const MAX_SCOPE: usize = 64;
-pub const MAX_HOPS: usize = 4;
 const IVRS_INFO: usize = 36;
 const IVRS_DMA_REMAP: u32 = 1 << 1;
 const IVRS_BLOCKS: usize = 48;
-const MAX_AMD_UNITS: usize = 8;
 const SPECIAL_IO_APIC: u8 = 1;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
@@ -132,38 +129,99 @@ pub enum ScopeKind {
     Hpet(u8),
 }
 
+/// A device or bridge a VT-d unit lists: the bus it starts from and the
+/// device and function of each hop down from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeviceScope {
+pub struct DeviceScope<'a> {
     pub kind: ScopeKind,
     pub bus: u8,
-    pub path: [u8; MAX_HOPS],
-    pub hops: usize,
+    path: &'a [[u8; 2]],
 }
 
-impl DeviceScope {
+impl DeviceScope<'_> {
+    /// The source ID the device sends DMA with, following each bridge on the
+    /// path through `secondary`, which gives the bus behind a bridge.
     pub fn source(&self, mut secondary: impl FnMut(u16) -> Option<u8>) -> Option<u16> {
-        let (last, through) = self.path[..self.hops.min(MAX_HOPS)].split_last()?;
+        let (last, through) = self.path.split_last()?;
         let mut bus = self.bus;
         for &hop in through {
-            bus = secondary(u16::from(bus) << 8 | u16::from(hop))?;
+            bus = secondary(source(bus, hop))?;
         }
-        Some(u16::from(bus) << 8 | u16::from(*last))
+        Some(source(bus, *last))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RemappingUnit {
+fn source(bus: u8, [device, function]: [u8; 2]) -> u16 {
+    u16::from(bus) << 8 | u16::from((device & 0x1f) << 3 | function & 7)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemappingUnit<'a> {
     pub base: u64,
     pub segment: u16,
     pub all: bool,
-    pub scopes: [Option<DeviceScope>; MAX_SCOPE],
-    pub complete: bool,
+    pub scopes: Scopes<'a>,
 }
 
-pub fn remapping(
-    memory: &impl PhysicalMemory,
+/// The device scopes of a VT-d unit, read from the table as they are
+/// needed. An endpoint or bridge entry that cannot be read comes out as
+/// `None`, so the unit's list is known to be incomplete; other unreadable
+/// entries are skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scopes<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Iterator for Scopes<'a> {
+    type Item = Option<DeviceScope<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let [kind, len, ..] = *self.bytes else {
+                return None;
+            };
+            let Some((entry, rest)) = self
+                .bytes
+                .split_at_checked(usize::from(len))
+                .filter(|_| len >= 6)
+            else {
+                self.bytes = &[];
+                return Some(None);
+            };
+            self.bytes = rest;
+            let [_, _, _, _, id, bus, path @ ..] = entry else {
+                continue;
+            };
+            let Some(kind) = scope_kind(kind, *id) else {
+                continue;
+            };
+            let (path, odd) = path.as_chunks::<2>();
+            let scope = (!path.is_empty() && odd.is_empty()).then_some(DeviceScope {
+                kind,
+                bus: *bus,
+                path,
+            });
+            if scope.is_some() || matches!(kind, ScopeKind::Endpoint | ScopeKind::Bridge) {
+                return Some(scope);
+            }
+        }
+    }
+}
+
+const fn scope_kind(kind: u8, id: u8) -> Option<ScopeKind> {
+    match kind {
+        ENDPOINT => Some(ScopeKind::Endpoint),
+        BRIDGE => Some(ScopeKind::Bridge),
+        SCOPE_IO_APIC => Some(ScopeKind::IoApic(id)),
+        SCOPE_HPET => Some(ScopeKind::Hpet(id)),
+        _ => None,
+    }
+}
+
+pub fn remapping<'a>(
+    memory: &'a impl PhysicalMemory,
     rsdp: u64,
-    mut unit: impl FnMut(RemappingUnit),
+    mut unit: impl FnMut(RemappingUnit<'a>),
 ) -> Result<bool, Error> {
     let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
         return Ok(false);
@@ -177,61 +235,18 @@ pub fn remapping(
             .filter(|_| len >= 4)
             .ok_or(Error::Truncated(address))?;
         if kind == HARDWARE_UNIT && len >= 16 {
-            let (scopes, complete) = scope(&entry[16..]);
             unit(RemappingUnit {
                 base: u64_at(entry, 8),
                 segment: u16::from_le_bytes([entry[6], entry[7]]),
                 all: entry[4] & INCLUDE_ALL != 0,
-                scopes,
-                complete,
+                scopes: Scopes {
+                    bytes: &entry[16..],
+                },
             });
         }
         entries = &entries[len..];
     }
     Ok(true)
-}
-
-fn scope<const N: usize>(mut bytes: &[u8]) -> ([Option<DeviceScope>; N], bool) {
-    let mut scopes = [None; N];
-    let mut complete = true;
-    let mut slots = scopes.iter_mut();
-    while let [kind, len, _, _, id, bus, ..] = *bytes {
-        let len = usize::from(len);
-        let Some(entry) = bytes.get(..len).filter(|_| len >= 6) else {
-            break;
-        };
-        let kind = match kind {
-            ENDPOINT => Some(ScopeKind::Endpoint),
-            BRIDGE => Some(ScopeKind::Bridge),
-            SCOPE_IO_APIC => Some(ScopeKind::IoApic(id)),
-            SCOPE_HPET => Some(ScopeKind::Hpet(id)),
-            _ => None,
-        };
-        let hops = entry[6..].chunks_exact(2);
-        let valid = hops.remainder().is_empty() && (1..=MAX_HOPS).contains(&hops.len());
-        let Some(kind) = kind else {
-            bytes = &bytes[len..];
-            continue;
-        };
-        let slot = if valid { slots.next() } else { None };
-        if slot.is_none() && matches!(kind, ScopeKind::Endpoint | ScopeKind::Bridge) {
-            complete = false;
-        }
-        if let Some(slot) = slot {
-            let mut path = [0; MAX_HOPS];
-            for (at, hop) in path.iter_mut().zip(hops.clone()) {
-                *at = (hop[0] & 0x1f) << 3 | hop[1] & 7;
-            }
-            *slot = Some(DeviceScope {
-                kind,
-                bus,
-                path,
-                hops: hops.len(),
-            });
-        }
-        bytes = &bytes[len..];
-    }
-    (scopes, complete && bytes.is_empty())
 }
 
 /// Whether the firmware announces that it protected memory from DMA before the handover: the
@@ -251,114 +266,137 @@ fn ivrs_opts_in(ivrs: &[u8]) -> bool {
     u32_at(ivrs, IVRS_INFO) & IVRS_DMA_REMAP != 0
 }
 
+/// An AMD-Vi unit and the bytes of its device entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmdUnit {
+pub struct AmdUnit<'a> {
     pub base: u64,
     pub segment: u16,
     pub kind: u8,
-    pub ranges: [Option<(u16, u16)>; MAX_SCOPE],
-    pub io_apics: [Option<(u8, u16)>; MAX_IO_APICS],
+    entries: &'a [u8],
 }
 
-pub fn amd_remapping(
-    memory: &impl PhysicalMemory,
+impl AmdUnit<'_> {
+    /// Calls `range` with each range of device IDs the unit translates, and
+    /// `io_apic` with the ID and source of each I/O APIC it lists.
+    pub fn devices(&self, mut range: impl FnMut(u16, u16), mut io_apic: impl FnMut(u8, u16)) {
+        let mut bytes = self.entries;
+        let mut start = None;
+        while let [kind, low, high, ..] = *bytes {
+            let Some((entry, rest)) = bytes.split_at_checked(device_entry_len(bytes)) else {
+                break;
+            };
+            bytes = rest;
+            let device = u16::from_le_bytes([low, high]);
+            match (kind, entry) {
+                (1, _) => range(0, u16::MAX),
+                (2 | 0x46, _) => range(device, device),
+                (3 | 0x47, _) => start = Some(device),
+                (4, _) => {
+                    if let Some(first) = start.take().filter(|&first| first <= device) {
+                        range(first, device);
+                    }
+                }
+                (0x42, [_, _, _, _, _, low, high, ..]) => {
+                    range(device, device);
+                    let alias = u16::from_le_bytes([*low, *high]);
+                    range(alias, alias);
+                }
+                (0x43, [_, _, _, _, _, low, high, ..]) => {
+                    start = Some(device);
+                    let alias = u16::from_le_bytes([*low, *high]);
+                    range(alias, alias);
+                }
+                (0x48, [_, _, _, _, id, low, high, SPECIAL_IO_APIC, ..]) => {
+                    io_apic(*id, u16::from_le_bytes([*low, *high]));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The length of the IVHD device entry at the start of `bytes`, or
+/// `usize::MAX` when it has none.
+fn device_entry_len(bytes: &[u8]) -> usize {
+    match bytes.first() {
+        Some(0xf0) => bytes
+            .get(21)
+            .map_or(usize::MAX, |&uid| usize::from(uid).saturating_add(22)),
+        Some(0..0x40) => 4,
+        Some(0x40..0x80) => 8,
+        _ => usize::MAX,
+    }
+}
+
+/// Calls `unit` with each AMD-Vi unit the IVRS table lists. A unit listed by
+/// several blocks is given once, by the block of the highest type, the first
+/// of them when two share it.
+pub fn amd_remapping<'a>(
+    memory: &'a impl PhysicalMemory,
     rsdp: u64,
-    mut unit: impl FnMut(AmdUnit),
+    mut unit: impl FnMut(AmdUnit<'a>),
 ) -> Result<bool, Error> {
     let Some((ivrs, address)) = find(memory, rsdp, *b"IVRS")? else {
         return Ok(false);
     };
-    let mut units: [Option<AmdUnit>; MAX_AMD_UNITS] = [None; MAX_AMD_UNITS];
-    let mut blocks = ivrs.get(IVRS_BLOCKS..).unwrap_or_default();
-    while let [kind, _, low, high, ..] = *blocks {
-        let len = usize::from(u16::from_le_bytes([low, high]));
-        let block = blocks
-            .get(..len)
-            .filter(|_| len >= 4)
-            .ok_or(Error::Truncated(address))?;
-        let header = match kind {
-            0x10 => 24,
-            0x11 | 0x40 => 40,
-            _ => 0,
-        };
-        if header != 0 && len >= header {
-            let (ranges, io_apics) = amd_devices(&block[header..]);
-            let found = AmdUnit {
-                base: u64_at(block, 8),
-                segment: u16::from_le_bytes([block[16], block[17]]),
-                kind,
-                ranges,
-                io_apics,
-            };
-            let same = units
-                .iter()
-                .position(|slot| slot.is_some_and(|known| known.base == found.base));
-            if let Some(slot) = same.or_else(|| units.iter().position(Option::is_none))
-                && units[slot].is_none_or(|known| known.kind < kind)
-            {
-                units[slot] = Some(found);
-            }
-        }
-        blocks = &blocks[len..];
+    let blocks = Blocks {
+        bytes: ivrs.get(IVRS_BLOCKS..).unwrap_or_default(),
+    };
+    if blocks.clone().any(|block| block.is_none()) {
+        return Err(Error::Truncated(address));
     }
-    units.into_iter().flatten().for_each(&mut unit);
+    let units = blocks
+        .flatten()
+        .filter_map(|(kind, block)| amd_unit(kind, block));
+    for (at, found) in units.clone().enumerate() {
+        let outranked = units.clone().enumerate().any(|(other_at, other)| {
+            other.base == found.base
+                && (other.kind > found.kind || (other.kind == found.kind && other_at < at))
+        });
+        if !outranked {
+            unit(found);
+        }
+    }
     Ok(true)
 }
 
-type AmdDevices<const N: usize> = ([Option<(u16, u16)>; N], [Option<(u8, u16)>; MAX_IO_APICS]);
+/// The IVRS blocks as their type and bytes, or `None` for a block whose
+/// length runs past the table, which ends them.
+#[derive(Debug, Clone)]
+struct Blocks<'a> {
+    bytes: &'a [u8],
+}
 
-fn amd_devices<const N: usize>(mut bytes: &[u8]) -> AmdDevices<N> {
-    let mut ranges = [None; N];
-    let mut io_apics = [None; MAX_IO_APICS];
-    let mut slots = ranges.iter_mut();
-    let mut apic_slots = io_apics.iter_mut();
-    let mut start = None;
-    while let [kind, low, high, ..] = *bytes {
-        let len = match kind {
-            0xf0 => bytes
-                .get(21)
-                .map_or(usize::MAX, |&uid| 22 + usize::from(uid)),
-            0..0x40 => 4,
-            0x40..0x80 => 8,
-            _ => usize::MAX,
+impl<'a> Iterator for Blocks<'a> {
+    type Item = Option<(u8, &'a [u8])>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let [kind, _, low, high, ..] = *self.bytes else {
+            return None;
         };
-        let Some(entry) = bytes.get(..len) else {
-            break;
+        let len = usize::from(u16::from_le_bytes([low, high]));
+        let Some((block, rest)) = self.bytes.split_at_checked(len).filter(|_| len >= 4) else {
+            self.bytes = &[];
+            return Some(None);
         };
-        let device = u16::from_le_bytes([low, high]);
-        let range = match kind {
-            1 => Some((0, u16::MAX)),
-            2 | 0x42 | 0x46 => Some((device, device)),
-            3 | 0x43 | 0x47 => {
-                start = Some(device);
-                None
-            }
-            4 => start
-                .take()
-                .filter(|&first| first <= device)
-                .map(|first| (first, device)),
-            _ => None,
-        };
-        if let Some(range) = range
-            && let Some(slot) = slots.next()
-        {
-            *slot = Some(range);
-        }
-        let id = || u16::from_le_bytes([entry[5], entry[6]]);
-        if (kind == 0x42 || kind == 0x43)
-            && let Some(slot) = slots.next()
-        {
-            *slot = Some((id(), id()));
-        }
-        if kind == 0x48
-            && entry[7] == SPECIAL_IO_APIC
-            && let Some(slot) = apic_slots.next()
-        {
-            *slot = Some((entry[4], id()));
-        }
-        bytes = &bytes[len..];
+        self.bytes = rest;
+        Some(Some((kind, block)))
     }
-    (ranges, io_apics)
+}
+
+fn amd_unit(kind: u8, block: &[u8]) -> Option<AmdUnit<'_>> {
+    let header = match kind {
+        0x10 => 24,
+        0x11 | 0x40 => 40,
+        _ => return None,
+    };
+    let entries = block.get(header..)?;
+    Some(AmdUnit {
+        base: u64_at(block, 8),
+        segment: u16::from_le_bytes([*block.get(16)?, *block.get(17)?]),
+        kind,
+        entries,
+    })
 }
 
 pub fn topology(
