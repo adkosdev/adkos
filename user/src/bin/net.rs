@@ -97,10 +97,7 @@ impl Card {
             .map_err(|_| Error::BadAddress)?
             .min(receive.size());
         for slot in 0..count {
-            let physical = u64::from(slot)
-                .checked_mul(SLOT as u64)
-                .and_then(|offset| slots.physical.checked_add(offset))
-                .ok_or(Error::BadAddress)?;
+            let physical = slots.bus(usize::from(slot).saturating_mul(SLOT))?;
             if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
                 return Err(Error::BadAddress);
             }
@@ -328,8 +325,9 @@ impl Deferred {
     }
 
     /// The body of the waiting request.
+    #[expect(clippy::indexing_slicing, reason = "new stores at most WAITING bytes")]
     fn body(&self) -> &[u8] {
-        filled(&self.body, self.len)
+        &self.body[..self.len]
     }
 }
 
@@ -397,6 +395,19 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     net.stack.release(gone.owner);
 }
 
+/// Adds a client on `channel` that `owner` lends `limit` to.
+fn open(clients: &mut Vec<Client>, net: &mut Net<'_>, owner: Owner, channel: u64, limit: Limit) {
+    let child = fresh(clients, net.issued);
+    net.stack.lend(owner, child, limit);
+    clients.push(Client {
+        channel,
+        owner: child,
+        pending: None,
+        lane: None,
+        session: protocol::Session::default(),
+    });
+}
+
 fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
     loop {
         *issued = issued.wrapping_add(1).max(SHELL + 1);
@@ -425,7 +436,10 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         }
     };
     let mut taken = [0; lane::MESSAGE];
-    let (bytes, carried) = match Bell::read(filled(&received, len), moved) {
+    let Some(message) = received.get(..len) else {
+        return Served::Busy;
+    };
+    let (bytes, carried) = match Bell::read(message, moved) {
         Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
             clients[index].lane = Lane::accept(memory).ok();
             return Served::Busy;
@@ -435,7 +449,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             None => (None, true),
         },
         Some(Bell::Open(_)) => (None, false),
-        None => (Some(filled(&received, len)), false),
+        None => (Some(message), false),
     };
     let decoded = bytes
         .and_then(|bytes| Header::decode(bytes).ok())
@@ -483,15 +497,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             channel: adkos_wire::Handle(moved),
             ..
         }) => {
-            let child = fresh(clients, net.issued);
-            net.stack.lend(owner, child, Limit::new(connections, ports));
-            clients.push(Client {
-                channel: moved,
-                owner: child,
-                pending: None,
-                lane: None,
-                session: protocol::Session::default(),
-            });
+            open(clients, net, owner, moved, Limit::new(connections, ports));
             Ok(Outcome::Done)
         }
         Request::Network(_) => Err(Failure::Refused),
@@ -577,8 +583,12 @@ struct Name {
 }
 
 impl Name {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ask stores only valid names, which are at most LONGEST bytes"
+    )]
     fn text(&self) -> &[u8] {
-        filled(&self.text, self.len)
+        &self.text[..self.len]
     }
 }
 
@@ -626,11 +636,12 @@ impl Resolver {
         (stack, card, pool, out): (&Stack, &mut Card, &mut Pool, &mut [u8; FRAME]),
     ) -> Option<Resolution> {
         let now = clock();
-        let known = self
-            .names
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.text() == name));
-        if let Some(entry) = known.and_then(|index| self.names.get(index).copied().flatten()) {
+        let known = self.names.iter().enumerate().find_map(|(index, entry)| {
+            entry
+                .filter(|entry| entry.text() == name)
+                .map(|entry| (index, entry))
+        });
+        if let Some((_, entry)) = known {
             match entry.lookup {
                 Lookup::Found(address, until) if now < until => {
                     return Some(Resolution::Known(address));
@@ -645,16 +656,24 @@ impl Resolver {
         }
         self.target(stack)?;
         let index = known
+            .map(|(index, _)| index)
             .or_else(|| self.names.iter().position(Option::is_none))
             .unwrap_or_else(|| {
                 self.next = self.next.saturating_add(1) % NAMES;
                 self.next
             });
-        let mut text = [0; LONGEST];
-        text.get_mut(..name.len())?.copy_from_slice(name);
         let [low, high, ..] = pool.next().ok()?.to_le_bytes();
         let id = u16::from_le_bytes([low, high]);
-        let slot = self.names.get_mut(index)?;
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a valid name is at most LONGEST bytes, and the index comes from names or \
+                      is taken modulo NAMES"
+        )]
+        let (text, slot) = {
+            let mut text = [0; LONGEST];
+            text[..name.len()].copy_from_slice(name);
+            (text, &mut self.names[index])
+        };
         *slot = Some(Name {
             text,
             len: name.len(),
@@ -710,10 +729,8 @@ impl Resolver {
                 };
             }
         }
-        for index in 0..NAMES {
-            let Some(mut entry) = self.names.get(index).copied().flatten() else {
-                continue;
-            };
+        let mut names = self.names;
+        for entry in names.iter_mut().flatten() {
             let Lookup::Pending { id, at, tries } = entry.lookup else {
                 continue;
             };
@@ -730,10 +747,8 @@ impl Resolver {
                     tries: tries.saturating_add(1),
                 }
             };
-            if let Some(slot) = self.names.get_mut(index) {
-                *slot = Some(entry);
-            }
         }
+        self.names = names;
     }
 }
 
@@ -749,11 +764,11 @@ fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
     }
 }
 
-/// The first `len` bytes of `buffer`, which the code that returned `len`
-/// filled: the network stack, the card, an encoder or the kernel.
+/// The first `len` bytes of `buffer`, where the network stack, the card or
+/// an encoder that filled `buffer` returned `len`.
 #[expect(
     clippy::indexing_slicing,
-    reason = "every length passed here was returned with the buffer it describes"
+    reason = "the stack, the card and the encoders return lengths within the buffer they filled"
 )]
 fn filled(buffer: &[u8], len: usize) -> &[u8] {
     &buffer[..len]

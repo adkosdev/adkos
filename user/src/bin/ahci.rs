@@ -186,10 +186,7 @@ impl Port {
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
-        self.memory
-            .physical
-            .checked_add(offset as u64)
-            .ok_or(Error::BadAddress)
+        self.memory.bus(offset)
     }
 
     /// Issues `opcode` on `count` sectors; with none, it moves no data.

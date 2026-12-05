@@ -103,8 +103,10 @@ impl Controller {
         let timeout = timeout.max(MIN_TIMEOUT);
         let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES)?;
-        let at = |offset: usize| dma_address(&memory, offset);
-        let (submissions, completions) = (at(ADMIN_SUBMISSION_AT)?, at(ADMIN_COMPLETION_AT)?);
+        let (submissions, completions) = (
+            memory.bus(ADMIN_SUBMISSION_AT)?,
+            memory.bus(ADMIN_COMPLETION_AT)?,
+        );
         registers.write(CONFIGURATION, 0);
         settle(&registers, 0, timeout)?;
         let depths = u32::from(depth.saturating_sub(1));
@@ -156,7 +158,7 @@ impl Controller {
             }
             _ => return Err(Error::WrongObject),
         }
-        let depths = u32::from(self.depth - 1) << 16 | 1;
+        let depths = u32::from(self.depth.saturating_sub(1)) << 16 | 1;
         let interrupts = if self.line.is_some() {
             INTERRUPTS_ON
         } else {
@@ -179,7 +181,7 @@ impl Controller {
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
-        dma_address(&self.memory, offset)
+        self.memory.bus(offset)
     }
 
     fn admin(
@@ -292,14 +294,6 @@ impl block::Disk for Controller {
 fn halves(value: u64) -> [u32; 2] {
     let low = value & u64::from(u32::MAX);
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
-}
-
-/// The bus address of `offset` in `memory`.
-fn dma_address(memory: &Dma, offset: usize) -> Result<u64, Error> {
-    memory
-        .physical
-        .checked_add(offset as u64)
-        .ok_or(Error::BadAddress)
 }
 
 fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> {

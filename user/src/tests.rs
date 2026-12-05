@@ -206,3 +206,18 @@ fn nvme_queue_depth_fits_every_reported_maximum() {
     assert_eq!(depth(0xffff_0000_0003), Some(4));
     assert_eq!(super::nvme::queue_depth(0xffff, 1), None);
 }
+
+#[test]
+fn dma_bus_addresses_stay_inside_the_memory() {
+    let mut memory = page();
+    let mut dma = Dma {
+        base: memory.0.as_mut_ptr(),
+        len: 4096,
+        physical: 0x1000,
+    };
+    assert_eq!(dma.bus(0), Ok(0x1000));
+    assert_eq!(dma.bus(4096), Ok(0x2000));
+    assert_eq!(dma.bus(4097), Err(crate::Error::BadAddress));
+    dma.physical = u64::MAX;
+    assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
+}
