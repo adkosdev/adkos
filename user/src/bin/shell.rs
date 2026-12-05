@@ -778,13 +778,14 @@ fn answer_account(
     Ok(shown)
 }
 
+/// Prints why `users` refused a request. A field past its maximum does not
+/// encode, so `BadCall` from the channel means a value was too long.
 fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
     match fault {
         accounts::Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))
         }
         accounts::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
-        // A field past its maximum does not encode.
         accounts::Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
         accounts::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
     }
