@@ -5,11 +5,13 @@ use adkos_bootinfo::{
     PHYSICAL_WINDOW_AREA, Span, covers, normalize, slide,
 };
 
-use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
+use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
+const GIB_STEP: usize = 1 << 30;
+const LARGE_STEP: usize = 1 << 21;
 
 /// A kernel built for KASAN keeps its shadow at `0xffff_9000_0000_0000`, so
 /// its loader (`ADKOS_KASAN` set at build time) keeps the window below it.
@@ -46,6 +48,7 @@ pub fn prepare(
     if !x86_64::enable_no_execute() {
         return Err(BootError::NoExecuteMissing);
     }
+    #[expect(clippy::indexing_slicing, reason = "an array of one value")]
     let info = &mut firmware.allocate_array(
         1,
         BootInfo::new(
@@ -68,30 +71,27 @@ pub fn prepare(
     firmware.read_memory_map(&mut map)?;
     let top = map
         .descriptors()
-        .map(|descriptor| descriptor.start + descriptor.pages * 4096)
+        .map(|descriptor| end_of(&descriptor))
         .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
-        .next_multiple_of(GIB);
+        .checked_next_multiple_of(GIB)
+        .ok_or(Status::OUT_OF_RESOURCES)?;
     let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;
-    let offset = PHYSICAL_OFFSET + slide(x86_64::random(firmware.random()), room, GIB);
-    let window_directories = ((offset + top - 1) >> 39) - (offset >> 39) + 1;
+    let offset =
+        PHYSICAL_OFFSET.saturating_add(slide(x86_64::random(firmware.random()), room, GIB));
     let (start, end) = kernel.executable.span();
-    let (start, end) = (start + kernel.slide, end + kernel.slide);
-    let kernel_tables = (end - 1) / LARGE_PAGE - start / LARGE_PAGE + 1;
-    let tables = 7 + window_directories + top / GIB + kernel_tables + 1;
-    let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
+    let kernel_span = (
+        start.saturating_add(kernel.slide),
+        end.saturating_add(kernel.slide),
+    );
+    let tables = table_count(offset, top, kernel_span).ok_or(Status::OUT_OF_RESOURCES)?;
     let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
     let huge = {
         let ram = map
             .descriptors()
             .filter(|descriptor| descriptor.kind != MemoryType::Other)
-            .map(|descriptor| {
-                descriptor.start
-                    ..descriptor
-                        .start
-                        .saturating_add(descriptor.pages.saturating_mul(4096))
-            });
+            .map(|descriptor| descriptor.start..end_of(&descriptor));
         map_physical_memory(
             &mut address_space,
             (offset, top, x86_64::huge_pages()),
@@ -110,7 +110,7 @@ pub fn prepare(
         regions,
         info,
         address_space,
-        entry: kernel.executable.entry() + kernel.slide,
+        entry: kernel.executable.entry().saturating_add(kernel.slide),
         offset,
         command_line: span(offset, command_line),
         initrd: span(offset, initrd),
@@ -121,6 +121,29 @@ pub fn prepare(
     })
 }
 
+/// How many page tables the address space needs for a physical window of
+/// `top` bytes at `offset` and a kernel at `start..end`, or `None` when the
+/// count overflows.
+fn table_count(offset: u64, top: u64, (start, end): (u64, u64)) -> Option<usize> {
+    let last = offset.checked_add(top)?.checked_sub(1)?;
+    let window_directories = (last >> 39).checked_sub(offset >> 39)?.checked_add(1)?;
+    let kernel_tables = (end.checked_sub(1)? / LARGE_PAGE)
+        .checked_sub(start / LARGE_PAGE)?
+        .checked_add(1)?;
+    let tables = 7u64
+        .checked_add(window_directories)?
+        .checked_add(top / GIB)?
+        .checked_add(kernel_tables)?
+        .checked_add(1)?;
+    usize::try_from(tables).ok()
+}
+
+fn end_of(descriptor: &MemoryDescriptor) -> u64 {
+    descriptor
+        .start
+        .saturating_add(descriptor.pages.saturating_mul(PAGE))
+}
+
 /// Maps every gibibyte below `top`, with one 1 GiB page where the CPU allows it and RAM fills the
 /// whole gibibyte, so no page spans memory of different cache types; 2 MiB pages elsewhere.
 fn map_physical_memory(
@@ -129,15 +152,15 @@ fn map_physical_memory(
     ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
 ) -> Result<u64, Status> {
     let flags = PRESENT | WRITABLE | NO_EXECUTE;
-    let mut huge = 0;
-    for gibibyte in (0..top / GIB).map(|index| index * GIB) {
-        if huge_pages && covers(ram, &(gibibyte..gibibyte + GIB)) {
-            address_space.map_huge(offset + gibibyte, gibibyte, flags)?;
-            huge += 1;
+    let mut huge = 0u64;
+    for gibibyte in (0..top).step_by(GIB_STEP) {
+        if huge_pages && covers(ram, &(gibibyte..gibibyte.saturating_add(GIB))) {
+            address_space.map_huge(offset.saturating_add(gibibyte), gibibyte, flags)?;
+            huge = huge.saturating_add(1);
             continue;
         }
-        for physical in (0..GIB / LARGE_PAGE).map(|index| gibibyte + index * LARGE_PAGE) {
-            address_space.map_large(offset + physical, physical, flags)?;
+        for physical in (gibibyte..gibibyte.saturating_add(GIB)).step_by(LARGE_STEP) {
+            address_space.map_large(offset.saturating_add(physical), physical, flags)?;
         }
     }
     Ok(huge)
@@ -145,8 +168,8 @@ fn map_physical_memory(
 
 fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
     let code = (x86_64::enter as *const ()).addr() as u64;
-    let first = code - code % 4096;
-    for page in [first, first + 4096] {
+    let first = code & !(PAGE - 1);
+    for page in [first, first.saturating_add(PAGE)] {
         address_space.map_page(page, page, PRESENT)?;
     }
     Ok(())
@@ -156,16 +179,20 @@ fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), S
     let protected = kernel.executable.read_only_after_relocation();
     for segment in kernel.executable.segments() {
         let data = if segment.executable { 0 } else { NO_EXECUTE };
-        let first = segment.address - segment.address % 4096;
-        for page in (first..segment.end()).step_by(4096) {
+        let first = segment.address & !(PAGE - 1);
+        for page in (first..segment.end()).step_by(PAGE_SIZE) {
             let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);
             let writable = if segment.writable && !read_only {
                 WRITABLE
             } else {
                 0
             };
-            let physical = kernel.physical + (page - kernel.base);
-            address_space.map_page(page + kernel.slide, physical, PRESENT | writable | data)?;
+            let physical = page
+                .checked_sub(kernel.base)
+                .and_then(|offset| kernel.physical.checked_add(offset))
+                .ok_or(Status::LOAD_ERROR)?;
+            let virtual_address = page.saturating_add(kernel.slide);
+            address_space.map_page(virtual_address, physical, PRESENT | writable | data)?;
         }
     }
     Ok(())
@@ -223,20 +250,25 @@ fn span(offset: u64, bytes: &[u8]) -> Span {
 }
 
 fn virtual_of<T>(offset: u64, pointer: *const T) -> u64 {
-    offset + pointer.addr() as u64
+    offset.saturating_add(pointer.addr() as u64)
 }
 
 fn translate(map: &MemoryMap, regions: &mut [MemoryRegion]) -> usize {
-    let mut len = 0;
+    let mut len = 0usize;
     for (slot, descriptor) in regions.iter_mut().zip(map.descriptors()) {
         *slot = MemoryRegion {
             start: descriptor.start,
             pages: descriptor.pages,
             kind: kind(descriptor.kind),
         };
-        len += 1;
+        len = len.saturating_add(1);
     }
-    normalize(&mut regions[..len])
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the zip above stops len at the regions' length"
+    )]
+    let filled = &mut regions[..len];
+    normalize(filled)
 }
 
 const fn kind(memory: MemoryType) -> MemoryKind {

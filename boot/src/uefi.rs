@@ -86,6 +86,8 @@ struct Rng {
 const EVENT_HEADER: u32 = 14;
 const LOADER_EVENT: u32 = 0x0d;
 const EVENT_NAME: &[u8] = b"adkos signing key";
+/// Where the event's data starts: after its size and its header.
+const EVENT_DATA: usize = 4 + EVENT_HEADER as usize;
 
 #[repr(C)]
 struct Tcg2 {
@@ -164,6 +166,11 @@ const KEY_VERSION: [u16; 16] = utf16(b"AdkosKeyVersion");
 const BASE_FLOOR: [u16; 15] = utf16(b"AdkosBaseFloor");
 const NON_VOLATILE_BOOT_ONLY: u32 = 0x1 | 0x2;
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "only evaluated in constants, where a bad index fails the build"
+)]
 const fn utf16<const N: usize>(text: &[u8]) -> [u16; N] {
     let mut units = [0; N];
     let mut at = 0;
@@ -251,6 +258,10 @@ pub struct BlockDisk {
 }
 
 impl adkos_gpt::Disk for BlockDisk {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the bounce buffer holds a page, the largest chunk"
+    )]
     fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
         data.chunks_mut(PAGE_SIZE)
             .zip((block..).step_by(PAGE_SIZE / adkos_gpt::BLOCK))
@@ -274,6 +285,10 @@ impl adkos_gpt::Disk for BlockDisk {
             })
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the bounce buffer holds a page, checked above"
+    )]
     fn write(&mut self, block: u64, data: &[u8]) -> bool {
         if !data.len().is_multiple_of(adkos_gpt::BLOCK) || data.len() > PAGE_SIZE {
             return false;
@@ -365,6 +380,7 @@ const END_OF_FILE: u64 = u64::MAX;
 const ALLOCATE_ANY_PAGES: u32 = 0;
 const LOADER_DATA: u32 = 2;
 pub const PAGE_SIZE: usize = 4096;
+pub const PAGE: u64 = PAGE_SIZE as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
@@ -425,15 +441,23 @@ pub struct MemoryMap {
 }
 
 impl MemoryMap {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the firmware calls refuse a zero descriptor size"
+    )]
     pub fn capacity(&self) -> usize {
-        self.buffer.len() / self.descriptor_size.max(1)
+        self.buffer.len() / self.descriptor_size
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "read_memory_map keeps the size within the buffer"
+    )]
     pub fn descriptors(&self) -> impl Iterator<Item = MemoryDescriptor> + Clone + '_ {
         self.buffer[..self.size]
             .chunks_exact(self.descriptor_size)
             .filter_map(|raw| {
-                let field = |offset: usize| raw.get(offset..offset + 8)?.try_into().ok();
+                let field = |offset: usize| raw.get(offset..)?.first_chunk().copied();
                 Some(MemoryDescriptor {
                     kind: MemoryType::from_raw(u32::from_le_bytes(raw.get(..4)?.try_into().ok()?)),
                     start: u64::from_le_bytes(field(8)?),
@@ -464,24 +488,25 @@ impl Firmware {
     }
 
     pub fn print(&self, text: &str) {
-        let mut buffer = [0u16; 128];
-        let mut len = 0;
-        for unit in text.encode_utf16().flat_map(|unit| {
-            let carriage_return = (unit == u16::from(b'\n')).then_some(u16::from(b'\r'));
-            carriage_return.into_iter().chain(Some(unit))
-        }) {
-            if len == buffer.len() - 1 {
-                self.output(&mut buffer, len);
-                len = 0;
+        let mut units = text
+            .encode_utf16()
+            .flat_map(|unit| {
+                let carriage_return = (unit == u16::from(b'\n')).then_some(u16::from(b'\r'));
+                carriage_return.into_iter().chain(Some(unit))
+            })
+            .peekable();
+        while units.peek().is_some() {
+            let mut buffer = [0u16; 128];
+            let [text @ .., _null] = &mut buffer;
+            for (slot, unit) in text.iter_mut().zip(units.by_ref()) {
+                *slot = unit;
             }
-            buffer[len] = unit;
-            len += 1;
+            self.output(&buffer);
         }
-        self.output(&mut buffer, len);
     }
 
-    fn output(&self, buffer: &mut [u16], len: usize) {
-        buffer[len] = 0;
+    /// Writes `buffer`, which ends with a null unit, to the console.
+    fn output(&self, buffer: &[u16; 128]) {
         let console = self.system_table.console_out;
         if console.is_null() {
             return;
@@ -611,13 +636,14 @@ impl Firmware {
         let Some(tcg2) = self.locate::<Tcg2>(&TCG2) else {
             return false;
         };
-        let mut event = [0; 4 + EVENT_HEADER as usize + EVENT_NAME.len()];
+        let mut event = [0; EVENT_DATA + EVENT_NAME.len()];
         let size = u32::try_from(event.len()).unwrap_or(0);
-        for (at, field) in [(0, size), (4, EVENT_HEADER), (10, pcr), (14, LOADER_EVENT)] {
-            event[at..at + 4].copy_from_slice(&field.to_le_bytes());
-        }
+        event[0..4].copy_from_slice(&size.to_le_bytes());
+        event[4..8].copy_from_slice(&EVENT_HEADER.to_le_bytes());
         event[8..10].copy_from_slice(&1u16.to_le_bytes());
-        event[4 + EVENT_HEADER as usize..].copy_from_slice(EVENT_NAME);
+        event[10..14].copy_from_slice(&pcr.to_le_bytes());
+        event[14..18].copy_from_slice(&LOADER_EVENT.to_le_bytes());
+        event[EVENT_DATA..].copy_from_slice(EVENT_NAME);
         // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and the data and event buffers live across the call.
         let status = unsafe {
             ((*tcg2).hash_log_extend_event)(
@@ -654,6 +680,9 @@ impl Firmware {
         kind: MemoryType,
         pages: usize,
     ) -> Result<&'static mut [u8], Status> {
+        let len = pages
+            .checked_mul(PAGE_SIZE)
+            .ok_or(Status::OUT_OF_RESOURCES)?;
         let mut address = 0;
         // SAFETY: boot services are active and `address` is a valid output location.
         unsafe {
@@ -669,7 +698,7 @@ impl Firmware {
             usize::try_from(address).map_err(|_| Status::LOAD_ERROR)?,
         );
         // SAFETY: the firmware just allocated `pages` pages at `pointer` for the loader only.
-        Ok(unsafe { core::slice::from_raw_parts_mut(pointer, pages * PAGE_SIZE) })
+        Ok(unsafe { core::slice::from_raw_parts_mut(pointer, len) })
     }
 
     pub fn disks(&self) -> impl Iterator<Item = BlockDisk> + '_ {
@@ -758,11 +787,11 @@ impl Firmware {
         let mut read = size;
         // SAFETY: the buffer has room for `read` bytes, which the firmware never exceeds.
         unsafe { ((*file).read)(file, &raw mut read, buffer.as_mut_ptr()) }.result()?;
-        if read == size {
-            Ok(&buffer[..size])
-        } else {
-            Err(Status::LOAD_ERROR)
-        }
+        let buffer: &'static [u8] = buffer;
+        buffer
+            .get(..size)
+            .filter(|_| read == size)
+            .ok_or(Status::LOAD_ERROR)
     }
 
     fn protocol<T>(&self, handle: Handle, guid: &Guid) -> Result<*mut T, Status> {
@@ -788,8 +817,11 @@ impl Firmware {
         if status != Status::BUFFER_TOO_SMALL || descriptor_size == 0 {
             return Err(status);
         }
-        let slack = 32 * descriptor_size;
-        let pages = (size + slack).div_ceil(PAGE_SIZE);
+        let pages = descriptor_size
+            .checked_mul(32)
+            .and_then(|slack| size.checked_add(slack))
+            .ok_or(Status::OUT_OF_RESOURCES)?
+            .div_ceil(PAGE_SIZE);
         let buffer = self.allocate_pages(MemoryType::LoaderData, pages)?;
         Ok(MemoryMap {
             buffer,
@@ -811,6 +843,9 @@ impl Firmware {
             )
         }
         .result()?;
+        if size > map.buffer.len() || map.descriptor_size == 0 {
+            return Err(Status::LOAD_ERROR);
+        }
         map.size = size;
         Ok(key)
     }

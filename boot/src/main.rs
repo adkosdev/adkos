@@ -1,6 +1,5 @@
 #![no_std]
 #![no_main]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 mod handoff;
 mod slots;
@@ -11,7 +10,7 @@ use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
-use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
+use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
 
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
@@ -25,7 +24,7 @@ const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 const KASLR_SPAN: u64 = 1 << 30;
-const KASLR_ALIGN: u64 = PAGE_SIZE as u64;
+const KASLR_ALIGN: u64 = PAGE;
 
 #[derive(Debug)]
 enum BootError {
@@ -254,8 +253,9 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
     let (record, hashes) = rest.split_at_mut(RELEASE);
     domain.copy_from_slice(BOOT_DOMAIN);
     record.copy_from_slice(image.release);
-    hashes[..64].copy_from_slice(&adkos_sign::sha512(image.kernel));
-    hashes[64..].copy_from_slice(&adkos_sign::sha512(image.initrd));
+    let (kernel_hash, initrd_hash) = hashes.split_at_mut(64);
+    kernel_hash.copy_from_slice(&adkos_sign::sha512(image.kernel));
+    initrd_hash.copy_from_slice(&adkos_sign::sha512(image.initrd));
     if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
         return Err(BootError::SignatureInvalid);
     }
@@ -298,18 +298,32 @@ fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
         })
         .map_err(BootError::KernelInvalid)?;
     let (start, end) = executable.span();
-    let base = start - start % PAGE_SIZE as u64;
-    let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
-    let room = KASLR_SPAN
-        .checked_sub((end - base).next_multiple_of(KASLR_ALIGN))
+    let base = start & !(PAGE - 1);
+    let size = end.checked_sub(base).ok_or(OVERFLOW)?;
+    let pages = to_usize(size)?.div_ceil(PAGE_SIZE);
+    let room = size
+        .checked_next_multiple_of(KASLR_ALIGN)
+        .and_then(|size| KASLR_SPAN.checked_sub(size))
         .filter(|_| base == KERNEL_BASE)
-        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?;
+        .ok_or(OVERFLOW)?;
     Ok(Layout {
         executable,
         base,
         pages,
         room,
     })
+}
+
+const OVERFLOW: BootError = BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow);
+
+/// The `len` bytes of `image` at virtual `address`, where `image` starts at
+/// `base`.
+fn place(image: &mut [u8], base: u64, address: u64, len: usize) -> Result<&mut [u8], BootError> {
+    let offset = to_usize(address.checked_sub(base).ok_or(OVERFLOW)?)?;
+    image
+        .get_mut(offset..)
+        .and_then(|rest| rest.get_mut(..len))
+        .ok_or(OVERFLOW)
 }
 
 fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
@@ -324,12 +338,10 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);
     for segment in executable.segments() {
-        let offset = to_usize(segment.address - base)?;
-        image[offset..offset + segment.data.len()].copy_from_slice(segment.data);
+        place(image, base, segment.address, segment.data.len())?.copy_from_slice(segment.data);
     }
     for (target, addend) in executable.relocations() {
-        let offset = to_usize(target - base)?;
-        image[offset..offset + 8].copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
+        place(image, base, target, 8)?.copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
     }
     let physical = image.as_ptr().addr() as u64;
     let _ = writeln!(
@@ -353,7 +365,7 @@ fn read_optional(firmware: &Firmware, path: &str) -> Result<&'static [u8], Statu
 }
 
 fn to_usize(value: u64) -> Result<usize, BootError> {
-    usize::try_from(value).map_err(|_| BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))
+    usize::try_from(value).map_err(|_| OVERFLOW)
 }
 
 #[panic_handler]

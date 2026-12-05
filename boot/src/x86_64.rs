@@ -21,7 +21,7 @@ impl AddressSpace {
     }
 
     pub fn root(&self) -> u64 {
-        self.physical(0)
+        self.tables.as_ptr().addr() as u64
     }
 
     pub fn map_huge(
@@ -30,8 +30,7 @@ impl AddressSpace {
         physical: u64,
         flags: u64,
     ) -> Result<(), Status> {
-        let pointers = self.walk(virtual_address, 1)?;
-        self.tables[pointers][index(virtual_address, 2)] = physical | flags | HUGE;
+        *self.leaf(virtual_address, 1)? = physical | flags | HUGE;
         Ok(())
     }
 
@@ -41,8 +40,7 @@ impl AddressSpace {
         physical: u64,
         flags: u64,
     ) -> Result<(), Status> {
-        let directory = self.walk(virtual_address, 2)?;
-        self.tables[directory][index(virtual_address, 1)] = physical | flags | HUGE;
+        *self.leaf(virtual_address, 2)? = physical | flags | HUGE;
         Ok(())
     }
 
@@ -52,39 +50,56 @@ impl AddressSpace {
         physical: u64,
         flags: u64,
     ) -> Result<(), Status> {
-        let table = self.walk(virtual_address, 3)?;
-        self.tables[table][index(virtual_address, 0)] = physical | flags;
+        *self.leaf(virtual_address, 3)? = physical | flags;
         Ok(())
     }
 
-    fn walk(&mut self, virtual_address: u64, depth: u32) -> Result<usize, Status> {
-        (0..depth).try_fold(0, |table, level| {
-            self.child(table, index(virtual_address, 3 - level))
-        })
+    /// The entry that maps `virtual_address` in the table `depth` levels
+    /// below the root, making the tables on the way.
+    fn leaf(&mut self, virtual_address: u64, depth: usize) -> Result<&mut u64, Status> {
+        let mut levels = SHIFTS.iter().map(|&shift| index(virtual_address, shift));
+        let table = levels
+            .by_ref()
+            .take(depth)
+            .try_fold(0, |table, slot| self.child(table, slot))?;
+        let slot = levels.next().ok_or(Status::LOAD_ERROR)?;
+        self.entry(table, slot)
     }
 
     fn child(&mut self, table: usize, slot: usize) -> Result<usize, Status> {
-        let entry = self.tables[table][slot];
+        let root = self.root();
+        let entry = *self.entry(table, slot)?;
         if entry & PRESENT != 0 {
-            return usize::try_from(((entry & ADDRESS) - self.physical(0)) / TABLE_SIZE)
-                .map_err(|_| Status::LOAD_ERROR);
+            return (entry & ADDRESS)
+                .checked_sub(root)
+                .map(|offset| offset / TABLE_SIZE)
+                .and_then(|child| usize::try_from(child).ok())
+                .ok_or(Status::LOAD_ERROR);
         }
         let child = self.used;
-        if child == self.tables.len() {
-            return Err(Status::OUT_OF_RESOURCES);
-        }
-        self.used += 1;
-        self.tables[table][slot] = self.physical(child) | PRESENT | WRITABLE;
+        let address = self.physical(child).ok_or(Status::OUT_OF_RESOURCES)?;
+        self.used = child.saturating_add(1);
+        *self.entry(table, slot)? = address | PRESENT | WRITABLE;
         Ok(child)
     }
 
-    fn physical(&self, table: usize) -> u64 {
-        self.tables.as_ptr().addr() as u64 + table as u64 * TABLE_SIZE
+    fn entry(&mut self, table: usize, slot: usize) -> Result<&mut u64, Status> {
+        self.tables
+            .get_mut(table)
+            .and_then(|table| table.get_mut(slot))
+            .ok_or(Status::LOAD_ERROR)
+    }
+
+    fn physical(&self, table: usize) -> Option<u64> {
+        Some(self.tables.get(table)?.as_ptr().addr() as u64)
     }
 }
 
-const fn index(virtual_address: u64, level: u32) -> usize {
-    ((virtual_address >> (12 + 9 * level)) & 511) as usize
+/// The shift of the address bits that index each level, from the root down.
+const SHIFTS: [u32; 4] = [39, 30, 21, 12];
+
+const fn index(virtual_address: u64, shift: u32) -> usize {
+    ((virtual_address >> shift) & 511) as usize
 }
 
 /// A word for KASLR from `RDSEED`, `RDRAND` and the firmware's random bytes
