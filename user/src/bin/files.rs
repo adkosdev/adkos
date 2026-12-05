@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -63,7 +62,9 @@ impl adkos_gpt::Disk for Whole<'_> {
         let mut whole = [0; BLOCK];
         data.chunks_mut(BLOCK).zip(block..).all(|(chunk, at)| {
             self.0.read(at, &mut whole) && {
-                chunk.copy_from_slice(&whole[..chunk.len()]);
+                for (byte, &read) in chunk.iter_mut().zip(&whole) {
+                    *byte = read;
+                }
                 true
             }
         })
@@ -73,7 +74,9 @@ impl adkos_gpt::Disk for Whole<'_> {
         let mut whole = [0; BLOCK];
         data.chunks(BLOCK).zip(block..).all(|(chunk, at)| {
             whole.fill(0);
-            whole[..chunk.len()].copy_from_slice(chunk);
+            for (byte, &written) in whole.iter_mut().zip(chunk) {
+                *byte = written;
+            }
             self.0.write(at, &whole)
         })
     }
@@ -116,9 +119,18 @@ struct Volume {
     first: u64,
 }
 
+impl Volume {
+    /// Where the volume's `block` lies on the disk.
+    fn on_disk(&self, block: u64) -> Option<u64> {
+        block.checked_add(self.first)
+    }
+}
+
 impl Device for Volume {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let read = self.disk.read(block + self.first, data);
+        let read = self
+            .on_disk(block)
+            .is_some_and(|at| self.disk.read(at, data));
         if let (true, Some(cipher)) = (read, &self.cipher) {
             cipher.decrypt(block, data);
         }
@@ -126,7 +138,9 @@ impl Device for Volume {
     }
 
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
-        let read = self.disk.read_blocks(block + self.first, data);
+        let read = self
+            .on_disk(block)
+            .is_some_and(|at| self.disk.read_blocks(at, data));
         if let (true, Some(cipher)) = (read, &self.cipher) {
             for (index, data) in (block..).zip(data) {
                 cipher.decrypt(index, data);
@@ -136,12 +150,15 @@ impl Device for Volume {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let Some(at) = self.on_disk(block) else {
+            return false;
+        };
         let Some(cipher) = &self.cipher else {
-            return self.disk.write(block + self.first, data);
+            return self.disk.write(at, data);
         };
         let mut sealed = *data;
         cipher.encrypt(block, &mut sealed);
-        self.disk.write(block + self.first, &sealed)
+        self.disk.write(at, &sealed)
     }
 
     fn flush(&mut self) -> bool {
@@ -282,13 +299,13 @@ fn stored_header(sectors: &[[u8; BLOCK]; HEADER_SECTORS]) -> Option<&[u8]> {
 fn header_sectors(header: &[u8]) -> Option<[[u8; BLOCK]; HEADER_SECTORS]> {
     let len = u16::try_from(header.len()).ok()?;
     let mut sectors = [[0; BLOCK]; HEADER_SECTORS];
-    let bytes = sectors.as_flattened_mut();
-    let start = CRYPT.len() + 2;
-    bytes[..CRYPT.len()].copy_from_slice(CRYPT);
-    bytes[CRYPT.len()..start].copy_from_slice(&len.to_le_bytes());
-    bytes
-        .get_mut(start..start + header.len())?
-        .copy_from_slice(header);
+    let (magic, rest) = sectors
+        .as_flattened_mut()
+        .split_at_mut_checked(CRYPT.len())?;
+    magic.copy_from_slice(CRYPT);
+    let (size, rest) = rest.split_first_chunk_mut()?;
+    *size = len.to_le_bytes();
+    rest.get_mut(..header.len())?.copy_from_slice(header);
     Some(sectors)
 }
 
@@ -350,7 +367,7 @@ fn seal_key(key: &[u8; KEY]) -> [u8; SEAL_KEY] {
 fn main(argument: u64) -> u64 {
     let disks = argument & 0xff;
     let token = argument >> 8;
-    let users = FIRST_DISK + disks;
+    let users = FIRST_DISK.saturating_add(disks);
     match mount_first(disks, token, users) {
         Ok(Some(fs)) => serve(fs, [SHELL, users]),
         Ok(None) => {
@@ -369,7 +386,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
-        let Ok(client) = block::Client::open(FIRST_DISK + index) else {
+        let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
             continue;
         };
         let mut disk = Disk(client);
@@ -459,12 +476,15 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
         else {
             return 0;
         };
-        let client = clients[ready];
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "ready is below clients.len(), and there is a session per client"
+        )]
+        let (client, session) = (clients[ready], &mut sessions[ready]);
         let Ok((header, body, moved)) = protocol::wait_message(client, &mut request) else {
             return 0;
         };
         let owner = client == clients[1];
-        let session = &mut sessions[ready];
         let sent = reply_to(
             &mut fs,
             (client, owner, session),
