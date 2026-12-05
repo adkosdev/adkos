@@ -1,0 +1,270 @@
+//! Channels and waiting: channel pairs, sending, and receiving and waiting
+//! on channels, interrupts, process exits and memory pressure.
+
+use alloc::vec::Vec;
+
+use super::{
+    Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights, System,
+    UserAccess, read_message,
+};
+
+impl System {
+    pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
+        let [first, second] = self.channel();
+        let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
+        let Some(one) = self.grant(call.id, first, rights) else {
+            self.retain(first);
+            self.release(first);
+            return Err(Error::NoMemory);
+        };
+        let Some(other) = self.grant(call.id, second, rights) else {
+            let _ = self.close(call, one);
+            return Err(Error::NoMemory);
+        };
+        Ok(one | other << 32)
+    }
+
+    pub(super) fn close(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        self.check(call, handle, Rights::NONE, "close")?;
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let object = process.handles.close(handle)?;
+        self.release(object);
+        Ok(0)
+    }
+
+    fn take(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        needed: Rights,
+        operation: &str,
+    ) -> Result<Handle, Error> {
+        self.check(call, handle, needed, operation)?;
+        self.processes
+            .get_mut(&call.id)
+            .and_then(|process| process.handles.take(handle))
+            .ok_or(Error::BadHandle)
+    }
+
+    pub(super) fn send(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        transfer: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::WRITE, "send")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let peer = 1 - end;
+        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
+        if channel.references[peer] == 0 {
+            return Err(Error::PeerClosed);
+        }
+        let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        if sender.messages == 0 {
+            return Err(Error::WouldBlock);
+        }
+        let owner = (call.id, sender.serial);
+        if transfer == handle {
+            return Err(Error::AccessDenied);
+        }
+        if transfer != NO_HANDLE {
+            self.check(call, transfer, Rights::TRANSFER, "transfer")?;
+        }
+        let mut bytes = Vec::with_capacity(MAX_MESSAGE);
+        bytes.extend_from_slice(&read_message(call, address, len)?);
+        let handle = if transfer == NO_HANDLE {
+            None
+        } else {
+            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
+        };
+        if let Some(channel) = self.channels[id].as_mut() {
+            channel.inbox[peer].push_back(Message {
+                bytes,
+                handle,
+                sender: Some(owner),
+            });
+        }
+        if let Some(sender) = self.processes.get_mut(&call.id) {
+            sender.messages -= 1;
+        }
+        self.notify(Object::Channel { id, end: peer });
+        Ok(len)
+    }
+
+    pub(super) fn wait(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        count: u64,
+        deadline: u64,
+    ) -> Result<Option<u64>, Error> {
+        let limit = self
+            .processes
+            .get(&call.id)
+            .map_or(0, |process| process.handles.limit());
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&count| count <= limit)
+            .ok_or(Error::BadAddress)?;
+        let bytes = if count == 0 {
+            Vec::new()
+        } else {
+            call.user
+                .read(address, count * 8)
+                .ok_or(Error::BadAddress)?
+        };
+        let mut objects = Vec::with_capacity(count);
+        for chunk in bytes.chunks_exact(8) {
+            let mut handle = [0; 8];
+            handle.copy_from_slice(chunk);
+            let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
+            if !matches!(
+                object,
+                Object::Channel { .. }
+                    | Object::Interrupt { .. }
+                    | Object::Process { .. }
+                    | Object::Pressure { .. }
+            ) {
+                return Err(Error::WrongObject);
+            }
+            objects.push(object);
+        }
+        for (index, &object) in objects.iter().enumerate() {
+            if self.ready(call, object) {
+                self.waiting.remove(&call.id);
+                return Ok(Some(index as u64));
+            }
+        }
+        if deadline != FOREVER && call.user.clock() >= deadline {
+            self.waiting.remove(&call.id);
+            return Err(Error::TimedOut);
+        }
+        self.waiting.insert(call.id, objects);
+        if self
+            .processes
+            .get(&call.id)
+            .is_some_and(|process| !process.revoked.is_empty())
+            && !self.wakes.contains(&call.id)
+        {
+            self.wakes.push(call.id);
+        }
+        Ok(None)
+    }
+
+    fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
+        match object {
+            Object::Channel { id, end } => self.channels[id].as_ref().is_none_or(|channel| {
+                !channel.inbox[end].is_empty() || channel.references[1 - end] == 0
+            }),
+            Object::Interrupt { vector } => call.user.interrupted(vector),
+            Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
+            Object::Pressure { id, serial } => {
+                let free = call.user.stats().free_kib / 4;
+                self.raised(call.id, (id, serial), free)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn notify(&mut self, object: Object) {
+        let woken = self
+            .waiting
+            .iter()
+            .filter(|(_, objects)| objects.contains(&object))
+            .map(|(&id, _)| id)
+            .collect::<Vec<_>>();
+        for id in woken {
+            self.waiting.remove(&id);
+            self.wakes.push(id);
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        capacity: u64,
+        received: u64,
+    ) -> Result<u64, Error> {
+        let (id, end) = match self.check(call, handle, Rights::READ, "receive")? {
+            (Object::Channel { id, end }, _) => (id, end),
+            (Object::Pressure { id, serial }, _) => {
+                let free = call.user.stats().free_kib / 4;
+                let level = self.level((id, serial), free).ok_or(Error::PeerClosed)?;
+                if capacity < 8
+                    || !call.user.write(address, &level.to_le_bytes())
+                    || !call.user.write(received, &NO_HANDLE.to_le_bytes())
+                {
+                    return Err(Error::BadAddress);
+                }
+                if let Some(process) = self.processes.get_mut(&call.id) {
+                    process.seen.insert(serial, level);
+                }
+                return Ok(8);
+            }
+            (Object::Process { id }, _) => {
+                let report = self
+                    .exit(id)
+                    .and_then(|exit| exit.report.as_ref())
+                    .ok_or(Error::WouldBlock)?;
+                return if report.len() as u64 <= capacity
+                    && call.user.write(address, report)
+                    && call.user.write(received, &NO_HANDLE.to_le_bytes())
+                {
+                    Ok(report.len() as u64)
+                } else {
+                    Err(Error::BadAddress)
+                };
+            }
+            _ => return Err(Error::WrongObject),
+        };
+        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
+        let Some(message) = channel.inbox[end].front() else {
+            return Err(if channel.references[1 - end] == 0 {
+                Error::PeerClosed
+            } else {
+                Error::WouldBlock
+            });
+        };
+        let len = message.bytes.len() as u64;
+        if len > capacity {
+            return if call.user.write(received, &len.to_le_bytes()) {
+                Err(Error::NoMemory)
+            } else {
+                Err(Error::BadAddress)
+            };
+        }
+        if !call.user.write(address, &message.bytes) {
+            return Err(Error::BadAddress);
+        }
+        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let slot = match message.handle {
+            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
+            None => None,
+        };
+        if !call
+            .user
+            .write(received, &slot.unwrap_or(NO_HANDLE).to_le_bytes())
+        {
+            return Err(Error::BadAddress);
+        }
+        let message = self.channels[id]
+            .as_mut()
+            .and_then(|channel| channel.inbox[end].pop_front())
+            .ok_or(Error::WouldBlock)?;
+        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
+            process.handles.insert(handle);
+        }
+        self.repay_message(&message);
+        Ok(message.bytes.len() as u64)
+    }
+}
