@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_proto::echo::{self, LendRequest, PingResponse, Request};
 use adkos_user::{Ring, Shared, protocol, write};
@@ -23,7 +22,7 @@ fn drain(memory: u64, console: u64) -> u64 {
     let mut message = [0; 8];
     for index in 0..10 {
         if ring.pop(&mut message) != Some(5)
-            || message[..5] != [b'r', b'i', b'n', b'g', b'0' + index]
+            || message[..5] != [b'r', b'i', b'n', b'g', b'0'.saturating_add(index)]
         {
             return 7;
         }
@@ -69,14 +68,14 @@ fn next<'a>(
     level: u32,
 ) -> Option<(Header, Request<'a>)> {
     let (header, body, handle) = protocol::wait_message(CHANNEL, buffer).ok()?;
-    let count = match handle {
+    let received = match handle {
         Some(handle) => {
             handles[0] = handle;
-            1
+            &handles[..]
         }
-        None => 0,
+        None => &[],
     };
-    let request = Request::decode(&header, body, &handles[..count], level).ok()?;
+    let request = Request::decode(&header, body, received, level).ok()?;
     Some((header, request))
 }
 
@@ -113,7 +112,7 @@ fn main(_: u64) -> u64 {
             )) if rounds == ROUNDS => return drain(memory, console),
             _ => return 3,
         };
-        rounds += 1;
+        rounds = rounds.saturating_add(1);
         let answer = Header {
             kind: Kind::Response,
             ..header
