@@ -254,11 +254,10 @@ pub fn remapping<'a>(
 /// entry is shorter than its 16-byte header.
 fn hardware_unit(entry: &[u8]) -> Option<RemappingUnit<'_>> {
     let (header, scopes) = entry.split_first_chunk::<16>()?;
-    let [_, _, _, _, flags, _, segment_low, segment_high, base @ ..] = *header;
     Some(RemappingUnit {
-        base: u64::from_le_bytes(base),
-        segment: u16::from_le_bytes([segment_low, segment_high]),
-        all: flags & INCLUDE_ALL != 0,
+        base: u64_at(header, 8),
+        segment: u16::from_le_bytes([header[6], header[7]]),
+        all: header[4] & INCLUDE_ALL != 0,
         scopes: Scopes { bytes: scopes },
     })
 }
@@ -624,37 +623,37 @@ fn parse_madt(
 
 /// The ID and flags of a MADT local APIC entry, or `None` if it is short.
 fn local_apic(entry: &[u8]) -> Option<(u32, u32)> {
-    let [_, _, _, id, flags @ ..] = *entry.first_chunk::<8>()?;
-    Some((u32::from(id), u32::from_le_bytes(flags)))
+    let entry = entry.first_chunk::<8>()?;
+    Some((u32::from(entry[3]), u32_at(entry, 4)))
 }
 
 /// The ID and flags of a MADT local x2APIC entry, or `None` if it is short.
 fn local_x2apic(entry: &[u8]) -> Option<(u32, u32)> {
-    let [_, _, _, _, id @ .., f0, f1, f2, f3, _, _, _, _] = *entry.first_chunk::<16>()?;
-    Some((u32::from_le_bytes(id), u32::from_le_bytes([f0, f1, f2, f3])))
+    let entry = entry.first_chunk::<16>()?;
+    Some((u32_at(entry, 4), u32_at(entry, 8)))
 }
 
 /// The I/O APIC a MADT entry describes, or `None` if it is short.
 fn io_apic(entry: &[u8]) -> Option<IoApic> {
-    let [_, _, id, _, a0, a1, a2, a3, base @ ..] = *entry.first_chunk::<12>()?;
+    let entry = entry.first_chunk::<12>()?;
     Some(IoApic {
-        id,
-        address: u64::from(u32::from_le_bytes([a0, a1, a2, a3])),
-        base: u32::from_le_bytes(base),
+        id: entry[2],
+        address: u64::from(u32_at(entry, 4)),
+        base: u32_at(entry, 8),
     })
 }
 
 /// The ISA line a MADT interrupt source override replaces and its new
 /// route, or `None` if the entry is short.
 fn isa_override(entry: &[u8]) -> Option<(u8, Route)> {
-    let [_, _, _, line, g0, g1, g2, g3, flags_low, flags_high] = *entry.first_chunk::<10>()?;
-    let flags = u16::from_le_bytes([flags_low, flags_high]);
+    let entry = entry.first_chunk::<10>()?;
+    let flags = u16::from_le_bytes([entry[8], entry[9]]);
     let route = Route {
-        gsi: u32::from_le_bytes([g0, g1, g2, g3]),
+        gsi: u32_at(entry, 4),
         low_active: flags & 3 == 3,
         level: flags >> 2 & 3 == 3,
     };
-    Some((line, route))
+    Some((entry[3], route))
 }
 
 fn read(memory: &impl PhysicalMemory, address: u64, len: usize) -> Result<&[u8], Error> {
