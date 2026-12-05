@@ -185,20 +185,24 @@ pub struct Stream<'a> {
 impl Stream<'_> {
     pub fn write_all(&self, bytes: &[u8]) -> Result<(), Error> {
         let mut reply = [0; lane::MESSAGE];
-        let mut sent = 0;
-        while sent < bytes.len() {
-            let end = bytes.len().min(sent + socket::MAX_DATA);
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let chunk = rest.get(..socket::MAX_DATA).unwrap_or(rest);
             let request = socket::Request::Write(
                 socket::WriteRequest::default()
                     .with_id(self.id)
-                    .with_data(Bytes(&bytes[sent..end])),
+                    .with_data(Bytes(chunk)),
             );
             let written: socket::WriteResponse = self
                 .network
                 .call(&request, &mut reply)
                 .map_err(|_| Error::PeerClosed)?;
-            sent += usize::from(written.written);
-            if sent < bytes.len() {
+            let written = usize::from(written.written);
+            if written > chunk.len() {
+                return Err(Error::BadAddress);
+            }
+            rest = rest.get(written..).ok_or(Error::BadAddress)?;
+            if !rest.is_empty() {
                 let request = socket::Request::Writable(
                     socket::WritableRequest::default()
                         .with_id(self.id)
@@ -230,7 +234,7 @@ impl Stream<'_> {
                 .call::<socket::ReadResponse<'_>>(&request, &mut reply)
             {
                 Ok(read) if read.data.0.is_empty() => return Err(Error::TimedOut),
-                Ok(read) if received.len() + read.data.0.len() <= LARGEST => {
+                Ok(read) if read.data.0.len() <= LARGEST.saturating_sub(received.len()) => {
                     received.extend_from_slice(read.data.0);
                 }
                 Ok(_) => return Err(Error::NoMemory),
