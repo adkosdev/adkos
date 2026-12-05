@@ -1,0 +1,192 @@
+//! What a process can ask about the system: entropy, handle descriptions,
+//! port access and system records.
+
+use alloc::string::String;
+use core::fmt::Write;
+
+use super::{Call, Error, MAX_MESSAGE, Object, Rights, Stats, System, UserAccess, read_message};
+
+impl System {
+    pub(super) fn entropy(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, Error> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&len| (1..=crate::random::MAX_REQUEST).contains(&len))
+            .ok_or(Error::BadAddress)?;
+        let mut bytes = [0; crate::random::MAX_REQUEST];
+        call.user.entropy(&mut self.random);
+        if !self.random.fill(&mut bytes[..len]) {
+            return Err(Error::WouldBlock);
+        }
+        if call.user.write(address, &bytes[..len]) {
+            Ok(len as u64)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    pub(super) fn describe(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Display(display), _) = self.check(call, handle, Rights::READ, "describe")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let fields = [
+            display.width,
+            display.height,
+            display.stride,
+            display.format,
+        ];
+        let mut bytes = [0; adkos_abi::display::FIELDS * 8];
+        for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
+            chunk.copy_from_slice(&u64::from(field).to_le_bytes());
+        }
+        if call.user.write(address, &bytes) {
+            Ok(0)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    pub(super) fn port(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        offset: u64,
+        width: u64,
+        value: Option<u64>,
+    ) -> Result<u64, Error> {
+        let (needed, operation) = match value {
+            Some(_) => (Rights::WRITE, "write port"),
+            None => (Rights::READ, "read port"),
+        };
+        let (Object::Ports { base, count }, _) = self.check(call, handle, needed, operation)?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let width = u8::try_from(width)
+            .ok()
+            .filter(|width| [1, 2, 4].contains(width))
+            .ok_or(Error::BadAddress)?;
+        let port = u16::try_from(offset)
+            .ok()
+            .filter(|&offset| offset.is_multiple_of(width.into()))
+            .filter(|&offset| u32::from(offset) + u32::from(width) <= u32::from(count))
+            .filter(|&offset| u32::from(base) + u32::from(offset) + u32::from(width) <= 0x1_0000)
+            .map(|offset| base + offset)
+            .ok_or(Error::BadAddress)?;
+        match value {
+            Some(value) => {
+                let value = u32::try_from(value)
+                    .ok()
+                    .filter(|&value| u64::from(value) >> (8 * u64::from(width)) == 0)
+                    .ok_or(Error::BadAddress)?;
+                call.user.port_out(port, value, width);
+                Ok(0)
+            }
+            None => Ok(u64::from(call.user.port_in(port, width))),
+        }
+    }
+
+    pub(super) fn query(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        reply: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Namespace, _) = self.check(call, handle, Rights::READ, "query")? else {
+            return Err(Error::WrongObject);
+        };
+        let path = read_message(call, address, len)?;
+        let path = core::str::from_utf8(&path).map_err(|_| Error::BadAddress)?;
+        let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+        let (branch, child) = (segments.next(), segments.next());
+        if segments.next().is_some() {
+            return Err(Error::NotFound);
+        }
+        let records = self
+            .records(branch, call.user.stats())
+            .ok_or(Error::NotFound)?;
+        let records = match child {
+            None => records.as_str(),
+            Some(child) => records
+                .lines()
+                .find(|line| key(line) == Some(child))
+                .ok_or(Error::NotFound)?,
+        };
+        if records.len() > MAX_MESSAGE {
+            return Err(Error::NoMemory);
+        }
+        if call.user.write(reply, records.as_bytes()) {
+            Ok(records.len() as u64)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    fn records(&self, branch: Option<&str>, stats: Stats) -> Option<String> {
+        let mut out = String::new();
+        match branch {
+            None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
+            Some("proc") => {
+                for (id, process) in &self.processes {
+                    let handles = process.handles.held();
+                    let _ = writeln!(out, "id={id} handles={handles}");
+                }
+            }
+            Some("sys") => {
+                let Stats {
+                    free_kib,
+                    ticks,
+                    usage: (busy, idle),
+                } = stats;
+                let _ = write!(
+                    out,
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
+                );
+            }
+            Some("dev") => {
+                for (name, object) in &self.devices {
+                    let _ = match object {
+                        Object::Display(display) => writeln!(
+                            out,
+                            "name={name} kind=display width={} height={}",
+                            display.width, display.height
+                        ),
+                        Object::Ports { base, count } => {
+                            writeln!(out, "name={name} kind=ports base={base:#x} count={count}")
+                        }
+                        Object::Registers { base, size } => {
+                            writeln!(
+                                out,
+                                "name={name} kind=registers base={base:#x} count={size}"
+                            )
+                        }
+                        Object::Pci(pci) => writeln!(
+                            out,
+                            "name={name}-{:02x}:{:02x}.{} kind=pci vendor={:#06x} id={:#06x} class={:#06x}",
+                            pci.bus, pci.device, pci.function, pci.vendor, pci.id, pci.class
+                        ),
+                        _ => writeln!(out, "name={name}"),
+                    };
+                }
+            }
+            Some(_) => return None,
+        }
+        Some(out)
+    }
+}
+
+fn key(record: &str) -> Option<&str> {
+    Some(record.split(' ').next()?.split_once('=')?.1)
+}
