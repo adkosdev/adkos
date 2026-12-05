@@ -29,7 +29,6 @@ const PROBE_WAITS: u32 = 100_000;
 const MEMORY_SPACE: u32 = 1 << 1;
 const BUS_MASTER: u32 = 1 << 2;
 
-const MAX_UNITS: usize = 8;
 const PAGE: u64 = 0x1000;
 const AMD_REGISTERS: u64 = 0x4000;
 const PCI_ADDRESS: u16 = 0xcf8;
@@ -266,11 +265,10 @@ impl Hardware for Unit {
 fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
     segment == 0
         && base.saturating_add(size) <= adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
-        && units.len() < MAX_UNITS
         && units.iter().all(|remapper| remapper.unit.base != base)
 }
 
-pub fn start_amd(scope: &AmdUnit) -> bool {
+pub fn start_amd(scope: &AmdUnit<'_>) -> bool {
     let state = &mut *IOMMU.lock();
     state.present = true;
     state.registers.push((scope.base, AMD_REGISTERS));
@@ -285,47 +283,49 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
     let Ok(iommu) = AmdIommu::new(&mut unit) else {
         return false;
     };
+    let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
+    scope.devices(
+        |first, last| ranges.push(first..=last),
+        |id, source| io_apics.push((id, source)),
+    );
     units.push(Remapper {
         engine: Engine::Amd(iommu),
         unit,
         all: false,
         scope: Scope {
             devices: Vec::new(),
-            ranges: scope
-                .ranges
-                .iter()
-                .flatten()
-                .map(|&(first, last)| first..=last)
-                .collect(),
+            ranges,
         },
         resolved: true,
-        io_apics: scope.io_apics.iter().flatten().copied().collect(),
+        io_apics,
     });
     true
 }
 
-pub fn start(scope: &RemappingUnit) -> bool {
+pub fn start(scope: &RemappingUnit<'_>) -> bool {
     let (devices, io_apics, complete) = resolve(scope);
     let mut state = IOMMU.lock();
     state.present = true;
     state.registers.push((scope.base, PAGE));
     let Err(devices) = start_unit(&mut state.units, scope, (devices, complete), io_apics) else {
-        if !(complete && scope.complete) {
+        if !complete {
             state.lost.add(None);
         }
         return true;
     };
     if scope.segment == 0 && !scope.all {
-        state
-            .lost
-            .add((complete && scope.complete).then_some(devices));
+        state.lost.add(complete.then_some(devices));
     }
     false
 }
 
-fn resolve(scope: &RemappingUnit) -> (Scope, Vec<(u8, u16)>, bool) {
+fn resolve(scope: &RemappingUnit<'_>) -> (Scope, Vec<(u8, u16)>, bool) {
     let (mut devices, mut io_apics, mut complete) = (Scope::new(), Vec::new(), true);
-    for device in scope.scopes.iter().flatten() {
+    for device in scope.scopes.clone() {
+        let Some(device) = device else {
+            complete = false;
+            continue;
+        };
         let Some(source) = device.source(|at| bridge(at).map(|found| found.secondary)) else {
             complete = false;
             continue;
@@ -349,7 +349,7 @@ fn resolve(scope: &RemappingUnit) -> (Scope, Vec<(u8, u16)>, bool) {
 
 fn start_unit(
     units: &mut Vec<Remapper>,
-    scope: &RemappingUnit,
+    scope: &RemappingUnit<'_>,
     (devices, resolved): (Scope, bool),
     io_apics: Vec<(u8, u16)>,
 ) -> Result<(), Scope> {

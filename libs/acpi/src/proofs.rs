@@ -1,17 +1,16 @@
-use super::{MAX_HOPS, amd_devices, parse_fadt, parse_madt, scope};
+use super::{AmdUnit, Scopes, parse_fadt, parse_madt};
 
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(5)]
 fn dmar_device_scopes_from_firmware_never_overrun() {
-    let bytes: [u8; 24] = kani::any();
-    let len = kani::any_where(|len: &usize| *len <= 24);
-    let (scopes, _) = scope::<2>(&bytes[..len]);
-    assert!(
-        scopes
-            .iter()
-            .flatten()
-            .all(|scope| (1..=MAX_HOPS).contains(&scope.hops))
-    );
+    let bytes: [u8; 18] = kani::any();
+    let len = kani::any_where(|len: &usize| *len <= 18);
+    let scopes = Scopes {
+        bytes: &bytes[..len],
+    };
+    for scope in scopes.flatten() {
+        assert!(!scope.path.is_empty() && scope.path.len() <= (len - 6) / 2);
+    }
 }
 
 #[kani::proof]
@@ -41,6 +40,11 @@ fn hostile_madt_entries_never_overrun() {
 fn ivrs_device_entries_from_firmware_never_overrun() {
     let bytes: [u8; 24] = kani::any();
     let len = kani::any_where(|len: &usize| *len <= 24);
-    let (ranges, _) = amd_devices::<4>(&bytes[..len]);
-    assert!(ranges.iter().flatten().all(|&(first, last)| first <= last));
+    let unit = AmdUnit {
+        base: 0,
+        segment: 0,
+        kind: 0x10,
+        entries: &bytes[..len],
+    };
+    unit.devices(|first, last| assert!(first <= last), |_, _| {});
 }

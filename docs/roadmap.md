@@ -65,8 +65,8 @@ The debt that puts the pillars at risk is closed before anything else is built.
    no capsules of different trust on SMT siblings at once); constant-time AES
    (done as a circuit in plain Rust; AES-NI waits for vector registers) and a
    constant-time check in CI for every primitive that handles a secret; bus
-   mastering enabled only for a device inside a DMA domain, so a device past an
-   IOMMU limit or behind a unit that cannot start gets no DMA; devices that can
+   mastering enabled only for a device inside a DMA domain, so a device the kernel
+   cannot place or behind a unit that cannot start gets no DMA; devices that can
    reach each other without the IOMMU (no ACS on the path) put in one domain
    and given to one driver, ACS enabled where the ports offer it, ATS left off,
    and the frames of a domain that could not be cleared kept out of use; and
