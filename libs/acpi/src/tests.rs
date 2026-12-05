@@ -16,8 +16,8 @@ struct Memory(BTreeMap<u64, Vec<u8>>);
 impl PhysicalMemory for Memory {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]> {
         let (start, bytes) = self.0.range(..=address).next_back()?;
-        let offset = usize::try_from(address - start).ok()?;
-        bytes.get(offset..offset + len)
+        let offset = usize::try_from(address.checked_sub(*start)?).ok()?;
+        bytes.get(offset..offset.checked_add(len)?)
     }
 }
 
@@ -29,7 +29,11 @@ fn checksum(bytes: &mut [u8], at: usize) {
 
 fn sdt(signature: [u8; 4], body: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::from(signature);
-    bytes.extend_from_slice(&u32::try_from(HEADER + body.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(
+        &u32::try_from(HEADER.checked_add(body.len()).unwrap())
+            .unwrap()
+            .to_le_bytes(),
+    );
     bytes.resize(HEADER, 0);
     bytes.extend_from_slice(body);
     checksum(&mut bytes, 9);
@@ -238,7 +242,9 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
 }
 
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
-    let len = 16 + scopes.iter().map(|scope| scope.len()).sum::<usize>();
+    let len = scopes.iter().fold(16, |len: usize, scope| {
+        len.checked_add(scope.len()).unwrap()
+    });
     let mut entry = Vec::from(0u16.to_le_bytes());
     entry.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes());
     entry.extend_from_slice(&[flags, 0, 0, 0]);
@@ -373,7 +379,11 @@ fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
     let header = if kind == 0x10 { 24 } else { 40 };
     let mut block = std::vec![0; header];
     block[0] = kind;
-    block[2..4].copy_from_slice(&u16::try_from(header + devices.len()).unwrap().to_le_bytes());
+    block[2..4].copy_from_slice(
+        &u16::try_from(header.checked_add(devices.len()).unwrap())
+            .unwrap()
+            .to_le_bytes(),
+    );
     block[8..16].copy_from_slice(&base.to_le_bytes());
     block.extend_from_slice(devices);
     block
@@ -591,4 +601,18 @@ fn amd_units_keep_the_order_their_base_first_appears_in() {
     let mut units = Vec::new();
     amd_remapping(&memory, RSDP, |unit| units.push((unit.base, unit.kind))).unwrap();
     assert_eq!(units, [(0xfeb8_0000, 0x11), (0xfeb9_0000, 0x10)]);
+}
+
+#[test]
+fn a_port_block_needs_a_base_and_a_length_inside_the_port_space() {
+    let block = |base: u32, length: u8| {
+        let mut fadt = [0; 17];
+        fadt[..4].copy_from_slice(&base.to_le_bytes());
+        fadt[16] = length;
+        port_block(&fadt, 0, 4, 16)
+    };
+    assert_eq!(block(0, 4), (0, 0), "no base");
+    assert_eq!(block(0x400, 0), (0, 0), "no length");
+    assert_eq!(block(0x1_0000, 4), (0, 0), "past the port space");
+    assert_eq!(block(0xffff, 1), (0xff80, 0x80), "the last port");
 }
