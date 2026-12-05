@@ -14,27 +14,20 @@ use alloc::vec::Vec;
 
 use adkos_crypto::blake2b;
 
-use super::{BLOCK, Device, Error, Fs, Result, field, long};
+use super::{BLOCK, Device, Error, Fs, Result, superblock};
 
 pub(crate) const TAG: usize = 16;
 const PER_NODE: usize = BLOCK / TAG;
 pub(crate) const ARITY: u64 = PER_NODE as u64;
 pub(crate) const SEALED_MAGIC: [u8; 8] = *b"adkfs\0\0\x06";
-const ROOT_AT: usize = 48;
-/// The superblock bytes that hold the volume's geometry: its block count,
-/// inode count and journal size.
-const GEOMETRY: core::ops::Range<usize> = 8..28;
-const GENERATION_AT: usize = ROOT_AT + TAG;
-const EPOCH_AT: usize = GENERATION_AT + 8;
-const DIGEST_AT: usize = EPOCH_AT + 8;
-const SEAL_AT: usize = BLOCK - TAG;
 const ZERO: [u8; TAG] = [0; TAG];
 /// Verified tree nodes kept; the cache starts over when it fills.
 const VERIFIED: usize = 512;
-pub(crate) const KEY: usize = 32;
+/// The length of the tag key, in bytes.
+pub(crate) const KEY_SIZE: usize = 32;
 
 pub(crate) struct Seal {
-    key: [u8; KEY],
+    key: [u8; KEY_SIZE],
     /// First block and node count of each level, from the leaves up.
     levels: Vec<(u64, u64)>,
     verified: BTreeMap<u64, [u8; BLOCK]>,
@@ -54,7 +47,7 @@ impl core::fmt::Debug for Seal {
 
 impl Seal {
     /// The tree for a volume of `blocks` whose nodes start at `start`.
-    pub(crate) fn new(key: [u8; KEY], start: u64, blocks: u64) -> Self {
+    pub(crate) fn new(key: [u8; KEY_SIZE], start: u64, blocks: u64) -> Self {
         let mut levels = Vec::new();
         let (mut at, mut nodes) = (start, blocks.div_ceil(ARITY).max(1));
         loop {
@@ -109,21 +102,25 @@ impl Seal {
 
     fn super_tag(&self, first: &[u8; BLOCK]) -> [u8; TAG] {
         let mut out = [0; TAG];
-        blake2b(&mut out, &[&self.key, b"adkfs super", &first[..SEAL_AT]]);
+        blake2b(
+            &mut out,
+            &[&self.key, b"adkfs super", &first[..superblock::SEAL]],
+        );
         out
     }
 
     /// Whether `first` is a superblock of this volume under this key.
     pub(crate) fn genuine(&self, first: &[u8; BLOCK]) -> bool {
-        first[..8] == SEALED_MAGIC && first[SEAL_AT..] == self.super_tag(first)
+        first[superblock::MAGIC] == SEALED_MAGIC
+            && first[superblock::SEAL..] == self.super_tag(first)
     }
 
     pub(crate) fn generation(first: &[u8; BLOCK]) -> u64 {
-        long::<GENERATION_AT, _>(first)
+        superblock::generation(first)
     }
 
     pub(crate) fn epoch(&self) -> u64 {
-        long::<EPOCH_AT, _>(&self.first)
+        superblock::epoch(&self.first)
     }
 
     fn remember(&mut self, node: u64, data: &[u8; BLOCK]) {
@@ -227,7 +224,7 @@ impl<D: Device> Fs<D> {
         }
         let above = level.saturating_add(1);
         let expected = if above == seal.levels.len() {
-            field::<ROOT_AT, TAG, _>(&seal.first)
+            superblock::root(&seal.first)
         } else {
             slot(&self.tree_node(above, index / ARITY)?, index)
         };
@@ -314,7 +311,7 @@ impl<D: Device> Fs<D> {
             .map(|block| (block, block))
             .collect();
         let seal = self.seal.as_ref().ok_or(Error::Corrupt)?;
-        let mut root = field::<ROOT_AT, TAG, _>(&seal.first);
+        let mut root = superblock::root(&seal.first);
         let starts: Vec<u64> = seal.levels.iter().map(|&(start, _)| start).collect();
         let mut changed: BTreeMap<u64, [u8; BLOCK]> = BTreeMap::new();
         for (level, &start) in starts.iter().enumerate() {
@@ -355,19 +352,19 @@ impl<D: Device> Fs<D> {
         }
         let seal = self.seal.as_ref().ok_or(Error::Corrupt)?;
         let mut first = self.pending.get(&0).copied().unwrap_or(seal.first);
-        first[..8].copy_from_slice(&SEALED_MAGIC);
-        first[ROOT_AT..ROOT_AT + TAG].copy_from_slice(&root);
+        first[superblock::MAGIC].copy_from_slice(&SEALED_MAGIC);
+        superblock::set_root(&mut first, root);
         let generation = Seal::generation(&seal.first).wrapping_add(1);
-        first[GENERATION_AT..GENERATION_AT + 8].copy_from_slice(&generation.to_le_bytes());
+        superblock::set_generation(&mut first, generation);
         let sum = digest(
             self.pending
                 .iter()
                 .filter(|&(&at, _)| at != 0)
                 .map(|(&at, data)| (at, data)),
         );
-        first[DIGEST_AT..DIGEST_AT + TAG].copy_from_slice(&sum);
+        superblock::set_digest(&mut first, sum);
         let tag = seal.super_tag(&first);
-        first[SEAL_AT..].copy_from_slice(&tag);
+        first[superblock::SEAL..].copy_from_slice(&tag);
         self.pending.insert(0, first);
         Ok(())
     }
@@ -405,7 +402,7 @@ impl<D: Device> Fs<D> {
         let Some((0, first)) = blocks.first().filter(|_| ordered) else {
             return false;
         };
-        let same = first[GEOMETRY] == seal.first[GEOMETRY];
+        let same = first[superblock::GEOMETRY] == seal.first[superblock::GEOMETRY];
         let sum = digest(
             blocks
                 .iter()
@@ -415,7 +412,7 @@ impl<D: Device> Fs<D> {
         let follows = !current
             || Seal::generation(first) == Seal::generation(&seal.first).wrapping_add(1)
             || *first == seal.first;
-        seal.genuine(first) && first[DIGEST_AT..DIGEST_AT + TAG] == sum && follows && same
+        seal.genuine(first) && superblock::digest(first) == sum && follows && same
     }
 
     /// The boot epoch recorded in the superblock.
@@ -432,7 +429,7 @@ impl<D: Device> Fs<D> {
         self.transaction(|fs| {
             let mut first = [0; BLOCK];
             fs.get(0, &mut first)?;
-            first[EPOCH_AT..EPOCH_AT + 8].copy_from_slice(&epoch.to_le_bytes());
+            superblock::set_epoch(&mut first, epoch);
             fs.put(0, &first)
         })
     }
