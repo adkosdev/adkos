@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_console::{Editor, MAX_LINE};
+use adkos_console::{Editor, MAX_LINE, printable};
 use adkos_proto::file::Request as FileRequest;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
@@ -42,26 +42,51 @@ const PAGES_PER_MIB: u64 = 256;
 struct Console {
     line: [u8; 2 * LINE],
     len: usize,
+    cut: bool,
     screen: bool,
 }
 
 impl Write for Console {
+    /// Ends a line at each `\n`; any other control character, which could
+    /// move the cursor or clear the screen, is kept as `?`.
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for &byte in text.as_bytes() {
-            if byte == b'\n' {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "len only grows through get_mut below, so it stays within the line"
-                )]
-                let line = &self.line[..self.len];
-                write(CONSOLE, line).map_err(|_| fmt::Error)?;
-                self.screen = self.screen && show(line);
-                self.len = 0;
-            } else if let Some(slot) = self.line.get_mut(self.len) {
-                *slot = byte;
-                self.len = self.len.saturating_add(1);
+        for character in text.chars() {
+            if character == '\n' {
+                self.end_line()?;
+            } else {
+                self.push(printable(character));
             }
         }
+        Ok(())
+    }
+}
+
+impl Console {
+    /// Adds `character` to the line; from the first one that does not fit,
+    /// the rest of the line is cut.
+    fn push(&mut self, character: char) {
+        let mut buffer = [0; 4];
+        let bytes = character.encode_utf8(&mut buffer).as_bytes();
+        let end = self.len.saturating_add(bytes.len());
+        match self.line.get_mut(self.len..end) {
+            Some(slot) if !self.cut => {
+                slot.copy_from_slice(bytes);
+                self.len = end;
+            }
+            _ => self.cut = true,
+        }
+    }
+
+    fn end_line(&mut self) -> fmt::Result {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "len only grows through push, so it stays within the line"
+        )]
+        let line = &self.line[..self.len];
+        write(CONSOLE, line).map_err(|_| fmt::Error)?;
+        self.screen = self.screen && show(line);
+        self.len = 0;
+        self.cut = false;
         Ok(())
     }
 }
@@ -964,6 +989,7 @@ fn main(_: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
         len: 0,
+        cut: false,
         screen: true,
     };
     if open_disk(&mut console)

@@ -16,9 +16,6 @@ use crate::sync::SpinLock;
 
 /// The ink: the palette's light grey, as on the terminal.
 const INK: u32 = PALETTE[7];
-/// The largest framebuffer the screen window maps: 3840 by 2160 pixels of
-/// 4 bytes, rounded up.
-pub const WINDOW_SIZE: u64 = 64 << 20;
 
 static SCREEN: SpinLock<Option<Screen>> = SpinLock::new(None);
 
@@ -45,7 +42,7 @@ pub fn start(display: &Display, window: u64, mut map: impl FnMut(u64, u64) -> bo
     let bytes = u64::from(display.stride)
         .saturating_mul(u64::from(display.height))
         .saturating_mul(4);
-    if !display.is_usable() || bytes > WINDOW_SIZE {
+    if !display.is_usable() || bytes > adkos_bootinfo::MAX_FRAMEBUFFER {
         return;
     }
     let pages = bytes.div_ceil(crate::PAGE);

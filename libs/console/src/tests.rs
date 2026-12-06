@@ -2,7 +2,9 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{Cell, DEFAULT, Grid, HEIGHT, LEVELS, Screen, WIDTH, coverage, font, glyph, mix};
+use super::{
+    Cell, DEFAULT, Grid, HEIGHT, LEVELS, Screen, WIDTH, coverage, font, glyph, mix, printable,
+};
 
 /// A screen of characters and colors, with the cursor's place.
 struct Cells {
@@ -303,4 +305,18 @@ fn any_byte_stream_stays_inside_the_grid() {
             .cursor
             .is_some_and(|(column, row)| column < 3 && row < 2)
     );
+}
+
+#[test]
+fn printable_text_cannot_clear_or_overwrite_the_screen() {
+    let mut grid = Grid::new(12, 2);
+    let mut cells = Cells::new(12, 2);
+    grid.write(b"secret\n", &mut cells);
+    let hostile: std::string::String = "\x1b[2J\x1b[H\r\x08\u{9b}2J"
+        .chars()
+        .map(printable)
+        .collect();
+    grid.write(hostile.as_bytes(), &mut cells);
+    assert_eq!(cells.text(), ["secret      ", "?[2J?[H???2J"]);
+    assert_eq!(printable('ñ'), 'ñ');
 }

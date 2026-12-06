@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::Result;
 
 const KERNEL_LINES: usize = 11_060;
-const UNSAFE_SITES: usize = 263;
+const UNSAFE_SITES: usize = 267;
 
 const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];

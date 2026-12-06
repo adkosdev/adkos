@@ -282,6 +282,39 @@ pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     }
 }
 
+/// The largest framebuffer the kernel's boot screen maps, so the loader
+/// never picks a mode with a larger one.
+pub const MAX_FRAMEBUFFER: u64 = 64 << 20;
+
+/// The preferred resolution an EDID block names in its first detailed
+/// timing descriptor, which is the screen's native one, or `None` when the
+/// block is too short, lacks the EDID header or starts with no timing there.
+#[must_use]
+pub fn edid_native(edid: &[u8]) -> Option<(u32, u32)> {
+    const HEADER: [u8; 8] = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0];
+    let timing = edid.get(54..72)?;
+    let [
+        clock_low,
+        clock_high,
+        width_low,
+        _,
+        width_high,
+        height_low,
+        _,
+        height_high,
+        ..,
+    ] = *timing
+    else {
+        return None;
+    };
+    if edid.get(..8)? != HEADER || (clock_low, clock_high) == (0, 0) {
+        return None;
+    }
+    let width = u32::from(width_low) | u32::from(width_high >> 4) << 8;
+    let height = u32::from(height_low) | u32::from(height_high >> 4) << 8;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 #[cfg(kani)]
 mod proofs;
 
@@ -453,6 +486,25 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn reads_the_native_resolution_from_edid() {
+        let mut edid = [0u8; 128];
+        edid[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        edid[54..62].copy_from_slice(&[0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40]);
+        assert_eq!(edid_native(&edid), Some((1920, 1080)));
+        assert_eq!(edid_native(&edid[..60]), None);
+        let mut no_header = edid;
+        no_header[0] = 1;
+        assert_eq!(edid_native(&no_header), None);
+        let mut no_height = edid;
+        no_height[59] = 0;
+        no_height[61] = 0;
+        assert_eq!(edid_native(&no_height), None);
+        edid[54] = 0;
+        edid[55] = 0;
+        assert_eq!(edid_native(&edid), None);
     }
 
     #[test]

@@ -64,6 +64,18 @@ const GRAPHICS_OUTPUT: Guid = Guid(
     0x4a38,
     [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 );
+const EDID_ACTIVE: Guid = Guid(
+    0xbd8c_1056,
+    0x9f36,
+    0x44ec,
+    [0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86],
+);
+const EDID_DISCOVERED: Guid = Guid(
+    0x1c0c_34f6,
+    0xd380,
+    0x41fa,
+    [0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa],
+);
 const TCG2: Guid = Guid(
     0x607f_766c,
     0x7455,
@@ -349,9 +361,21 @@ impl adkos_gpt::Disk for BlockDisk {
 
 #[repr(C)]
 #[derive(Debug)]
+struct Edid {
+    size: u32,
+    edid: *const u8,
+}
+
+#[repr(C)]
+#[derive(Debug)]
 struct GraphicsOutput {
-    query_mode: usize,
-    set_mode: usize,
+    query_mode: unsafe extern "efiapi" fn(
+        *mut Self,
+        u32,
+        *mut usize,
+        *mut *const ModeInformation,
+    ) -> Status,
+    set_mode: unsafe extern "efiapi" fn(*mut Self, u32) -> Status,
     blt: usize,
     mode: *const GraphicsMode,
 }
@@ -564,6 +588,66 @@ impl Firmware {
         (status.result().is_ok() && !protocol.is_null()).then_some(protocol)
     }
 
+    /// The screen's native resolution, from the EDID the firmware read
+    /// from it (the active one, or else the discovered one), when exactly
+    /// one output has one: with several screens the EDID may not belong to
+    /// the screen the graphics output draws on.
+    fn native_resolution(&self) -> Option<(u32, u32)> {
+        [EDID_ACTIVE, EDID_DISCOVERED].iter().find_map(|guid| {
+            let [handle] = self.handles(guid) else {
+                return None;
+            };
+            let edid = self.protocol::<Edid>(*handle, guid).ok()?;
+            // SAFETY: the firmware returned an EDID protocol, and its block of `size` bytes, valid until boot services exit.
+            let block = unsafe {
+                let edid = edid.as_ref()?;
+                if edid.edid.is_null() {
+                    return None;
+                }
+                core::slice::from_raw_parts(edid.edid, edid.size as usize)
+            };
+            adkos_bootinfo::edid_native(block)
+        })
+    }
+
+    /// Switches the screen to its native resolution when the firmware
+    /// started in another mode, which a large screen shows small in a
+    /// corner. Keeps the current mode without a single EDID, or without a
+    /// mode of that size in a format adkos draws whose framebuffer fits the
+    /// kernel's boot screen.
+    pub fn use_native_mode(&self) {
+        let Some(native) = self.native_resolution() else {
+            return;
+        };
+        let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
+            return;
+        };
+        // SAFETY: the firmware returned a graphics output protocol whose mode stays valid until boot services exit.
+        let (max_mode, current) =
+            unsafe { ((*(*graphics).mode).max_mode, (*(*graphics).mode).mode) };
+        let fits = |info: &ModeInformation| {
+            let bytes = u64::from(info.pixels_per_scan_line)
+                .saturating_mul(u64::from(info.height))
+                .saturating_mul(4);
+            info.pixel_format <= 1
+                && (info.width, info.height) == native
+                && bytes <= adkos_bootinfo::MAX_FRAMEBUFFER
+        };
+        let found = (0..max_mode).find(|&number| {
+            let (mut size, mut info) = (0, core::ptr::null());
+            // SAFETY: `number` is below `max_mode`; the firmware returns the mode's information, which the loader only reads.
+            unsafe {
+                ((*graphics).query_mode)(graphics, number, &raw mut size, &raw mut info)
+                    == Status::SUCCESS
+                    && info.as_ref().is_some_and(fits)
+            }
+        });
+        if let Some(number) = found.filter(|&number| number != current) {
+            // SAFETY: `number` is a mode the firmware just described; `display` reads the new framebuffer afterwards.
+            let _ = unsafe { ((*graphics).set_mode)(graphics, number) };
+        }
+    }
+
     pub fn display(&self) -> Display {
         let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return Display::default();
@@ -770,25 +854,30 @@ impl Firmware {
         Ok(unsafe { core::slice::from_raw_parts_mut(pointer, len) })
     }
 
-    pub fn disks(&self) -> impl Iterator<Item = BlockDisk> + '_ {
+    /// The handles that carry the protocol `guid`.
+    fn handles(&self, guid: &Guid) -> &'static [Handle] {
         let mut count = 0;
         let mut handles = ptr::null_mut();
         // SAFETY: the GUID is valid and both outputs are valid locations.
         let status = unsafe {
             (self.boot_services.locate_handle_buffer)(
                 BY_PROTOCOL,
-                &BLOCK_IO,
+                guid,
                 ptr::null_mut(),
                 &raw mut count,
                 &raw mut handles,
             )
         };
-        let handles: &[Handle] = if status.result().is_ok() && !handles.is_null() {
+        if status.result().is_ok() && !handles.is_null() {
             // SAFETY: the firmware returned `count` handles at `handles`, kept until exit.
             unsafe { core::slice::from_raw_parts(handles, count) }
         } else {
             &[]
-        };
+        }
+    }
+
+    pub fn disks(&self) -> impl Iterator<Item = BlockDisk> + '_ {
+        let handles = self.handles(&BLOCK_IO);
         handles.iter().filter_map(|&handle| {
             let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
             // SAFETY: `io` is null or a block protocol returned by the firmware, whose media

@@ -14,6 +14,7 @@ use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait_any, write,
 };
+use adkos_vault::area::{self, Kind};
 use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
@@ -22,13 +23,7 @@ const CONSOLE: u64 = 0;
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
-const SCRATCH: &[u8] = b"adkos-scratch";
-const CRYPT: &[u8] = b"adkos-crypt2\0";
-const OLD_CRYPT: &[u8] = b"adkos-crypt\0";
-/// Sectors at the start of an encrypted disk for the magic, the header's
-/// length and the header that `users` builds; the file system follows.
-const HEADER_SECTORS: usize = 8;
-const _: () = assert!(CRYPT.len() + 2 + volume::MAX_HEADER <= HEADER_SECTORS * BLOCK);
+const _: () = assert!(area::SECTOR == BLOCK);
 const KEY: usize = 64;
 const SEAL: &[u8] = b"adkos volume seal";
 
@@ -284,72 +279,83 @@ fn tell_none(users: u64) -> bool {
     answer.is_ok()
 }
 
-/// The header that `users` stored after the magic, or `None` when it does
-/// not fit.
-fn stored_header(sectors: &[[u8; BLOCK]; HEADER_SECTORS]) -> Option<&[u8]> {
-    let rest = sectors.as_flattened().strip_prefix(CRYPT)?;
-    let (&len, rest) = rest.split_first_chunk::<2>()?;
-    let len = usize::from(u16::from_le_bytes(len));
-    rest.get(..len).filter(|_| len <= volume::MAX_HEADER)
+/// Reads the first [`area::SECTORS`] sectors of `disk`, which tell what it
+/// holds.
+fn read_start(disk: &mut Disk) -> Option<[[u8; BLOCK]; area::SECTORS]> {
+    let mut start = [[0; BLOCK]; area::SECTORS];
+    disk.read_blocks(0, &mut start).then_some(start)
 }
 
-/// The first sectors of a new encrypted disk: the magic, then `header` and
-/// its length.
-fn header_sectors(header: &[u8]) -> Option<[[u8; BLOCK]; HEADER_SECTORS]> {
-    let len = u16::try_from(header.len()).ok()?;
-    let mut sectors = [[0; BLOCK]; HEADER_SECTORS];
-    let (magic, rest) = sectors
-        .as_flattened_mut()
-        .split_at_mut_checked(CRYPT.len())?;
-    magic.copy_from_slice(CRYPT);
-    let (size, rest) = rest.split_first_chunk_mut()?;
-    *size = len.to_le_bytes();
-    rest.get_mut(..header.len())?.copy_from_slice(header);
-    Some(sectors)
+/// Writes the header area of a new disk, the second copy first, so a power
+/// loss leaves either the scratch magic, which formats the disk again, or a
+/// whole copy.
+fn write_area(disk: &mut Disk, header: &[u8]) -> Option<()> {
+    let area = area::new(header)?;
+    let sectors = area.as_chunks::<BLOCK>().0;
+    (0..area::SECTORS)
+        .rev()
+        .all(|at| {
+            sectors
+                .get(at)
+                .is_some_and(|sector| disk.write(at as u64, sector))
+        })
+        .then_some(())
 }
 
-fn open(users: u64, mut disk: Disk, fresh: bool, sectors: u64) -> Option<Fs<Volume>> {
-    let mut stored = [[0; BLOCK]; HEADER_SECTORS];
-    let request = if fresh {
-        volume::Request::New(volume::NewRequest::default())
-    } else {
-        let read = disk.read_blocks(0, &mut stored);
-        let header = stored_header(&stored).filter(|_| read).unwrap_or_default();
-        volume::Request::Open(volume::OpenRequest::default().with_header(Bytes(header)))
-    };
-    let (key, header, epoch) = ask(users, &request)?;
-    let seal = seal_key(&key);
-    let mut volume = Volume {
+/// Formats or mounts an encrypted disk of `kind`.
+fn open(users: u64, disk: Disk, kind: &Kind<'_>, sectors: u64) -> Option<Fs<Volume>> {
+    match kind {
+        Kind::Scratch => format_encrypted(users, disk, sectors),
+        Kind::Current(newest) => mount_encrypted(users, disk, newest.header, area::SECTORS),
+        Kind::Previous(header) => {
+            mount_encrypted(users, disk, header.unwrap_or_default(), area::COPY_SECTORS)
+        }
+        Kind::First | Kind::Plain => None,
+    }
+}
+
+/// Asks `users` for the key that opens `header`, then mounts the volume from
+/// sector `first` if it is sealed and in step with the boot counter.
+fn mount_encrypted(users: u64, disk: Disk, header: &[u8], first: usize) -> Option<Fs<Volume>> {
+    let first = first as u64;
+    let request = volume::OpenRequest::default().with_header(Bytes(header));
+    let (key, _, epoch) = ask(users, &volume::Request::Open(request))?;
+    let volume = Volume {
         disk,
         cipher: Some(Xts::new(&key)),
-        first: HEADER_SECTORS as u64,
+        first,
     };
-    if !fresh {
-        let mounted = Fs::mount_sealed(volume, seal);
-        if matches!(mounted, Err(Error::Denied)) {
-            let _ = write(
-                CONSOLE,
-                b"files refused an encrypted volume that is not sealed",
-            );
-        }
-        let Ok(mut fs) = mounted else {
-            release_users(users, epoch);
-            return None;
-        };
-        check_epoch(users, &mut fs, epoch)?;
-        return Some(fs);
+    let mounted = Fs::mount_sealed(volume, seal_key(&key));
+    if matches!(mounted, Err(Error::Denied)) {
+        let _ = write(
+            CONSOLE,
+            b"files refused an encrypted volume that is not sealed",
+        );
     }
-    let written = header_sectors(&header)?;
-    (0..)
-        .zip(&written)
-        .all(|(at, sector)| volume.disk.write(at, sector))
-        .then_some(())?;
-    let mut key = [0; 16];
-    adkos_user::entropy(&mut key).ok()?;
-    let blocks = sectors
-        .saturating_sub(HEADER_SECTORS as u64)
-        .min(MAX_BLOCKS);
-    let mut fs = Fs::format_sealed(volume, blocks, key, seal).ok()?;
+    let Ok(mut fs) = mounted else {
+        release_users(users, epoch);
+        return None;
+    };
+    check_epoch(users, &mut fs, epoch)?;
+    Some(fs)
+}
+
+/// Asks `users` for a new key and header, writes the header area and
+/// formats a sealed volume after it.
+fn format_encrypted(users: u64, mut disk: Disk, sectors: u64) -> Option<Fs<Volume>> {
+    let request = volume::Request::New(volume::NewRequest::default());
+    let (key, header, epoch) = ask(users, &request)?;
+    write_area(&mut disk, &header)?;
+    let first = area::SECTORS as u64;
+    let volume = Volume {
+        disk,
+        cipher: Some(Xts::new(&key)),
+        first,
+    };
+    let mut directory_key = [0; 16];
+    adkos_user::entropy(&mut directory_key).ok()?;
+    let blocks = sectors.saturating_sub(first).min(MAX_BLOCKS);
+    let mut fs = Fs::format_sealed(volume, blocks, directory_key, seal_key(&key)).ok()?;
     fs.set_epoch(epoch).ok()?;
     Some(fs)
 }
@@ -398,25 +404,24 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         found.push((index, disk, sectors));
     }
     for (index, mut disk, sectors) in found {
-        let mut first = [0; BLOCK];
-        if !disk.read(0, &mut first) {
+        let Some(start) = read_start(&mut disk) else {
             continue;
-        }
-        if first.starts_with(OLD_CRYPT) {
+        };
+        let kind = area::kind(start.as_flattened());
+        if kind == Kind::First {
             let _ = write(
                 CONSOLE,
                 b"files refused an encrypted volume of an older format",
             );
             continue;
         }
-        let fresh = first.starts_with(SCRATCH);
-        let encrypted = fresh || first.starts_with(CRYPT);
+        let encrypted = kind != Kind::Plain;
         if asked {
             continue;
         }
         let mounted = if encrypted {
             asked = true;
-            open(users, disk, fresh, sectors)
+            open(users, disk, &kind, sectors)
         } else {
             Fs::mount(Volume {
                 disk,
@@ -444,7 +449,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
                 "files ok disk={index} recovered={} blocks={} formatted={} encrypted={}",
                 answer(fs.recovered()),
                 fs.blocks(),
-                answer(first.starts_with(SCRATCH)),
+                answer(kind == Kind::Scratch),
                 answer(encrypted)
             )
             .is_err()

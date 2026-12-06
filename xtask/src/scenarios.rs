@@ -1104,7 +1104,7 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
     let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
-    if !mounted.ends_with(" recovered=no blocks=2040 formatted=yes encrypted=yes") {
+    if !mounted.ends_with(" recovered=no blocks=2032 formatted=yes encrypted=yes") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok((recovery, disk))
@@ -1326,7 +1326,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     again.expect("adkos: process 9 says error: wrong password")?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
     again.expect("adkos: process 9 says disk open")?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2040 formatted=no encrypted=yes")?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     again.sees("adkos: process 9 says shell ready")?;
     for secret in ["hunter43", DISK_PASSWORD] {
@@ -1349,7 +1349,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     other.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
     opens_the_disk(&mut other, code)?;
     other.expect("adkos: process 9 says disk open")?;
-    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2040 formatted=no encrypted=yes")?;
+    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
     other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
     other.sees("adkos: process 9 says shell ready")?;
     Ok(())
