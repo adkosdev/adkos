@@ -564,6 +564,13 @@ fn a_bridge_forwards_only_the_ports_it_decodes() {
         ),
         "a 32-bit window above the port space"
     );
+    assert!(
+        inside(
+            &[(port, 0x1c, 0x0000_d1d1, 0), (port, 0x30, 0, 0)],
+            (Io, 0xd000, 0x100)
+        ),
+        "a 32-bit window with zero upper halves"
+    );
     let isa = (port, 0x3c, 0x0004_0000, 0);
     assert!(
         inside(&[isa], (Io, 0xd400, 0x100)),
@@ -572,5 +579,9 @@ fn a_bridge_forwards_only_the_ports_it_decodes() {
     assert!(
         !inside(&[isa], (Io, 0xd500, 0x100)),
         "ISA enable drops the rest of the block"
+    );
+    assert!(
+        !inside(&[isa], (Io, 0xd0f0, 0x20)),
+        "ISA enable drops a range that runs past the first 256"
     );
 }
