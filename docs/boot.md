@@ -954,6 +954,10 @@ on the disk outside block 0 records the generation, so no check of the disk
 can tell such a state from the commit itself; only the boot counter bounds
 it, as for a whole older copy ([Known debt](debt.md#known-debt)), and
 `recovered` says that a journal was replayed, not that the volume is fresh.
+Replay writes its blocks while the volume mounts, before `files` compares
+its epoch with the boot counter, so a volume the counter then refuses is
+left at the replayed commit; it was already out of step, and `files` serves
+nothing from it.
 A sealed volume needs a journal of at least twice the room its metadata and
 tree paths take, so it cannot be formatted on a few hundred blocks. A whole
 volume put back to an older state still mounts here: the boot epoch is there
