@@ -242,7 +242,9 @@ struct BootServicesTable {
     reserved: usize,
     protocol_lookup_and_image_services: [usize; 8],
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
-    miscellaneous_and_driver_support: [usize; 9],
+    get_next_monotonic_count: usize,
+    stall: unsafe extern "efiapi" fn(usize) -> Status,
+    driver_support: [usize; 7],
     locate_handle_buffer: unsafe extern "efiapi" fn(
         u32,
         *const Guid,
@@ -515,6 +517,12 @@ impl Firmware {
             system_table,
             boot_services,
         })
+    }
+
+    /// Waits `microseconds`, keeping whatever the screen shows.
+    pub fn stall(&self, microseconds: usize) {
+        // SAFETY: boot services are still available, and Stall only waits.
+        let _ = unsafe { (self.boot_services.stall)(microseconds) };
     }
 
     pub fn print(&self, text: &str) {
