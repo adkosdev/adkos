@@ -64,6 +64,18 @@ const GRAPHICS_OUTPUT: Guid = Guid(
     0x4a38,
     [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 );
+const EDID_ACTIVE: Guid = Guid(
+    0xbd8c_1056,
+    0x9f36,
+    0x44ec,
+    [0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86],
+);
+const EDID_DISCOVERED: Guid = Guid(
+    0x1c0c_34f6,
+    0xd380,
+    0x41fa,
+    [0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa],
+);
 const TCG2: Guid = Guid(
     0x607f_766c,
     0x7455,
@@ -349,9 +361,21 @@ impl adkos_gpt::Disk for BlockDisk {
 
 #[repr(C)]
 #[derive(Debug)]
+struct Edid {
+    size: u32,
+    edid: *const u8,
+}
+
+#[repr(C)]
+#[derive(Debug)]
 struct GraphicsOutput {
-    query_mode: usize,
-    set_mode: usize,
+    query_mode: unsafe extern "efiapi" fn(
+        *mut Self,
+        u32,
+        *mut usize,
+        *mut *const ModeInformation,
+    ) -> Status,
+    set_mode: unsafe extern "efiapi" fn(*mut Self, u32) -> Status,
     blt: usize,
     mode: *const GraphicsMode,
 }
@@ -562,6 +586,54 @@ impl Firmware {
         };
         let protocol = interface.cast::<T>();
         (status.result().is_ok() && !protocol.is_null()).then_some(protocol)
+    }
+
+    /// The screen's native resolution, from the EDID the firmware read
+    /// from it (the active one, or else the discovered one).
+    fn native_resolution(&self) -> Option<(u32, u32)> {
+        [EDID_ACTIVE, EDID_DISCOVERED].iter().find_map(|guid| {
+            let edid = self.locate::<Edid>(guid)?;
+            // SAFETY: the firmware returned an EDID protocol whose block of `size` bytes stays valid until boot services exit, or a null block.
+            let block = unsafe {
+                let edid = &*edid;
+                if edid.edid.is_null() {
+                    return None;
+                }
+                core::slice::from_raw_parts(edid.edid, edid.size as usize)
+            };
+            adkos_bootinfo::edid_native(block)
+        })
+    }
+
+    /// Switches the screen to its native resolution when the firmware
+    /// started in another mode, which a large screen shows small in a
+    /// corner. Keeps the current mode without an EDID or without a mode of
+    /// that size in a format adkos draws.
+    pub fn use_native_mode(&self) {
+        let Some((width, height)) = self.native_resolution() else {
+            return;
+        };
+        let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
+            return;
+        };
+        // SAFETY: the firmware returned a graphics output protocol whose mode stays valid until boot services exit; QueryMode is only asked for mode numbers below `max_mode`, and SetMode only for one it described, which changes the framebuffer `display` reads afterwards.
+        unsafe {
+            let (max_mode, current) = ((*(*graphics).mode).max_mode, (*(*graphics).mode).mode);
+            for number in 0..max_mode {
+                let (mut size, mut info) = (0, core::ptr::null());
+                let queried =
+                    ((*graphics).query_mode)(graphics, number, &raw mut size, &raw mut info);
+                let Some(info) = info.as_ref().filter(|_| queried == Status::SUCCESS) else {
+                    continue;
+                };
+                if info.pixel_format <= 1 && (info.width, info.height) == (width, height) {
+                    if number != current {
+                        let _ = ((*graphics).set_mode)(graphics, number);
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     pub fn display(&self) -> Display {

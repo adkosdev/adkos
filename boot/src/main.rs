@@ -159,6 +159,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     let Some(firmware) = (unsafe { Firmware::new(image, system_table) }) else {
         return Status::LOAD_ERROR;
     };
+    firmware.use_native_mode();
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
     let prepared = verified(&firmware).and_then(|(file, initrd, keys, base_slot)| {
         let kernel = load_kernel(&firmware, file)?;
