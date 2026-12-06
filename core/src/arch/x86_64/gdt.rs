@@ -8,7 +8,13 @@ const TASK_STATE: u16 = 0x18;
 pub const USER_DATA: u64 = 0x28 | 3;
 pub const USER_CODE: u64 = 0x30 | 3;
 const ENTRIES: usize = 7;
+/// The table's limit: its size less one.
+const TABLE_LIMIT: u16 = (size_of::<[u64; ENTRIES]>() - 1) as u16;
+/// The task state's limit: its size less one.
+const TASK_STATE_LIMIT: u64 = size_of::<TaskState>() as u64 - 1;
 pub const DOUBLE_FAULT_STACK: u8 = 1;
+/// The slot of the double fault stack, which the CPU numbers from 1.
+const DOUBLE_FAULT_SLOT: usize = DOUBLE_FAULT_STACK as usize - 1;
 const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 pub const MAX_CPUS: usize = 64;
 
@@ -62,27 +68,30 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
+#[expect(clippy::indexing_slicing, reason = "`index` is below `MAX_CPUS`")]
 pub fn load(index: usize) {
     // SAFETY: `index` is below `MAX_CPUS` and each CPU only touches its own entry.
     let cpu = unsafe { &raw mut CPUS[index] };
     // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
-    let fault_stack_top = unsafe { (&raw const (*cpu).fault_stack) }.addr() + FAULT_STACK_SIZE;
+    let fault_stack_top = unsafe { (&raw const (*cpu).fault_stack) }
+        .addr()
+        .saturating_add(FAULT_STACK_SIZE);
     // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
     let task_state = unsafe { (&raw const (*cpu).task_state) }.addr() as u64;
-    let limit = size_of::<TaskState>() as u64 - 1;
     let entry_stack_top = super::trampoline::top(index);
-    let low =
-        limit | (task_state & 0xff_ffff) << 16 | 0x89 << 40 | ((task_state >> 24) & 0xff) << 56;
+    let low = TASK_STATE_LIMIT
+        | (task_state & 0xff_ffff) << 16
+        | 0x89 << 40
+        | ((task_state >> 24) & 0xff) << 56;
     // SAFETY: only this CPU uses its entry, and the descriptors written here describe static memory that lives forever.
     unsafe {
         let cpu = &mut *cpu;
-        cpu.task_state.interrupt_stacks[usize::from(DOUBLE_FAULT_STACK - 1)] =
-            fault_stack_top as u64;
+        cpu.task_state.interrupt_stacks[DOUBLE_FAULT_SLOT] = fault_stack_top as u64;
         cpu.task_state.privilege_stacks[0] = entry_stack_top;
         cpu.table[3] = low;
         cpu.table[4] = task_state >> 32;
         let pointer = Pointer {
-            limit: (size_of::<[u64; ENTRIES]>() - 1) as u16,
+            limit: TABLE_LIMIT,
             base: (&raw const cpu.table).addr() as u64,
         };
         asm!(

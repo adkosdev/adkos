@@ -1,5 +1,6 @@
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
+use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
@@ -69,10 +70,18 @@ pub fn ticks() -> u64 {
     cpu_ticks(0)
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CPUs are numbered below `MAX_CPUS`"
+)]
 pub fn cpu_ticks(cpu: usize) -> u64 {
     TICKS[cpu].load(Ordering::Relaxed)
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`cpu` numbers CPUs below `MAX_CPUS`"
+)]
 pub extern "sysv64" fn tick(frame: *const u64) {
     TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     if crate::scheduler::idle() {
@@ -96,7 +105,10 @@ pub fn usage() -> (u64, u64) {
         .zip(&IDLE)
         .fold((0, 0), |(busy, idle), (ticks, idled)| {
             let (ticks, idled) = (ticks.load(Ordering::Relaxed), idled.load(Ordering::Relaxed));
-            (busy + ticks.saturating_sub(idled), idle + idled)
+            (
+                busy.saturating_add(ticks.saturating_sub(idled)),
+                idle.saturating_add(idled),
+            )
         })
 }
 
@@ -120,7 +132,8 @@ pub fn start_timer(
         .and_then(|timer| Some(("acpi-pm", calibrate_with_pm_timer(timer)?)))
         .or_else(|| Some(("pit", calibrate_with_pit()?)))
         .ok_or("calibration failed")?;
-    let period = u64::from(per_calibration) * u64::from(CALIBRATION_HZ) / u64::from(hz.max(1));
+    let per_second = u64::from(per_calibration).saturating_mul(u64::from(CALIBRATION_HZ));
+    let period = per_second / NonZeroU64::new(u64::from(hz)).unwrap_or(NonZeroU64::MIN);
     PERIOD.store(
         u32::try_from(period.max(1)).unwrap_or(u32::MAX),
         Ordering::Relaxed,
@@ -176,7 +189,7 @@ pub fn smt_bits() -> u32 {
     }
     let extended = __cpuid(0x8000_0000).eax;
     if extended >= 0x8000_001e && __cpuid(0x8000_0001).ecx & TOPOLOGY_EXTENSIONS != 0 {
-        return (((__cpuid(0x8000_001e).ebx >> 8) & 0xff) + 1)
+        return (((__cpuid(0x8000_001e).ebx >> 8) & 0xff).saturating_add(1))
             .next_power_of_two()
             .trailing_zeros();
     }
@@ -195,7 +208,7 @@ fn legacy_core_ids(logical_ids: u32, leaf_1_eax: u32) -> Option<u32> {
     let leaf_0 = __cpuid(0);
     if leaf_0.ebx == INTEL_VENDOR && leaf_0.eax >= 4 {
         let leaf_4 = __cpuid_count(4, 0);
-        (leaf_4.eax & 0x1f != 0).then_some((leaf_4.eax >> 26) + 1)
+        (leaf_4.eax & 0x1f != 0).then_some((leaf_4.eax >> 26).saturating_add(1))
     } else if leaf_0.ebx == AMD_VENDOR && family(leaf_1_eax) < ZEN {
         Some(logical_ids)
     } else {
@@ -250,7 +263,7 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
         return Err("local APIC is outside the physical window");
     }
     write_msr(APIC_BASE, base | GLOBAL_ENABLE);
-    REGISTERS.store(physical_offset + address, Ordering::Relaxed);
+    REGISTERS.store(physical_offset.saturating_add(address), Ordering::Relaxed);
     Ok("xapic")
 }
 
@@ -287,7 +300,7 @@ fn measure(mut done: impl FnMut() -> bool) -> Option<u32> {
     while !done() && read(CURRENT_COUNT) != 0 {
         core::hint::spin_loop();
     }
-    let elapsed = u32::MAX - read(CURRENT_COUNT);
+    let elapsed = u32::MAX.saturating_sub(read(CURRENT_COUNT));
     write(INITIAL_COUNT, 0);
     (MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX)
         .contains(&elapsed)
@@ -303,7 +316,7 @@ fn mask_legacy_pic() {
 
 fn write(offset: u32, value: u32) {
     if X2APIC.load(Ordering::Relaxed) {
-        write_msr(X2APIC_REGISTERS + offset / 16, u64::from(value));
+        write_msr(x2apic_register(offset), u64::from(value));
     } else {
         // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
         unsafe { register(offset).write_volatile(value) }
@@ -312,16 +325,23 @@ fn write(offset: u32, value: u32) {
 
 fn read(offset: u32) -> u32 {
     if X2APIC.load(Ordering::Relaxed) {
-        read_msr(X2APIC_REGISTERS + offset / 16) as u32
+        read_msr(x2apic_register(offset)) as u32
     } else {
         // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
         unsafe { register(offset).read_volatile() }
     }
 }
 
+/// The MSR of the register at xAPIC `offset`, which x2APIC numbers by 16 bytes.
+const fn x2apic_register(offset: u32) -> u32 {
+    X2APIC_REGISTERS.saturating_add(offset / 16)
+}
+
 fn register(offset: u32) -> *mut u32 {
     core::ptr::with_exposed_provenance_mut(
-        (REGISTERS.load(Ordering::Relaxed) + u64::from(offset)) as usize,
+        REGISTERS
+            .load(Ordering::Relaxed)
+            .saturating_add(u64::from(offset)) as usize,
     )
 }
 

@@ -185,12 +185,13 @@ pub fn claim(owner: u32) -> Option<u8> {
         slot.compare_exchange(0, owner, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
     })?;
-    Some(FIRST_DEVICE + slot as u8)
+    Some(FIRST_DEVICE.saturating_add(slot as u8))
 }
 
 pub fn take(vector: u8) -> bool {
-    usize::from(vector.wrapping_sub(FIRST_DEVICE)) < DEVICES
-        && PENDING[usize::from(vector - FIRST_DEVICE)].swap(false, Ordering::AcqRel)
+    PENDING
+        .get(usize::from(vector.wrapping_sub(FIRST_DEVICE)))
+        .is_some_and(|pending| pending.swap(false, Ordering::AcqRel))
 }
 
 extern "sysv64" fn device(vector: u32) {
@@ -210,6 +211,8 @@ extern "sysv64" fn device(vector: u32) {
 
 #[unsafe(link_section = ".bss.user_entry")]
 static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
+/// The table's limit: its size less one.
+const TABLE_LIMIT: u16 = (size_of::<[[u64; 2]; 256]>() - 1) as u16;
 
 const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     [
@@ -222,6 +225,10 @@ const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     ]
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every vector is below 256, the table's length"
+)]
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
     let table = &raw mut TABLE;
@@ -234,7 +241,7 @@ pub fn load() {
             } else {
                 0
             };
-            *entry = gate(stubs + vector as u64 * STUB_SIZE, stack, INTERRUPT_GATE);
+            *entry = gate(stub(stubs, vector), stack, INTERRUPT_GATE);
         }
         entries[usize::from(TIMER_VECTOR)] = gate(
             (&raw const adkos_timer_stub).addr() as u64,
@@ -251,7 +258,7 @@ pub fn load() {
             .iter_mut()
             .enumerate()
         {
-            *entry = gate(devices + slot as u64 * STUB_SIZE, 0, INTERRUPT_GATE);
+            *entry = gate(stub(devices, slot), 0, INTERRUPT_GATE);
         }
         entries[SYSCALL_VECTOR] = gate(
             (&raw const super::user::adkos_syscall_stub).addr() as u64,
@@ -262,11 +269,16 @@ pub fn load() {
     install();
 }
 
+/// The address of stub `index` in the run of stubs at `first`.
+const fn stub(first: u64, index: usize) -> u64 {
+    first.saturating_add((index as u64).saturating_mul(STUB_SIZE))
+}
+
 pub fn install() {
     // SAFETY: the table is static and fully built before it is loaded.
     unsafe {
         let pointer = Pointer {
-            limit: (size_of::<[[u64; 2]; 256]>() - 1) as u16,
+            limit: TABLE_LIMIT,
             base: (&raw const TABLE).addr() as u64,
         };
         asm!("lidt [{}]", in(reg) &raw const pointer, options(readonly, nostack, preserves_flags));

@@ -8,7 +8,6 @@
 
 extern crate alloc;
 
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod arch;
 mod heap;
 mod iommu;

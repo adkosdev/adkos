@@ -50,6 +50,10 @@ static mut BLOCKS: [Block; MAX_CPUS] = [const {
 }; MAX_CPUS];
 
 /// Where the CPU pushes the frame of an entry from user mode: `rsp0`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CPUs are numbered below `MAX_CPUS`"
+)]
 pub fn top(cpu: usize) -> u64 {
     // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
     unsafe { (&raw const BLOCKS[cpu].header).addr() as u64 }
@@ -57,6 +61,10 @@ pub fn top(cpu: usize) -> u64 {
 
 /// The slot that holds the kernel stack top of the thread running user code
 /// on `cpu`; its address is `top(cpu)`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CPUs are numbered below `MAX_CPUS`"
+)]
 pub fn thread_top_slot(cpu: usize) -> *mut u64 {
     // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
     unsafe { &raw mut BLOCKS[cpu].header.thread_top }
@@ -65,6 +73,10 @@ pub fn thread_top_slot(cpu: usize) -> *mut u64 {
 /// Makes the stubs of this CPU load `kernel_root` on entry from user mode
 /// and `user_root` before returning there; zero for both keeps the loaded
 /// root.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CPUs are numbered below `MAX_CPUS`"
+)]
 pub fn set_entry_roots(kernel_root: u64, user_root: u64) {
     let cpu = super::cpu();
     // SAFETY: `cpu` is this CPU's index, below `MAX_CPUS`; only this CPU writes its header, and its stubs read it only on entry or exit, which cannot interleave with this write while the kernel runs here.
@@ -87,7 +99,7 @@ pub unsafe fn set_thread_top(cpu: usize, stack_top: u64) {
     if stack_top == 0 {
         return;
     }
-    let header_word = ((stack_top & !15) - 8) as *mut u64;
+    let header_word = (stack_top & !15).saturating_sub(8) as *mut u64;
     // SAFETY: the caller passes a saved stack top, and `adkos_enter_user` reserved this word below it.
     unsafe {
         thread_top_slot(cpu).write(stack_top);

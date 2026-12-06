@@ -30,6 +30,8 @@ const DESCRIPTORS: [u64; 4] = [
     0x00cf_9200_0000_ffff,
     0x00af_9a00_0000_ffff,
 ];
+/// The startup table's limit: its size less one.
+const GDT_LIMIT: u64 = size_of_val(&DESCRIPTORS) as u64 - 1;
 const CODE_32: u64 = 0x08;
 const CODE_64: u64 = 0x18;
 const LONG_MODE: u64 = 1 << 8;
@@ -149,27 +151,33 @@ pub fn start_processors(
     }
     let base = low_pages(memory).ok_or("no free memory below 1 MiB")?;
     let page = |index: u64| {
-        with_exposed_provenance_mut::<[u64; 512]>((physical_offset + base + index * PAGE) as usize)
+        let physical = base.saturating_add(index.saturating_mul(PAGE));
+        with_exposed_provenance_mut::<[u64; 512]>(physical_offset.saturating_add(physical) as usize)
     };
     // SAFETY: the low pages are usable memory below 1 MiB that nothing else owns, mapped through the physical window.
     let code = unsafe { &mut *page(0).cast::<[u8; PAGE as usize]>() };
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
-    let mut arrived = 0;
+    let mut arrived = 0_usize;
     for (cpu, id) in (1..MAX_CPUS).zip(others) {
+        #[expect(clippy::indexing_slicing, reason = "`cpu` is below `MAX_CPUS`")]
         // SAFETY: taking the address of a static stack does not access it.
         let slot = unsafe { (&raw const STACKS[cpu]).addr() } as u64;
         if !unmap_page(slot) {
             return Err("kernel stacks are not mapped with 4 KiB pages");
         }
-        put(code, STACK_TOP, slot + size_of::<GuardedStack>() as u64);
+        put(
+            code,
+            STACK_TOP,
+            slot.saturating_add(size_of::<GuardedStack>() as u64),
+        );
         put(code, CPU, cpu as u64);
         if !wake(id, base, cpu) {
             break;
         }
-        arrived += 1;
+        arrived = arrived.saturating_add(1);
     }
     wait(ALL_READY_TICKS, || READY.load(Ordering::Acquire) == arrived);
-    Ok(READY.load(Ordering::Acquire) + 1)
+    Ok(READY.load(Ordering::Acquire).saturating_add(1))
 }
 
 fn low_pages(memory: &[MemoryRegion]) -> Option<u64> {
@@ -182,7 +190,7 @@ fn low_pages(memory: &[MemoryRegion]) -> Option<u64> {
                 region.end().min(LOW_MEMORY),
             )
         })
-        .find(|&(start, end)| start + PAGES * PAGE <= end)
+        .find(|&(start, end)| start.saturating_add(PAGES * PAGE) <= end)
         .map(|(start, _)| start)
 }
 
@@ -196,58 +204,65 @@ fn prepare(
     // SAFETY: only the address of the symbol is taken.
     let start = address(unsafe { &adkos_trampoline });
     // SAFETY: only the address of the symbol is taken.
-    let len = usize::try_from(address(unsafe { &adkos_trampoline_end }) - start)
-        .ok()
+    let len = address(unsafe { &adkos_trampoline_end })
+        .checked_sub(start)
+        .and_then(|len| usize::try_from(len).ok())
         .filter(|&len| len as u64 <= PARAMETERS)
         .ok_or("startup code does not fit")?;
     // SAFETY: the startup code lies between the two symbols in read-only memory.
     let source = unsafe { core::slice::from_raw_parts(&raw const adkos_trampoline, len) };
     code.fill(0);
-    code[..len].copy_from_slice(source);
+    code.split_at_mut(len).0.copy_from_slice(source);
+    let relocated = |symbol: &u8| base.saturating_add(address(symbol).saturating_sub(start));
     put(
         code,
         GDT_POINTER,
-        (base + PARAMETERS + GDT) << 16 | (size_of_val(&DESCRIPTORS) as u64 - 1),
+        base.saturating_add(PARAMETERS + GDT) << 16 | GDT_LIMIT,
     );
     put(
         code,
         FAR_32,
         // SAFETY: only the address of the symbol is taken.
-        CODE_32 << 32 | (base + address(unsafe { &adkos_trampoline_protected }) - start),
+        CODE_32 << 32 | relocated(unsafe { &adkos_trampoline_protected }),
     );
     put(
         code,
         FAR_64,
         // SAFETY: only the address of the symbol is taken.
-        CODE_64 << 32 | (base + address(unsafe { &adkos_trampoline_long }) - start),
+        CODE_64 << 32 | relocated(unsafe { &adkos_trampoline_long }),
     );
-    put(code, TEMPORARY_ROOT, base + PAGE);
+    put(code, TEMPORARY_ROOT, base.saturating_add(PAGE));
     put(code, EXTENDED_FEATURES, LONG_MODE | NO_EXECUTE_ENABLE);
     // SAFETY: only the address of the symbol is taken.
     put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
     put(code, KERNEL_ROOT, root_table());
-    for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
-        put(code, GDT + index as u64 * 8, *descriptor);
+    for (offset, descriptor) in (GDT..).step_by(8).zip(DESCRIPTORS) {
+        put(code, offset, descriptor);
     }
-    let kernel =
-        with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root_table()) as usize);
+    let kernel = with_exposed_provenance_mut::<[u64; 512]>(
+        physical_offset.saturating_add(root_table()) as usize,
+    );
     // SAFETY: the three tables are low pages owned by the startup code and the kernel root is mapped through the physical window.
     unsafe {
         let (root, kernel) = (&mut *root, &*kernel);
         root.fill(0);
         root[256..].copy_from_slice(&kernel[256..]);
-        root[0] = (base + 2 * PAGE) | PRESENT_WRITABLE;
+        root[0] = base.saturating_add(2 * PAGE) | PRESENT_WRITABLE;
         *directory_pointers = [0; 512];
-        (*directory_pointers)[0] = (base + 3 * PAGE) | PRESENT_WRITABLE;
+        (*directory_pointers)[0] = base.saturating_add(3 * PAGE) | PRESENT_WRITABLE;
         *directory = [0; 512];
         (*directory)[0] = HUGE | PRESENT_WRITABLE;
     }
     Ok(())
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every parameter lies inside the page"
+)]
 fn put(code: &mut [u8; PAGE as usize], offset: u64, value: u64) {
-    let offset = (PARAMETERS + offset) as usize;
-    code[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    let offset = PARAMETERS.saturating_add(offset) as usize;
+    code[offset..offset.saturating_add(8)].copy_from_slice(&value.to_le_bytes());
 }
 
 fn wake(id: u32, base: u64, cpu: usize) -> bool {
@@ -269,7 +284,7 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
         if done() {
             return true;
         }
-        if apic::ticks() - start >= ticks {
+        if apic::ticks().saturating_sub(start) >= ticks {
             return false;
         }
         wait_for_interrupt();
@@ -289,7 +304,7 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     apic::start_local_timer();
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);
-    while apic::cpu_ticks(cpu) - start < READY_TICKS {
+    while apic::cpu_ticks(cpu).saturating_sub(start) < READY_TICKS {
         wait_for_interrupt();
     }
     READY.fetch_add(1, Ordering::Release);
