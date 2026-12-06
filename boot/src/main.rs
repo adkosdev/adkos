@@ -12,6 +12,10 @@ use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
 use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
 
+/// How long a boot error stays on the screen before the loader returns to
+/// the firmware, which often clears the screen at once with its own message.
+const ERROR_SECONDS: usize = 60;
+const ERROR_MICROSECONDS: usize = ERROR_SECONDS * 1_000_000;
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
@@ -166,6 +170,11 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         Ok(handoff) => handoff.start(firmware),
         Err(error) => {
             let _ = writeln!(Console(&firmware), "adkos-boot: error: {error}");
+            let _ = writeln!(
+                Console(&firmware),
+                "adkos-boot: stopped; returning to the firmware in {ERROR_SECONDS} seconds"
+            );
+            firmware.stall(ERROR_MICROSECONDS);
             error.status()
         }
     }
