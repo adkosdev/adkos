@@ -10,6 +10,7 @@ const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
 /// every page table entry that maps nothing points at frame 0 (L1TF).
 const LOW_MEMORY: u64 = 1 << 20;
 const BITS: u64 = u64::BITS as u64;
+const WORD_BYTES: u64 = size_of::<u64>() as u64;
 const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,9 +30,9 @@ impl MemorySummary {
                 _ => (0, 0),
             };
             Self {
-                usable: summary.usable + usable,
-                reclaimable: summary.reclaimable + reclaimable,
-                regions: summary.regions + 1,
+                usable: summary.usable.saturating_add(usable),
+                reclaimable: summary.reclaimable.saturating_add(reclaimable),
+                regions: summary.regions.saturating_add(1),
             }
         })
     }
@@ -57,11 +58,12 @@ pub struct FrameAllocator<'a> {
 impl<'a> FrameAllocator<'a> {
     #[must_use]
     pub fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
-        let bytes = words_for(regions) * size_of::<u64>() as u64;
-        let pages = bytes.div_ceil(PAGE_SIZE);
-        usable(regions)
-            .find(|range| range.end - range.start >= pages * PAGE_SIZE)
-            .map(|range| range.start..range.start + pages * PAGE_SIZE)
+        let bytes = words_for(regions).checked_mul(WORD_BYTES)?;
+        let size = bytes.div_ceil(PAGE_SIZE).checked_mul(PAGE_SIZE)?;
+        let start = usable(regions)
+            .find(|range| range.end.saturating_sub(range.start) >= size)?
+            .start;
+        Some(start..start.checked_add(size)?)
     }
 
     #[must_use]
@@ -97,15 +99,16 @@ impl<'a> FrameAllocator<'a> {
     }
 
     pub fn allocate(&mut self) -> Option<Frame> {
-        let words = self.free_map.len();
-        let word = (0..words)
-            .map(|offset| (self.next_word + offset) % words)
-            .find(|&word| self.free_map[word] != 0)?;
-        let bit = self.free_map[word].trailing_zeros();
-        self.free_map[word] &= !(1 << bit);
-        self.free -= 1;
+        let start = self.next_word;
+        let word = (start..self.free_map.len())
+            .chain(0..start)
+            .find(|&word| self.free_map.get(word).is_some_and(|&bits| bits != 0))?;
+        let bits = self.free_map.get_mut(word)?;
+        let bit = bits.trailing_zeros();
+        *bits &= !(1 << bit);
+        self.free = self.free.saturating_sub(1);
         self.next_word = word;
-        Some(Frame((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE))
+        Some(Frame(address_of(word, bit)))
     }
 
     pub fn allocate_contiguous(&mut self, count: u32) -> Option<u64> {
@@ -115,34 +118,34 @@ impl<'a> FrameAllocator<'a> {
                 .free_map
                 .windows(words)
                 .position(|run| run.iter().all(|&bits| bits == u64::MAX))?;
-            self.free_map[first..first + words].fill(0);
-            self.free -= count as usize;
-            return Some(first as u64 * BITS * PAGE_SIZE);
+            self.free_map.iter_mut().skip(first).take(words).for_each(|bits| *bits = 0);
+            self.free = self.free.saturating_sub(count as usize);
+            return Some(address_of(first, 0));
         }
         if !(1..u64::BITS).contains(&count) {
             return None;
         }
-        let mask = (1 << count) - 1;
+        let mask = (1_u64 << count).wrapping_sub(1);
         let (word, bit) = self.free_map.iter().enumerate().find_map(|(word, &bits)| {
-            (0..=u64::BITS - count)
+            (0..=u64::BITS.saturating_sub(count))
                 .find(|&bit| bits >> bit & mask == mask)
                 .map(|bit| (word, bit))
         })?;
-        self.free_map[word] &= !(mask << bit);
-        self.free -= count as usize;
-        Some((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE)
+        *self.free_map.get_mut(word)? &= !(mask << bit);
+        self.free = self.free.saturating_sub(count as usize);
+        Some(address_of(word, bit))
     }
 
     /// Takes `LARGE_FRAMES` free frames aligned to their own size, so they can back one large page.
     pub fn allocate_large(&mut self) -> Option<u64> {
-        let chunk = self
+        let (chunk, run) = self
             .free_map
-            .chunks_exact(LARGE_WORDS)
-            .position(|run| run.iter().all(|&bits| bits == u64::MAX))?;
-        let first = chunk * LARGE_WORDS;
-        self.free_map[first..first + LARGE_WORDS].fill(0);
-        self.free -= LARGE_FRAMES;
-        Some(first as u64 * BITS * PAGE_SIZE)
+            .chunks_exact_mut(LARGE_WORDS)
+            .enumerate()
+            .find(|(_, run)| run.iter().all(|&bits| bits == u64::MAX))?;
+        run.fill(0);
+        self.free = self.free.saturating_sub(LARGE_FRAMES);
+        Some(address_of(chunk.saturating_mul(LARGE_WORDS), 0))
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "freeing consumes the frame")]
@@ -158,13 +161,13 @@ impl<'a> FrameAllocator<'a> {
         let (mut frame, last) = (range.start / PAGE_SIZE, range.end / PAGE_SIZE);
         while frame < last {
             let bit = frame % BITS;
-            let count = (BITS - bit).min(last - frame);
-            let mask = (u64::MAX >> (BITS - count)) << bit;
+            let count = BITS.saturating_sub(bit).min(last.saturating_sub(frame));
+            let mask = (u64::MAX >> BITS.saturating_sub(count)) << bit;
             if let Some(bits) = self.free_map.get_mut(word_of(frame)) {
-                self.free += (mask & !*bits).count_ones() as usize;
+                self.free = self.free.saturating_add((mask & !*bits).count_ones() as usize);
                 *bits |= mask;
             }
-            frame += count;
+            frame = frame.saturating_add(count);
         }
     }
 
@@ -176,9 +179,18 @@ impl<'a> FrameAllocator<'a> {
             .filter(|bits| **bits & mask == 0)
         {
             *bits |= mask;
-            self.free += 1;
+            self.free = self.free.saturating_add(1);
         }
     }
+}
+
+/// The address of the frame at `bit` of free map word `word`. Both come from
+/// a map sized for the physical memory, so the address cannot saturate.
+fn address_of(word: usize, bit: u32) -> u64 {
+    (word as u64)
+        .saturating_mul(BITS)
+        .saturating_add(u64::from(bit))
+        .saturating_mul(PAGE_SIZE)
 }
 
 fn position(address: u64) -> (usize, u64) {

@@ -13,6 +13,7 @@ const HARDWARE_WORDS: usize = 4;
 
 const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
+#[expect(clippy::indexing_slicing, reason = "every lane `block` passes holds indices below 16")]
 fn quarter(state: &mut [u32; 16], [a, b, c, d]: [usize; 4]) {
     state[a] = state[a].wrapping_add(state[b]);
     state[d] = (state[d] ^ state[a]).rotate_left(16);
@@ -151,7 +152,9 @@ impl Pool {
         let nonce = [low, high, 0];
         let next = block(&self.key, 0, nonce);
         for (chunk, counter) in out.chunks_mut(64).zip(1..) {
-            chunk.copy_from_slice(&block(&self.key, counter, nonce)[..chunk.len()]);
+            for (byte, random) in chunk.iter_mut().zip(block(&self.key, counter, nonce)) {
+                *byte = random;
+            }
         }
         self.set_key(&next);
         true
@@ -186,8 +189,8 @@ impl Pool {
     }
 
     fn set_key(&mut self, bytes: &[u8]) {
-        for (word, bytes) in self.key.iter_mut().zip(bytes.chunks_exact(4)) {
-            *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        for (word, bytes) in self.key.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*bytes);
         }
     }
 }

@@ -1,14 +1,17 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod amd_iommu;
 pub mod cores;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod iommu;
 mod memory;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod pci;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod process;
 pub mod random;
 pub mod speculation;
@@ -18,6 +21,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -218,10 +222,15 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
 
 fn sleep(platform: &mut impl Platform, ticks: u64) -> u64 {
     let start = platform.ticks();
-    while platform.ticks() - start < ticks {
+    while elapsed(platform, start) < ticks {
         platform.wait_for_interrupt();
     }
-    platform.ticks() - start
+    elapsed(platform, start)
+}
+
+/// Ticks since `start`, which an earlier `ticks()` returned.
+fn elapsed(platform: &impl Platform, start: u64) -> u64 {
+    platform.ticks().saturating_sub(start)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -299,13 +308,13 @@ fn check_threads(
             if finished == THREADS {
                 break;
             }
-            if platform.ticks() - start > timeout {
+            if elapsed(platform, start) > timeout {
                 return Err(ThreadCheckError::TimedOut { finished });
             }
             platform.yield_now();
         }
         cpus |= shared.cpus.load(Ordering::Relaxed);
-        if platform.ticks() - start > timeout {
+        if elapsed(platform, start) > timeout {
             break;
         }
     }
@@ -403,7 +412,7 @@ impl Expected {
                 fault == "page-fault"
                     && code == PAGE_FAULT_USER_WRITE
                     && address
-                        .is_some_and(|address| (run.code..run.code + run.size).contains(&address))
+                        .is_some_and(|address| (run.code..run.code.saturating_add(run.size)).contains(&address))
             }
             _ => false,
         }
@@ -422,6 +431,9 @@ const USERS: u32 = 18;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
 const MAX_BLOCKS: usize = 4;
+/// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
+/// the records of the others.
+const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
 const VIRTIO_NET: u16 = 0x1000;
@@ -447,15 +459,15 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
         programs: if id == SHELL { SERVICE.programs } else { 0 },
         ..SERVICE
     };
-    let weights = ids.iter().map(|&id| weight(id)).sum::<u64>().max(1);
+    let weights = NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
     let kernel = ids
         .iter()
         .map(|&id| process::kernel_pages(quota(id)))
         .sum::<u64>();
-    let spare = free.saturating_sub(process::RESERVE_PAGES + kernel);
-    let spare = spare - spare.div_ceil(process::RECORDS_PER_PAGE + 1);
+    let spare = free.saturating_sub(kernel.saturating_add(process::RESERVE_PAGES));
+    let spare = spare.saturating_sub(spare.div_ceil(RECORD_PAGE_SHARE));
     process::Quota {
-        pages: spare / weights * weight(id),
+        pages: (spare / weights).saturating_mul(weight(id)),
         ..quota(id)
     }
 }
@@ -490,8 +502,8 @@ fn claim(
     taken: &mut Vec<(u16, u16)>,
 ) -> Vec<((u16, u16), process::Pci)> {
     let overlaps = |(base, count): (u16, u16), &(start, size): &(u16, u16)| {
-        u32::from(base) < u32::from(start) + u32::from(size)
-            && u32::from(start) < u32::from(base) + u32::from(count)
+        u32::from(base) < u32::from(start).saturating_add(u32::from(size))
+            && u32::from(start) < u32::from(base).saturating_add(u32::from(count))
     };
     let mut claimed = Vec::new();
     for pci in functions
@@ -618,7 +630,7 @@ fn start_drivers(
     });
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
-        (USERS, tpm.map_or(0, |(_, crb)| 1 + u64::from(crb))),
+        (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
@@ -749,7 +761,7 @@ fn hardware(
             .iter()
             .filter(|pci| pci.class == class)
             .filter_map(|pci| Some((claim_registers(platform, claims, pci, bar)?, *pci)))
-            .take(MAX_BLOCKS - disks.len())
+            .take(MAX_BLOCKS.saturating_sub(disks.len()))
             .collect::<Vec<_>>();
         disks.extend(found);
     }
@@ -797,9 +809,11 @@ fn protect(
     hardware: &[Driven],
     functions: &[process::Pci],
 ) -> (usize, Vec<(u32, u8)>) {
-    let mut isolated = 0;
+    let mut isolated = 0_usize;
     for (_, _, pci) in hardware {
-        isolated += usize::from(platform.isolate(pci));
+        if platform.isolate(pci) {
+            isolated = isolated.saturating_add(1);
+        }
         let allowed = platform.allows_dma(pci);
         pci::allow_dma(platform, pci, allowed);
         if !allowed {
@@ -906,8 +920,8 @@ fn check_user(
     });
     let runs = run_user(platform, &PROCESSES, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
-        runs[index + 1..]
-            .iter()
+        runs.iter()
+            .skip(index.saturating_add(1))
             .all(|other| run.code != other.code && run.stack != other.stack)
     });
     distinct
@@ -968,11 +982,12 @@ fn run_user(
                 }
             }
         });
-        if runs[waiting].is_some() {
+        if runs.get(waiting).is_some_and(Option::is_some) {
             continue;
         }
-        if platform.ticks() - start > timeout {
-            return Err(UserCheckError::TimedOut(processes[waiting].0));
+        if elapsed(platform, start) > timeout {
+            let id = processes.get(waiting).map_or(0, |&(id, ..)| id);
+            return Err(UserCheckError::TimedOut(id));
         }
         platform.yield_now();
     }
@@ -1070,8 +1085,8 @@ fn exercise_heap() -> Result<(), HeapCheckError> {
 
 fn fill(bytes: &mut [u8; FRAME_SIZE], address: u64) {
     let seed = address.to_le_bytes();
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = seed[index % 8] ^ index.to_le_bytes()[0];
+    for (index, (byte, key)) in bytes.iter_mut().zip(seed.iter().cycle()).enumerate() {
+        *byte = key ^ index.to_le_bytes()[0];
     }
 }
 
@@ -1199,13 +1214,13 @@ mod tests {
 
         fn spawn(&mut self, work: Work) -> bool {
             let cpu = self.spawned;
-            self.spawned += 1;
+            self.spawned = self.spawned.saturating_add(1);
             std::thread::spawn(move || work(cpu % 3));
             true
         }
 
         fn yield_now(&mut self) {
-            self.ticks += 1;
+            self.ticks = self.ticks.saturating_add(1);
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
@@ -1223,9 +1238,9 @@ mod tests {
 
         fn heap_mapped(&self) -> usize {
             if self.growing_heap {
-                self.heap_reads.set(self.heap_reads.get() + 1);
+                self.heap_reads.set(self.heap_reads.get().saturating_add(1));
             }
-            self.heap_reads.get() * 4096
+            self.heap_reads.get().saturating_mul(4096)
         }
 
         fn inject(&mut self, fault: Fault) -> ! {
@@ -1238,15 +1253,15 @@ mod tests {
         }
 
         fn wait_for_interrupt(&mut self) {
-            self.ticks += 1;
+            self.ticks = self.ticks.saturating_add(1);
         }
 
         fn start_process(&mut self, id: u32, _: &'static [u8], argument: u64) -> bool {
             self.launched.push((id, argument));
             if self.user_flaw != Some(UserFlaw::FixedLayout) {
-                self.layouts += 1;
+                self.layouts = self.layouts.saturating_add(1);
             }
-            let code = (self.layouts + 1) << 32;
+            let code = self.layouts.saturating_add(1) << 32;
             let killed = |fault, code, address| UserOutcome::Killed {
                 fault,
                 code,
@@ -1256,7 +1271,7 @@ mod tests {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
                 (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
                 (_, 2) => killed("general-protection", 0, None),
-                (_, 3) => killed("page-fault", 7, Some(code + 0x14e)),
+                (_, 3) => killed("page-fault", 7, Some(code | 0x14e)),
                 _ => UserOutcome::Exited(0),
             };
             let run = UserRun {
@@ -1265,7 +1280,7 @@ mod tests {
                 stack: code << 8,
                 outcome: Some(outcome),
                 frames: 9,
-                released: 9 - u64::from(self.user_flaw == Some(UserFlaw::Leaking)),
+                released: if self.user_flaw == Some(UserFlaw::Leaking) { 8 } else { 9 },
             };
             if self.user_flaw != Some(UserFlaw::Hung) || id != PONG {
                 self.system.finish(id, run);
@@ -1324,7 +1339,7 @@ mod tests {
 
         fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
             self.legacy.push((line, owner));
-            self.routed.then_some(50 + line)
+            self.routed.then_some(line.saturating_add(50))
         }
     }
 
