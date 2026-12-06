@@ -73,6 +73,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
+        crate::screen::release(physical, size);
         self.map_physical(physical, size, (false, false))
     }
 

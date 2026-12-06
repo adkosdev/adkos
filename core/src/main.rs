@@ -16,6 +16,7 @@ mod iommu;
 mod kasan;
 mod log;
 mod scheduler;
+mod screen;
 mod sync;
 mod user;
 use alloc::vec::Vec;
@@ -533,6 +534,12 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = writeln!(machine, "adkos: no memory for the kernel page tables");
         halt()
     }
+    let window = REGISTERS
+        .load(Ordering::Relaxed)
+        .saturating_add(arch::LARGE);
+    screen::start(&info.display, window, |page, physical| {
+        arch::map_framebuffer(page, physical, allocate_frame)
+    });
     #[cfg(kasan)]
     {
         if let Err(error) = kasan::init(info.physical_offset, memory) {

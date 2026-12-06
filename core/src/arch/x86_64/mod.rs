@@ -348,6 +348,25 @@ pub fn map_registers(
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
 ) -> bool {
+    map_device_page(virtual_address, physical, UNCACHED, allocate)
+}
+
+/// Maps a page of the firmware's framebuffer with the cache type the
+/// firmware's MTRRs give it, usually write-combining, as `display` maps it.
+pub fn map_framebuffer(
+    virtual_address: u64,
+    physical: u64,
+    allocate: impl FnMut() -> Option<u64>,
+) -> bool {
+    map_device_page(virtual_address, physical, 0, allocate)
+}
+
+fn map_device_page(
+    virtual_address: u64,
+    physical: u64,
+    cache: u64,
+    allocate: impl FnMut() -> Option<u64>,
+) -> bool {
     let Some(entry) = leaf(root_table(), virtual_address, false, allocate) else {
         return false;
     };
@@ -356,7 +375,7 @@ pub fn map_registers(
         if *entry & PRESENT != 0 {
             return false;
         }
-        *entry = physical & ADDRESS | PRESENT | WRITABLE | UNCACHED | NO_EXECUTE;
+        *entry = physical & ADDRESS | PRESENT | WRITABLE | cache | NO_EXECUTE;
     }
     true
 }
