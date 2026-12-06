@@ -1,4 +1,5 @@
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::port::Port;
 
@@ -10,6 +11,15 @@ const BAUD_115200_DIVISOR: u8 = 1;
 const FIFO_ENABLE_AND_CLEAR: u8 = 0b111;
 const DATA_TERMINAL_READY_AND_REQUEST_TO_SEND_AND_OUT2: u8 = 0b1011;
 const RECEIVED_DATA: u8 = 1;
+/// A byte written to the scratch register and read back to find the UART.
+const PROBE: u8 = 0x5a;
+/// How long to wait for the transmitter before dropping a byte, so a port
+/// that never empties cannot stop the kernel.
+const SEND_TRIES: u32 = 100_000;
+
+/// Whether COM1 answered when it was configured. Until then every byte is
+/// sent, so the earliest messages still reach a port that exists.
+static ABSENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
 pub struct Serial {
@@ -19,6 +29,7 @@ pub struct Serial {
     line_control: Port,
     modem_control: Port,
     line_status: Port,
+    scratch: Port,
 }
 
 impl Serial {
@@ -38,10 +49,16 @@ impl Serial {
             line_control: port(3),
             modem_control: port(4),
             line_status: port(5),
+            scratch: port(7),
         }
     }
 
     fn configure(&self) {
+        self.scratch.write(PROBE);
+        if self.scratch.read() != PROBE {
+            ABSENT.store(true, Ordering::Relaxed);
+            return;
+        }
         self.interrupts.write(0);
         self.line_control.write(DIVISOR_LATCH);
         self.data.write(BAUD_115200_DIVISOR);
@@ -55,6 +72,7 @@ impl Serial {
 
     pub fn write_bytes(&self, bytes: &[u8]) {
         crate::log::record(bytes);
+        crate::screen::write(bytes);
         for &byte in bytes {
             if byte == b'\n' {
                 self.send(b'\r');
@@ -64,10 +82,16 @@ impl Serial {
     }
 
     fn send(&self, byte: u8) {
-        while self.line_status.read() & TRANSMIT_EMPTY == 0 {
+        if ABSENT.load(Ordering::Relaxed) {
+            return;
+        }
+        for _ in 0..SEND_TRIES {
+            if self.line_status.read() & TRANSMIT_EMPTY != 0 {
+                self.data.write(byte);
+                return;
+            }
             core::hint::spin_loop();
         }
-        self.data.write(byte);
     }
 }
 
