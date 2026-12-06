@@ -12,9 +12,9 @@ const ENTRIES: usize = 7;
 const TABLE_LIMIT: u16 = (size_of::<[u64; ENTRIES]>() - 1) as u16;
 /// The task state's limit: its size less one.
 const TASK_STATE_LIMIT: u64 = size_of::<TaskState>() as u64 - 1;
+pub const DOUBLE_FAULT_STACK: u8 = 1;
 /// The slot of the double fault stack, which the CPU numbers from 1.
 const DOUBLE_FAULT_SLOT: usize = DOUBLE_FAULT_STACK as usize - 1;
-pub const DOUBLE_FAULT_STACK: u8 = 1;
 const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 pub const MAX_CPUS: usize = 64;
 

@@ -31,7 +31,7 @@ const DESCRIPTORS: [u64; 4] = [
     0x00af_9a00_0000_ffff,
 ];
 /// The startup table's limit: its size less one.
-const GDT_LIMIT: u64 = size_of::<[u64; 4]>() as u64 - 1;
+const GDT_LIMIT: u64 = size_of_val(&DESCRIPTORS) as u64 - 1;
 const CODE_32: u64 = 0x08;
 const CODE_64: u64 = 0x18;
 const LONG_MODE: u64 = 1 << 8;
