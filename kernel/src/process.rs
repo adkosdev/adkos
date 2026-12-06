@@ -35,9 +35,9 @@ const HANDLE_BYTES: u64 = 768;
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
 /// its place in an inbox.
 const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
-/// Kernel bytes that one process takes at most: its records and its 64 KiB
-/// kernel stack (256 KiB under KASAN, whose test builds may run short).
-const PROCESS_BYTES: u64 = 80 << 10;
+/// Kernel bytes that one process takes at most: its records and its 96 KiB
+/// kernel stack (384 KiB under KASAN, whose test builds may run short).
+const PROCESS_BYTES: u64 = 112 << 10;
 /// Budget pages that can make the kernel keep one page of records (heap
 /// ranges, mappings, frame lists), at most 64 bytes for each page.
 pub const RECORDS_PER_PAGE: u64 = PAGE_BYTES / 64;

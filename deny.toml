@@ -19,7 +19,20 @@ unused-allowed-license = "allow"
 
 # libFuzzer is bundled in libfuzzer-sys under LLVM's NCSA licence; it only
 # builds the fuzz targets and never ships.
-exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] }]
+# The libcrux crates of docs/dependencies.md ship in the images under
+# Apache-2.0, compatible with MIT; its text is in LICENSES/Apache-2.0.txt.
+# unicode-ident runs only at build time, inside a macro.
+exceptions = [
+    { crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] },
+    { crate = "libcrux-intrinsics", allow = ["Apache-2.0"] },
+    { crate = "libcrux-macros", allow = ["Apache-2.0"] },
+    { crate = "libcrux-ml-dsa", allow = ["Apache-2.0"] },
+    { crate = "libcrux-platform", allow = ["Apache-2.0"] },
+    { crate = "libcrux-secrets", allow = ["Apache-2.0"] },
+    { crate = "libcrux-sha3", allow = ["Apache-2.0"] },
+    { crate = "libcrux-traits", allow = ["Apache-2.0"] },
+    { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+]
 
 [licenses.private]
 ignore = true

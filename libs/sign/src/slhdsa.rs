@@ -1,7 +1,7 @@
 //! SLH-DSA-SHAKE-192s (FIPS 205), the stateless hash-based signature that
 //! guards the root of trust: its security rests on SHAKE256 alone.
 
-use crate::keccak::{SHAKE256, Shake};
+use libcrux_sha3::portable::incremental::{Shake256Xof, Xof};
 
 const N: usize = 24;
 const FULL_HEIGHT: usize = 63;
@@ -106,14 +106,9 @@ struct Keys<'a> {
 
 impl Keys<'_> {
     fn hash(&self, address: &Address, parts: &[&[u8]]) -> Node {
-        let mut shake = Shake::new(SHAKE256);
-        shake.absorb(self.public_seed);
-        shake.absorb(&address.0);
-        for part in parts {
-            shake.absorb(part);
-        }
         let mut out = [0; N];
-        shake.squeeze(&mut out);
+        let head = [self.public_seed, &address.0[..]];
+        shake256(head.into_iter().chain(parts.iter().copied()), &mut out);
         out
     }
 
@@ -348,10 +343,15 @@ fn fors_leaves(digest: &[u8]) -> impl Iterator<Item = u32> + '_ {
 }
 
 fn shake_groups(groups: &[&[&[u8]]], out: &mut [u8]) {
-    let mut shake = Shake::new(SHAKE256);
-    for part in groups.iter().copied().flatten() {
+    shake256(groups.iter().copied().flatten().copied(), out);
+}
+
+fn shake256<'a>(parts: impl IntoIterator<Item = &'a [u8]>, out: &mut [u8]) {
+    let mut shake = Shake256Xof::new();
+    for part in parts {
         shake.absorb(part);
     }
+    shake.absorb_final(&[]);
     shake.squeeze(out);
 }
 

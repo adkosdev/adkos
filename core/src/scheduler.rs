@@ -13,7 +13,7 @@ const STACKS_START: u64 = 0xffff_e000_0000_0000;
 const STACKS_END: u64 = 0xffff_f000_0000_0000;
 /// How far the stacks may slide: half their range.
 const STACKS_SLIDE: u64 = (STACKS_END - STACKS_START) / 2;
-const STACK_PAGES: u64 = 16 * crate::STACK_SCALE as u64;
+const STACK_PAGES: u64 = 24 * crate::STACK_SCALE as u64;
 const TABLE_RESERVE: u64 = 3;
 
 #[derive(Clone, Copy)]

@@ -2,11 +2,11 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::keccak::{SHAKE128, SHAKE256, Shake};
 use super::{
     PUBLIC_KEY, ROOT_SEED, ROOT_SIGNATURE, SEED, SIGNATURE, ed25519, public_key, root_public_key,
     root_sign, root_verify, sha384, sha512, sign, slhdsa, verify,
 };
+use libcrux_sha3::portable::incremental::{Shake256Xof, Xof};
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -19,11 +19,12 @@ fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|index| (index % 251) as u8).collect()
 }
 
-fn shake(rate: usize, data: &[u8], len: usize) -> Vec<u8> {
-    let mut sponge = Shake::new(rate);
+fn shake256(data: &[u8], len: usize) -> Vec<u8> {
+    let mut sponge = Shake256Xof::new();
     for chunk in data.chunks(7) {
         sponge.absorb(chunk);
     }
+    sponge.absorb_final(&[]);
     let mut out = std::vec![0; len];
     let (first, second) = out.split_at_mut(len / 3);
     sponge.squeeze(first);
@@ -50,20 +51,12 @@ fn hashes_match_published_values() {
         )
     );
     assert_eq!(
-        shake(SHAKE256, b"", 32),
+        shake256(b"", 32),
         hex("46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f")
     );
     assert_eq!(
-        shake(SHAKE128, b"", 16),
-        hex("7f9c2ba4e88f827d616045507605853e")
-    );
-    assert_eq!(
-        shake(SHAKE256, &long, 40),
+        shake256(&long, 40),
         hex("34833f03ed88bb5f083ce590c7ae5af93ede33e11f53c70e47916c7044746acbdca19a73ff13905e")
-    );
-    assert_eq!(
-        shake(SHAKE128, &long, 200)[192..],
-        hex("312d73f25c0b28a4")[..]
     );
 }
 
@@ -119,6 +112,26 @@ fn seed() -> [u8; SEED] {
     core::array::from_fn(|index| index as u8)
 }
 
+/// The SHA-512 of the hybrid signature of `adkos boot vector` under `seed()`,
+/// as the ML-DSA code before `libcrux` made it.
+const OWN_SIGNATURE_SHA512: &str = "6522b6801ef0e0a3bd8d59db82407e70945ea0e06bdd4b0b3c8932c8a9ea8cb3f60a1a1b677ddfdac881a82d22afc9704ea50b59e350d0cf81e9d7bd8678ff42";
+
+/// The kernel verifies program signatures on its 96 KiB thread stacks; this
+/// leaves room for its own frames above the verification.
+#[test]
+#[cfg_attr(miri, ignore = "threads with a fixed stack take minutes under Miri")]
+fn verification_fits_in_80_kib_of_stack() {
+    let expected: &[u8; PUBLIC_KEY] = include_bytes!("vectors/public.bin");
+    let foreign: &[u8; SIGNATURE] = include_bytes!("vectors/signature.bin");
+    let verified = std::thread::Builder::new()
+        .stack_size(80 * 1024)
+        .spawn(|| verify(expected, b"adkos boot vector", foreign))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(verified);
+}
+
 /// Under Miri, where each hybrid operation takes minutes, only the foreign
 /// signature is checked; the next test signs.
 #[test]
@@ -131,7 +144,12 @@ fn hybrid_keys_and_signatures_interoperate() {
     if cfg!(miri) {
         return;
     }
-    let own = sign(&seed(), message);
+    let own = sign(&seed(), message).unwrap();
+    assert_eq!(
+        sha512(&own).to_vec(),
+        hex(OWN_SIGNATURE_SHA512),
+        "signing stays deterministic"
+    );
     assert!(verify(expected, message, &own));
     assert!(!verify(expected, b"adkos boot vectos", &own));
 }
@@ -142,7 +160,7 @@ fn hybrid_keys_and_signatures_interoperate() {
 fn either_broken_half_rejects_the_signature() {
     let public = public_key(&seed());
     let message = b"kernel and initrd digests";
-    let signature = sign(&seed(), message);
+    let signature = sign(&seed(), message).unwrap();
     let positions: &[usize] = if cfg!(miri) {
         &[0, SIGNATURE - 1]
     } else {
@@ -188,7 +206,7 @@ fn root_signatures_need_all_three_algorithms() {
     let message = b"adkos-keys-2";
     let mut signature = std::vec![0; ROOT_SIGNATURE];
     let signature: &mut [u8; ROOT_SIGNATURE] = (&mut signature[..]).try_into().unwrap();
-    root_sign(&seed, message, signature);
+    root_sign(&seed, message, signature).unwrap();
     assert!(root_verify(&public, message, signature));
     assert!(!root_verify(&public, b"adkos-keys-3", signature));
     for at in [0, 64, SIGNATURE, ROOT_SIGNATURE - 1] {

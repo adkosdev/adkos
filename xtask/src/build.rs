@@ -77,6 +77,9 @@ pub const RELEASE_PATH: &str = "adkos/release";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
 const BASE_RELEASE: (u64, u64) = (1, 0);
 const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
+/// Signing fails only when ML-DSA's rejection sampling gives up, which FIPS
+/// 204 makes vanishingly rare.
+const SIGNING_FAILED: &str = "ML-DSA signing gave up on this message";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Profile {
@@ -213,7 +216,7 @@ pub fn write_keys(
     bytes.truncate(len);
     let mut signature = vec![0; adkos_sign::ROOT_SIGNATURE];
     let signature = <&mut [u8; adkos_sign::ROOT_SIGNATURE]>::try_from(&mut signature[..])?;
-    adkos_sign::root_sign(&root_seed()?, &bytes, signature);
+    adkos_sign::root_sign(&root_seed()?, &bytes, signature).ok_or(SIGNING_FAILED)?;
     bytes.extend_from_slice(signature);
     fs::write(esp.join(KEYS_PATH), bytes)?;
     Ok(())
@@ -253,7 +256,7 @@ pub fn sign_release(
         let bytes = fs::read(esp.join(path)).unwrap_or_default();
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
-    let signature = adkos_sign::sign(seed, &message);
+    let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
 }
@@ -261,7 +264,7 @@ pub fn sign_release(
 pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
     let mut message = Vec::from(PROGRAM_DOMAIN);
     message.extend_from_slice(&adkos_sign::sha512(program));
-    Ok(adkos_sign::sign(&signing_seed()?, &message))
+    Ok(adkos_sign::sign(&signing_seed()?, &message).ok_or(SIGNING_FAILED)?)
 }
 
 pub fn system(profile: Profile) -> Result<PathBuf> {

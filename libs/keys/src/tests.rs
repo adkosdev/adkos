@@ -33,7 +33,7 @@ fn signed(root: u8, version: u32, keys: &[(u8, &Key)]) -> Vec<u8> {
     let mut bytes = encoded(version, keys, &[]);
     let mut signature = std::vec![0; adkos_sign::ROOT_SIGNATURE];
     let signature: &mut [u8; adkos_sign::ROOT_SIGNATURE] = (&mut signature[..]).try_into().unwrap();
-    adkos_sign::root_sign(&root_seed(root), &bytes, signature);
+    adkos_sign::root_sign(&root_seed(root), &bytes, signature).unwrap();
     bytes.extend_from_slice(signature);
     bytes
 }
@@ -74,9 +74,13 @@ fn keys_have_purposes_and_revoked_keys_never_count() {
     assert!(list.revokes(&old) && !list.revokes(&new));
     if !cfg!(miri) {
         let message = b"program";
-        assert!(list.accepts(PROGRAMS, message, &adkos_sign::sign(&seed(3), message)));
-        assert!(!list.accepts(BOOT, message, &adkos_sign::sign(&seed(3), message)));
-        assert!(!list.accepts(BOOT, message, &adkos_sign::sign(&seed(2), message)));
+        assert!(list.accepts(
+            PROGRAMS,
+            message,
+            &adkos_sign::sign(&seed(3), message).unwrap()
+        ));
+        assert!(!list.accepts(BOOT, message, &adkos_sign::sign(&seed(3), message).unwrap()));
+        assert!(!list.accepts(BOOT, message, &adkos_sign::sign(&seed(2), message).unwrap()));
     }
 }
 

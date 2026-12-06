@@ -1,4 +1,4 @@
-const STACK_SIZE: usize = 64 * 1024 * crate::STACK_SCALE;
+const STACK_SIZE: usize = 96 * 1024 * crate::STACK_SCALE;
 
 #[repr(C, align(16))]
 pub struct Stack<const N: usize>(pub [u8; N]);
