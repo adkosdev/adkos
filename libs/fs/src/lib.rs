@@ -408,6 +408,12 @@ impl<D: Device> Fs<D> {
         self.blocks
     }
 
+    /// The device the volume lives on, for what its owner keeps outside the
+    /// volume's blocks, such as an encrypted disk's header.
+    pub const fn device_mut(&mut self) -> &mut D {
+        &mut self.device
+    }
+
     fn capacity(&self) -> usize {
         self.journal
             .checked_sub(DESCRIPTORS)

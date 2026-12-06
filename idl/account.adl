@@ -54,6 +54,9 @@ protocol account = 8 @since(0) {
         /// Only the machine's owner, with the disk password or the disk
         /// recovery code, does this; a disk without encryption has no owner.
         not_owner = 20,
+        /// The TPM changed, a new TPM or a new measured boot: the disk
+        /// recovery code seals the disk to it again with `reseal`.
+        reseal = 21,
     }
 
     /// Creates an account and unlocks it; answers its recovery code, shown once.
@@ -95,4 +98,11 @@ protocol account = 8 @since(0) {
     /// Opens a locked disk with its password, a server's secret or the
     /// recovery code.
     @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
+    /// Opens a locked disk that `start` answered `reseal`, after a new
+    /// loader, firmware or TPM, with its recovery `code`; seals a new
+    /// machine secret and replaces the disk secret. With a `password`, a
+    /// personal machine: it becomes the disk password. With an empty one, a
+    /// server: `users` makes a new disk secret and answers it, shown once.
+    @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
+        -> (secret: string<DISK_CODE>) ! Failure;
 }
