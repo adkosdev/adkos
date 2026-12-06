@@ -1212,9 +1212,10 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 
 /// The disk opens again with its password and the same TPM, after a wrong
 /// password is refused; a copy of the disk from before that boot is then
-/// refused by the boot counter. With a new TPM the password no longer opens
-/// it, the recovery code still does, and the accounts, bound to the old
-/// TPM, stay unavailable.
+/// refused by the boot counter, and so is a disk without encryption put in
+/// its place. With a new TPM the password no longer opens it, the recovery
+/// code still does, and the accounts, bound to the old TPM, stay
+/// unavailable.
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
@@ -1239,6 +1240,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
         .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
     put_back.sees("adkos: process 9 says shell ready")?;
     drop(put_back);
+    refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
@@ -1249,6 +1251,25 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2040 formatted=no encrypted=yes")?;
     other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
     other.sees("adkos: process 9 says shell ready")?;
+    Ok(())
+}
+
+/// A plain volume put in place of the encrypted disk, as a disk swapped in or
+/// a block driver forging one would, is refused while the TPM holds the boot
+/// counter. The encrypted disk is put back afterwards.
+fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
+    let plain = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    let encrypted = plain.disk().with_extension("encrypted");
+    fs::rename(plain.disk(), &encrypted)?;
+    qemu::scratch_disk(esp, false)?;
+    let mut session = plain.boot()?;
+    session.sees(
+        "adkos: process 14 says files refused a volume without encryption on an encrypted machine",
+    )?;
+    session.sees("adkos: process 18 says users unavailable reason=encrypted machine")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    drop(session);
+    fs::rename(&encrypted, Machine::new(esp.to_path_buf()).disk())?;
     Ok(())
 }
 

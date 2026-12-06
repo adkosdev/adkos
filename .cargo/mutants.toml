@@ -37,9 +37,8 @@ exclude_re = [
     "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
-    "^libs/acpi/src/lib\\.rs:\\d+:44: replace \\| with \\^ in scope$",
-    "^libs/acpi/src/lib\\.rs:\\d+:49: replace \\| with \\^ in DeviceScope::source$",
-    "^libs/acpi/src/lib\\.rs:\\d+:34: replace \\| with \\^ in DeviceScope::source$",
+    "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
+    "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
     # Two handles or words packed as low | high << 32 share no bits.
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
     "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
@@ -50,6 +49,11 @@ exclude_re = [
     # silent change, which cargo mutants can only report as a timeout.
     "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System::launch$",
     "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System::launch$",
+    # Loops that then never advance: the scopes never end, a device entry
+    # takes no bytes, or a fill copies nothing into each frame.
+    "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
+    "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
+    "^kernel/src/process\\.rs:\\d+:25: replace % with \\+ in fill$",
     # Expiry mutants that sweep on every call: the handle tests catch them
     # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
     "^kernel/src/process\\.rs:\\d+:9: replace System::next_expiry -> u64 with [01]$",

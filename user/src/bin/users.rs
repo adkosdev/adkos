@@ -585,6 +585,10 @@ impl Service {
         });
         match request {
             Ok((header, volume::Request::None(_))) => {
+                if let Err(failure) = self.allow_plain() {
+                    refuse_files(&header);
+                    return self.finish(Disk::Failed, Err(failure));
+                }
                 let answered = answer_files(&header, &volume::NoneResponse::default());
                 let machine = answered.and_then(|()| self.plain_machine());
                 self.finish(Disk::None, machine);
@@ -606,6 +610,21 @@ impl Service {
         match adkos_tpm::done(&tpm.call(&adkos_tpm::startup())?) {
             Ok(()) | Err(adkos_tpm::INITIALIZE) => Ok(()),
             Err(_) => Err("startup"),
+        }
+    }
+
+    /// Refuses a volume without encryption on a machine whose TPM holds the
+    /// boot counter, which only setting up an encrypted volume defines, so a
+    /// disk swapped in, or a block driver that forges one, cannot stand in
+    /// for the encrypted disk.
+    fn allow_plain(&mut self) -> Result<(), Failure> {
+        let Some(tpm) = &mut self.tpm else {
+            return Ok(());
+        };
+        match adkos_tpm::done(&tpm.call(&adkos_tpm::read_counter_public())?) {
+            Err(adkos_tpm::NO_INDEX) => Ok(()),
+            Ok(()) => Err("encrypted machine"),
+            Err(_) => Err("counter unreadable"),
         }
     }
 

@@ -733,7 +733,9 @@ impl Drop for Session {
     }
 }
 
-fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
+/// Writes the scratch disk: blank, marked for `files` to format encrypted,
+/// or as a plain volume with the signed programs.
+pub fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
     if blank {
         let mut image = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
