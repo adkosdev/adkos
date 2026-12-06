@@ -3,10 +3,11 @@
 //! until a program maps the framebuffer, so a machine without a serial port
 //! shows how far the boot got and why it stopped.
 //!
-//! Text is drawn with the terminal font, write-only (the framebuffer is
-//! uncached and slow to read): when the last row is full, writing goes on at
-//! the top, clearing each row before it is used and the one after it, which
-//! stays blank as a marker of where the newest line is.
+//! Text is drawn with the terminal font, write-only (reading the framebuffer
+//! is slow): when the last row is full, writing goes on at the top, and the
+//! row after the newest line is cleared as it starts, so it marks where the
+//! log ends. Drawing never waits: text that comes while this CPU or another
+//! draws, such as an exception's report, reaches only the serial port.
 
 use adkos_bootinfo::{Display, DisplayFormat};
 use adkos_console::{BACKGROUND, HEIGHT, MARGIN, PALETTE, WIDTH, coverage, glyph, mix};
@@ -25,7 +26,8 @@ struct Screen {
     /// The framebuffer's physical start and size, to tell when a program maps it.
     base: u64,
     bytes: u64,
-    pixels: *mut u32,
+    /// The kernel's mapping of the framebuffer.
+    window: usize,
     stride: usize,
     rgb: bool,
     columns: usize,
@@ -34,19 +36,16 @@ struct Screen {
     row: usize,
 }
 
-// SAFETY: the pointer is the kernel's own mapping of the framebuffer, used only under `SCREEN`'s lock.
-unsafe impl Send for Screen {}
-
 /// Starts the boot screen on `display`, mapped at `window` page by page
 /// with `map`, which maps one page uncached. Without a usable display, or
 /// when a page cannot be mapped, there is no screen and only the serial
-/// port shows the log.
+/// port shows the log. A failed mapping leaves the pages it did map.
 pub fn start(display: &Display, window: u64, mut map: impl FnMut(u64, u64) -> bool) {
     let rgb = display.format == DisplayFormat::Rgb as u32;
     let bytes = u64::from(display.stride)
         .saturating_mul(u64::from(display.height))
         .saturating_mul(4);
-    if !display.is_usable() || bytes > WINDOW_SIZE || !display.base.is_multiple_of(crate::PAGE) {
+    if !display.is_usable() || bytes > WINDOW_SIZE {
         return;
     }
     let pages = bytes.div_ceil(crate::PAGE);
@@ -64,7 +63,7 @@ pub fn start(display: &Display, window: u64, mut map: impl FnMut(u64, u64) -> bo
     let mut screen = Screen {
         base: display.base,
         bytes,
-        pixels: core::ptr::with_exposed_provenance_mut(window as usize),
+        window: window as usize,
         stride: display.stride as usize,
         rgb,
         columns: inside(display.width) / WIDTH,
@@ -75,8 +74,9 @@ pub fn start(display: &Display, window: u64, mut map: impl FnMut(u64, u64) -> bo
     if screen.columns == 0 || screen.rows < 2 {
         return;
     }
-    screen.clear_row(0);
-    screen.clear_row(1);
+    for row in 0..screen.rows {
+        screen.clear_row(row);
+    }
     *SCREEN.lock() = Some(screen);
 }
 
@@ -96,7 +96,11 @@ pub fn release(physical: u64, size: u64) {
 /// Draws `bytes`, printable ASCII and newlines, on the boot screen if there
 /// is one. Anything else shows as `?`.
 pub fn write(bytes: &[u8]) {
-    if let Some(screen) = SCREEN.lock().as_mut() {
+    if let Some(screen) = SCREEN
+        .try_lock()
+        .as_mut()
+        .and_then(|screen| screen.as_mut())
+    {
         for &byte in bytes {
             screen.put(byte);
         }
@@ -127,7 +131,6 @@ impl Screen {
         self.column = 0;
         self.row = self.next(self.row);
         self.clear_row(self.next(self.row));
-        self.clear_row(self.row);
     }
 
     /// The row after `row`, back to the top after the last.
@@ -163,8 +166,13 @@ impl Screen {
         } else {
             color
         };
-        let index = y.saturating_mul(self.stride).saturating_add(x);
+        let offset = y
+            .saturating_mul(self.stride)
+            .saturating_add(x)
+            .saturating_mul(4);
+        let pixel =
+            core::ptr::with_exposed_provenance_mut::<u32>(self.window.saturating_add(offset));
         // SAFETY: `x` and `y` lie inside the grid, which fits the width and height of the mapped framebuffer, and `stride` covers each row.
-        unsafe { self.pixels.add(index).write_volatile(value) };
+        unsafe { pixel.write_volatile(value) };
     }
 }

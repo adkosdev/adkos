@@ -17,8 +17,9 @@ const PROBE: u8 = 0x5a;
 /// that never empties cannot stop the kernel.
 const SEND_TRIES: u32 = 100_000;
 
-/// Whether COM1 answered when it was configured. Until then every byte is
-/// sent, so the earliest messages still reach a port that exists.
+/// Set when COM1 did not answer when it was configured, or its transmitter
+/// never emptied: nothing is sent to it again. Until then every byte is sent,
+/// so the earliest messages still reach a port that exists.
 static ABSENT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
@@ -72,13 +73,13 @@ impl Serial {
 
     pub fn write_bytes(&self, bytes: &[u8]) {
         crate::log::record(bytes);
-        crate::screen::write(bytes);
         for &byte in bytes {
             if byte == b'\n' {
                 self.send(b'\r');
             }
             self.send(byte);
         }
+        crate::screen::write(bytes);
     }
 
     fn send(&self, byte: u8) {
@@ -92,6 +93,7 @@ impl Serial {
             }
             core::hint::spin_loop();
         }
+        ABSENT.store(true, Ordering::Relaxed);
     }
 }
 

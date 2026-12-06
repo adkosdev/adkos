@@ -538,7 +538,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         .load(Ordering::Relaxed)
         .saturating_add(arch::LARGE);
     screen::start(&info.display, window, |page, physical| {
-        arch::map_registers(page, physical, allocate_frame)
+        arch::map_framebuffer(page, physical, allocate_frame)
     });
     #[cfg(kasan)]
     {

@@ -36,6 +36,23 @@ impl<T> SpinLock<T> {
             interrupts,
         }
     }
+
+    /// Takes the lock when it is free, without waiting: for code that may
+    /// run while this CPU already holds it, such as an exception report.
+    pub fn try_lock(&self) -> Option<Guard<'_, T>> {
+        let interrupts = arch::disable_interrupts();
+        let taken = self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok();
+        if !taken {
+            arch::restore_interrupts(interrupts);
+        }
+        taken.then_some(Guard {
+            lock: self,
+            interrupts,
+        })
+    }
 }
 
 pub struct Guard<'a, T> {
