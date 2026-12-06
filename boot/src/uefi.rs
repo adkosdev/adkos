@@ -244,7 +244,7 @@ struct BootServicesTable {
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
     get_next_monotonic_count: usize,
     stall: unsafe extern "efiapi" fn(usize) -> Status,
-    driver_support: [usize; 7],
+    watchdog_driver_and_open_protocol: [usize; 7],
     locate_handle_buffer: unsafe extern "efiapi" fn(
         u32,
         *const Guid,

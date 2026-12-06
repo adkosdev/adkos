@@ -11,7 +11,7 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    no segment may be writable and executable) and copies it to physical pages
    the firmware picks. Kernel pages get their own UEFI memory type so they are
    recognised in the final map.
-   When any step of the loader fails, it prints `adkos-boot: error: ...` and
+   When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
    keeps it on the screen for 60 seconds before it returns to the firmware,
    since many firmwares clear the screen at once with a message of their own
    (`Boot Failed`).
