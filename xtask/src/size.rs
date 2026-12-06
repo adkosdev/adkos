@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 10_449;
+const KERNEL_LINES: usize = 10_502;
 const UNSAFE_SITES: usize = 260;
 
 const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
