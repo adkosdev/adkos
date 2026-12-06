@@ -3,6 +3,7 @@ use core::ptr::with_exposed_provenance_mut;
 use alloc::vec::Vec;
 
 use adkos_acpi::{AmdUnit, RemappingUnit, ScopeKind};
+use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
 use adkos_iommu::amd::AmdIommu;
 use adkos_iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
@@ -136,6 +137,8 @@ struct Remapper {
     scope: Scope,
     resolved: bool,
     io_apics: Vec<(u8, u16)>,
+    /// Whether the unit already translated when the kernel took it.
+    found_translating: bool,
 }
 
 struct State {
@@ -262,7 +265,9 @@ fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
         && units.iter().all(|remapper| remapper.unit.base != base)
 }
 
-pub fn start_amd(scope: &AmdUnit<'_>) -> bool {
+/// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
+/// in kernel memory, so it is never turned off; any other gets new tables.
+pub fn start_amd(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
     let state = &mut *IOMMU.lock();
     state.present = true;
     state.registers.push((scope.base, AMD_REGISTERS));
@@ -274,7 +279,14 @@ pub fn start_amd(scope: &AmdUnit<'_>) -> bool {
         base: scope.base,
         taken: 0,
     };
-    let Ok(iommu) = AmdIommu::new(&mut unit) else {
+    let kernel = memory
+        .iter()
+        .filter(|region| region.kind == MemoryKind::Kernel)
+        .map(|region| region.start..region.end());
+    let kept = |start: u64, len: u64| covers(&kernel, &(start..start.saturating_add(len)));
+    let adopted = AmdIommu::adopt(&mut unit, kept);
+    let found_translating = adopted.is_some();
+    let Some(iommu) = adopted.or_else(|| AmdIommu::new(&mut unit).ok()) else {
         return false;
     };
     let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
@@ -292,6 +304,7 @@ pub fn start_amd(scope: &AmdUnit<'_>) -> bool {
         },
         resolved: true,
         io_apics,
+        found_translating,
     });
     true
 }
@@ -356,6 +369,7 @@ fn start_unit(
         return Err(devices);
     };
     units.push(Remapper {
+        found_translating: iommu.found_translating(),
         engine: Engine::Intel(iommu),
         unit,
         all: scope.all,
@@ -407,12 +421,14 @@ pub fn block(framebuffer: bool) -> usize {
         .count()
 }
 
-/// How many VT-d units already translated when the kernel took them, through tables the loader
-/// or the firmware set.
+/// How many units already translated when the kernel took them: VT-d units through tables the
+/// loader or the firmware set, AMD-Vi units through the loader's tables, which the kernel adopted.
 pub fn found_translating() -> usize {
     let units = &IOMMU.lock().units;
-    let translating = |remapper: &&Remapper| matches!(&remapper.engine, Engine::Intel(iommu) if iommu.found_translating());
-    units.iter().filter(translating).count()
+    units
+        .iter()
+        .filter(|remapper| remapper.found_translating)
+        .count()
 }
 
 fn serves_only_graphics(remapper: &Remapper) -> bool {

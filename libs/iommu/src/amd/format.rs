@@ -5,7 +5,7 @@
 //! events.
 
 /// Bits 51:12 of an entry or event: the address of a 4 KiB page.
-const FRAME: u64 = 0x000f_ffff_ffff_f000;
+pub(super) const FRAME: u64 = 0x000f_ffff_ffff_f000;
 /// Bits 62:61 of a device table or page table entry: the device may read
 /// (IR) and write (IW).
 const READ_WRITE: u64 = 0b11 << 61;

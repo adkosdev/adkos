@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use format::{InterruptEntry, PageEntry, command, device};
+use format::{FRAME, InterruptEntry, PageEntry, command, device};
 
 use crate::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
 
@@ -22,6 +22,7 @@ const EVENT_LOG_ON: u64 = 1 << 2;
 const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
 const ENTRIES_256: u64 = 8 << 56;
+const SIZE: u64 = 0xf << 56;
 const RING: u64 = 256 * 16;
 /// Device table entries invalidated in one submission, which leaves room in the ring for its wait.
 const INVALIDATIONS: usize = 128;
@@ -73,6 +74,39 @@ impl AmdIommu {
             domains: Vec::new(),
             interrupts: None,
             enabled: false,
+        })
+    }
+
+    /// Takes over a unit that already runs with a device table, command buffer and event log of
+    /// this driver's sizes, all in memory `kept` says nothing else will reuse (the tables the
+    /// loader built), so that the unit never has to be turned off to change them. `None` leaves
+    /// the unit as it was, for [`AmdIommu::new`].
+    pub fn adopt(hardware: &mut impl Hardware, kept: impl Fn(u64, u64) -> bool) -> Option<Self> {
+        let running = hardware.read(CONTROL, true) & ENABLE != 0;
+        let devices = hardware.read(DEVICE_TABLE, true);
+        let commands = hardware.read(COMMAND_BUFFER, true);
+        let events = hardware.read(EVENT_LOG, true);
+        let sized = devices & 0x1ff == u64::from(DEVICE_PAGES - 1)
+            && commands & SIZE == ENTRIES_256
+            && events & SIZE == ENTRIES_256;
+        let (devices, commands, events) = (devices & FRAME, commands & FRAME, events & FRAME);
+        let owned = kept(devices, u64::from(DEVICE_PAGES).saturating_mul(PAGE))
+            && kept(commands, PAGE)
+            && kept(events, PAGE);
+        if !(running && sized && owned) {
+            return None;
+        }
+        Some(Self {
+            devices,
+            commands,
+            events,
+            status: hardware.allocate()?,
+            command_tail: hardware.read(COMMAND_TAIL, true) % RING,
+            event_head: hardware.read(EVENT_HEAD, true) % RING,
+            waits: 0,
+            domains: Vec::new(),
+            interrupts: None,
+            enabled: true,
         })
     }
 
@@ -136,6 +170,8 @@ impl AmdIommu {
         destination < 0xff
     }
 
+    /// Blocks every device's interrupts until [`AmdIommu::remap`] remaps them; on failure a unit
+    /// that already ran stays on, blocking DMA.
     pub fn start_remapping(
         &mut self,
         hardware: &mut impl Hardware,
@@ -144,13 +180,21 @@ impl AmdIommu {
         if self.interrupts.is_some() {
             return Ok(());
         }
-        if self.enabled || !Self::can_remap(destination) {
+        if !Self::can_remap(destination) {
             return Err(Error::Unsupported);
         }
         self.check_interrupts(hardware, device::INTERRUPTS_BLOCKED);
-        if let Err(error) = self.enable(hardware) {
-            hardware.write(CONTROL, 0, true);
-            self.enabled = false;
+        let running = self.enabled;
+        let started = if running {
+            self.invalidate_every_device(hardware)
+        } else {
+            self.enable(hardware)
+        };
+        if let Err(error) = started {
+            if !running {
+                hardware.write(CONTROL, 0, true);
+                self.enabled = false;
+            }
             self.check_interrupts(hardware, 0);
             return Err(error);
         }
@@ -328,9 +372,14 @@ impl AmdIommu {
         found
     }
 
+    /// Queues `commands` and a completion wait, once the unit has read every earlier command (an
+    /// adopted unit may still hold some) so that none is overwritten, and waits for it.
     fn submit(&mut self, hardware: &mut impl Hardware, commands: &[[u64; 2]]) -> Result<(), Error> {
         if !self.enabled {
             return Ok(());
+        }
+        if !(0..SPINS).any(|_| hardware.read(COMMAND_HEAD, true) % RING == self.command_tail) {
+            return Err(Error::Timeout);
         }
         self.waits = self.waits.wrapping_add(1).max(1);
         let token = self.waits;

@@ -779,8 +779,12 @@ block the DMA the kernel maps into them. `pre-boot` reports whether the
 firmware announced DMA protection before the handover (the DMAR flag
 `DMA_CTRL_PLATFORM_OPT_IN`, or the IVRS `IVinfo` bit for DMA remapping); the
 order above already keeps it, so nothing else depends on it. An AMD-Vi unit
-the loader or the firmware left on is turned off for a moment while its tables are
-installed, with bus mastering already off. What stays open is in
+that runs the loader's tables is adopted as it is: the kernel checks that its
+device table, command buffer and event log have the driver's sizes and lie in
+kernel memory, takes them as its own and never turns the unit off. Any other
+AMD-Vi unit the firmware left on is turned off for a moment while new tables
+are installed, with bus mastering already off; `translating` counts adopted
+AMD-Vi units too. What stays open is in
 [Known debt](debt.md#known-debt).
 
 ## PCI and disks
