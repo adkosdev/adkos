@@ -76,6 +76,19 @@ const MAX_VALUES: usize = 4;
 const NO_PAPER: u8 = u8::MAX;
 const SHADES: u32 = LEVELS as u32;
 
+/// `character`, or `?` for a control character. Text from a source the
+/// program does not trust, such as a file or a network peer, passes through
+/// this before it reaches a [`Grid`], so it cannot move the cursor, change
+/// colors or clear the screen to fake what the system shows.
+#[must_use]
+pub fn printable(character: char) -> char {
+    if character.is_control() {
+        '?'
+    } else {
+        character
+    }
+}
+
 /// The glyph that draws `character`: its place in the font, or that of `?`
 /// when the font lacks it.
 #[must_use]
