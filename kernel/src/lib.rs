@@ -137,7 +137,7 @@ pub struct Boot<'a> {
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     let options = boot.command_line.split_whitespace();
-    let selftest = options.clone().any(|option| option == SELFTEST_OPTION);
+    let selftest = selftest(boot.command_line);
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -200,9 +200,26 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: idle")
 }
 
-/// Writes the outcome of the check `name` as `adkos: check <name> ok
-/// <details>` or `adkos: check <name> failed: <error>`, the lines that
-/// `selftest` shows.
+/// Whether the boot options in `command_line` ask for the self-test.
+#[must_use]
+pub fn selftest(command_line: &str) -> bool {
+    command_line
+        .split_whitespace()
+        .any(|option| option == SELFTEST_OPTION)
+}
+
+/// Up to `len` bytes of `log` from `offset`; none past its end.
+#[must_use]
+pub fn window(log: &[u8], offset: u64, len: usize) -> &[u8] {
+    let rest = usize::try_from(offset)
+        .ok()
+        .and_then(|offset| log.get(offset..))
+        .unwrap_or_default();
+    rest.get(..len).unwrap_or(rest)
+}
+
+/// Writes the outcome of the check `name` in the line that `selftest` shows:
+/// `adkos: check <name> ok <details>` or `adkos: check <name> failed: <error>`.
 fn report(
     platform: &mut impl Platform,
     name: &str,
@@ -363,9 +380,8 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
 /// The boot option that runs [`check_stress`]; the boot scenarios set it.
 const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
-/// the boot log and starts `selftest`, which shows the results and saves the
-/// log.
-pub const SELFTEST_OPTION: &str = "selftest";
+/// the boot log and starts `selftest`, which shows the results.
+const SELFTEST_OPTION: &str = "selftest";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
     (20, "stress", 20, Expected::Exit),
@@ -548,22 +564,7 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     let claims = &mut claims(platform, memory, display, tpm);
     let (hardware, blocks, net) = hardware(platform, &functions, claims);
-    let mut drivers = Vec::from([
-        (INPUT, "input"),
-        (SHELL, "shell"),
-        (FILES, "files"),
-        (USERS, "users"),
-    ]);
-    if display.is_some() {
-        drivers.push((DISPLAY, "display"));
-    }
-    if selftest {
-        drivers.push((SELFTEST, "selftest"));
-    }
-    drivers.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
-    if net {
-        drivers.push((ECHO, "echo"));
-    }
+    let drivers = services(&hardware, display.is_some(), net, selftest);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -587,24 +588,9 @@ fn start_drivers(
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
         let storage = users(system, tpm);
+        let text = display.map(|display| screen(system, display));
         if selftest {
-            system.grant(SELFTEST, Object::Console, Rights::WRITE);
-            system.grant(SELFTEST, Object::Log, Rights::READ);
-        }
-        if let Some(display) = display {
-            let [shown, text] = system.channel();
-            system.register("display", Object::Display(display));
-            system.grant(SHELL, text, Rights::WRITE);
-            if selftest {
-                system.grant(SELFTEST, text, Rights::WRITE);
-            }
-            system.grant(
-                DISPLAY,
-                Object::Display(display),
-                Rights::MAP.with(Rights::READ),
-            );
-            system.grant(DISPLAY, Object::Console, Rights::WRITE);
-            system.grant(DISPLAY, shown, Rights::READ);
+            grant_selftest(system, text);
         }
         for &function in &functions {
             system.register("pci", Object::Pci(function));
@@ -655,6 +641,59 @@ fn start_drivers(
         net,
         [functions.len(), isolated, interrupts.len()],
     ))
+}
+
+/// The services to start, with their process ids.
+fn services(
+    hardware: &[Driven],
+    display: bool,
+    net: bool,
+    selftest: bool,
+) -> Vec<(u32, &'static str)> {
+    let mut services = Vec::from([
+        (INPUT, "input"),
+        (SHELL, "shell"),
+        (FILES, "files"),
+        (USERS, "users"),
+    ]);
+    if display {
+        services.push((DISPLAY, "display"));
+    }
+    if selftest {
+        services.push((SELFTEST, "selftest"));
+    }
+    services.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
+    if net {
+        services.push((ECHO, "echo"));
+    }
+    services
+}
+
+/// Hands the display to `display` and returns the shell's text channel to it.
+fn screen(system: &mut process::System, display: process::Display) -> process::Object {
+    use process::{Object, Rights};
+    let [shown, text] = system.channel();
+    system.register("display", Object::Display(display));
+    system.grant(SHELL, text, Rights::WRITE);
+    system.grant(
+        DISPLAY,
+        Object::Display(display),
+        Rights::MAP.with(Rights::READ),
+    );
+    system.grant(DISPLAY, Object::Console, Rights::WRITE);
+    system.grant(DISPLAY, shown, Rights::READ);
+    text
+}
+
+/// The console, the boot log and, when there is a display, the shell's text
+/// channel to it, in that order.
+fn grant_selftest(system: &mut process::System, text: Option<process::Object>) {
+    use process::{Object, Rights};
+    system.grant(SELFTEST, Object::Console, Rights::WRITE);
+    system.grant(SELFTEST, Object::Log, Rights::READ);
+    if let Some(text) = text {
+        system.grant(SELFTEST, text, Rights::WRITE);
+    }
 }
 
 fn terminal(system: &mut process::System, keys: process::Object, reader: process::Object) {

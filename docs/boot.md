@@ -246,19 +246,20 @@ Each check the boot runs reports one line, `adkos: check <name> ok
 `stress`. `adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
-serial console from just after its page tables are set up, so a machine
-without a serial port still has its log: up to 256 KiB, kept in the kernel
-heap, past which output is no longer copied. The log is a kernel object
-that the kernel hands, with the read right, only to the `selftest` program;
-the `read` call copies up to 4 KiB of it from an offset, and returns 0 past
-its end. Without the option nothing is kept and no program gets the object,
-so what people type and what programs print stays out of any copy.
+serial console from just after its page tables are set up, so that it can
+be read on a machine without a serial port: up to 256 KiB, kept in the
+kernel heap, past which output is no longer copied. The log is a kernel
+object that the kernel hands, with the read right, only to the `selftest`
+program; the `read` call copies up to 4 KiB of it from an offset, and
+returns 0 past its end. Without the option nothing is kept and no program
+gets the object.
 
-`selftest` reads the log from the start and shows each check on the screen,
-`ok` in green or `FAIL` in red, and on the console. When the log has not
-grown for 5 seconds, or after 2 minutes, it shows `selftest done checks=<n>
-failed=<n>` and exits. The `shows_every_check_in_selftest` scenario boots
-with the option and expects every check and a summary without failures.
+`selftest` starts after every check has run. It reads the log and shows each
+check on the screen, `ok` in green or `FAIL` in red, and on the console; each
+check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
+cannot read, counts as a failure. It ends with `selftest done checks=<n>
+failed=<n>`. The `shows_every_check_in_selftest` scenario boots with the
+option and expects every check and a summary without failures.
 
 ## Current limits
 
@@ -430,8 +431,8 @@ kernel stack of the next thread on every switch.
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `read` (up to 4 KiB of the boot log from an offset),
-  `kill` and `pressure` on a process handle; `spawn` and
+  bytes), `query`, `read` (up to 4 KiB of the boot log from an offset, on a log
+  handle), `kill` and `pressure` on a process handle; `spawn` and
   `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.

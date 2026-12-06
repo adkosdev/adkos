@@ -107,11 +107,7 @@ impl UserAccess for User {
     }
 
     fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
-        let rest = usize::try_from(offset)
-            .ok()
-            .and_then(|offset| BOOT_LOG.get(offset..))
-            .unwrap_or_default();
-        rest[..len.min(rest.len())].to_vec()
+        crate::window(BOOT_LOG, offset, len).to_vec()
     }
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {

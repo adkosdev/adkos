@@ -75,7 +75,7 @@ impl UserAccess for Machine {
     }
     fn console(&mut self, _: u32, _: &[u8]) {}
     fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
-        vec![b'l'; len.min(usize::from(offset < 64) * 64)]
+        crate::window(&[b'l'; 64], offset, len).to_vec()
     }
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
         (size > 0).then_some(physical)

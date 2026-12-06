@@ -1,6 +1,16 @@
 //! The checks a boot reports in its log, one per line, as `adkos: check
 //! <name> ok <details>` or `adkos: check <name> failed: <error>`.
 
+/// The checks a boot with the `selftest` option reports, in order.
+pub const EXPECTED: [&str; 6] = [
+    "page-tables",
+    "memory",
+    "heap",
+    "threads",
+    "user-mode",
+    "stress",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Check<'a> {
     pub name: &'a str,

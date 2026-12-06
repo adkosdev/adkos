@@ -172,7 +172,10 @@ const SCENARIOS: [(&str, Check); 32] = [
         "reads_usb_storage_behind_a_hub",
         reads_usb_storage_behind_a_hub,
     ),
-    ("shows_every_check_in_selftest", shows_every_check_in_selftest),
+    (
+        "shows_every_check_in_selftest",
+        shows_every_check_in_selftest,
+    ),
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
