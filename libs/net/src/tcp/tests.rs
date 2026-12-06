@@ -3,7 +3,7 @@ extern crate std;
 use std::vec::Vec;
 
 use super::segment::{Reply, Segment, emit, parse};
-use super::{ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, SYN};
+use super::{ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, SYN, State};
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
 use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, ethernet, parse_ipv4, udp};
 
@@ -738,4 +738,31 @@ fn closed_connections_still_count_until_they_end() {
         stack.tick(RETRANSMIT * (100 + step), &mut out);
     }
     assert!(stack.connect(1, (SERVER, PEER), &mut out).0.is_some());
+}
+
+/// Accepted and dialled connections reserve their buffers when admitted, so
+/// reading and writing never allocate.
+#[test]
+fn new_connections_reserve_their_buffers_up_front() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    open(&mut stack);
+    dial(&mut stack, &mut out);
+    let reserved: Vec<_> = stack
+        .connections
+        .iter()
+        .filter(|connection| connection.state != State::Free)
+        .map(|connection| {
+            (
+                connection.pending.capacity(),
+                connection.incoming.capacity(),
+            )
+        })
+        .collect();
+    assert_eq!(reserved.len(), 2);
+    assert!(
+        reserved
+            .iter()
+            .all(|&(pending, incoming)| pending >= BUFFER && incoming >= BUFFER)
+    );
 }

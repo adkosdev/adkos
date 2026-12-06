@@ -7,9 +7,17 @@ examine_globs = [
     "libs/initrd/src/lib.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
+    "libs/net/src/tcp/*.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
-    "kernel/src/process/handles.rs",
+    "kernel/src/process/*.rs",
+]
+
+# Test, fuzz and proof modules beside the examined code.
+exclude_globs = [
+    "**/tests.rs",
+    "**/fuzz.rs",
+    "**/proofs.rs",
 ]
 
 # Equivalent mutants: no test can tell them from the original. Each entry
@@ -20,17 +28,17 @@ examine_globs = [
 exclude_re = [
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
-    # tcp.rs: | and ^ agree on disjoint flag bits.
+    # tcp: | and ^ agree on disjoint flag bits.
     "^libs/net/src/tcp\\.rs:\\d+:52: replace \\| with \\^ in Stack::write$",
-    "^libs/net/src/tcp\\.rs:\\d+:21: replace \\| with \\^ in Stack::close$",
-    "^libs/net/src/tcp\\.rs:\\d+:47: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:\\d+:53: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:\\d+:72: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:\\d+:53: replace \\| with \\^ in Stack::reset$",
-    "^libs/net/src/tcp\\.rs:\\d+:42: replace \\| with \\^ in Stack::on_segment$",
-    # tcp.rs: bytes.min(connection.len) absorbs the 1 counted for an acknowledged SYN or FIN.
-    "^libs/net/src/tcp\\.rs:\\d+:23: replace -= with \\+= in Stack::on_segment$",
-    "^libs/net/src/tcp\\.rs:\\d+:23: replace -= with /= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:\\d+:42: replace \\| with \\^ in Stack::close$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:47: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:53: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:54: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
+    # tcp: bytes.min(connection.len) absorbs the 1 counted for an acknowledged SYN or FIN.
+    "^libs/net/src/tcp/receive\\.rs:\\d+:23: replace -= with \\+= in Stack::on_segment$",
+    "^libs/net/src/tcp/receive\\.rs:\\d+:23: replace -= with /= in Stack::on_segment$",
     # dns.rs: answer() fails on the next read past a cut pointer anyway.
     "^libs/net/src/dns\\.rs:\\d+:67: replace \\+ with - in skip$",
     "^libs/net/src/dns\\.rs:\\d+:67: replace \\+ with \\* in skip$",
@@ -40,14 +48,14 @@ exclude_re = [
     "^libs/acpi/src/lib\\.rs:\\d+:34: replace \\| with \\^ in DeviceScope::source$",
     # Two handles or words packed as low | high << 32 share no bits.
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
-    "^kernel/src/process\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
-    "^kernel/src/process\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
+    "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
+    "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
     # The completion ring fills after SLOTS entries, so done never passes SLOTS.
-    "^kernel/src/process\\.rs:\\d+:20: replace < with <= in System::submit$",
+    "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System::submit$",
     # The free-id search then runs through four billion ids: a hang, not a
     # silent change, which cargo mutants can only report as a timeout.
-    "^kernel/src/process\\.rs:\\d+:24: delete ! in System::launch$",
-    "^kernel/src/process\\.rs:\\d+:60: delete ! in System::launch$",
+    "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System::launch$",
+    "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System::launch$",
     # Expiry mutants that sweep on every call: the handle tests catch them
     # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
     "^kernel/src/process\\.rs:\\d+:9: replace System::next_expiry -> u64 with [01]$",
