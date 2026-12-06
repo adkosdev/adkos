@@ -82,23 +82,24 @@ fn execute(args: &[String]) -> Result {
         Profile::from_flag(args.iter().any(|arg| arg == "--release"))
     };
     let command = args.first().map(String::as_str);
+    let options = args.get(1..).unwrap_or_default();
     let mut shard = None;
     let mut proved = None;
     if command == Some("verify") {
-        proved = verified_crate(&args[1..])?;
+        proved = verified_crate(options)?;
     } else if command == Some("miri") {
-        shard = Shard::parse(&args[1..])?;
+        shard = Shard::parse(options)?;
     } else {
         let allowed = |arg: &str| {
             arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
         };
         let semver_checks_its_own_options = command == Some("semver");
-        let options = if semver_checks_its_own_options {
+        let checked: &[String] = if semver_checks_its_own_options {
             &[]
         } else {
-            &args[1..]
+            options
         };
-        if let Some(unknown) = options.iter().find(|arg| !allowed(arg)) {
+        if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
     }
@@ -126,7 +127,7 @@ fn execute(args: &[String]) -> Result {
         Some("loom") => loom(),
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
-        Some("semver") => semver(&args[1..]),
+        Some("semver") => semver(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
             ci_fast()?;
