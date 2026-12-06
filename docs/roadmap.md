@@ -91,9 +91,19 @@ The debt that puts the pillars at risk is closed before anything else is built.
    bridge's windows; no program runs on a CPU that would leave the kernel's
    indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt): the DMA window at the handover and peer-to-peer DMA without ACS, critical and closed below, then the timing checks and the devices on bus 0, minor.)
 
+**Audited code**, also in this stage: the cryptography and the parsers of
+untrusted input moved to the audited or widely used crates of [audited
+code](dependencies.md), one part per pull request in the order listed there
+(the UEFI calls follow with item 11), with official vectors for the
+cryptography that stays ours; and every strong guarantee of the foundations
+(isolation, capabilities, secrets, encryption, signed boot) tied to the test
+or boot scenario that shows it, in a list that `ci-fast` keeps in step with
+the tests, each guarantee without one either given a test or corrected in the
+text.
+
 **Critical debt from later items**, done in this stage ahead of the rest of those items: the loader signed for UEFI Secure Boot, its boot options signed and the machine secret sealed to PCR 7 as well; the loader taking over the IOMMU before ExitBootServices, with RMRR mappings for the display and USB controllers, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
 
-**Exit**: items 1 to 4 and the critical debt from later items done; every entry in Known debt carries its class,
+**Exit**: items 1 to 4, the critical debt from later items and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
 clean seven nights in a row.
 

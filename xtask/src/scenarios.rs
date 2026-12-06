@@ -1312,11 +1312,11 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 }
 
 /// The disk opens again with its password and the same TPM, after a wrong
-/// password is refused; a copy of the disk from before that boot is then
-/// refused by the boot counter, and so is a disk without encryption put in
-/// its place. With a new TPM the password no longer opens it, the recovery
-/// code still does, and the accounts, bound to the old TPM, stay
-/// unavailable.
+/// password is refused, and dan's account is made; a copy of the disk from
+/// before that boot is then refused by the boot counter, and so is a disk
+/// without encryption put in its place. With a new TPM the password no
+/// longer opens it: the recovery code opens it and seals it to the new TPM
+/// with a new password, and dan's recovery key binds his account to it.
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
@@ -1329,29 +1329,79 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     again.sees("adkos: process 9 says shell ready")?;
-    for secret in ["hunter43", DISK_PASSWORD] {
+    again.type_serial(&format!(
+        "do /user/dan create\r{DISK_PASSWORD}\rdanpass11\rdanpass11\r"
+    ))?;
+    again.expect("adkos: process 9 says created dan")?;
+    let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
+    for secret in ["hunter43", DISK_PASSWORD, "danpass11"] {
         again.reject(secret)?;
     }
     drop(again);
     let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    let current = put_back.disk().with_extension("current");
+    fs::rename(put_back.disk(), &current)?;
     fs::rename(&copy, put_back.disk())?;
+    let disk = put_back.disk();
     let mut put_back = put_back.boot()?;
     opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
         .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
     put_back.sees("adkos: process 9 says shell ready")?;
     drop(put_back);
+    fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
+    reseals_to_a_new_tpm(esp, code, &dan)
+}
+
+/// With a new TPM, the disk password is answered by the recovery prompt,
+/// which refuses anything but the recovery code; the recovery code and a new
+/// password seal the disk to the new TPM and adopt its boot counter, dan's
+/// account answers that the TPM changed until his recovery key binds it,
+/// and the next boot opens with the new password alone.
+fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str) -> Result {
+    const NEW_PASSWORD: &str = "kestrel42x";
+    let says = |line: &str| format!("adkos: process 9 says {line}");
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
+    let asked =
+        says("tpm changed: type the disk recovery code; each user then needs their recovery key");
     opens_the_disk(&mut other, DISK_PASSWORD)?;
-    other.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
-    opens_the_disk(&mut other, code)?;
-    other.expect("adkos: process 9 says disk open")?;
+    other.expect(&asked)?;
+    other.type_serial(&format!(
+        "{DISK_PASSWORD}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"
+    ))?;
+    other.expect(&says("error: wrong password"))?;
+    opens_the_disk(&mut other, DISK_PASSWORD)?;
+    other.expect(&asked)?;
+    other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    other.expect(&says("disk open and sealed again"))?;
+    other.sees("adkos: process 14 says files replaced the volume header")?;
     other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
-    other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
+    other.sees("adkos: process 18 says users ok tpm=yes")?;
     other.sees("adkos: process 9 says shell ready")?;
+    other.type_serial(&format!(
+        "do /user/dan unlock\rdanpass11\rdo /user/dan recover\r{dan}\rdanpass22\rdanpass22\r"
+    ))?;
+    for line in [
+        "error: tpm changed, type the recovery code",
+        "recovery key for dan:",
+        "recovered dan",
+    ] {
+        other.expect(&says(line))?;
+    }
+    for secret in [NEW_PASSWORD, "danpass22"] {
+        other.reject(secret)?;
+    }
+    drop(other);
+    let mut next = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut next, NEW_PASSWORD)?;
+    next.expect(&says("disk open"))?;
+    next.sees("adkos: process 18 says users ok tpm=yes")?;
+    next.sees("adkos: process 9 says shell ready")?;
+    next.type_serial("do /user/dan unlock\rdanpass22\r")?;
+    next.expect(&says("unlocked dan"))?;
     Ok(())
 }
 

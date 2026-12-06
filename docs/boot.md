@@ -1172,12 +1172,42 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the same way, in either case. A wrong secret answers `wrong password` and
   the shell asks again; after three wrong attempts each one waits, doubling
   from a second up to an hour, as account passwords do, counted in memory
-  since the disk is not open yet. When the TPM no longer releases the secret
-  (a new TPM or a changed primary) the PIN slot cannot open, the shell
-  prints `tpm changed, type the recovery code`, and the recovery code still
-  opens the disk; it is then not checked against the boot counter, which
-  lives in the TPM, and the accounts, whose keys are bound to the old TPM's
-  secret, stay unavailable (`users unavailable reason=tpm key changed`).
+  since the disk is not open yet. When the TPM refuses the secret because it
+  changed (its policy no longer holds, after a new loader or firmware, or
+  its primary has another name, a new or cleared TPM) and the disk is in the
+  current format, `start` answers `reseal` to whatever is typed. The shell
+  then asks for the disk recovery code (`tpm changed: type the disk recovery
+  code; each user then needs their recovery key`) and a new disk password,
+  twice, or nothing for a server, and sends them with `reseal`. `users` opens
+  the recovery slot (a wrong code counts as a wrong disk secret), seals a new
+  machine secret to the TPM, builds a header with the same volume key, a slot
+  for the new password (or a new server secret, which the shell prints once)
+  with that secret, and the recovery slot, and answers `open` with it. The
+  old password's slot is dropped, since it needs the old secret. When the TPM
+  still holds the boot counter, the volume is checked against it as on any
+  boot, so an older copy of the disk is refused; only a TPM without one, a
+  new or cleared TPM, defines a new counter, and the volume adopts its value
+  (`adopt`). `files` mounts the volume, records the adopted epoch, then
+  writes the header over the older copy of the header area (`files replaced
+  the volume header`), so a power loss before it leaves the old header,
+  which is sealed again on the next boot; a header it cannot write refuses
+  the disk for that boot. The shell prints `disk open and sealed again`. A
+  seal that is corrupt or from an earlier release, or a disk in the previous
+  format, which cannot take a new header, is not sealed again: the shell
+  prints `tpm changed, type the recovery code`, the recovery code opens the
+  disk unchecked against the boot counter, and the accounts stay unavailable
+  (`users unavailable reason=...`), as before. So whoever can write the disk
+  cannot make its owner seal it again and drop every account's binding.
+
+  Each account records a tag of the machine secret it is bound to (`machine`
+  in its directory, a key derived from the secret, which reveals nothing of
+  it), and its recovery key wraps its key alone, without the machine secret:
+  a recovery key is 160 random bits, so the machine secret adds nothing
+  against guessing it offline. An account whose tag names another machine
+  secret answers `tpm changed, type the recovery code` to its password, and
+  `recover` with its recovery key binds it to the new secret with a new
+  password. Accounts made before accounts recorded their tag keep a
+  recovery key bound to the old secret, and are lost when it changes.
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
   `users` opened before the boot counter moves (out of step, or not
@@ -1250,12 +1280,19 @@ file system magic, the names, the passwords nor the disk recovery code reach
 the disk, nor the passwords the console, in clear text. It then boots the
 same disk again, where a wrong disk password is refused and the right one
 opens it, puts back a copy taken before that boot and expects the boot
-counter to refuse it, and boots with a new TPM, where the password is
-refused as `tpm changed`, the recovery code opens the disk, and the accounts
-stay unavailable. `users` creates each user's attempt counter with the user, records
+counter to refuse it, and boots with a new TPM (`reseals_to_a_new_tpm`),
+where the password is answered by the recovery prompt, which refuses the
+old password, the recovery code and a new password seal the disk to the new
+TPM, the account `dan`, made in the
+boot before, answers `tpm changed` until his recovery key binds it, and the
+next boot opens with the new password and unlocks `dan` with his. `users` creates each user's attempt counter with the user, records
 each attempt before it checks the password, and refuses the attempt when the
 counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
 volume and still expects the attempt limit, and the right password afterwards.
+The time of the last failure is kept in memory for the last eight accounts
+that failed. Every other account waits from the latest time dropped from
+that list, or from the start of `users`, so failing on other accounts or
+restarting `users` never cuts a wait short (`adkos_vault::attempts`).
 
 ### Sessions, the powerbox and confirmations
 

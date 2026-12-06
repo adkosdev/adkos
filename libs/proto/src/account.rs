@@ -123,6 +123,9 @@ pub enum Failure {
     /// Only the machine's owner, with the disk password or the disk
     /// recovery code, does this; a disk without encryption has no owner.
     NotOwner,
+    /// The TPM changed, a new TPM or a new measured boot: the disk
+    /// recovery code seals the disk to it again with `reseal`.
+    Reseal,
 }
 
 impl Failure {
@@ -150,6 +153,7 @@ impl Failure {
             Self::WeakPassword => 18,
             Self::TpmChanged => 19,
             Self::NotOwner => 20,
+            Self::Reseal => 21,
         }
     }
 
@@ -177,6 +181,7 @@ impl Failure {
             18 => Some(Self::WeakPassword),
             19 => Some(Self::TpmChanged),
             20 => Some(Self::NotOwner),
+            21 => Some(Self::Reseal),
             _ => None,
         }
     }
@@ -198,7 +203,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true,
+            true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -219,6 +224,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             17 => Self::WeakPassword,
             18 => Self::TpmChanged,
             19 => Self::NotOwner,
+            20 => Self::Reseal,
             _ => Self::BadRequest,
         }
     }
@@ -1380,6 +1386,102 @@ impl wire::arbitrary::Arbitrary<'_> for StartResponse {
     }
 }
 
+/// Opens a locked disk that `start` answered `reseal`, after a new
+/// loader, firmware or TPM, with its recovery `code`; seals a new
+/// machine secret and replaces the disk secret. With a `password`, a
+/// personal machine: it becomes the disk password. With an empty one, a
+/// server: `users` makes a new disk secret and answers it, shown once.
+///
+/// Fails with [`Failure`].
+pub const RESEAL: u32 = 16;
+
+/// The request of [`RESEAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ResealRequest<'a> {
+    pub code: wire::Text<'a, DISK_CODE>,
+    pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> ResealRequest<'a> {
+    /// Sets `code`.
+    #[must_use]
+    pub const fn with_code(mut self, code: wire::Text<'a, DISK_CODE>) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ResealRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.code, encoder)?;
+        wire::Wire::encode(&self.password, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            code: wire::Wire::decode(decoder)?,
+            password: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ResealRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The response to [`RESEAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ResealResponse<'a> {
+    pub secret: wire::Text<'a, DISK_CODE>,
+}
+
+impl<'a> ResealResponse<'a> {
+    /// Sets `secret`.
+    #[must_use]
+    pub const fn with_secret(mut self, secret: wire::Text<'a, DISK_CODE>) -> Self {
+        self.secret = secret;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ResealResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.secret, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            secret: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ResealResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            secret: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1397,6 +1499,7 @@ pub enum Request<'a> {
     Disk(DiskRequest),
     Setup(SetupRequest<'a>),
     Start(StartRequest<'a>),
+    Reseal(ResealRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1417,6 +1520,7 @@ impl<'a> Request<'a> {
             Self::Disk(_) => DISK,
             Self::Setup(_) => SETUP,
             Self::Start(_) => START,
+            Self::Reseal(_) => RESEAL,
         }
     }
 
@@ -1444,6 +1548,7 @@ impl<'a> Request<'a> {
             DISK => wire::decode(body, handles, level).map(Self::Disk),
             SETUP => wire::decode(body, handles, level).map(Self::Setup),
             START => wire::decode(body, handles, level).map(Self::Start),
+            RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1476,6 +1581,7 @@ impl<'a> Request<'a> {
             Self::Disk(body) => wire::message(header, body, level, bytes, handles),
             Self::Setup(body) => wire::message(header, body, level, bytes, handles),
             Self::Start(body) => wire::message(header, body, level, bytes, handles),
+            Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1484,7 +1590,7 @@ impl<'a> Request<'a> {
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
-            true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -1498,6 +1604,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             10 => Self::Disk(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             11 => Self::Setup(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             12 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            13 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -1550,6 +1657,7 @@ mod tests {
             round_trip!(Failure::WeakPassword, level);
             round_trip!(Failure::TpmChanged, level);
             round_trip!(Failure::NotOwner, level);
+            round_trip!(Failure::Reseal, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1576,6 +1684,8 @@ mod tests {
             round_trip!(SetupResponse::default(), level);
             round_trip!(StartRequest::default(), level);
             round_trip!(StartResponse, level);
+            round_trip!(ResealRequest::default(), level);
+            round_trip!(ResealResponse::default(), level);
         }
     }
 
@@ -1609,6 +1719,7 @@ mod tests {
             Request::Disk(DiskRequest),
             Request::Setup(SetupRequest::default()),
             Request::Start(StartRequest::default()),
+            Request::Reseal(ResealRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1757,6 +1868,16 @@ mod tests {
         assert_eq!(
             StartRequest::default().with_secret(<wire::Text<'_, MAX_SECRET>>::default()),
             StartRequest::default()
+        );
+        assert_eq!(
+            ResealRequest::default()
+                .with_code(<wire::Text<'_, DISK_CODE>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            ResealRequest::default()
+        );
+        assert_eq!(
+            ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
+            ResealResponse::default()
         );
     }
 }

@@ -101,6 +101,16 @@ pub fn new(header: &[u8]) -> Option<[u8; 2 * COPY]> {
     Some(area)
 }
 
+/// The copy that replaces the header of `newest`: its first sector in the
+/// area, the older copy's, and its bytes at the next generation; `None` past
+/// [`MAX_HEADER`] or the last generation.
+#[must_use]
+pub fn replace(newest: &Newest<'_>, header: &[u8]) -> Option<(usize, [u8; COPY])> {
+    let generation = newest.generation.checked_add(1)?;
+    let older = if newest.index == 0 { COPY_SECTORS } else { 0 };
+    Some((older, encode(generation, header)?))
+}
+
 /// One copy: the magic, `generation`, the length of `header`, `header` and
 /// the checksum, then zeros; `None` past [`MAX_HEADER`].
 #[must_use]
