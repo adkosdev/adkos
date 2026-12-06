@@ -11,7 +11,7 @@
 )]
 #![expect(
     clippy::many_single_char_names,
-    reason = "the code keeps the variable names of RFC 8032 and FIPS 205"
+    reason = "the code keeps the variable names of FIPS 205"
 )]
 
 mod ed25519;

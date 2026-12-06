@@ -297,10 +297,9 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
                 .arg(&target);
         }
         run(&mut command)?;
-        let built = target
-            .join(artifact.target)
-            .join(profile.cargo_directory())
-            .join(artifact.file);
+        let output = target.join(artifact.target).join(profile.cargo_directory());
+        portable_only(&output)?;
+        let built = output.join(artifact.file);
         install(&built, &esp.join(artifact.destination))?;
     }
     fs::write(esp.join(INITRD_PATH), initrd(profile)?)?;
@@ -312,6 +311,26 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
     )?;
     sign_images(&esp)?;
     Ok(esp)
+}
+
+/// Fails unless the cryptographic crates that pick a vector backend in their
+/// build scripts picked their portable one: the images are built without SSE
+/// and the kernel saves no vector state.
+fn portable_only(output: &Path) -> Result {
+    for entry in fs::read_dir(output.join("build"))? {
+        let directory = entry?.path();
+        let name = directory.file_name().unwrap_or_default().to_string_lossy();
+        let Ok(script) = fs::read_to_string(directory.join("output")) else {
+            continue;
+        };
+        let vector = (name.starts_with("curve25519-dalek-")
+            && !script.contains("curve25519_dalek_backend=\"serial\""))
+            || (name.starts_with("libcrux-") && script.contains("simd256"));
+        if vector {
+            return Err(format!("{name} picked a vector backend; see .cargo/config.toml").into());
+        }
+    }
+    Ok(())
 }
 
 fn initrd(profile: Profile) -> Result<Vec<u8>> {
