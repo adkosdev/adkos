@@ -481,3 +481,26 @@ fn every_socket_outcome_encodes() {
     assert!(!ready(&Ok(Outcome::Data(&[]))));
     assert!(!ready(&Err(socket::Failure::TimedOut)));
 }
+
+#[test]
+fn a_window_reaches_only_its_own_sectors() {
+    use crate::block::Window;
+    let mut window = Window {
+        disk: Memory(vec![0; 16 * block::SECTOR], false),
+        first: 10,
+        sectors: 4,
+    };
+    let mut data = [3; 2 * block::SECTOR];
+    assert_eq!(window.sectors(), 4);
+    assert_eq!(window.transfer(true, 2, &mut data), Ok(()));
+    let mut expected = vec![0; 16 * block::SECTOR];
+    expected[12 * block::SECTOR..14 * block::SECTOR].fill(3);
+    assert_eq!(window.disk.0, expected);
+    assert_eq!(window.transfer(false, 3, &mut data), Err(Error::BadAddress));
+    assert_eq!(
+        window.transfer(false, u64::MAX, &mut data),
+        Err(Error::BadAddress)
+    );
+    window.first = u64::MAX;
+    assert_eq!(window.transfer(false, 0, &mut data), Err(Error::BadAddress));
+}

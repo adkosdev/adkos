@@ -373,3 +373,13 @@ fn a_token_names_one_partition_and_is_never_zero() {
     assert!(first > 0 && first < 1 << super::TOKEN_BITS);
     assert_eq!(with([7; 16]).token(), 1);
 }
+
+#[test]
+fn finds_partitions_by_kind() {
+    let mut disk = memory();
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let table = super::Table::load(&mut disk, &mut buffer).unwrap();
+    let slots: Vec<u64> = table.of_kind(SLOT).map(|(_, slot)| slot.first).collect();
+    assert_eq!(slots, [64, 1024]);
+    assert_eq!(table.of_kind(super::REPORTS).count(), 0);
+}

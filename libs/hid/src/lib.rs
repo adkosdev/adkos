@@ -236,11 +236,25 @@ pub fn capacity(answer: &[u8; 8]) -> Option<(u64, u32)> {
         .then(|| (u64::from(last) + 1, size))
 }
 
+/// SCSI SYNCHRONIZE CACHE (10) for the whole medium.
+pub const SYNCHRONIZE_CACHE: [u8; 10] = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// SCSI READ (10) of `count` blocks from `block`.
 #[must_use]
 pub fn read_command(block: u32, count: u16) -> [u8; 10] {
+    block_command(0x28, block, count)
+}
+
+/// SCSI WRITE (10) of `count` blocks at `block`.
+#[must_use]
+pub fn write_command(block: u32, count: u16) -> [u8; 10] {
+    block_command(0x2a, block, count)
+}
+
+fn block_command(operation: u8, block: u32, count: u16) -> [u8; 10] {
     let [a, b, c, d] = block.to_be_bytes();
     let [high, low] = count.to_be_bytes();
-    [0x28, 0, a, b, c, d, 0, high, low, 0]
+    [operation, 0, a, b, c, d, 0, high, low, 0]
 }
 
 #[must_use]

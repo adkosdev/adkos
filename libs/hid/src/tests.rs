@@ -102,6 +102,10 @@ fn bulk_only_blocks_and_answers_round_trip() {
     );
     assert_eq!(&block[15..21], &[0x28, 0, 1, 2, 3, 4]);
     assert_eq!(block[23], 1);
+    assert_eq!(
+        write_command(0x0102_0304, 0x0506),
+        [0x2a, 0, 1, 2, 3, 4, 0, 5, 6, 0]
+    );
     assert_eq!(command_block(1, 0, false, &[0; 17]), None);
     let mut status = [0; STATUS];
     status[..4].copy_from_slice(b"USBS");

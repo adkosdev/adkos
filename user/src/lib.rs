@@ -11,6 +11,7 @@ pub mod input;
 pub mod lane;
 pub mod nvme;
 pub mod protocol;
+pub mod report;
 pub mod screen;
 pub mod socket;
 pub mod virtio;

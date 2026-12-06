@@ -150,7 +150,49 @@ impl Client {
     }
 }
 
+/// The sectors of the first partition of type `kind` on `disk`, if its GPT
+/// table lists one: its first sector and how many.
+#[must_use]
+pub fn find_partition(disk: &mut impl Disk, kind: [u8; 16]) -> Option<(u64, u64)> {
+    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let table = adkos_gpt::Table::load(&mut Sectors(disk), &mut buffer)?;
+    let (_, found) = table.of_kind(kind).next()?;
+    let sectors = found.last.checked_sub(found.first)?.checked_add(1)?;
+    (found.last < disk.sectors()).then_some((found.first, sectors))
+}
+
+/// A disk seen one sector at a time, as GPT tables read it.
+struct Sectors<'d, D>(&'d mut D);
+
+impl<D: Disk> adkos_gpt::Disk for Sectors<'_, D> {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        data.chunks_mut(SECTOR).zip(block..).all(|(chunk, at)| {
+            let mut sector = [0; SECTOR];
+            let read = self.0.transfer(false, at, &mut sector).is_ok();
+            for (to, from) in chunk.iter_mut().zip(sector) {
+                *to = from;
+            }
+            read
+        })
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        data.chunks(SECTOR).zip(block..).all(|(chunk, at)| {
+            let mut sector = [0; SECTOR];
+            for (to, from) in sector.iter_mut().zip(chunk) {
+                *to = *from;
+            }
+            self.0.transfer(true, at, &mut sector).is_ok()
+        })
+    }
+
+    fn last_block(&self) -> u64 {
+        self.0.sectors().saturating_sub(1)
+    }
+}
+
 /// What a driver holds for its client.
+#[derive(Debug)]
 struct Peer {
     channel: u64,
     lane: Option<Lane>,
@@ -273,37 +315,69 @@ pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64
     if announce(disk, name, console).is_none() {
         return 4;
     }
-    let mut peer = Peer {
-        channel: client,
-        lane: None,
-        buffer: None,
-        opened: false,
-        lent: false,
-    };
-    let mut session = protocol::Session::default();
+    let mut server = Server::new(client);
     let mut received = [0; MAX_MESSAGE];
-    let mut taken = [0; MESSAGE];
     loop {
-        let (len, moved) = match wait(client, &mut received) {
-            Ok(received) => received,
+        match wait(client, &mut received) {
+            Ok((len, moved)) => server.answer(disk, received.get(..len), moved),
             Err(Error::PeerClosed | Error::BadHandle) => return 0,
             Err(_) => return 5,
+        }
+    }
+}
+
+/// One client of a driver that also waits for other things, so it takes
+/// the client's messages one at a time.
+#[derive(Debug)]
+pub struct Server {
+    peer: Peer,
+    session: protocol::Session,
+}
+
+impl Server {
+    #[must_use]
+    pub fn new(client: u64) -> Self {
+        Self {
+            peer: Peer {
+                channel: client,
+                lane: None,
+                buffer: None,
+                opened: false,
+                lent: false,
+            },
+            session: protocol::Session::default(),
+        }
+    }
+
+    /// Answers `message`, received on the client's channel with the handle
+    /// `moved`; a message cut short (`None`) is dropped.
+    pub fn answer(&mut self, disk: &mut impl Disk, message: Option<&[u8]>, moved: Option<u64>) {
+        let drop_moved = || {
+            if let Some(moved) = moved {
+                let _ = close(moved);
+            }
         };
-        let Some(message) = received.get(..len) else {
-            return 5;
+        let Some(message) = message else {
+            return drop_moved();
         };
+        let mut taken = [0; MESSAGE];
         let (bytes, carried) = match Bell::read(message, moved) {
             Some(Bell::Open(memory)) => {
-                if core::mem::replace(&mut peer.opened, true) {
+                if core::mem::replace(&mut self.peer.opened, true) {
                     let _ = close(memory);
                 } else {
-                    peer.lane = Lane::accept(memory).ok();
+                    self.peer.lane = Lane::accept(memory).ok();
                 }
-                continue;
+                return;
             }
-            Some(Bell::Kick) => match peer.lane.as_ref().and_then(|lane| lane.take(&mut taken)) {
+            Some(Bell::Kick) => match self
+                .peer
+                .lane
+                .as_ref()
+                .and_then(|lane| lane.take(&mut taken))
+            {
                 Some(bytes) => (bytes, true),
-                None => continue,
+                None => return,
             },
             None => (message, false),
         };
@@ -311,34 +385,28 @@ pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64
             .ok()
             .filter(|(header, _)| header.protocol == PROTOCOL && header.kind == Kind::Request);
         let Some((header, body)) = decoded else {
-            if let Some(moved) = moved {
-                let _ = close(moved);
-            }
-            continue;
+            return drop_moved();
         };
+        let channel = self.peer.channel;
         let level = if carried {
-            Some(session.speak(SINCE))
+            Some(self.session.speak(SINCE))
         } else {
-            protocol::accept(client, &mut session, &header, body, (SINCE, SINCE)).unwrap_or(None)
+            protocol::accept(channel, &mut self.session, &header, body, (SINCE, SINCE))
+                .unwrap_or(None)
         };
         let Some(level) = level else {
-            if let Some(moved) = moved {
-                let _ = close(moved);
-            }
-            continue;
+            return drop_moved();
         };
         match Request::decode(&header, body, moved.as_slice(), level) {
-            Ok(request) => peer.answer(disk, &header, carried, request),
+            Ok(request) => self.peer.answer(disk, &header, carried, request),
             Err(failed) => {
-                if let Some(moved) = moved {
-                    let _ = close(moved);
-                }
+                drop_moved();
                 let code = if failed == adkos_wire::Error::Method {
                     status::UNKNOWN_METHOD
                 } else {
                     status::BAD_MESSAGE
                 };
-                peer.reply::<u32>(&header, carried, Err(code));
+                self.peer.reply::<u32>(&header, carried, Err(code));
             }
         }
     }

@@ -464,6 +464,9 @@ const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
+/// Set in `xhci`'s argument, above its interrupt count, when it is handed a
+/// channel to serve the reports zone of a USB stick on.
+const REPORTS_CLIENT: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
 /// the records of the others.
@@ -607,9 +610,7 @@ fn start_drivers(
         system.grant(SHELL, shell_sockets, both);
         let storage = users(system, tpm);
         let text = display.map(|display| screen(system, display));
-        if selftest {
-            grant_selftest(system, text);
-        }
+        let reports = selftest.then(|| grant_selftest(system, text));
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
@@ -640,6 +641,9 @@ fn start_drivers(
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);
         }
+        if let Some(reports) = reports.filter(|_| hardware.iter().any(|entry| entry.0 == USB)) {
+            system.grant(USB, reports, both);
+        }
         for &(id, _) in &drivers {
             let device = hardware
                 .iter()
@@ -648,9 +652,15 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
+    let usb_interrupts = interrupts.iter().filter(|entry| entry.0 == USB).count() as u64;
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
+        (
+            USB,
+            usb_interrupts | if selftest { REPORTS_CLIENT } else { 0 },
+        ),
+        (SELFTEST, u64::from(SHELL)),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
@@ -703,15 +713,19 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
     text
 }
 
-/// The console, the boot log and, when there is a display, the shell's text
-/// channel to it, in that order.
-fn grant_selftest(system: &mut process::System, text: Option<process::Object>) {
+/// The console, the boot log, a channel to the USB stick's reports zone and,
+/// when there is a display, the shell's text channel to it, in that order.
+/// Returns the zone's end of the channel, for `xhci` to serve.
+fn grant_selftest(system: &mut process::System, text: Option<process::Object>) -> process::Object {
     use process::{Object, Rights};
+    let [reports, zone] = system.channel();
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
     system.grant(SELFTEST, Object::Log, Rights::READ);
+    system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
     }
+    zone
 }
 
 fn terminal(system: &mut process::System, keys: process::Object, reader: process::Object) {
