@@ -3150,9 +3150,7 @@ fn a_bounded_parent_is_charged_the_pages_it_lends() {
 #[should_panic(expected = "used must be lent + owned + overhead")]
 fn a_charge_that_breaks_the_sum_is_caught() {
     let (mut system, _) = system();
-    if let Some(process) = system.processes.get_mut(&A) {
-        process.used = process.used.saturating_add(1);
-    }
+    system.processes.get_mut(&A).unwrap().used += 1;
     system.admit(A, 0);
 }
 
