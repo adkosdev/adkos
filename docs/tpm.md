@@ -46,7 +46,8 @@ the key list version, then the floor, each a big-endian `u64`.
 ## The TPM bus
 
 On a machine with a discrete TPM, a device on the bus between the board and
-the TPM can watch and send commands. Of three gaps, the first is closed:
+the TPM can watch and send commands. Of three gaps, the first and the third
+are closed:
 
 1. **Sealing sent the machine secret in clear,** once, when the disk was set
    up or sealed again. *Done:* `TPM2_Create` goes through a salted session
@@ -67,16 +68,21 @@ the TPM can watch and send commands. Of three gaps, the first is closed:
    one else can reset the lockout counter. The recovery slot does not use the
    machine secret, so the recovery code still opens the disk; changing the
    disk password changes the sealed object's auth value.
-3. **The boot counter is read without a session,** so a device answering for
-   the TPM can give an older value, or say no counter exists. *Design:* it is
-   read through a salted HMAC session, and `users` checks the response HMAC,
-   which only the TPM can make.
+3. **The boot counter was read without a session,** so a device answering for
+   the TPM could give an older value. *Done:* it is read through a salted
+   HMAC session to the primary the seal pins, and `users` checks the response
+   HMAC, which only the TPM can make. While gap 2 is open, an attacker who
+   unseals the machine secret can still build a disk header whose seal pins a
+   primary of their own, and answer for it. Such a device can still say that
+   no counter exists, which an error answer cannot prove, so a plain volume
+   is accepted; the installer's rule that every disk is encrypted closes
+   that.
 
 ## Order of work
 
 1. Command parameter encryption for `TPM2_Create`, and the Secure Boot key
    created through it (gap 1). (done)
-2. The boot counter read through an authenticated session (gap 3).
+2. The boot counter read through an authenticated session (gap 3). (done)
 3. The seal's auth value from the disk secret, released after the password,
    and the lockout auth (gap 2). This changes the seal and when the secret
    is released.

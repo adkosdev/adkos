@@ -250,13 +250,21 @@ fn counter_commands_match_the_specification_encoding() {
         increment_counter(),
         hex(&format!("80020000001f00000134{counter}{counter}{password}"))
     );
-    assert_eq!(
-        read_counter(),
-        hex(&format!(
-            "8002000000230000014e{counter}{counter}{password}00080000"
-        ))
-    );
+    let session = test_session(Hash::Sha256);
+    assert_eq!(read_counter(&session, &CALLER_NONCE), hex(READ_COUNTER));
 }
+
+/// `TPM2_NV_Read` of the boot counter through the session of
+/// [`test_session`], and a TPM's answer of 0x102, both computed apart from
+/// this crate with Python's `hmac` and `hashlib` from TPM 2.0 part 1.
+const READ_COUNTER: &str = concat!(
+    "8002000000470000014e0180ad000180ad000000002d02000000000433333333000020",
+    "7fd56878f088ecf4d7311e2da3134ed620e95f5e1e2a4d9ec6e3801bd52ff42600080000"
+);
+const COUNTER_READ: &str = concat!(
+    "800200000041000000000000000a0008000000000000010200044444444400002",
+    "0fb6814dbc30233b564bc42d215af63affc12a8380a405b393a6fa136f38979e3"
+);
 
 #[test]
 fn only_our_counter_is_genuine_and_its_value_is_read() {
@@ -277,15 +285,24 @@ fn only_our_counter_is_genuine_and_its_value_is_read() {
     assert_eq!(counter_is_genuine(&public(ours, 16)), Ok(false));
     assert_eq!(counter_is_genuine(&response(0x18b, &[])), Err(0x18b));
 
-    let read = response(0, &hex("0000000a00080000000000000102"));
-    assert_eq!(counter_value(&read), Ok(0x102));
+    let session = test_session(Hash::Sha256);
+    let read = hex(COUNTER_READ);
+    assert_eq!(counter_value(&read, &session, &CALLER_NONCE), Ok(0x102));
+    let mut forged = read.clone();
+    forged[21] ^= 1;
     assert_eq!(
-        counter_value(&response(0, &hex("0000000600040000"))),
+        counter_value(&forged, &session, &CALLER_NONCE),
+        Err(MALFORMED)
+    );
+    assert_eq!(counter_value(&read, &session, &[0x55; 4]), Err(MALFORMED));
+    let unauthenticated = response(0, &hex("0000000a00080000000000000102"));
+    assert_eq!(
+        counter_value(&unauthenticated, &session, &CALLER_NONCE),
         Err(MALFORMED)
     );
     assert_eq!(
-        counter_value(&response(UNINITIALIZED, &[])),
-        Err(UNINITIALIZED)
+        counter_value(&response(0x14a, &[]), &session, &CALLER_NONCE),
+        Err(0x14a)
     );
 }
 const SHARED_X: &str = "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63";
