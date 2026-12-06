@@ -6,6 +6,8 @@ use crate::sync::SpinLock;
 
 const START: u64 = 0xffff_c000_0000_0000;
 const END: u64 = 0xffff_e000_0000_0000;
+/// How far the heap start may slide: half the heap range.
+const SLIDE_ROOM: u64 = (END - START) / 2;
 const PAGE: usize = 4096;
 const SMALLEST: usize = 16;
 const CLASSES: usize = 40;
@@ -36,12 +38,12 @@ unsafe impl GlobalAlloc for KernelHeap {
             return null_mut();
         };
         let mut heap = HEAP.lock();
-        if heap.free[class] == 0 && !heap.refill(class, size) {
+        if *heap.first_free(class) == 0 && !heap.refill(class, size) {
             return null_mut();
         }
-        let block = heap.free[class];
+        let block = *heap.first_free(class);
         // SAFETY: the block came from a free list, so it is mapped, unused and holds the next free block.
-        heap.free[class] = unsafe { *with_exposed_provenance_mut::<usize>(block) };
+        *heap.first_free(class) = unsafe { *with_exposed_provenance_mut::<usize>(block) };
         #[cfg(kasan)]
         crate::kasan::allocated(block as u64, layout.size() as u64, size as u64);
         with_exposed_provenance_mut(block)
@@ -63,7 +65,7 @@ unsafe impl GlobalAlloc for KernelHeap {
 pub fn place(random: Option<u64>) {
     let mut heap = HEAP.lock();
     debug_assert_eq!(heap.mapped, 0);
-    heap.next = START + adkos_bootinfo::slide(random, (END - START) / 2, arch::LARGE);
+    heap.next = START.saturating_add(adkos_bootinfo::slide(random, SLIDE_ROOM, arch::LARGE));
 }
 
 impl Heap {
@@ -71,33 +73,42 @@ impl Heap {
         self.mapped
     }
 
+    /// The head of the free list of `class`, 0 when it is empty.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`class` gives classes below `CLASSES`"
+    )]
+    fn first_free(&mut self, class: usize) -> &mut usize {
+        &mut self.free[class]
+    }
+
     #[cfg_attr(kasan, sanitize(address = "off"))]
     fn refill(&mut self, class: usize, size: usize) -> bool {
         let span = size.max(PAGE);
-        let Some(start) = self
-            .next
-            .checked_next_multiple_of(span as u64)
-            .filter(|start| start.checked_add(span as u64).is_some_and(|end| end <= END))
-        else {
+        let Some(start) = self.next.checked_next_multiple_of(span as u64) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(span as u64).filter(|&end| end <= END) else {
             return false;
         };
         let pages = span / PAGE;
-        if crate::free_frames() < pages + pages.div_ceil(512) + 3 {
+        let tables = pages.div_ceil(512).saturating_add(3);
+        if crate::free_frames() < pages.saturating_add(tables) {
             return false;
         }
         #[cfg(kasan)]
-        if !crate::kasan::heap_mapped(start, start + span as u64) {
+        if !crate::kasan::heap_mapped(start, end) {
             return false;
         }
-        if !(start..start + span as u64)
+        if !(start..end)
             .step_by(PAGE)
             .all(|page| arch::map_page(page, crate::allocate_frame))
         {
             return false;
         }
-        self.next = start + span as u64;
-        self.mapped += span;
-        for block in (start as usize..start as usize + span).step_by(size).rev() {
+        self.next = end;
+        self.mapped = self.mapped.saturating_add(span);
+        for block in (start as usize..end as usize).step_by(size).rev() {
             self.push(class, block);
         }
         true
@@ -106,8 +117,8 @@ impl Heap {
     #[cfg_attr(kasan, sanitize(address = "off"))]
     fn push(&mut self, class: usize, block: usize) {
         // SAFETY: the block is mapped, at least 16 bytes long and owned by the heap.
-        unsafe { *with_exposed_provenance_mut::<usize>(block) = self.free[class] };
-        self.free[class] = block;
+        unsafe { *with_exposed_provenance_mut::<usize>(block) = *self.first_free(class) };
+        *self.first_free(class) = block;
     }
 }
 
@@ -118,6 +129,8 @@ fn class(layout: Layout) -> Option<(usize, usize)> {
         .max(layout.align())
         .max(SMALLEST)
         .checked_next_power_of_two()?;
-    let class = (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize;
+    let class = size
+        .trailing_zeros()
+        .saturating_sub(SMALLEST.trailing_zeros()) as usize;
     (class < CLASSES).then_some((class, size))
 }

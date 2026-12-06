@@ -184,12 +184,12 @@ fn bridges() -> Vec<Bridge> {
             if config(first, 0) & 0xffff == 0xffff {
                 continue;
             }
-            let functions = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
-                1
+            let last = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
+                first
             } else {
-                8
+                first | 7
             };
-            found.extend((first..first + functions).filter_map(bridge));
+            found.extend((first..=last).filter_map(bridge));
         }
     }
     found
@@ -207,7 +207,7 @@ fn window<T>(physical: u64) -> *mut T {
 
 impl Hardware for Unit {
     fn read(&mut self, offset: u32, wide: bool) -> u64 {
-        let at = self.base + u64::from(offset);
+        let at = self.base.saturating_add(u64::from(offset));
         // SAFETY: the registers of the remapping unit lie inside the physical window and are only reached under the IOMMU lock.
         unsafe {
             if wide {
@@ -219,7 +219,7 @@ impl Hardware for Unit {
     }
 
     fn write(&mut self, offset: u32, value: u64, wide: bool) {
-        let at = self.base + u64::from(offset);
+        let at = self.base.saturating_add(u64::from(offset));
         // SAFETY: the registers of the remapping unit lie inside the physical window and are only reached under the IOMMU lock.
         unsafe {
             if wide {
@@ -233,13 +233,14 @@ impl Hardware for Unit {
     fn allocate(&mut self) -> Option<u64> {
         let frame = crate::allocate_frame()?;
         arch::clear_frame(frame);
-        self.taken += 1;
+        self.taken = self.taken.saturating_add(1);
         Some(frame)
     }
 
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {
         let first = crate::allocate_contiguous(pages)?;
-        (0..u64::from(pages)).for_each(|page| arch::clear_frame(first + page * PAGE));
+        (0..u64::from(pages))
+            .for_each(|page| arch::clear_frame(first.saturating_add(page.saturating_mul(PAGE))));
         Some(first)
     }
 
@@ -444,12 +445,12 @@ pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {
 
 pub fn io_apic_entry(id: u8, vector: u8, level: bool) -> Option<u64> {
     let units = &mut IOMMU.lock().units;
-    let found = units.iter().enumerate().find_map(|(at, remapper)| {
+    let found = units.iter_mut().find_map(|remapper| {
         let &(_, source) = remapper.io_apics.iter().find(|&&(apic, _)| apic == id)?;
-        Some((at, source))
+        Some((remapper, source))
     });
     let handle = match found {
-        Some((at, source)) => remap(&mut units[at], source, vector, level).ok()?,
+        Some((remapper, source)) => remap(remapper, source, vector, level).ok()?,
         None => None,
     };
     Some(handle.map_or(0, |handle| {
@@ -532,9 +533,9 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
     };
     let before = unit.taken;
     let mapped = engine.map(unit, source(pci), physical, physical, pages);
-    let added = unit.taken - before;
+    let added = unit.taken.saturating_sub(before);
     match tables.iter_mut().find(|(owner, _)| *owner == source(pci)) {
-        Some((_, count)) => *count += added,
+        Some((_, count)) => *count = count.saturating_add(added),
         None => tables.push((source(pci), added)),
     }
     mapped.is_ok()
@@ -583,7 +584,7 @@ pub fn probe(
         iommu.map(unit, source(pci), MAPPED, from, 1).is_ok()
             && iommu.map(unit, source(pci), MAPPED + 0x1000, to, 1).is_ok()
     }) == Some(true);
-    let register = |offset: u64| window::<u64>(bar + offset);
+    let register = |offset: u64| window::<u64>(bar.saturating_add(offset));
     let transfer = |source: u64, target: u64, command: u64| {
         // SAFETY: the probe device's registers lie inside the physical window and nothing else drives it.
         unsafe {
@@ -594,7 +595,7 @@ pub fn probe(
         }
         // SAFETY: as above.
         let finished = || unsafe { register(PROBE_COMMAND).read_volatile() & RUN == 0 };
-        let deadline = arch::ticks() + PROBE_TICKS;
+        let deadline = arch::ticks().saturating_add(PROBE_TICKS);
         for _ in 0..PROBE_WAITS {
             if finished() || arch::ticks() >= deadline {
                 break;

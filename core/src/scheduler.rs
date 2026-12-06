@@ -11,6 +11,8 @@ use crate::sync::SpinLock;
 
 const STACKS_START: u64 = 0xffff_e000_0000_0000;
 const STACKS_END: u64 = 0xffff_f000_0000_0000;
+/// How far the stacks may slide: half their range.
+const STACKS_SLIDE: u64 = (STACKS_END - STACKS_START) / 2;
 const STACK_PAGES: u64 = 16 * crate::STACK_SCALE as u64;
 const TABLE_RESERVE: u64 = 3;
 
@@ -97,6 +99,10 @@ static CPUS: Cpus = Cpus(
     }; MAX_CPUS],
 );
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+)]
 fn this_cpu() -> *mut Cpu {
     CPUS.0[arch::cpu()].get()
 }
@@ -129,7 +135,7 @@ pub fn place_stacks(random: Option<u64>) {
     let mut stacks = STACKS.lock();
     debug_assert_eq!(stacks.next, STACKS_START);
     stacks.next =
-        STACKS_START + adkos_bootinfo::slide(random, (STACKS_END - STACKS_START) / 2, arch::LARGE);
+        STACKS_START.saturating_add(adkos_bootinfo::slide(random, STACKS_SLIDE, arch::LARGE));
 }
 
 fn allocate_stack() -> Option<u64> {
@@ -137,8 +143,8 @@ fn allocate_stack() -> Option<u64> {
     if let Some(top) = stacks.free.pop() {
         return Some(fresh(top));
     }
-    let base = stacks.next + PAGE;
-    let top = base + STACK_PAGES * PAGE;
+    let base = stacks.next.saturating_add(PAGE);
+    let top = base.saturating_add(STACK_PAGES * PAGE);
     if top > STACKS_END || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE {
         return None;
     }
