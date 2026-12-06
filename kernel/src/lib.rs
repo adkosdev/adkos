@@ -8,7 +8,6 @@ pub mod cores;
 pub mod iommu;
 mod memory;
 pub mod pci;
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod process;
 pub mod random;
 pub mod speculation;

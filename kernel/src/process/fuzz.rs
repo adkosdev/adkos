@@ -11,6 +11,11 @@ const LARGEST_READ: usize = 1 << 20;
 const QUEUE_AT: u64 = 0x6000_0000;
 const QUEUE_BYTES: usize = queue::WORDS * 8;
 
+/// The address of word `word` of the call queue.
+fn queue_address(word: u64) -> u64 {
+    word.saturating_mul(8).saturating_add(QUEUE_AT)
+}
+
 /// A CPU whose `RDSEED` delivers only on some calls and whose counter is
 /// stuck, so `entropy` both blocks and returns.
 struct Cpu {
@@ -43,13 +48,13 @@ impl Machine {
     }
 
     fn store(&mut self, word: u64, value: u64) {
-        if let Some(bytes) = self.page(QUEUE_AT + word * 8, 8) {
+        if let Some(bytes) = self.page(queue_address(word), 8) {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
     }
 
     fn load(&mut self, word: u64) -> u64 {
-        self.page(QUEUE_AT + word * 8, 8).map_or(0, |bytes| {
+        self.page(queue_address(word), 8).map_or(0, |bytes| {
             u64::from_le_bytes(bytes.try_into().unwrap_or_default())
         })
     }
@@ -104,7 +109,7 @@ impl UserAccess for Machine {
         }
     }
     fn clock(&mut self) -> u64 {
-        self.now += 1;
+        self.now = self.now.saturating_add(1);
         self.now
     }
     fn entropy(&mut self, pool: &mut crate::random::Pool) {
@@ -137,7 +142,7 @@ impl Random {
     }
 
     fn pick<T: Copy>(&mut self, values: &[T]) -> T {
-        values[usize::try_from(self.next() % values.len() as u64).unwrap_or(0)]
+        values[usize::try_from(self.next().checked_rem(values.len() as u64).unwrap()).unwrap()]
     }
 }
 

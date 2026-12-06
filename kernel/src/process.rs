@@ -46,9 +46,13 @@ pub const RECORDS_PER_PAGE: u64 = PAGE_BYTES / 64;
 /// `quota`, since a parent lends its children only out of its own.
 #[must_use]
 pub const fn kernel_pages(quota: Quota) -> u64 {
-    let bytes = quota.handles * HANDLE_BYTES
-        + quota.messages * MESSAGE_BYTES
-        + (quota.programs + 1) * PROCESS_BYTES;
+    let handles = quota.handles.saturating_mul(HANDLE_BYTES);
+    let messages = quota.messages.saturating_mul(MESSAGE_BYTES);
+    let processes = quota
+        .programs
+        .saturating_add(1)
+        .saturating_mul(PROCESS_BYTES);
+    let bytes = handles.saturating_add(messages).saturating_add(processes);
     bytes.div_ceil(PAGE_BYTES)
 }
 
@@ -68,7 +72,13 @@ const fn tables_for(pages: u64) -> u64 {
     if pages == 0 {
         0
     } else {
-        pages.div_ceil(span) + pages.div_ceil(span * span) + pages.div_ceil(span * span * span) + 3
+        let leaves = pages.div_ceil(span);
+        let middles = pages.div_ceil(span.saturating_mul(span));
+        let tops = pages.div_ceil(span.saturating_pow(3));
+        leaves
+            .saturating_add(middles)
+            .saturating_add(tops)
+            .saturating_add(3)
     }
 }
 
@@ -216,6 +226,10 @@ pub enum Outcome {
 
 type Owner = (u32, u64);
 
+/// The messages waiting at one end of a channel, a list so that a drained
+/// inbox keeps no buffer.
+type Inbox = LinkedList<Message>;
+
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
@@ -226,10 +240,51 @@ struct Message {
 /// Each queued message is a heap block of its own, so an inbox that drains
 /// keeps no buffer sized for the most it ever held.
 #[derive(Debug, Default)]
-#[expect(clippy::linkedlist, reason = "a drained queue keeps no buffer")]
 struct Channel {
-    inbox: [LinkedList<Message>; 2],
+    inbox: [Inbox; 2],
     references: [usize; 2],
+}
+
+/// Puts `value` in the first empty slot of `slots`, or in a new one, and
+/// returns its index.
+fn store<T>(slots: &mut Vec<Option<T>>, value: T) -> usize {
+    let index = slots
+        .iter()
+        .position(Option::is_none)
+        .unwrap_or(slots.len());
+    if let Some(slot) = slots.get_mut(index) {
+        *slot = Some(value);
+    } else {
+        slots.push(Some(value));
+    }
+    index
+}
+
+/// The other end of a channel whose ends are 0 and 1.
+const fn peer(end: usize) -> usize {
+    end ^ 1
+}
+
+#[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
+impl Channel {
+    /// The messages waiting to be received at `end`.
+    fn inbox(&self, end: usize) -> &Inbox {
+        &self.inbox[end]
+    }
+
+    fn inbox_mut(&mut self, end: usize) -> &mut Inbox {
+        &mut self.inbox[end]
+    }
+
+    /// The handles that still name `end`.
+    fn references(&mut self, end: usize) -> &mut usize {
+        &mut self.references[end]
+    }
+
+    /// Whether no handle names the end that sends to `end`.
+    fn peer_closed(&self, end: usize) -> bool {
+        self.references[peer(end)] == 0
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -368,7 +423,7 @@ impl System {
         if self.processes.contains_key(&id) {
             return false;
         }
-        self.serial += 1;
+        self.serial = self.serial.saturating_add(1);
         self.processes.insert(
             id,
             Process {
@@ -412,16 +467,17 @@ impl System {
         !self.doomed.is_empty()
     }
 
+    /// The channel `id`, unless it was freed.
+    fn channel_at(&self, id: usize) -> Option<&Channel> {
+        self.channels.get(id).and_then(Option::as_ref)
+    }
+
+    fn channel_at_mut(&mut self, id: usize) -> Option<&mut Channel> {
+        self.channels.get_mut(id).and_then(Option::as_mut)
+    }
+
     pub fn channel(&mut self) -> [Object; 2] {
-        let id = self
-            .channels
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.channels.len());
-        if id == self.channels.len() {
-            self.channels.push(None);
-        }
-        self.channels[id] = Some(Channel::default());
+        let id = store(&mut self.channels, Channel::default());
         [
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
@@ -476,8 +532,8 @@ impl System {
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
         process.closed = 0;
-        supervision.left -= 1;
-        let attempt = supervision.attempts - supervision.left;
+        supervision.left = supervision.left.saturating_sub(1);
+        let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
         for mapping in mapped {
             self.release(Object::Memory { id: mapping.memory });
@@ -518,8 +574,8 @@ impl System {
                 .get_mut(&launched.parent.0)
                 .filter(|parent| parent.serial == launched.parent.1)
             {
-                parent.used += kept.pages;
-                parent.lent += kept.pages;
+                parent.used = parent.used.saturating_add(kept.pages);
+                parent.lent = parent.lent.saturating_add(kept.pages);
             }
         }
         self.doomed.remove(&id);
@@ -700,15 +756,21 @@ fn read_message(
 fn fill(user: &mut impl UserAccess, frames: &[u64], at: u64, bytes: &[u8]) -> Result<(), Error> {
     let mut at = usize::try_from(at).map_err(|_| Error::BadAddress)?;
     let end = at.checked_add(bytes.len());
-    if end.is_none_or(|end| end > frames.len() * crate::FRAME_SIZE) {
+    if end.is_none_or(|end| end > frames.len().saturating_mul(crate::FRAME_SIZE)) {
         return Err(Error::BadAddress);
     }
     let mut rest = bytes;
     while !rest.is_empty() {
         let within = at % crate::FRAME_SIZE;
-        let (now, later) = rest.split_at(rest.len().min(crate::FRAME_SIZE - within));
-        user.write_frame(frames[at / crate::FRAME_SIZE], within as u64, now);
-        (at, rest) = (at + now.len(), later);
+        let room = crate::FRAME_SIZE.saturating_sub(within);
+        let (now, later) = rest.split_at(rest.len().min(room));
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`at` stays below `end`, checked above"
+        )]
+        let frame = frames[at / crate::FRAME_SIZE];
+        user.write_frame(frame, within as u64, now);
+        (at, rest) = (at.saturating_add(now.len()), later);
     }
     Ok(())
 }

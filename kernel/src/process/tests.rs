@@ -66,11 +66,11 @@ impl UserAccess for User {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        (size > 0).then_some(physical + 0x1_0000_0000)
+        (size > 0).then_some(physical.saturating_add(0x1_0000_0000))
     }
 
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
-        (size > 0).then_some(physical + 0x2_0000_0000)
+        (size > 0).then_some(physical.saturating_add(0x2_0000_0000))
     }
 
     fn port_in(&mut self, port: u16, width: u8) -> u32 {
@@ -82,7 +82,8 @@ impl UserAccess for User {
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
-        self.held += if pages == 7 { self.stray } else { pages };
+        let held = if pages == 7 { self.stray } else { pages };
+        self.held = self.held.saturating_add(held);
         (pages != 7).then_some(0x9000_0000)
     }
 
@@ -92,11 +93,12 @@ impl UserAccess for User {
             4 => Err(false),
             _ => Ok((0x7000_0000, pages << 12)),
         };
-        self.held += if mapped == Err(false) {
+        let held = if mapped == Err(false) {
             self.stray
         } else {
             pages
         };
+        self.held = self.held.saturating_add(held);
         mapped
     }
 
@@ -117,11 +119,15 @@ impl UserAccess for User {
     }
 
     fn clock(&mut self) -> u64 {
-        90 + self.now
+        self.now.saturating_add(90)
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
-        (pages != 9).then(|| (0..pages).map(|page| 0x10_0000 + page * 0x1000).collect())
+        (pages != 9).then(|| {
+            (0..pages)
+                .map(|page| page.saturating_mul(0x1000).saturating_add(0x10_0000))
+                .collect()
+        })
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
@@ -189,6 +195,11 @@ fn system() -> (System, User) {
 
 const QUEUE_AT: u64 = 0x7e00_0000;
 
+/// The address of word `word` of the call queue.
+fn queue_address(word: u64) -> u64 {
+    word.saturating_mul(8).saturating_add(QUEUE_AT)
+}
+
 fn words<const N: usize>(user: &User, address: u64) -> [u64; N] {
     let mut words = [0; N];
     if let Some(bytes) = user.memory.get(&address) {
@@ -213,23 +224,28 @@ fn submit(
 ) -> Outcome {
     let _ = system.syscall(id, user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
     let mut header: [u64; 4] = words(user, QUEUE_AT);
-    let slot = header[0] % queue::SLOTS * queue::ENTRY_WORDS as u64;
+    let slot = (header[0] % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
     let [first, second, third, fourth] = arguments;
     let entry = [header[0], number, first, second, third, fourth];
-    store(user, QUEUE_AT + 8 * (queue::SUBMISSIONS + slot), &entry);
-    header[0] += 1;
+    store(
+        user,
+        queue_address(queue::SUBMISSIONS.saturating_add(slot)),
+        &entry,
+    );
+    header[0] = header[0].wrapping_add(1);
     store(user, QUEUE_AT, &header);
     let outcome = system.syscall(id, user, call::SUBMIT, [0; 4]);
     let mut header: [u64; 4] = words(user, QUEUE_AT);
     if header[1] != header[0] {
-        header[0] -= 1;
+        header[0] = header[0].wrapping_sub(1);
         store(user, QUEUE_AT, &header);
         return outcome;
     }
-    let completion = QUEUE_AT + 8 * (queue::COMPLETIONS + header[3] % queue::SLOTS * 2);
+    let slot = (header[3] % queue::SLOTS).saturating_mul(2);
+    let completion = queue_address(queue::COMPLETIONS.saturating_add(slot));
     let [tag, value] = words(user, completion);
     assert_eq!(tag, entry[0]);
-    header[3] += 1;
+    header[3] = header[3].wrapping_add(1);
     store(user, QUEUE_AT, &header);
     match outcome {
         Outcome::Return(1) => Outcome::Return(value),

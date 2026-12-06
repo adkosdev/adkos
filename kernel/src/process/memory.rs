@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::{
     Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
     Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess,
-    pressure, pressure_level, tables_for,
+    pressure, pressure_level, store, tables_for,
 };
 
 impl System {
@@ -40,7 +40,7 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                self.charge(call, pages, 2 * tables_for(pages))?;
+                self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
                 let mapped = call.user.map_memory(pages, self.device(call.id));
                 if mapped.is_ok() || mapped == Err(true) {
                     self.own(call.id, pages);
@@ -68,7 +68,8 @@ impl System {
         pages: u64,
     ) -> Result<u64, Error> {
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        if process.mapped.len() + process.revoked.len() + process.closed >= MAX_MAPPINGS {
+        let mappings = process.mapped.len().saturating_add(process.revoked.len());
+        if mappings.saturating_add(process.closed) >= MAX_MAPPINGS {
             return Err(Error::NoMemory);
         }
         let memory = self
@@ -129,13 +130,13 @@ impl System {
             return true;
         };
         let mut objects = Vec::new();
-        let mut stuck = 0;
+        let mut stuck = 0_usize;
         for mapping in core::mem::take(&mut process.revoked) {
             if call.user.unmap_shared(mapping.address, mapping.pages) {
-                process.closed += 1;
+                process.closed = process.closed.saturating_add(1);
                 objects.push(Object::Memory { id: mapping.memory });
             } else {
-                stuck += 1;
+                stuck = stuck.saturating_add(1);
                 process.mapped.push(mapping);
             }
         }
@@ -167,21 +168,14 @@ impl System {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
         };
-        let id = self
-            .memories
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.memories.len());
-        if id == self.memories.len() {
-            self.memories.push(None);
-        }
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        process.lent += pages;
-        self.memories[id] = Some(Memory {
+        process.lent = process.lent.saturating_add(pages);
+        let memory = Memory {
             frames,
             references: 0,
             owner: (call.id, process.serial),
-        });
+        };
+        let id = store(&mut self.memories, memory);
         self.grant(call.id, Object::Memory { id }, Rights::ALL)
             .ok_or(Error::NoMemory)
     }
@@ -201,7 +195,10 @@ impl System {
         };
         self.own(call.id, pages);
         if let Some(process) = self.processes.get_mut(&call.id) {
-            process.heap.insert(address, address + pages * PAGE_BYTES);
+            process.heap.insert(
+                address,
+                address.saturating_add(pages.saturating_mul(PAGE_BYTES)),
+            );
         }
         Ok(address)
     }
@@ -214,7 +211,7 @@ impl System {
     ) -> Result<u64, Error> {
         let end = (1..=MAX_ALLOCATION_PAGES)
             .contains(&pages)
-            .then(|| address.checked_add(pages * PAGE_BYTES))
+            .then(|| address.checked_add(pages.saturating_mul(PAGE_BYTES)))
             .flatten()
             .filter(|_| address.is_multiple_of(PAGE_BYTES))
             .ok_or(Error::BadAddress)?;
@@ -334,7 +331,7 @@ impl System {
     /// Counts `pages` charged to a process as frames of its address space.
     fn own(&mut self, id: u32, pages: u64) {
         if let Some(process) = self.processes.get_mut(&id) {
-            process.owned += pages;
+            process.owned = process.owned.saturating_add(pages);
         }
     }
 
@@ -347,7 +344,10 @@ impl System {
             return false;
         };
         let overhead = held.saturating_sub(process.owned);
-        process.used = (process.used + overhead).saturating_sub(process.overhead);
+        process.used = process
+            .used
+            .saturating_add(overhead)
+            .saturating_sub(process.overhead);
         process.overhead = overhead;
         process.check_charges();
         process.used <= process.budget
