@@ -282,6 +282,10 @@ pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     }
 }
 
+/// The largest framebuffer the kernel's boot screen maps, so the loader
+/// never picks a mode with a larger one.
+pub const MAX_FRAMEBUFFER: u64 = 64 << 20;
+
 /// The preferred resolution an EDID block names in its first detailed
 /// timing descriptor, which is the screen's native one, or `None` when the
 /// block is too short, lacks the EDID header or starts with no timing there.
@@ -491,10 +495,15 @@ mod tests {
         edid[54..62].copy_from_slice(&[0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40]);
         assert_eq!(edid_native(&edid), Some((1920, 1080)));
         assert_eq!(edid_native(&edid[..60]), None);
+        let mut no_header = edid;
+        no_header[0] = 1;
+        assert_eq!(edid_native(&no_header), None);
+        let mut no_height = edid;
+        no_height[59] = 0;
+        no_height[61] = 0;
+        assert_eq!(edid_native(&no_height), None);
         edid[54] = 0;
         edid[55] = 0;
-        assert_eq!(edid_native(&edid), None);
-        edid[0] = 1;
         assert_eq!(edid_native(&edid), None);
     }
 
