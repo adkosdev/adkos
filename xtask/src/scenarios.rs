@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 32] = [
+const SCENARIOS: [(&str, Check); 33] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -167,6 +167,10 @@ const SCENARIOS: [(&str, Check); 32] = [
             "cpus=1 online=1 io-apics=0 apic=any clock=pit",
         )
     }),
+    (
+        "stops_on_a_pci_segment_other_than_0",
+        stops_on_a_pci_segment_other_than_0,
+    ),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     (
         "reads_usb_storage_behind_a_hub",
@@ -380,6 +384,25 @@ fn refuses_dma(machine: Machine, hardware: &str) -> Result {
         return Err(format!("drivers isolated without an IOMMU: {started:?}").into());
     }
     session.reject("panic")
+}
+
+/// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
+fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
+    let mut dmar = vec![47, 0];
+    dmar.resize(12, 0);
+    dmar.extend_from_slice(&[0, 0, 16, 0, 1, 0, 1, 0]);
+    dmar.extend_from_slice(&0xfed9_0000_u64.to_le_bytes());
+    let body = esp.with_file_name("dmar-segment-1.bin");
+    fs::write(&body, dmar)?;
+    let table = format!("sig=DMAR,rev=1,data={}", body.display()).leak();
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-acpitable", table)
+        .boot()?;
+    session.expect(
+        "adkos: stopped: devices on a PCI segment other than 0 could reach memory (Ok(Some(1)))",
+    )?;
+    session.reject("adkos: iommu units=")
 }
 
 fn boots(machine: Machine, hardware: &str) -> Result {
