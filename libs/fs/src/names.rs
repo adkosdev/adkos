@@ -254,7 +254,8 @@ pub(crate) fn leaf(entries: &[Vec<u8>]) -> Result<[u8; BLOCK]> {
     Ok(data)
 }
 
-/// The entries of a leaf, refusing any that overrun it.
+/// The entries of a leaf, refusing any that overrun it or hold a name that
+/// could not be created.
 pub(crate) fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<Record<'_>>> {
     let end = NODE_HEADER.saturating_add(used(leaf));
     let mut rest = leaf.get(NODE_HEADER..end).ok_or(Error::Corrupt)?;
@@ -266,12 +267,14 @@ pub(crate) fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<Record<'_>>> {
             .ok_or(Error::Corrupt)?;
         let (name, tail) = tail
             .split_at_checked(usize::from(len))
-            .filter(|_| len != 0)
             .ok_or(Error::Corrupt)?;
         found.push(Record {
             at,
             inode: u32::from_le_bytes([i0, i1, i2, i3]),
-            name: core::str::from_utf8(name).map_err(|_| Error::Corrupt)?,
+            name: core::str::from_utf8(name)
+                .ok()
+                .filter(|name| valid_name(name))
+                .ok_or(Error::Corrupt)?,
         });
         rest = tail;
     }

@@ -1234,3 +1234,34 @@ fn a_damaged_superblock_and_journal_stop_the_mount_before_it_writes() {
     );
     assert_eq!(disk.blocks, before);
 }
+
+#[test]
+fn a_leaf_holding_a_name_that_could_not_be_created_is_corrupt() {
+    let leaf_of = |name: &[u8]| {
+        let mut entry = std::vec![0, 0, 0, 0, u8::try_from(name.len()).unwrap()];
+        entry.extend_from_slice(name);
+        super::names::leaf(&[entry]).unwrap()
+    };
+    assert_eq!(
+        super::names::entries(&leaf_of(b"ok")).unwrap()[0].name,
+        "ok"
+    );
+    let bad: [&[u8]; 8] = [
+        b"",
+        b"a b",
+        b"x\nname=y",
+        b"\x1b[2J",
+        b".",
+        b"..",
+        b"a/b",
+        b"\xff",
+    ];
+    for name in bad {
+        assert_eq!(
+            super::names::entries(&leaf_of(name)).map(drop),
+            Err(Error::Corrupt),
+            "{}",
+            name.escape_ascii()
+        );
+    }
+}

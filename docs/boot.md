@@ -890,7 +890,9 @@ data with extents, five inline and the rest in chained extent blocks; a chain
 that loops, or a volume that claims more blocks than its disk can read, is
 corrupt. A directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
-`Fs::format` uses an all-zero key); the root is inode 0. Listing reads a
+`Fs::format` uses an all-zero key); a leaf holding a name that could not
+be created (empty, with `/`, white space or control characters, or `.` or
+`..`) is corrupt. The root is inode 0. Listing reads a
 directory's blocks through its extents, once each, so neither the size its
 inode claims nor the links of its trie set the work, and extents that map more
 blocks than that size or the volume holds mark the directory corrupt. A format 4
