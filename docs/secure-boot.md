@@ -15,11 +15,9 @@ prompt like ours and keep what the owner types. Secure Boot closes that: the
 firmware runs only a loader signed by a key in its `db`.
 
 Secure Boot does not stop someone who can open the firmware's setup menu and
-turn it off. Two things cover that case. The owner can set a firmware
-password. And before it asks for a password, `users` shows a short phrase
-derived from the machine secret, which the owner learns on the first boot.
-A loader that cannot unseal the secret cannot show the phrase, so a prompt
-without it is a fake.
+turn it off; a firmware password does. A phrase shown at boot from the
+machine secret would not help: anyone who can boot the machine can read it,
+then show it from their own loader.
 
 ## One key per machine
 
@@ -113,5 +111,4 @@ authority for both loaders.
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and
    that an unsigned loader is refused.
-5. The reseal after enrolment, the phrase before the password prompt, and
-   the reseal before a loader update.
+5. The reseal after enrolment, and the reseal before a loader update.
