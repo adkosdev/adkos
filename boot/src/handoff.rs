@@ -1,7 +1,7 @@
 use core::fmt::Write;
 
 use adkos_bootinfo::{
-    BootInfo, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
+    BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
     PHYSICAL_WINDOW_AREA, Span, covers, normalize, slide,
 };
 
@@ -35,6 +35,8 @@ pub struct Handoff {
     display: Display,
     acpi_rsdp: u64,
     base_slot: u64,
+    smbios: u64,
+    clock: Clock,
 }
 
 pub fn prepare(
@@ -118,6 +120,8 @@ pub fn prepare(
         display: firmware.display(),
         acpi_rsdp: firmware.acpi_rsdp(),
         base_slot,
+        smbios: firmware.smbios_entry(),
+        clock: firmware.clock(),
     })
 }
 
@@ -214,6 +218,8 @@ impl Handoff {
             display,
             acpi_rsdp,
             base_slot,
+            smbios,
+            clock,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
@@ -236,6 +242,8 @@ impl Handoff {
                 base_slot,
             )
         };
+        info.smbios = smbios;
+        info.clock = clock;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

@@ -1,15 +1,18 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
 pub const MINIMUM_VERSION: u32 = 6;
 pub const PAGE_SIZE: u64 = 4096;
+/// The first version with the SMBIOS entry point and the firmware clock.
+const MACHINE_VERSION: u32 = 7;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
@@ -28,6 +31,10 @@ pub struct BootInfo {
     pub acpi_rsdp: u64,
     /// Token of the base slot on trial this boot (`adkos_gpt::Partition::token`), 0 if none.
     pub base_slot: u64,
+    /// Physical address of the SMBIOS entry point, or 0; see [`Self::smbios`].
+    pub smbios: u64,
+    /// The firmware clock when the loader ran; see [`Self::clock`].
+    pub clock: Clock,
 }
 
 impl BootInfo {
@@ -52,12 +59,78 @@ impl BootInfo {
             physical_offset: PHYSICAL_OFFSET,
             acpi_rsdp,
             base_slot,
+            smbios: 0,
+            clock: Clock::UNKNOWN,
         }
+    }
+
+    /// The SMBIOS entry point, or 0 when the firmware lists none or the
+    /// loader predates the field.
+    #[must_use]
+    pub fn smbios(&self) -> u64 {
+        if self.version >= MACHINE_VERSION {
+            self.smbios
+        } else {
+            0
+        }
+    }
+
+    /// The firmware clock when the loader ran, if it gave one.
+    #[must_use]
+    pub fn clock(&self) -> Option<Clock> {
+        (self.version >= MACHINE_VERSION && self.clock != Clock::UNKNOWN).then_some(self.clock)
     }
 
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
         self.magic == MAGIC && self.version >= MINIMUM_VERSION
+    }
+}
+
+/// A date and time as the firmware clock reads it, local time on most PCs;
+/// its time zone is not kept.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl Clock {
+    pub const UNKNOWN: Self = Self {
+        year: 0,
+        month: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    };
+
+    /// The clock if every field is in range, otherwise [`Self::UNKNOWN`].
+    #[must_use]
+    pub fn checked(self) -> Self {
+        let valid = (1900..=9999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=31).contains(&self.day)
+            && self.hour < 24
+            && self.minute < 60
+            && self.second < 60;
+        if valid { self } else { Self::UNKNOWN }
+    }
+}
+
+impl fmt::Display for Clock {
+    /// As `2026-12-06 14:02:09`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
     }
 }
 
@@ -214,6 +287,8 @@ mod proofs;
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
@@ -301,6 +376,68 @@ mod tests {
             }
             .is_compatible()
         );
+    }
+
+    #[test]
+    fn smbios_and_clock_are_read_only_from_a_loader_that_writes_them() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!((info.smbios(), info.clock()), (0, None));
+        info.smbios = 0xf_0000;
+        info.clock = Clock {
+            year: 2026,
+            month: 12,
+            day: 6,
+            hour: 9,
+            minute: 5,
+            second: 7,
+        };
+        assert_eq!(info.smbios(), 0xf_0000);
+        assert_eq!(
+            info.clock().map(|clock| std::format!("{clock}")).as_deref(),
+            Some("2026-12-06 09:05:07")
+        );
+        info.version = MACHINE_VERSION - 1;
+        assert_eq!((info.smbios(), info.clock()), (0, None));
+    }
+
+    #[test]
+    fn a_clock_out_of_range_is_unknown() {
+        let clock = Clock {
+            year: 2026,
+            month: 1,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 59,
+        };
+        assert_eq!(clock.checked(), clock);
+        for wrong in [
+            Clock {
+                year: 1899,
+                ..clock
+            },
+            Clock { month: 13, ..clock },
+            Clock { day: 0, ..clock },
+            Clock { hour: 24, ..clock },
+            Clock {
+                minute: 60,
+                ..clock
+            },
+            Clock {
+                second: 60,
+                ..clock
+            },
+        ] {
+            assert_eq!(wrong.checked(), Clock::UNKNOWN);
+        }
     }
 
     #[test]

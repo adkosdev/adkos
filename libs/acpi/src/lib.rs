@@ -3,6 +3,8 @@
 
 use core::cmp::Reverse;
 
+pub mod smbios;
+
 const HEADER: usize = 36;
 const RSDP_V1: usize = 20;
 const RSDP_V2: usize = 36;
