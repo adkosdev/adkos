@@ -371,13 +371,14 @@ slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
-The first shell runs `help`, `ls` and `get` with every filter over `/proc`,
+The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
 service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
 allowed program from the boot archive in the foreground, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
-<fault>`. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
+<fault>`; `run <program> ... memory <MiB>` sets the page budget it lends the
+program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
 [boot.md](boot.md#signed-programs)). `run <program> with /net` lends the
 program its own channel to the network service, created with the `channel`

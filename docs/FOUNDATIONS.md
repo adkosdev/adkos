@@ -65,7 +65,7 @@ what works and where they fall short.
 - **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the review; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
-  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites of each crate in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`; a crate not listed there may have no `unsafe` at all. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
+  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz`, counted together, have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
   - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
   - *Few dependencies,* pinned in `Cargo.lock`, checked by `cargo xtask deny` and reviewed by a person under `cargo xtask vet`; each new one needs a stated reason.
   - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
@@ -256,7 +256,6 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test; a result past the limit is measured again on other inputs and fails only if it repeats): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
 | `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
-| CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |
 | KASAN | `nightly` | out-of-bounds and use-after-free in the kernel's heap, stacks, globals and freed frames, on the boot scenarios in QEMU | device registers, the boot function's own frame, and reuse of a freed heap block (no quarantine) |
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
