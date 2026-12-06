@@ -247,7 +247,7 @@ Space separated. Unknown options are reported and ignored.
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
-| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` (see [Self-test](#self-test)) |
+| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone (see [Self-test](#self-test)) |
 
 ## Self-test
 
@@ -269,8 +269,35 @@ gets the object.
 check on the screen, `ok` in green or `FAIL` in red, and on the console; each
 check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
 cannot read, counts as a failure. It ends with `selftest done checks=<n>
-failed=<n>`. The `shows_every_check_in_selftest` scenario boots with the
-option and expects every check and a summary without failures.
+failed=<n>`.
+
+It then saves the whole log as a report on the USB stick. The stick keeps
+reports in a GPT partition of type `adkos-reports\0\0\0`
+(`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
+stick creates and fills with zeros. With `selftest` the kernel gives
+`selftest` a channel and `xhci` its other end; `xhci` looks for the zone on
+the first mass storage device it finds and serves the block protocol on that
+channel over the zone's sectors alone, or closes the channel when there is
+none. `selftest` waits until the log has not changed for 3 seconds (60 at
+most), adds it to the zone without the shell's lines, which can hold what
+its user was shown, such as a recovery key (the kernel passes the shell's
+process id as `selftest`'s argument), and shows `report saved` or `report not saved:`
+and why. Nothing else of the stick or of the machine's disks is written.
+
+The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
+records from the zone's first sector. A record is a header sector, the magic
+`adkos-report-1\0\0` and the text length as a little-endian `u64`, then the
+text in whole sectors, the last one padded with zeros. The first sector that
+does not start with the magic, or whose length runs past the zone, ends the
+run. A report is written text first, then a zeroed sector after it, then a
+cache flush, then its header and a second flush, so a report cut short by a
+power loss is never found; reports are never changed or removed, and a full
+zone refuses the new one.
+
+The `shows_every_check_in_selftest` scenario boots with the option and a USB
+stick that has a reports zone, expects every check, a summary without
+failures and `report saved`, and then reads the report back from the
+stick's image.
 
 ## Current limits
 
@@ -806,8 +833,11 @@ key` and the shell's echo of the line.
 Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
 keyboard found is used), and bulk-only
 mass storage is probed: the driver reads its capacity and first sector, but
-nothing mounts it yet. The `reads_usb_storage_behind_a_hub` scenario puts a
-keyboard and a disk behind a hub and expects both.
+nothing mounts it yet. With `selftest` the driver also serves the stick's
+reports zone ([Self-test](#self-test)), reading and writing it with SCSI
+READ (10), WRITE (10) and SYNCHRONIZE CACHE (10) between keyboard events.
+The `reads_usb_storage_behind_a_hub` scenario puts a keyboard and a disk
+behind a hub and expects both.
 
 Not done yet: SuperSpeed hubs, mounting mass storage, other HID devices,
 key repeat, and keyboards that only speak the report protocol.

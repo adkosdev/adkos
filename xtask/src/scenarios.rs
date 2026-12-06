@@ -939,7 +939,13 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// each check the boot reports, the stress check among them, then a summary.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
+    let machine = Machine::new(esp.to_path_buf())
+        .cpus(2)
+        .usb_storage()
+        .kept_disk();
+    let stick = machine.disk();
+    fs::write(&stick, reports_stick()?)?;
+    let mut session = machine.boot()?;
     session.expect("adkos: machine QEMU ")?;
     session.expect("adkos: firmware clock 20")?;
     let checks = [
@@ -954,7 +960,58 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
-    session.reject("panic")
+    session.sees(&format!(
+        "adkos: process 17 says xhci reports zone sectors={}",
+        REPORTS_ZONE.end - REPORTS_ZONE.start
+    ))?;
+    session.expect("adkos: process 19 says report saved")?;
+    session.reject("panic")?;
+    let image = fs::read(&stick)?;
+    let zone = &image[REPORTS_ZONE.start * adkos_gpt::BLOCK..];
+    let (header, text) = zone.split_at(adkos_gpt::BLOCK);
+    let length = usize::try_from(u64::from_le_bytes(header[16..24].try_into()?))?;
+    let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
+    let header_ok = header[..16] == *b"adkos-report-1\0\0";
+    if !header_ok || !report.contains("adkos: machine QEMU ") || !report.contains("ok   stress") {
+        return Err(format!("the stick holds no report of this boot:\n{report}").into());
+    }
+    Ok(())
+}
+
+/// The sectors of the reports zone on the stick `reports_stick` writes.
+const REPORTS_ZONE: Range<usize> = 1024..4000;
+const STICK_SECTORS: usize = 4096;
+
+/// A blank stick whose partition table lists only a reports zone.
+fn reports_stick() -> Result<Vec<u8>> {
+    let block = adkos_gpt::BLOCK;
+    let mut entries = vec![0; 128 * 128];
+    let last = u64::try_from(REPORTS_ZONE.end - 1)?;
+    let first = u64::try_from(REPORTS_ZONE.start)?;
+    adkos_gpt::entry(
+        &mut entries,
+        0,
+        adkos_gpt::REPORTS,
+        [1; 16],
+        (first, last),
+        0,
+    )
+    .ok_or("bad reports entry")?;
+    let sectors = u64::try_from(STICK_SECTORS)?;
+    let layout = adkos_gpt::Layout {
+        current: 1,
+        alternate: sectors - 1,
+        first_usable: 34,
+        last_usable: sectors - 34,
+        entries: 2,
+        disk: [2; 16],
+    };
+    let mut header = [0; adkos_gpt::BLOCK];
+    adkos_gpt::seal(&layout, &mut header, &entries).ok_or("bad partition table")?;
+    let mut image = vec![0; STICK_SECTORS * block];
+    image[block..2 * block].copy_from_slice(&header);
+    image[2 * block..2 * block + entries.len()].copy_from_slice(&entries);
+    Ok(image)
 }
 
 fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {

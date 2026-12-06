@@ -17,6 +17,38 @@ pub trait Disk {
     fn flush(&mut self) -> Result<(), Error>;
 }
 
+/// The sectors `first..first + sectors` of `disk`, served as a disk of their
+/// own: a client of the window reaches nothing outside it.
+#[derive(Debug)]
+pub struct Window<D> {
+    pub disk: D,
+    pub first: u64,
+    pub sectors: u64,
+}
+
+impl<D: Disk> Disk for Window<D> {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        let count = (data.len() / SECTOR) as u64;
+        let inside = sector
+            .checked_add(count)
+            .filter(|&end| end <= self.sectors)
+            .and_then(|end| self.first.checked_add(end));
+        if inside.is_none() {
+            return Err(Error::BadAddress);
+        }
+        self.disk
+            .transfer(write, self.first.saturating_add(sector), data)
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        self.disk.flush()
+    }
+}
+
 /// The page a client lends for sectors to move through.
 pub trait Page {
     /// Copies from `offset` into `out`; returns how many bytes it copied.

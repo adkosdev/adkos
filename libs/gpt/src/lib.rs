@@ -3,6 +3,9 @@
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
+/// The partition type of the zone a USB stick keeps boot reports in; see
+/// `docs/boot.md`.
+pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 
 const SIGNATURE: &[u8; 8] = b"EFI PART";
@@ -338,10 +341,15 @@ impl<'a> Table<'a> {
     }
 
     pub fn slots(&self) -> impl Iterator<Item = (usize, Partition)> + '_ {
+        self.of_kind(SLOT)
+    }
+
+    /// The partitions of type `kind`, with their indices.
+    pub fn of_kind(&self, kind: [u8; 16]) -> impl Iterator<Item = (usize, Partition)> + '_ {
         let count = self.first().map_or(0, |(header, _)| header.count as usize);
-        (0..count).filter_map(|index| {
+        (0..count).filter_map(move |index| {
             self.partition(index)
-                .filter(|partition| partition.kind == SLOT)
+                .filter(|partition| partition.kind == kind)
                 .map(|partition| (index, partition))
         })
     }

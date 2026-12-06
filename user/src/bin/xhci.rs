@@ -12,10 +12,16 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_hid::{
-    BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, Storage, capacity, command_block,
-    command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed, read_command,
+    BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage, capacity,
+    command_block, command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed,
+    read_command, write_command,
 };
-use adkos_user::{Dma, Error, Registers, Text, barrier, clock, input, sleep, wait_any, write};
+use adkos_serve::block::{Disk, Window};
+use adkos_user::block::{Server, find_partition};
+use adkos_user::{
+    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, clock, close, input, receive,
+    sleep, wait_any, write,
+};
 
 adkos_user::entry!(main);
 
@@ -24,6 +30,9 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const KEYS: u64 = 3;
 const INTERRUPT: u64 = 4;
+/// Set in the argument, above the interrupt count, when the handle after the
+/// interrupt is a channel to serve the stick's reports zone on.
+const REPORTS_CLIENT: u64 = 1 << 8;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -731,10 +740,11 @@ impl Controller {
             return Ok(());
         }
         if let Some(storage) = find_storage(&configuration) {
-            let (blocks, head) = self.storage(device, storage)?;
+            let (stick, head) = self.storage(device, storage)?;
+            found.stick.get_or_insert(stick);
             let _ = write!(line, "storage port=");
             place.say(&mut line);
-            let _ = write!(line, " blocks={blocks} first=");
+            let _ = write!(line, " blocks={} first=", stick.blocks);
             for byte in head {
                 let shown = if byte.is_ascii_alphanumeric() {
                     char::from(byte)
@@ -856,7 +866,7 @@ impl Controller {
         Ok(target)
     }
 
-    fn storage(&mut self, device: usize, found: Storage) -> Result<(u64, [u8; 8]), Error> {
+    fn storage(&mut self, device: usize, found: Storage) -> Result<(Stick, [u8; 8]), Error> {
         self.request(
             device,
             SET_CONFIGURATION | u64::from(found.configuration) << 16,
@@ -890,16 +900,21 @@ impl Controller {
             ],
         )?;
         let mut answer = [0; 8];
-        self.scsi(device, targets, &READ_CAPACITY, &mut answer)?;
+        self.scsi(device, targets, &READ_CAPACITY, (&mut answer, true))?;
         let (blocks, size) = capacity(&answer).ok_or(Error::NotFound)?;
         if size as usize != SECTOR {
             return Err(Error::NotFound);
         }
         let mut first = [0; SECTOR];
-        self.scsi(device, targets, &read_command(0, 1), &mut first)?;
+        self.scsi(device, targets, &read_command(0, 1), (&mut first, true))?;
         let mut head = [0; 8];
         head.copy_from_slice(&first[..8]);
-        Ok((blocks, head))
+        let stick = Stick {
+            device,
+            targets,
+            blocks,
+        };
+        Ok((stick, head))
     }
 
     fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<(), Error> {
@@ -925,24 +940,29 @@ impl Controller {
         self.expect(TRANSFER_EVENT, slot, target).map(drop)
     }
 
+    /// Runs the SCSI `command`; its `data` comes from the device when
+    /// `inward`, and goes to it otherwise.
     fn scsi(
         &mut self,
         device: usize,
         (output, input): (u32, u32),
         command: &[u8],
-        answer: &mut [u8],
+        (data, inward): (&mut [u8], bool),
     ) -> Result<(), Error> {
-        if answer.len() > PAGE {
+        if data.len() > PAGE {
             return Err(Error::NoMemory);
         }
         self.tag = self.tag.wrapping_add(1);
         let tag = self.tag;
         let block =
-            command_block(tag, answer.len() as u32, true, command).ok_or(Error::BadAddress)?;
+            command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
         put(&mut self.memory, BLOCK_AT, &block)?;
         self.bulk(device, output, BLOCK_AT, BLOCK)?;
-        if !answer.is_empty() {
-            self.bulk(device, input, BULK_AT, answer.len())?;
+        if !data.is_empty() && inward {
+            self.bulk(device, input, BULK_AT, data.len())?;
+        } else if !data.is_empty() {
+            put(&mut self.memory, BULK_AT, data)?;
+            self.bulk(device, output, BULK_AT, data.len())?;
         }
         self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
         let status = self
@@ -952,7 +972,7 @@ impl Controller {
         if command_status(tag, &status) != Some(0) {
             return Err(Error::BadAddress);
         }
-        if self.memory.read_into(BULK_AT, answer) {
+        if !inward || self.memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
             Err(Error::BadAddress)
@@ -972,47 +992,183 @@ impl Controller {
         Ok(())
     }
 
-    fn serve(&mut self, device: usize, target: u32) -> Result<(), Error> {
-        let slot = self.device(device)?.slot;
-        let mut previous = [0; REPORT];
-        let mut typed = false;
-        self.listen(device, target)?;
-        loop {
-            let Some(event) = self.next_event()? else {
-                self.idle(adkos_user::FOREVER);
-                continue;
-            };
-            if event.kind() != TRANSFER_EVENT || event.slot() != slot || event.endpoint() != target
-            {
-                continue;
-            }
-            if event.succeeded() {
-                let report = self
-                    .device(device)?
-                    .memory
-                    .read::<REPORT>(REPORT_AT)
-                    .ok_or(Error::BadAddress)?;
-                let mut failed = false;
-                pressed(&previous, &report, |key| {
-                    if !typed {
-                        typed = true;
-                        say(format_args!("xhci first key"));
-                    }
-                    failed = failed || input::send(KEYS, key).is_err();
-                });
-                if failed {
-                    return Err(Error::PeerClosed);
-                }
-                previous = report;
-            }
-            self.listen(device, target)?;
+    /// Passes the keyboard's keys on and serves the reports zone, until
+    /// neither is left.
+    fn run(&mut self, mut keyboard: Option<Typing>, mut zone: Option<Zone>) -> Result<(), Error> {
+        if let Some(typing) = &keyboard {
+            self.listen(typing.device, typing.target)?;
         }
+        let mut received = [0; MAX_MESSAGE];
+        loop {
+            if let Some(event) = self.next_event()? {
+                if let Some(typing) = &mut keyboard
+                    && typing.owns(event)
+                {
+                    self.key(typing, event)?;
+                }
+                continue;
+            }
+            if let Some(served) = &mut zone {
+                match receive(served.client, &mut received) {
+                    Ok((len, moved)) => {
+                        self.answer(served, received.get(..len), moved);
+                        continue;
+                    }
+                    Err(Error::WouldBlock) => {}
+                    Err(_) => {
+                        let _ = close(served.client);
+                        zone = None;
+                    }
+                }
+            }
+            if keyboard.is_none() && zone.is_none() {
+                return Ok(());
+            }
+            self.acknowledge();
+            let lines = [self.line, zone.as_ref().map(|served| served.client)];
+            let lines: Vec<u64> = lines.into_iter().flatten().collect();
+            let _ = wait_any(&lines, FOREVER);
+        }
+    }
+
+    /// Passes on the keys a report from the keyboard presses, and asks for
+    /// the next report.
+    fn key(&mut self, typing: &mut Typing, event: Trb) -> Result<(), Error> {
+        if event.succeeded() {
+            let report = self
+                .device(typing.device)?
+                .memory
+                .read::<REPORT>(REPORT_AT)
+                .ok_or(Error::BadAddress)?;
+            let mut failed = false;
+            pressed(&typing.previous, &report, |key| {
+                if !typing.typed {
+                    typing.typed = true;
+                    say(format_args!("xhci first key"));
+                }
+                failed = failed || input::send(KEYS, key).is_err();
+            });
+            if failed {
+                return Err(Error::PeerClosed);
+            }
+            typing.previous = report;
+        }
+        self.listen(typing.device, typing.target)
+    }
+
+    fn answer(&mut self, served: &mut Zone, message: Option<&[u8]>, moved: Option<u64>) {
+        let stick = served.stick;
+        let mut window = Window {
+            disk: StickDisk {
+                controller: self,
+                stick,
+            },
+            first: served.first,
+            sectors: served.sectors,
+        };
+        served.server.answer(&mut window, message, moved);
+    }
+
+    /// The reports zone of `stick`, served to `client`; without one the
+    /// client is let go.
+    fn zone(&mut self, stick: Option<Stick>, client: u64) -> Option<Zone> {
+        let found = stick.and_then(|stick| {
+            let mut disk = StickDisk {
+                controller: self,
+                stick,
+            };
+            find_partition(&mut disk, adkos_gpt::REPORTS)
+                .map(|(first, sectors)| (stick, first, sectors))
+        });
+        let Some((stick, first, sectors)) = found else {
+            say(format_args!("xhci found no reports zone"));
+            let _ = close(client);
+            return None;
+        };
+        say(format_args!("xhci reports zone sectors={sectors}"));
+        Some(Zone {
+            stick,
+            first,
+            sectors,
+            client,
+            server: Server::new(client),
+        })
+    }
+}
+
+/// A USB mass storage device: its bulk endpoints and its size in sectors.
+#[derive(Clone, Copy)]
+struct Stick {
+    device: usize,
+    targets: (u32, u32),
+    blocks: u64,
+}
+
+/// A stick's sectors, read and written through the controller.
+struct StickDisk<'c> {
+    controller: &'c mut Controller,
+    stick: Stick,
+}
+
+impl Disk for StickDisk<'_> {
+    fn sectors(&self) -> u64 {
+        self.stick.blocks
+    }
+
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        let block = u32::try_from(sector).map_err(|_| Error::BadAddress)?;
+        let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        let command = if write {
+            write_command(block, count)
+        } else {
+            read_command(block, count)
+        };
+        let Stick {
+            device, targets, ..
+        } = self.stick;
+        self.controller
+            .scsi(device, targets, &command, (data, !write))
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        let Stick {
+            device, targets, ..
+        } = self.stick;
+        self.controller
+            .scsi(device, targets, &SYNCHRONIZE_CACHE, (&mut [], false))
+    }
+}
+
+/// The reports zone of a stick and the one client it is served to.
+struct Zone {
+    stick: Stick,
+    first: u64,
+    sectors: u64,
+    client: u64,
+    server: Server,
+}
+
+/// The keyboard: its transfer endpoint and the keys its last report held.
+struct Typing {
+    device: usize,
+    target: u32,
+    slot: u32,
+    previous: [u8; REPORT],
+    typed: bool,
+}
+
+impl Typing {
+    const fn owns(&self, event: Trb) -> bool {
+        event.kind() == TRANSFER_EVENT
+            && event.slot() == self.slot
+            && event.endpoint() == self.target
     }
 }
 
 #[derive(Default)]
 struct Found {
     keyboard: Option<(usize, u32)>,
+    stick: Option<Stick>,
 }
 
 fn take_ownership(registers: &mut Registers, mut at: usize) -> Result<(), Error> {
@@ -1058,7 +1214,8 @@ fn say(line: core::fmt::Arguments<'_>) {
 }
 
 fn main(argument: u64) -> u64 {
-    let Ok(mut controller) = Controller::open(argument == 1) else {
+    let interrupts = argument & !REPORTS_CLIENT;
+    let Ok(mut controller) = Controller::open(interrupts == 1) else {
         say(format_args!("xhci failed to start"));
         return 1;
     };
@@ -1079,12 +1236,23 @@ fn main(argument: u64) -> u64 {
             say(format_args!("xhci port={root} skipped: {error:?}"));
         }
     }
-    let code = if let Some((device, target)) = found.keyboard {
-        u64::from(controller.serve(device, target).is_err())
-    } else {
+    let typing = found.keyboard.and_then(|(device, target)| {
+        let slot = controller.device(device).ok()?.slot;
+        Some(Typing {
+            device,
+            target,
+            slot,
+            previous: [0; REPORT],
+            typed: false,
+        })
+    });
+    if typing.is_none() {
         say(format_args!("xhci found no keyboard"));
-        0
-    };
+    }
+    let zone = (argument & REPORTS_CLIENT != 0)
+        .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
+        .flatten();
+    let code = u64::from(controller.run(typing, zone).is_err());
     controller.operational(COMMAND, 0);
     code
 }
