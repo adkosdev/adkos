@@ -1107,6 +1107,12 @@ impl Device for &mut Thin {
 /// A volume of 2^28 blocks (2^20 under Miri) whose root maps its blocks through one chain block
 /// that names itself as the next, stored up to that block.
 fn looping_chain() -> Thin {
+    looping_chain_of(Kind::Directory as u8)
+}
+
+/// [`looping_chain`] with a root of `kind`, which is the head of the orphan list
+/// when it is an orphan.
+fn looping_chain_of(kind: u8) -> Thin {
     let claimed = scaled(1 << 28, 1 << 20) as u64;
     let journal = super::DESCRIPTORS + super::MIN_TRANSACTION;
     let inodes = super::JOURNAL_START
@@ -1122,7 +1128,7 @@ fn looping_chain() -> Thin {
     first[16..20].copy_from_slice(&super::INODES_PER_BLOCK.to_le_bytes());
     first[20..28].copy_from_slice(&journal.to_le_bytes());
     let root = &mut disk.blocks[usize::try_from(inodes).unwrap()];
-    root[0] = Kind::Directory as u8;
+    root[0] = kind;
     root[8..16].copy_from_slice(&(BLOCK as u64).to_le_bytes());
     root[16..24].copy_from_slice(&chain.to_le_bytes());
     let mut looped = [0; BLOCK];
@@ -1135,6 +1141,9 @@ fn looping_chain() -> Thin {
     };
     looped[super::CHAIN_HEADER..][..super::EXTENT].copy_from_slice(&extent.bytes());
     disk.blocks[usize::try_from(chain).unwrap()] = looped;
+    if kind == super::ORPHAN {
+        super::superblock::set_orphans(&mut disk.blocks[0], super::ROOT + 1);
+    }
     Thin(disk, claimed)
 }
 
@@ -1233,4 +1242,15 @@ fn a_damaged_superblock_and_journal_stop_the_mount_before_it_writes() {
         Some(Error::Corrupt)
     );
     assert_eq!(disk.blocks, before);
+}
+
+#[test]
+fn an_orphan_whose_chain_loops_is_corrupt_at_mount() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut disk = looping_chain_of(super::ORPHAN);
+        sender.send(Fs::mount(&mut disk).map(drop)).unwrap();
+    });
+    let result = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(result, Ok(Err(Error::Corrupt)));
 }

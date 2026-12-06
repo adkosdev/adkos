@@ -913,15 +913,31 @@ impl<D: Device> Fs<D> {
         self.set_orphans(inode.saturating_add(1))
     }
 
+    /// Frees every orphan, one transaction at a time. Each orphan's chain is
+    /// checked once, when it reaches the head of the list, so one that loops is
+    /// refused before any of it is freed; reaping never makes a loop.
     fn reap(&mut self) -> Result<()> {
+        let mut checked = None;
         loop {
             let Some(inode) = self.orphans()?.checked_sub(1) else {
                 return Ok(());
             };
+            if checked != Some(inode) {
+                let node = self.load(inode)?;
+                self.check_chain(&node)?;
+                checked = Some(inode);
+            }
             self.transaction(|fs| fs.reap_step(inode))?;
         }
     }
 
+    /// Refuses a chain of extent blocks that loops or holds a bad block.
+    fn check_chain(&mut self, node: &Inode) -> Result<()> {
+        self.each_extent(node, |_, _| Ok(()))
+    }
+
+    /// Frees the blocks of orphan `inode` from its end, as many as one
+    /// transaction holds.
     fn reap_step(&mut self, inode: u32) -> Result<()> {
         let mut node = self.load(inode)?;
         if node.kind != ORPHAN {
