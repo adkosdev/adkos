@@ -88,8 +88,8 @@ pub fn family(leaf_1_eax: u32) -> u32 {
 pub enum BranchHistory {
     /// `IA32_SPEC_CTRL.BHI_DIS_S`, set once on each CPU.
     Disabled,
-    /// Intel CPUs without `BHI_CTRL`: a loop of taken branches overwrites the
-    /// history on every entry from user mode.
+    /// Intel CPUs without `BHI_CTRL`, or whose hypervisor hides it: a loop of
+    /// taken branches overwrites the history on every entry from user mode.
     Cleared,
     /// The CPU reports `BHI_NO`, or is not an Intel CPU.
     Unaffected,

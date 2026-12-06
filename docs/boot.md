@@ -351,7 +351,8 @@ kernel stack of the next thread on every switch.
   covers Retbleed on Intel. Then `BHI_DIS_S` against branch
   history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
   loop of taken branches overwrites the history on every entry from user
-  mode instead), IBPB and a refilled return stack whenever another
+  mode instead, in its long form of twelve rounds of seven, since a
+  hypervisor may hide `BHI_CTRL` from Alder Lake or later), IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
   mode against MDS-class leaks and AMD TSA (Zen 3 and 4 never report
   that VERW clears buffers, so on bare metal the kernel compares the
