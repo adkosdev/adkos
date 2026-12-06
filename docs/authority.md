@@ -91,10 +91,10 @@ active owner can make a new phrase.
 
 ## Each user's files
 
-The key of a user will be reached only through that user's session (planned:
-the stage 1 fix of accounts). `unlock` will answer a session handle, a channel
-to `users`, and every read, write and erase of the user's files and every file
-lent from `/user/<name>` will go through it, never by name. While the shell
+The key of a user is reached only through that user's session. `unlock`
+answers a session handle, a channel to `users`, and every read, write and
+erase of the user's files and every file lent from `/user/<name>` goes
+through it, never by name. While the shell
 acts as the session it holds one such handle at a time; with the session of
 item 14 each user's session holds its own, and the protocol stays the same. Someone sitting at an
 unlocked console still sees that user's files; locking, by hand or when idle,

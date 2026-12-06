@@ -211,6 +211,9 @@ All addresses are virtual, inside the physical memory window.
 | `magic`, `version` | Protocol identity; the kernel refuses another magic or a version below 6 |
 | `memory_map` | Sorted, merged `MemoryRegion` table |
 | `command_line` | UTF-8 boot options |
+| `initrd` | The signed boot archive of programs (`\adkos\initrd`) |
+| `keys` | The key list the loader verified |
+| `display` | The boot framebuffer, or none |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
 | `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
@@ -404,8 +407,8 @@ kernel stack of the next thread on every switch.
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
-  handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
+  bytes), `query`, `kill` and `pressure` on a process handle; `spawn` and
+  `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
@@ -487,10 +490,9 @@ kernel stack of the next thread on every switch.
   queue answers "would block", and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now.
-  Messages start with a versioned header (format version, protocol, method,
-  little-endian) and never carry pointers or local addresses, so a channel can
-  later be proxied to another machine unchanged. Protocols are moving to the
-  IDL and its version 2 header, described in [wire.md](wire.md). Every entry clears the alignment and direction flags, and every
+  Messages start with the versioned header of the IDL's
+  [wire format](wire.md) and never carry pointers or local addresses, so a
+  channel can later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The end of a process nobody waits for, such as
@@ -593,8 +595,7 @@ programmed into the capability, with INTx turned off. `ahci` enables the
 port's completion and task-file-error interrupts and sleeps on its handle
 between checks.
 
-Not done yet: there is one keyboard layout, the font covers
-printable ASCII only and there is no cursor or colour.
+Not done yet: there is one keyboard layout.
 
 ## DMA at the handover
 
@@ -778,7 +779,7 @@ key repeat, and keyboards that only speak the report protocol.
 ## File system
 
 `libs/fs` is our own file system (`adkfs` format 5, or 6 when sealed) on 512-byte blocks
-with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
+with 48-bit block numbers in 64-bit fields (volumes up to 128 PiB), tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
 free-block bitmap and the inode table (and on a sealed volume the tree of
@@ -1247,8 +1248,8 @@ round-trip estimates, lease renewal, and other network cards.
 ## Shell
 
 The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
-process that holds the input channel, the console and a namespace handle with
-the read right. It reads a line, sends the path to the kernel with `query` and
+process that holds, among others, the input channel, the console and a
+namespace handle with the read right. It reads a line, sends the path to the kernel with `query` and
 prints the records that come back, following [shell.md](shell.md).
 
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child

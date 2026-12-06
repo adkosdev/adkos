@@ -21,7 +21,8 @@ real fault boundary is a separate address space. So the kernel is split in two:
   testable on the host.
 - **Everything else in user space, one process per component**: device drivers,
   bus managers, file systems, network stack. Each
-  one is safe Rust with `#![forbid(unsafe_code)]` and holds handles only to the
+  one is safe Rust with `#![forbid(unsafe_code)]`, apart from the shared user
+  runtime it links (see Known debt), and holds handles only to the
   resources it was given.
 
 Pieces that make this safe and fast:
@@ -37,7 +38,7 @@ Pieces that make this safe and fast:
   [boot](boot.md#dma-at-the-handover).
 - **Shared-memory queues**: drivers and clients talk through submission
   and completion rings in shared memory, with batching; nobody waits on a ring
-  (producers take a try-lock word and fail instead of waiting, see Known debt). The kernel
+  (producers take a try-lock word and fail instead of waiting). The kernel
   is only involved to send notifications, not to copy data. This is the same
   pattern as virtio and io_uring, and it keeps throughput close to an in-kernel
   driver.
@@ -68,11 +69,11 @@ system pauses the system until it restarts, instead of crashing it.
 
 ## Native interface
 
-- Every resource is a kernel object (process, thread, memory region, channel, file, device).
+- Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come later.
 - Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
-- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it, so a decoder never allocates on a peer's word and every message fits one page. The kernel can carry larger messages (copied and charged to the sender's budget), but no protocol uses them. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
+- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
 
 ## Three levels with minimal interfaces
 
