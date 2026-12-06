@@ -31,8 +31,6 @@ const BUS_MASTER: u32 = 1 << 2;
 
 const PAGE: u64 = 0x1000;
 const AMD_REGISTERS: u64 = 0x4000;
-const PCI_ADDRESS: u16 = 0xcf8;
-const PCI_DATA: u16 = 0xcfc;
 const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const MULTIFUNCTION: u32 = 0x80 << 16;
@@ -164,12 +162,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
 });
 
 fn config(source: u16, offset: u8) -> u32 {
-    arch::port_out(
-        PCI_ADDRESS,
-        0x8000_0000 | u32::from(source) << 8 | u32::from(offset),
-        4,
-    );
-    arch::port_in(PCI_DATA, 4)
+    crate::pci::read(source, offset.into())
 }
 
 fn bridge(source: u16) -> Option<Bridge> {

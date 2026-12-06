@@ -749,10 +749,17 @@ installed, with bus mastering already off. What stays open is in
 
 ## PCI and disks
 
-At boot the kernel walks PCI configuration space through the legacy
-`0xcf8`/`0xcfc` ports (every bus, function 0 and the others of
-multi-function devices) and lists each function under `/dev` as
-`pci-BB:DD.F` with its vendor, id and class.
+At boot the kernel walks PCI configuration space (every bus, function 0 and
+the others of multi-function devices) and lists each function under `/dev`
+as `pci-BB:DD.F` with its vendor, id and class. Until it has read the ACPI
+tables it uses the legacy `0xcf8`/`0xcfc` ports, which reach the first 256
+bytes of each function; then, when the MCFG table lists an ECAM region for
+segment 0 inside the first 4 GiB, it reaches each function's whole 4 KiB
+space through that region in the physical window, as it reaches the IOMMU
+registers, and prints `pci config=ecam` (otherwise `pci config=ports`).
+Nothing reads past the first 256 bytes yet. One lock serializes every
+access. The region is one of the kernel's own registers, so no driver can
+claim it as a BAR.
 
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
@@ -846,8 +853,7 @@ Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
 the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
 such a machine gives no driver DMA.
 
-Not done yet: devices that are not legacy virtio and PCIe ECAM for extended
-configuration space.
+Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
