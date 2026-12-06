@@ -384,9 +384,13 @@ enum Served {
     Ended,
 }
 
+/// Ends the client at `index`. A fixed client's channel stays open, so that its
+/// handle is never reused and a restarted `net` finds it closed again.
 fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     let gone = clients.remove(index);
-    let _ = close(gone.channel);
+    if usize::from(gone.owner) >= FIXED.len() {
+        let _ = close(gone.channel);
+    }
     while let Some(len) = net.stack.abandon(gone.owner, net.out) {
         if len > 0 {
             let _ = net.card.send(filled(net.out, len));
@@ -429,6 +433,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     let (len, moved) = match receive(channel, &mut received) {
         Ok(received) => received,
         Err(Error::WouldBlock) => return Served::Idle,
+        Err(Error::PeerClosed | Error::BadHandle | Error::WrongObject) => return Served::Ended,
         Err(_) if usize::from(owner) >= FIXED.len() => return Served::Ended,
         Err(_) => {
             clients[index].pending = None;

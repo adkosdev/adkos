@@ -254,6 +254,7 @@ fn skip(reason: &str, tool: bool) -> Result {
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
+const SILENT_ATTEMPTS: usize = 4;
 const STREAM_BYTES: usize = 100_000;
 const MIN_IDLE_PERCENT: u64 = 90;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
@@ -425,7 +426,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .into_iter()
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
-    fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress echo\n")?;
     let mut session = machine.boot()?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
@@ -726,6 +727,19 @@ fn uses_the_network(session: &mut Session) -> Result {
     Err("no udp echo from the guest".into())
 }
 
+fn no_echo(session: &Session) -> Result {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut answer = [0; 64];
+    for _ in 0..SILENT_ATTEMPTS {
+        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        if let Ok(len) = socket.recv(&mut answer) {
+            return Err(format!("port 7 answered {:?} without echo", &answer[..len]).into());
+        }
+    }
+    Ok(())
+}
+
 fn stays_idle(session: &mut Session) -> Result {
     let mut usage = || -> Result<(u64, u64)> {
         session.type_serial("get /sys/cpu\r")?;
@@ -937,6 +951,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 
 /// With the `selftest` boot option, `selftest` reads the boot log and shows
 /// each check the boot reports, the stress check among them, then a summary.
+/// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
@@ -965,6 +980,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         REPORTS_ZONE.end - REPORTS_ZONE.start
     ))?;
     session.expect("adkos: process 19 says report saved")?;
+    session.sees("adkos: process 15 says net ok")?;
+    session.reject("echo listening")?;
+    no_echo(&session)?;
     session.reject("panic")?;
     let image = fs::read(&stick)?;
     let zone = &image[REPORTS_ZONE.start * adkos_gpt::BLOCK..];

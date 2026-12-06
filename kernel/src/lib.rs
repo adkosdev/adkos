@@ -192,7 +192,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    let known = [STRESS_OPTION, SELFTEST_OPTION];
+    let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
@@ -221,9 +221,11 @@ fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
 /// Whether the boot options in `command_line` ask for the self-test.
 #[must_use]
 pub fn selftest(command_line: &str) -> bool {
-    command_line
-        .split_whitespace()
-        .any(|option| option == SELFTEST_OPTION)
+    has_option(command_line, SELFTEST_OPTION)
+}
+
+fn has_option(command_line: &str, option: &str) -> bool {
+    command_line.split_whitespace().any(|given| given == option)
 }
 
 /// Up to `len` bytes of `log` from `offset`; none past its end.
@@ -400,6 +402,9 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
+/// The boot option that starts `echo` on TCP and UDP port 7 when there is a
+/// network card; the boot scenarios set it to test the network.
+const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
     (20, "stress", 20, Expected::Exit),
@@ -585,7 +590,8 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     let claims = &mut claims(platform, memory, display, tpm);
     let (hardware, blocks, net) = hardware(platform, &functions, claims);
-    let drivers = services(&hardware, display.is_some(), net, selftest);
+    let echo = net && has_option(boot.command_line, ECHO_OPTION);
+    let drivers = services(&hardware, display.is_some(), echo, selftest);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -614,7 +620,7 @@ fn start_drivers(
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
-        if net {
+        if echo {
             system.grant(ECHO, Object::Console, Rights::WRITE);
         }
         for &(id, object, _) in &hardware {
@@ -675,7 +681,7 @@ fn start_drivers(
 fn services(
     hardware: &[Driven],
     display: bool,
-    net: bool,
+    echo: bool,
     selftest: bool,
 ) -> Vec<(u32, &'static str)> {
     let mut services = Vec::from([
@@ -691,7 +697,7 @@ fn services(
         services.push((SELFTEST, "selftest"));
     }
     services.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
-    if net {
+    if echo {
         services.push((ECHO, "echo"));
     }
     services
