@@ -40,7 +40,7 @@ Every format carries its own number in its magic or domain string,
 independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-2`, `adkos-boot-2`, `adkos-slot-1`, `adkos-program-1`, the
 USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt2` and its key slots `adkos-slots-1`. A format is
+encrypted disk `adkos-crypt3` and its key slots `adkos-slots-1`. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
 not convert a volume in place, so a volume made before an update is still read

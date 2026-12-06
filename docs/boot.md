@@ -1105,16 +1105,26 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   encrypted: `users` makes and seals a new machine secret, draws a random
   volume key and builds a header with two slots, one for the disk secret
   (with the TPM secret, or alone without a TPM) and one for a recovery code;
-  `files` writes `adkos-crypt2`, a NUL, the header's length (two bytes) and
-  the header to the first eight sectors (4 KiB, enough for `MAX_HEADER`), and
-  the file system lives from sector 8 on, every block encrypted with
+  `files` writes the header area (`adkos-crypt3`, `libs/vault`'s `area`):
+  two copies of eight sectors (4 KiB each, enough for `MAX_HEADER`), each
+  with the magic, a NUL, a generation (four bytes), the header's length (two
+  bytes), the header and a SHA-384 checksum of all that. A reader takes the
+  copy with the highest generation among those whose checksum holds, so a
+  header replaced by writing over the older copy alone survives a power loss
+  in the middle of the write; a disk whose first sector lost its magic that
+  way is still found by the second copy's, unless the first sector is a
+  plain `adkfs` superblock. The file system lives from sector 16 on, every
+  block encrypted with
   AES-256-XTS under the volume key, with the block number as the tweak, and
   the volume is sealed (format 6) under a second key derived from that one;
-- a disk whose first sector starts with `adkos-crypt2` is opened by sending
-  the header to `users`, which answers the key once a secret typed at the
+- an encrypted disk is opened by sending the newest whole copy of the header
+  to `users`, which answers the key once a secret typed at the
   shell opens one of its slots, and mounts only if it is sealed, so an
   encrypted volume of format 5 or older is refused rather than read
   unauthenticated;
+- a disk in the previous format, `adkos-crypt2` (one copy of the header,
+  with no generation or checksum, and the file system from sector 8 on), is
+  opened the same way and never written in place;
 - a disk that starts with the earlier magic `adkos-crypt`, whose key came
   from the TPM alone, is refused (`files refused an encrypted volume of an
   older format`) and left as it is: only an earlier release opens it;
