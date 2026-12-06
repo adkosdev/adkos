@@ -1,0 +1,117 @@
+# Secure Boot
+
+How adkos signs its loader for UEFI Secure Boot. This is a design: nothing
+here is built yet beyond the measured boot and the TPM seal that
+[boot](boot.md#encrypted-users-and-the-tpm) describes. It closes the boot
+chain row of [Known debt](debt.md#known-debt).
+
+## Why
+
+The TPM seal already keeps the machine secret from any other loader: the
+firmware measures every UEFI application into PCR 4 before it runs it. What
+the seal cannot stop is a loader that never asks for the secret. With the
+machine in hand, anyone can put such a loader on the ESP, show a password
+prompt like ours and keep what the owner types. Secure Boot closes that: the
+firmware runs only a loader signed by a key in its `db`.
+
+Secure Boot does not stop someone who can open the firmware's setup menu and
+turn it off. Two things cover that case. The owner can set a firmware
+password. And before it asks for a password, `users` shows a short phrase
+derived from the machine secret, which the owner learns on the first boot.
+A loader that cannot unseal the secret cannot show the phrase, so a prompt
+without it is a fake.
+
+## One key per machine
+
+Each machine signs its own loader with its own key. There is no project
+key that every adkos machine trusts, nothing for anyone to guard offline, and
+no company in the chain. A machine without a TPM has no such key and no
+Secure Boot; the TPM is a [hardware minimum](FOUNDATIONS.md#hardware-target).
+
+- **Where it lives.** `users` creates an RSA-2048 signing key inside the
+  TPM, under the storage primary it already uses for the seal. The private
+  half never leaves the TPM. Its blob, which only this TPM can load, is kept
+  in the encrypted volume.
+- **Who can use it.** Its only authorization is a value derived from the
+  machine secret (`derive(machine, "adkos secure boot")`), proved through a
+  salted HMAC session, so the value never crosses the bus. Only a boot that
+  unsealed the machine secret, that is this loader, this Secure Boot state
+  and no boot options, can sign. Another system started from a USB stick can
+  load the blob but not use it. An active attacker on a discrete TPM's bus
+  who unseals the machine secret can sign too (see the TPM bus row of Known
+  debt).
+- **Why RSA-2048.** It is the only key type every UEFI firmware verifies,
+  and it alone decides which loader runs. The principle allows it only as
+  an exception the firmware fixes: a forged signature lets a loader run but
+  not reach the machine secret, which stays sealed to PCR 4 and PCR 7.
+- **One key, three roles.** The same key is the platform key (`PK`), the key
+  exchange key (`KEK`) and our `db` entry, in a self-signed X.509
+  certificate. Separate keys would all live in the same TPM behind the same
+  authorization, so they would add nothing.
+
+## Enrolment
+
+The owner does one thing by hand: put the firmware in setup mode (often
+"clear Secure Boot keys" or "reset to setup mode") and turn Secure Boot on.
+Everything else is automatic.
+
+1. On every boot with Secure Boot off, `users` keeps ready, in a staging
+   partition the loader can read: a signed copy of the loader, and signed
+   `db`, `KEK` and `PK` updates (`EFI_VARIABLE_AUTHENTICATION_2`). This has
+   to happen before the owner clears the keys, since clearing them changes
+   PCR 7 and the signing key is then out of reach until the disk is sealed
+   again.
+   - It signs only the loader whose Authenticode hash is the PCR 4 event of
+     this boot in the TPM event log, which the loader passes in the boot
+     information. A file someone put on the ESP is never signed.
+   - The Authenticode hash leaves out the PE certificate table, where the
+     signature goes, so the signed copy gives the same PCR 4.
+   - The staging partition is a GPT partition of our own type, written
+     through the block service; the running system has no FAT driver.
+2. When the firmware is in setup mode, the loader, still in boot services,
+   replaces itself on the ESP with the signed copy, then sets `db`, `KEK`
+   and `PK`, in that order. Setting `PK` ends setup mode. The variables are
+   signed, so the loader only passes them on. The copy is written beside
+   the old loader and swapped in, so a power loss at any point leaves a
+   loader that boots.
+3. From then on the firmware runs only a loader this machine signed.
+
+`db` holds our certificate. When the event log shows option ROMs (drivers in
+PCR 2, such as a graphics card's), it also holds their Authenticode hashes,
+or the screen would stay dark. It never holds Microsoft's CA, which would let
+any loader it signed run and show a fake prompt. A new graphics card, or a
+firmware update of one, then needs Secure Boot off for one boot, which
+stages new updates. Clearing the keys usually empties `dbx` too; the
+firmware's own updates restore it.
+
+Clearing the keys and turning Secure Boot on change PCR 7, so the first boot
+after enrolment needs the disk recovery code once. Today a changed PCR 7
+refuses a new seal ([boot](boot.md#encrypted-users-and-the-tpm)); this boot
+is the one exception, and only when PCR 4 matches the recorded boot and the
+boot information shows Secure Boot on with our certificate as `PK`. A boot
+with Secure Boot off, or with someone else's keys, never gets a new seal.
+Predicting PCR 7 from the event log, so no code is needed, comes later.
+
+## Updates
+
+An update that brings a new loader is checked against the project's keys
+as every image is ([updates](updates.md)). Before it replaces the loader,
+the running system signs the new one with the machine key, stages it, and
+seals the machine secret again to the PCR 4 the new loader will produce
+(the Authenticode hash of the new file, the digest the firmware measures).
+The loader swaps it in on the next boot, which opens without a code. PCR 7
+does not change, since the firmware records the same certificate as the
+authority for both loaders.
+
+## Order of work
+
+1. The signing key in the TPM, created and used by `users` (`libs/tpm`).
+2. The TPM event log and the Secure Boot state in the boot information.
+3. The Authenticode hash, the self-signed certificate, the signature over
+   the loader, the signed variable updates, and the staging partition.
+4. The loader swapping in the signed copy and setting the variables in
+   setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
+   checks that a second boot runs the signed loader with Secure Boot on, and
+   that an unsigned loader is refused.
+5. The reseal after enrolment, the phrase before the password prompt, and
+   the reseal before a loader update.

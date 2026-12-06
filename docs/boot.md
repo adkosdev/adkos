@@ -113,12 +113,12 @@ by the revoked key (refused), the version 1 list again (refused as a
 rollback), and a forged list (refused). Signing is deterministic and runs only
 on the build host; it is not hardened against timing attacks.
 
-Not covered yet: the loader itself is trusted as it is, so its own signature
-by UEFI Secure Boot (with our key enrolled) is still to come. The TPM seal
-already holds only for this loader and these boot options: the firmware
-measures the loader into PCR 4 and the loader measures its root key and the
-boot options in `\adkos\cmdline`
-([below](#encrypted-users-and-the-tpm)), but the options are not signed.
+Not covered yet: the loader itself is trusted as it is; each machine will
+sign it for UEFI Secure Boot with a key of its own ([Secure
+Boot](secure-boot.md)). The TPM seal already holds only for this loader, with
+no boot options: the firmware measures the loader into PCR 4 and the loader
+measures its root key and the boot options in `\adkos\cmdline`
+([below](#encrypted-users-and-the-tpm)).
 
 ## Base slots (A/B)
 
