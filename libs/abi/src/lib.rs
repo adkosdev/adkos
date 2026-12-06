@@ -202,48 +202,5 @@ pub mod display {
     pub const FIELDS: usize = 4;
 }
 
-pub mod message {
-    pub const VERSION: u16 = 1;
-    pub const HEADER_SIZE: usize = 12;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Header {
-        pub protocol: u32,
-        pub method: u32,
-    }
-
-    impl Header {
-        #[must_use]
-        pub fn encode(self, payload: &[u8], buffer: &mut [u8]) -> Option<usize> {
-            let len = HEADER_SIZE.checked_add(payload.len())?;
-            let (header, body) = buffer.get_mut(..len)?.split_at_mut_checked(HEADER_SIZE)?;
-            header.copy_from_slice(&self.to_bytes());
-            body.copy_from_slice(payload);
-            Some(len)
-        }
-
-        fn to_bytes(self) -> [u8; HEADER_SIZE] {
-            let [v0, v1] = VERSION.to_le_bytes();
-            let [p0, p1, p2, p3] = self.protocol.to_le_bytes();
-            let [m0, m1, m2, m3] = self.method.to_le_bytes();
-            [v0, v1, 0, 0, p0, p1, p2, p3, m0, m1, m2, m3]
-        }
-
-        #[must_use]
-        pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
-            let ([v0, v1, r0, r1, p0, p1, p2, p3, m0, m1, m2, m3], payload) =
-                bytes.split_first_chunk::<HEADER_SIZE>()?;
-            if u16::from_le_bytes([*v0, *v1]) != VERSION || [*r0, *r1] != [0, 0] {
-                return None;
-            }
-            let header = Self {
-                protocol: u32::from_le_bytes([*p0, *p1, *p2, *p3]),
-                method: u32::from_le_bytes([*m0, *m1, *m2, *m3]),
-            };
-            Some((header, payload))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;
