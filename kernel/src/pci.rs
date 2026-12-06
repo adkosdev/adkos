@@ -12,6 +12,9 @@ const CLASS: u8 = 0x08;
 const HEADER: u8 = 0x0c;
 const BAR0: u8 = 0x10;
 const LAST_BAR: u8 = 0x24;
+const EXPANSION_ROM: u8 = 0x30;
+const ROM_ADDRESS: u32 = 0xffff_f800;
+const ROM_ENABLE: u32 = 1;
 const ABSENT: u16 = 0xffff;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_SPACE: u32 = 1;
@@ -270,10 +273,11 @@ pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(
     sized.map(|(_, base, size)| (base, size))
 }
 
-/// The ranges every BAR of an endpoint decodes, sized with its decoding off
-/// and the command register restored afterwards; nothing for a bridge, an
-/// IOMMU, whose registers the kernel reserves itself, or a host bridge, which
-/// may stop forwarding to memory while its decoding is off.
+/// The ranges every BAR and the expansion ROM of an endpoint decode, sized
+/// with its decoding off and the command register restored afterwards;
+/// nothing for a bridge, an IOMMU, whose registers the kernel reserves
+/// itself, or a host bridge, which may stop forwarding to memory while its
+/// decoding is off.
 pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)> {
     let mut found = Vec::new();
     let skipped = [IOMMU_CLASS, HOST_BRIDGE_CLASS].contains(&pci.class);
@@ -288,8 +292,22 @@ pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)>
         found.extend(sized);
         bar = next;
     }
+    found.extend(size_rom(platform, pci));
     write_command(platform, pci, command);
     found
+}
+
+/// The range the expansion ROM of an endpoint whose decoding is off decodes,
+/// its BAR restored; none if turned off, as firmware may leave a stale base.
+fn size_rom(platform: &mut impl Platform, pci: &Pci) -> Option<(Space, u64, u64)> {
+    let value = read(platform, pci, EXPANSION_ROM);
+    platform.pci_write(address(pci, EXPANSION_ROM), u32::MAX);
+    let mask = read(platform, pci, EXPANSION_ROM) & ROM_ADDRESS;
+    platform.pci_write(address(pci, EXPANSION_ROM), value);
+    let base = u64::from(value & ROM_ADDRESS);
+    let size = u64::from(mask.wrapping_neg());
+    let enabled = value & ROM_ENABLE != 0 && base != 0;
+    (enabled && size.is_power_of_two()).then_some((Space::Memory, base, size))
 }
 
 /// Sizes BAR `bar` of a device whose decoding is off, restores its value,
