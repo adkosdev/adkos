@@ -41,6 +41,10 @@ const PREFETCH_WINDOW: u8 = 0x24;
 const PREFETCH_BASE_HIGH: u8 = 0x28;
 const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
 const WIDE_PREFETCH: u32 = 1;
+const WIDE_IO: u64 = 1;
+const IO_WINDOW_HIGH: u8 = 0x30;
+const BRIDGE_CONTROL: u8 = 0x3c;
+const ISA_ENABLE: u32 = 1 << 18;
 const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
@@ -353,7 +357,9 @@ pub fn inside_bridges(
         let inside = windows(platform, &bridge, space)
             .iter()
             .any(|&(start, limit)| start != 0 && start <= base && last <= limit);
-        if !inside {
+        let isa_only =
+            space == Space::Io && read(platform, &bridge, BRIDGE_CONTROL) & ISA_ENABLE != 0;
+        if !inside || (isa_only && !isa_forwarded(base, last)) {
             return false;
         }
         bus = secondary;
@@ -376,16 +382,39 @@ fn downstream(platform: &mut impl Platform, bus: u8, target: u8) -> Option<(Pci,
     found
 }
 
+/// Whether ports `base..=last` lie in the first 256 ports of one 1 KiB
+/// block: a bridge with ISA enable set forwards only those.
+const fn isa_forwarded(base: u64, last: u64) -> bool {
+    base / 0x400 == last / 0x400 && last % 0x400 < 0x100
+}
+
 /// The first and last address of each window a bridge forwards in `space`;
 /// a window whose first address is above its last forwards nothing, and so
 /// does one at address 0, which is also what a window the bridge does not
-/// implement reads as.
+/// implement reads as. A bridge whose decoding of `space` is off forwards
+/// nothing in it.
 fn windows(platform: &mut impl Platform, bridge: &Pci, space: Space) -> [(u64, u64); 2] {
     const NOTHING: (u64, u64) = (1, 0);
+    let decoding = if space == Space::Io {
+        IO_SPACE
+    } else {
+        MEMORY_SPACE
+    };
+    if read_command(platform, bridge) & decoding == 0 {
+        return [NOTHING; 2];
+    }
     if space == Space::Io {
         let word = u64::from(read(platform, bridge, IO_WINDOW));
+        let high = if word & 0xf == WIDE_IO {
+            u64::from(read(platform, bridge, IO_WINDOW_HIGH))
+        } else {
+            0
+        };
         return [
-            ((word & 0xf0) << 8, (word >> 8 & 0xf0) << 8 | 0xfff),
+            (
+                (high & 0xffff) << 16 | (word & 0xf0) << 8,
+                (high >> 16) << 16 | (word >> 8 & 0xf0) << 8 | 0xfff,
+            ),
             NOTHING,
         ];
     }

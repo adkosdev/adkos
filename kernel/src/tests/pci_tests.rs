@@ -425,14 +425,17 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
 }
 
 /// A bridge at `pci` leading to `buses` (secondary and subordinate) with
-/// `memory` as its memory window and no prefetchable window.
-fn bridge(pci: process::Pci, buses: u32, memory: u32) -> [(process::Pci, u32, u32, u32); 5] {
+/// `memory` as its memory window, no prefetchable window and both kinds of
+/// decoding on.
+fn bridge(pci: process::Pci, buses: u32, memory: u32) -> [(process::Pci, u32, u32, u32); 7] {
     [
         (pci, 0x00, 0x1234_8086, 0),
+        (pci, 0x04, 0x0000_0003, 0),
         (pci, 0x0c, 0x0081_0000, 0),
         (pci, 0x18, buses, 0),
         (pci, 0x20, memory, 0),
         (pci, 0x24, 0x0000_fff0, 0),
+        (pci, 0x3c, 0, 0),
     ]
 }
 
@@ -442,6 +445,7 @@ fn a_device_behind_bridges_stays_inside_their_windows() {
     let (port, card, stray) = (function(0, 0x1c, 0), function(1, 0, 0), function(2, 0, 0));
     let mut platform = config_space(&[
         (port, 0x00, 0x1234_8086, 0),
+        (port, 0x04, 0x0000_0003, 0),
         (port, 0x0c, 0x0001_0000, 0),
         (port, 0x18, 0x0001_0100, 0),
         (port, 0x1c, 0x0000_d0d0, 0),
@@ -449,6 +453,7 @@ fn a_device_behind_bridges_stays_inside_their_windows() {
         (port, 0x24, 0x0011_0001, 0),
         (port, 0x28, 0x0000_0001, 0),
         (port, 0x2c, 0x0000_0001, 0),
+        (port, 0x3c, 0, 0),
     ]);
     let mut inside = |pci, space| pci::inside_bridges(&mut platform, pci, space);
     assert!(inside(&card, (Memory, 0xfe00_0000, 0x10_0000)));
@@ -526,5 +531,57 @@ fn a_window_at_address_zero_forwards_nothing() {
     assert!(
         !pci::inside_bridges(&mut platform, &card, (Memory, 0xa_0000, 0x1000)),
         "an unimplemented prefetchable window reads as 0"
+    );
+}
+
+#[test]
+fn a_bridge_forwards_only_the_ports_it_decodes() {
+    use pci::Space::{Io, Memory};
+    let (port, card) = (function(0, 0x1c, 0), function(1, 0, 0));
+    let mut registers = Vec::from(bridge(port, 0x0001_0100, 0xfe00_fe00));
+    registers.push((port, 0x1c, 0x0000_d0d0, 0));
+    let inside = |extra: &[(process::Pci, u32, u32, u32)], space| {
+        let mut all = registers.clone();
+        all.extend_from_slice(extra);
+        pci::inside_bridges(&mut config_space(&all), &card, space)
+    };
+    assert!(inside(&[], (Io, 0xd000, 0x100)));
+    assert!(
+        !inside(&[(port, 0x04, 0x0000_0002, 0)], (Io, 0xd000, 0x100)),
+        "I/O decoding off"
+    );
+    assert!(
+        !inside(
+            &[(port, 0x04, 0x0000_0001, 0)],
+            (Memory, 0xfe00_0000, 0x1000)
+        ),
+        "memory decoding off"
+    );
+    assert!(
+        !inside(
+            &[(port, 0x1c, 0x0000_d1d1, 0), (port, 0x30, 0x0001_0001, 0)],
+            (Io, 0xd000, 0x100)
+        ),
+        "a 32-bit window above the port space"
+    );
+    assert!(
+        inside(
+            &[(port, 0x1c, 0x0000_d1d1, 0), (port, 0x30, 0, 0)],
+            (Io, 0xd000, 0x100)
+        ),
+        "a 32-bit window with zero upper halves"
+    );
+    let isa = (port, 0x3c, 0x0004_0000, 0);
+    assert!(
+        inside(&[isa], (Io, 0xd400, 0x100)),
+        "the first 256 of a 1 KiB block"
+    );
+    assert!(
+        !inside(&[isa], (Io, 0xd500, 0x100)),
+        "ISA enable drops the rest of the block"
+    );
+    assert!(
+        !inside(&[isa], (Io, 0xd0f0, 0x20)),
+        "ISA enable drops a range that runs past the first 256"
     );
 }
