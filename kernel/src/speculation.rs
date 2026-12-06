@@ -77,7 +77,7 @@ impl CpuReport {
 pub fn family(leaf_1_eax: u32) -> u32 {
     let base = (leaf_1_eax >> 8) & 0xf;
     if base == 0xf {
-        base + ((leaf_1_eax >> 20) & 0xff)
+        base.saturating_add((leaf_1_eax >> 20) & 0xff)
     } else {
         base
     }
@@ -360,6 +360,10 @@ pub fn below(value: u64, bound: u64) -> Option<u64> {
     if value >= bound {
         return None;
     }
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "`value < bound` was checked above, and the mask must stay plain arithmetic"
+    )]
     let outside = value | (bound - 1 - value);
     let mask = (!outside).cast_signed() >> (u64::BITS - 1);
     Some(value & black_box(mask.cast_unsigned()))
