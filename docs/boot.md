@@ -1108,14 +1108,16 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   `files` writes the header area (`adkos-crypt3`, `libs/vault`'s `area`):
   two copies of eight sectors (4 KiB each, enough for `MAX_HEADER`), each
   with the magic, a NUL, a generation (four bytes), the header's length (two
-  bytes), the header and a SHA-384 checksum of all that. A reader takes the
-  copy with the highest generation among those whose checksum holds, so a
-  header replaced by writing over the older copy alone survives a power loss
-  in the middle of the write; a disk whose first sector lost its magic that
-  way is still found by the second copy's, unless the first sector is a
-  plain `adkfs` superblock. The file system lives from sector 16 on, every
-  block encrypted with
-  AES-256-XTS under the volume key, with the block number as the tweak, and
+  bytes), the header and a SHA-384 checksum of all that. A new disk gets
+  both copies at generation 0, the second first, so a power loss leaves
+  either the scratch magic, which formats it again, or a whole copy. A
+  reader takes the copy with the highest generation among those whose
+  checksum holds, so a header will be replaced by writing over the older
+  copy alone and survive a power loss in the middle of the write; a disk
+  whose first copy is damaged is found by its second, unless its first
+  sector is a plain `adkfs` superblock, whose journal may hold a program's
+  data there. The file system lives from sector 16 on, every block encrypted
+  with AES-256-XTS under the volume key, with the block number as the tweak, and
   the volume is sealed (format 6) under a second key derived from that one;
 - an encrypted disk is opened by sending the newest whole copy of the header
   to `users`, which answers the key once a secret typed at the
@@ -1124,7 +1126,7 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   unauthenticated;
 - a disk in the previous format, `adkos-crypt2` (one copy of the header,
   with no generation or checksum, and the file system from sector 8 on), is
-  opened the same way and never written in place;
+  opened the same way; its header is never rewritten;
 - a disk that starts with the earlier magic `adkos-crypt`, whose key came
   from the TPM alone, is refused (`files refused an encrypted volume of an
   older format`) and left as it is: only an earlier release opens it;

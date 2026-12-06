@@ -14,7 +14,7 @@ use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait_any, write,
 };
-use adkos_vault::area;
+use adkos_vault::area::{self, Kind};
 use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
@@ -23,15 +23,6 @@ const CONSOLE: u64 = 0;
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
-const SCRATCH: &[u8] = b"adkos-scratch";
-/// The previous encrypted disk format: the magic, the header's length and the
-/// header that `users` builds, in one copy over the first eight sectors; the
-/// file system follows. It is still opened, never written.
-const CRYPT2: &[u8] = b"adkos-crypt2\0";
-const CRYPT2_SECTORS: usize = 8;
-const _: () = assert!(CRYPT2.len() + 2 + volume::MAX_HEADER <= CRYPT2_SECTORS * BLOCK);
-const OLD_CRYPT: &[u8] = b"adkos-crypt\0";
-const ADKFS: &[u8] = b"adkfs\0";
 const _: () = assert!(area::SECTOR == BLOCK);
 const KEY: usize = 64;
 const SEAL: &[u8] = b"adkos volume seal";
@@ -288,103 +279,46 @@ fn tell_none(users: u64) -> bool {
     answer.is_ok()
 }
 
-/// What a disk holds, from how it starts.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// The scratch magic: formatted encrypted, in the current format.
-    Fresh,
-    /// An encrypted volume in the current format, `adkos-crypt3`.
-    Encrypted,
-    /// An encrypted volume in the previous format, `adkos-crypt2`.
-    Previous,
-    /// The first format, whose key came from the TPM alone: refused.
-    Refused,
-    /// Anything else: mounted unencrypted if it holds a file system.
-    Plain,
+/// Reads the first [`area::SECTORS`] sectors of `disk`, which tell what it
+/// holds.
+fn read_start(disk: &mut Disk) -> Option<[[u8; BLOCK]; area::SECTORS]> {
+    let mut start = [[0; BLOCK]; area::SECTORS];
+    disk.read_blocks(0, &mut start).then_some(start)
 }
 
-/// What `disk` holds, from its first sector or, when a power loss cut the
-/// first copy of the header area short, the second copy's first sector. A
-/// plain file system's own first sector rules out the second, which may lie
-/// in its journal and hold whatever a program wrote.
-fn kind(disk: &mut Disk) -> Option<Kind> {
-    let mut first = [0; BLOCK];
-    if !disk.read(0, &mut first) {
-        return None;
-    }
-    let kind = if first.starts_with(OLD_CRYPT) {
-        Kind::Refused
-    } else if first.starts_with(SCRATCH) {
-        Kind::Fresh
-    } else if first.starts_with(CRYPT2) {
-        Kind::Previous
-    } else if area::starts(&first) || (!first.starts_with(ADKFS) && second_copy_starts(disk)) {
-        Kind::Encrypted
-    } else {
-        Kind::Plain
-    };
-    Some(kind)
-}
-
-fn second_copy_starts(disk: &mut Disk) -> bool {
-    let mut sector = [0; BLOCK];
-    disk.read(area::COPY_SECTORS as u64, &mut sector) && area::starts(&sector)
-}
-
-/// The header of a disk in the previous format, or `None` when it does not
-/// fit.
-fn previous_header(sectors: &[[u8; BLOCK]; CRYPT2_SECTORS]) -> Option<&[u8]> {
-    let rest = sectors.as_flattened().strip_prefix(CRYPT2)?;
-    let (&len, rest) = rest.split_first_chunk::<2>()?;
-    let len = usize::from(u16::from_le_bytes(len));
-    rest.get(..len).filter(|_| len <= volume::MAX_HEADER)
-}
-
-/// The header stored on an encrypted disk of `kind`, and the
-/// sector where its file system starts; an empty header when none is
-/// readable, which `users` refuses.
-fn stored_header(disk: &mut Disk, kind: Kind) -> (Vec<u8>, u64) {
-    if kind == Kind::Previous {
-        let mut sectors = [[0; BLOCK]; CRYPT2_SECTORS];
-        let read = disk.read_blocks(0, &mut sectors);
-        let header = previous_header(&sectors).filter(|_| read);
-        return (Vec::from(header.unwrap_or_default()), CRYPT2_SECTORS as u64);
-    }
-    let mut sectors = [[0; BLOCK]; area::SECTORS];
-    let read = disk.read_blocks(0, &mut sectors);
-    let header = sectors
-        .as_flattened()
-        .try_into()
-        .ok()
-        .and_then(area::newest)
-        .filter(|_| read)
-        .map(|newest| Vec::from(newest.header));
-    (header.unwrap_or_default(), area::SECTORS as u64)
-}
-
-/// Writes both copies of the header area of a new disk.
+/// Writes the header area of a new disk, the second copy first, so a power
+/// loss leaves either the scratch magic, which formats the disk again, or a
+/// whole copy.
 fn write_area(disk: &mut Disk, header: &[u8]) -> Option<()> {
-    let copy = area::encode(0, header)?;
-    let sectors = copy.as_chunks::<BLOCK>().0;
-    (0..area::SECTORS as u64)
-        .zip(sectors.iter().cycle())
-        .all(|(at, sector)| disk.write(at, sector))
+    let area = area::new(header)?;
+    let sectors = area.as_chunks::<BLOCK>().0;
+    (0..area::SECTORS)
+        .rev()
+        .all(|at| {
+            sectors
+                .get(at)
+                .is_some_and(|sector| disk.write(at as u64, sector))
+        })
         .then_some(())
 }
 
-fn open(users: u64, disk: Disk, kind: Kind, sectors: u64) -> Option<Fs<Volume>> {
-    if kind == Kind::Fresh {
-        format_encrypted(users, disk, sectors)
-    } else {
-        mount_encrypted(users, disk, kind)
+/// Formats or mounts an encrypted disk of `kind`.
+fn open(users: u64, disk: Disk, kind: &Kind<'_>, sectors: u64) -> Option<Fs<Volume>> {
+    match kind {
+        Kind::Scratch => format_encrypted(users, disk, sectors),
+        Kind::Current(newest) => mount_encrypted(users, disk, newest.header, area::SECTORS),
+        Kind::Previous(header) => {
+            mount_encrypted(users, disk, header.unwrap_or_default(), area::COPY_SECTORS)
+        }
+        Kind::First | Kind::Plain => None,
     }
 }
 
-/// Asks `users` for the key of the stored header, then mounts the volume if
-/// it is sealed and in step with the boot counter.
-fn mount_encrypted(users: u64, mut disk: Disk, kind: Kind) -> Option<Fs<Volume>> {
-    let (header, first) = stored_header(&mut disk, kind);
-    let request = volume::OpenRequest::default().with_header(Bytes(&header));
+/// Asks `users` for the key that opens `header`, then mounts the volume from
+/// sector `first` if it is sealed and in step with the boot counter.
+fn mount_encrypted(users: u64, disk: Disk, header: &[u8], first: usize) -> Option<Fs<Volume>> {
+    let first = first as u64;
+    let request = volume::OpenRequest::default().with_header(Bytes(header));
     let (key, _, epoch) = ask(users, &volume::Request::Open(request))?;
     let volume = Volume {
         disk,
@@ -470,10 +404,11 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         found.push((index, disk, sectors));
     }
     for (index, mut disk, sectors) in found {
-        let Some(kind) = kind(&mut disk) else {
+        let Some(start) = read_start(&mut disk) else {
             continue;
         };
-        if kind == Kind::Refused {
+        let kind = area::kind(start.as_flattened());
+        if kind == Kind::First {
             let _ = write(
                 CONSOLE,
                 b"files refused an encrypted volume of an older format",
@@ -486,7 +421,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         }
         let mounted = if encrypted {
             asked = true;
-            open(users, disk, kind, sectors)
+            open(users, disk, &kind, sectors)
         } else {
             Fs::mount(Volume {
                 disk,
@@ -514,7 +449,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
                 "files ok disk={index} recovered={} blocks={} formatted={} encrypted={}",
                 answer(fs.recovered()),
                 fs.blocks(),
-                answer(kind == Kind::Fresh),
+                answer(kind == Kind::Scratch),
                 answer(encrypted)
             )
             .is_err()
