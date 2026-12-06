@@ -18,7 +18,6 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub use adkos_abi::message::Header;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
     Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
@@ -792,63 +791,6 @@ impl Registers {
             unsafe { register.write_volatile(value) };
         }
     }
-}
-
-pub fn call_message<'a>(
-    handle: u64,
-    header: Header,
-    payload: &[u8],
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<(u32, &'a [u8]), Error> {
-    let (method, payload, received) = call_message_handle(handle, header, payload, reply)?;
-    if let Some(received) = received {
-        let _ = close(received);
-    }
-    Ok((method, payload))
-}
-
-/// Like `call_message`, but hands over the handle the answer carries, if any.
-pub fn call_message_handle<'a>(
-    handle: u64,
-    header: Header,
-    payload: &[u8],
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<(u32, &'a [u8], Option<u64>), Error> {
-    send_message(handle, header, payload, None)?;
-    let (answer, payload, received) = wait_message(handle, reply)?;
-    if answer.protocol == header.protocol {
-        Ok((answer.method, payload, received))
-    } else {
-        if let Some(received) = received {
-            let _ = close(received);
-        }
-        Err(Error::WrongObject)
-    }
-}
-
-pub fn send_message(
-    handle: u64,
-    header: Header,
-    payload: &[u8],
-    transfer: Option<u64>,
-) -> Result<u64, Error> {
-    let mut buffer = [0; MAX_MESSAGE];
-    let len = header
-        .encode(payload, &mut buffer)
-        .ok_or(Error::BadAddress)?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the encoder returns a length within `buffer`"
-    )]
-    let message = &buffer[..len];
-    send(handle, message, transfer)
-}
-
-pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
-    let (len, received) = wait_past_arguments(handle, buffer)?;
-    let message = buffer.get(..len).ok_or(Error::BadAddress)?;
-    let (header, payload) = Header::decode(message).ok_or(Error::BadAddress)?;
-    Ok((header, payload, received))
 }
 
 pub fn query<'a>(

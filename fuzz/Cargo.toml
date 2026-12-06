@@ -40,13 +40,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "message_header"
-path = "fuzz_targets/message_header.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "fs_image"
 path = "fuzz_targets/fs_image.rs"
 test = false
