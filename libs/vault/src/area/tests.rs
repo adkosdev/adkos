@@ -1,0 +1,94 @@
+use super::*;
+
+fn area(first: &[u8], second: &[u8]) -> [u8; 2 * COPY] {
+    let mut area = [0; 2 * COPY];
+    area[..first.len()].copy_from_slice(first);
+    area[COPY..][..second.len()].copy_from_slice(second);
+    area
+}
+
+#[test]
+fn a_copy_decodes_to_what_was_encoded() {
+    let copy = encode(7, b"header").unwrap();
+    assert_eq!(decode(&copy), Some((7, &b"header"[..])));
+    let largest = encode(1, &[9; MAX_HEADER]).unwrap();
+    assert_eq!(
+        decode(&largest).map(|(_, header)| header.len()),
+        Some(MAX_HEADER)
+    );
+    assert_eq!(encode(1, &[9; MAX_HEADER + 1]), None);
+    assert_eq!(new(&[9; MAX_HEADER + 1]), None);
+}
+
+#[test]
+fn a_damaged_copy_does_not_decode() {
+    let header = b"header";
+    let copy = encode(7, header).unwrap();
+    let checksum = FIXED + header.len();
+    for at in [
+        0,
+        MAGIC.len(),
+        FIXED - LENGTH,
+        FIXED,
+        checksum,
+        checksum + CHECKSUM - 1,
+    ] {
+        let mut damaged = copy;
+        damaged[at] ^= 1;
+        assert_eq!(decode(&damaged), None, "byte {at}");
+    }
+    let mut long = copy;
+    long[FIXED - LENGTH..FIXED].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(decode(&long), None);
+    assert_eq!(decode(&copy[..checksum + CHECKSUM - 1]), None);
+    assert_eq!(decode(&[0; COPY]), None);
+}
+
+#[test]
+fn the_newest_whole_copy_wins() {
+    let old = encode(1, b"old").unwrap();
+    let new = encode(2, &[5; MAX_HEADER]).unwrap();
+    let found =
+        |area: &[u8; 2 * COPY]| newest(area).map(|newest| (newest.index, newest.generation));
+    assert_eq!(found(&area(&old, &new)), Some((1, 2)));
+    assert_eq!(found(&area(&new, &old)), Some((0, 2)));
+    assert_eq!(found(&area(&old, &old)), Some((0, 1)));
+    let mut torn = new;
+    torn[COPY / 2..].fill(0);
+    assert_eq!(found(&area(&old, &torn)), Some((0, 1)));
+    assert_eq!(found(&area(&[0; COPY], &old)), Some((1, 1)));
+    assert_eq!(newest(&[0; 2 * COPY]), None);
+}
+
+#[test]
+fn a_new_area_holds_the_header_twice() {
+    let area = new(b"header").unwrap();
+    assert_eq!(decode(&area[..COPY]), Some((0, &b"header"[..])));
+    assert_eq!(area[..COPY], area[COPY..]);
+}
+
+#[test]
+fn a_disk_is_known_by_how_it_starts() {
+    let copy = encode(3, b"header").unwrap();
+    let current = |area: &[u8; 2 * COPY]| match kind(area) {
+        Kind::Current(newest) => Some((newest.index, newest.header.to_vec())),
+        _ => None,
+    };
+    assert_eq!(current(&area(&copy, &copy)), Some((0, b"header".to_vec())));
+    assert_eq!(
+        current(&area(b"garbage", &copy)),
+        Some((1, b"header".to_vec()))
+    );
+    assert_eq!(kind(&area(b"adkfs\0\0\x05", &copy)), Kind::Plain);
+    assert_eq!(kind(&area(b"adkfs\0\0\x05", &[])), Kind::Plain);
+    assert_eq!(kind(&area(&[], &[])), Kind::Plain);
+    assert_eq!(kind(&area(SCRATCH, &copy)), Kind::Scratch);
+    assert_eq!(kind(&area(b"adkos-crypt\0", &[])), Kind::First);
+    let previous = [PREVIOUS, &6u16.to_le_bytes(), b"header"].concat();
+    assert_eq!(
+        kind(&area(&previous, &[])),
+        Kind::Previous(Some(&b"header"[..]))
+    );
+    let too_long = [PREVIOUS, &u16::MAX.to_le_bytes()].concat();
+    assert_eq!(kind(&area(&too_long, &[])), Kind::Previous(None));
+}
