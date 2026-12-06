@@ -118,9 +118,11 @@ pub(super) use entry_barrier;
 /// Read by `entry_barrier!` and `exit_barrier!`: `ENTRY_IBPB`,
 /// `ENTRY_CLEAR_HISTORY` and `ENTRY_IBRS`. The
 /// history clear, `adkos_clear_branch_history`, is Intel's sequence against
-/// branch history injection: five rounds of five taken branches between
-/// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It
-/// clobbers `rax` and `rcx`.
+/// branch history injection: twelve rounds of seven taken branches between
+/// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It is the
+/// long form Alder Lake and later need, since a hypervisor may hide their
+/// `BHI_CTRL`; older CPUs need only five rounds of five. It clobbers `rax`
+/// and `rcx`.
 #[unsafe(link_section = ".data.user_entry")]
 pub(super) static ENTRY_WORK: AtomicU8 = AtomicU8::new(0);
 
@@ -129,7 +131,7 @@ global_asm!(
     ".p2align 6",
     ".global adkos_clear_branch_history",
     "adkos_clear_branch_history:",
-    "mov ecx, 5",
+    "mov ecx, 12",
     "call 1f",
     "ret",
     ".p2align 6, 0xcc",
@@ -138,7 +140,7 @@ global_asm!(
     "ret",
     ".p2align 6, 0xcc",
     "2:",
-    "mov eax, 5",
+    "mov eax, 7",
     "3:",
     "jmp 4f",
     "nop",
