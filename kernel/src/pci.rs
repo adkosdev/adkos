@@ -142,13 +142,13 @@ pub fn enumerate(platform: &mut impl Platform, past_gaps: bool) -> Vec<Pci> {
 /// It allocates nothing, so it runs before the kernel has memory. Bridges keep forwarding, since
 /// their endpoints are stopped.
 pub fn stop_dma(platform: &mut impl Platform, framebuffer: bool) -> usize {
-    let mut stopped = 0;
+    let mut stopped = 0_usize;
     each_function(platform, true, |platform, pci| {
         let endpoint = read(platform, &pci, HEADER) & HEADER_LAYOUT == 0;
         let command = read_command(platform, &pci);
         if endpoint && command & BUS_MASTER != 0 && !keeps_dma(pci.class, framebuffer) {
             write_command(platform, &pci, command & !BUS_MASTER);
-            stopped += 1;
+            stopped = stopped.saturating_add(1);
         }
     });
     stopped
@@ -199,7 +199,7 @@ fn each_function_on<P: Platform>(
                 id: 0,
                 class: 0,
             };
-            function += 1;
+            function = function.saturating_add(1);
             let [vendor, id] = split(read(platform, &pci, ID));
             if vendor == ABSENT && past_gaps {
                 continue;
@@ -237,7 +237,8 @@ pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     let count = u16::try_from(mask.wrapping_neg() & 0xffff)
         .ok()
         .filter(|count| count.is_power_of_two())?;
-    (base >= FIRST_DEVICE_PORT && base.checked_add(count - 1).is_some()).then_some((base, count))
+    (base >= FIRST_DEVICE_PORT && base.checked_add(count.saturating_sub(1)).is_some())
+        .then_some((base, count))
 }
 
 /// Turns on the device's I/O decoding.
@@ -303,14 +304,18 @@ fn size_bar(platform: &mut impl Platform, pci: &Pci, bar: u8) -> (Option<(Space,
         let count = u64::from(low_mask.port().wrapping_neg() & 0xffff);
         let base = u64::from(low.port());
         let sized = (base != 0 && count.is_power_of_two()).then_some((Space::Io, base, count));
-        return (sized, bar + 4);
+        return (sized, bar.saturating_add(4));
     }
     let wide = low.is_wide() && bar < LAST_BAR;
-    let (high, high_mask) = if wide { size(bar + 4) } else { (0, u32::MAX) };
+    let (high, high_mask) = if wide {
+        size(bar.saturating_add(4))
+    } else {
+        (0, u32::MAX)
+    };
     let base = low.memory(high);
     let size = low_mask.memory(high_mask).wrapping_neg();
     let sized = (base != 0 && size.is_power_of_two()).then_some((Space::Memory, base, size));
-    (sized, if wide { bar + 8 } else { bar + 4 })
+    (sized, bar.saturating_add(if wide { 8 } else { 4 }))
 }
 
 /// Turns on the device's memory decoding.
@@ -465,7 +470,7 @@ fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Op
         }
         let header = read(platform, pci, at);
         if header & 0xff == id {
-            return (u16::from(at) + size <= CONFIG_SIZE).then_some((at, header));
+            return (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some((at, header));
         }
         at = ((header >> 8) & 0xfc) as u8;
     }
@@ -474,8 +479,8 @@ fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Op
 
 pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
     let (at, header) = capability(platform, pci, MSIX, 12)?;
-    let location = read(platform, pci, at + 4);
-    let bar = BAR0 + 4 * (location & 7) as u8;
+    let location = read(platform, pci, at.saturating_add(4));
+    let bar = BAR0.saturating_add(((location & 7) as u8).saturating_mul(4));
     if bar > BAR0 + 20 {
         return None;
     }
@@ -484,7 +489,7 @@ pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8
         return None;
     }
     let high = if low.is_wide() && bar < BAR0 + 20 {
-        read(platform, pci, bar + 4)
+        read(platform, pci, bar.saturating_add(4))
     } else {
         0
     };
@@ -502,19 +507,19 @@ pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8
 pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
     let (at, header) = capability(platform, pci, MSI, 12)?;
     let size = if header & MSI_WIDE == 0 { 12 } else { 16 };
-    (u16::from(at) + size <= CONFIG_SIZE).then_some(at)
+    (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some(at)
 }
 
 pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, vector: u8) {
     let header = read(platform, pci, at);
     let low = u32::try_from(address & u64::from(u32::MAX)).unwrap_or(0);
     let high = u32::try_from(address >> 32).unwrap_or(0);
-    platform.pci_write(self::address(pci, at + 4), low);
+    platform.pci_write(self::address(pci, at.saturating_add(4)), low);
     let data = if header & MSI_WIDE == 0 {
-        at + 8
+        at.saturating_add(8)
     } else {
-        platform.pci_write(self::address(pci, at + 8), high);
-        at + 12
+        platform.pci_write(self::address(pci, at.saturating_add(8)), high);
+        at.saturating_add(12)
     };
     platform.pci_write(self::address(pci, data), u32::from(vector));
     let command = read_command(platform, pci);

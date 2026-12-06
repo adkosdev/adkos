@@ -43,14 +43,14 @@ impl Fake {
     }
 
     fn translate(&mut self, iommu: &AmdIommu, source: u16, address: u64) -> Option<u64> {
-        let (frame, index) = iommu.entry(source);
-        let entry = self.table(frame)[index];
+        let entry = device_word(self, iommu, source, 0);
         if entry & READ_WRITE != READ_WRITE {
             return None;
         }
         let mut frame = entry & ADDRESS;
-        for level in (0..4).rev() {
-            let entry = self.table(frame)[(address >> (12 + 9 * level) & 0x1ff) as usize];
+        for level in (0..4_u64).rev() {
+            let shift = level.saturating_mul(9).saturating_add(12);
+            let entry = self.table(frame)[(address >> shift & 0x1ff) as usize];
             if entry & PRESENT == 0 {
                 return None;
             }
@@ -71,12 +71,15 @@ impl Hardware for Fake {
             let ring = self.registers[&COMMAND_BUFFER] & ADDRESS;
             while self.head != value {
                 let index = (self.head / 8) as usize;
-                let (low, high) = (self.table(ring)[index], self.table(ring)[index + 1]);
+                let (low, high) = (
+                    self.table(ring)[index],
+                    self.table(ring)[index.saturating_add(1)],
+                );
                 self.commands.push(low >> 60);
                 if low >> 60 == 1 {
                     self.table(low & ADDRESS & !7)[0] = high;
                 }
-                self.head = (self.head + 16) % RING;
+                self.head = self.head.saturating_add(16) % RING;
             }
         }
     }
@@ -86,12 +89,12 @@ impl Hardware for Fake {
     }
 
     fn allocate_run(&mut self, pages: u32) -> Option<u64> {
-        if self.tables.len() + pages as usize > self.frames {
+        if self.tables.len().saturating_add(pages as usize) > self.frames {
             return None;
         }
-        let first = self.next + PAGE;
+        let first = self.next.saturating_add(PAGE);
         for _ in 0..pages {
-            self.next += PAGE;
+            self.next = self.next.saturating_add(PAGE);
             self.tables.insert(self.next, Box::new([0; 512]));
         }
         Some(first)
@@ -99,7 +102,7 @@ impl Hardware for Fake {
 
     fn free(&mut self, frame: u64) {
         self.tables.remove(&frame);
-        self.freed += 1;
+        self.freed = self.freed.saturating_add(1);
     }
 
     fn table(&mut self, frame: u64) -> &mut [u64; 512] {
@@ -113,6 +116,11 @@ impl Hardware for Fake {
     }
 }
 
+/// Word `word` of `source`'s device table entry.
+fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u64 {
+    iommu.device_entry(fake, source).1[word]
+}
+
 #[test]
 fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     let mut fake = Fake::new();
@@ -123,8 +131,10 @@ fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     assert!(iommu.enabled());
     assert_eq!(fake.registers[&CONTROL] & ENABLE, ENABLE);
     assert_eq!(fake.registers[&DEVICE_TABLE] & 0x1ff, 511);
-    let (frame, index) = iommu.entry(0xffff);
-    assert_eq!(fake.table(frame)[index], VALID | TRANSLATED);
+    assert_eq!(
+        device_word(&mut fake, &iommu, 0xffff, 0),
+        VALID | TRANSLATED
+    );
     iommu.attach(&mut fake, 0x0018).unwrap();
     iommu.attach(&mut fake, 0x0018).unwrap();
     iommu.map(&mut fake, 0x0018, 0x10_0000, 0x5000, 2).unwrap();
@@ -195,13 +205,14 @@ fn only_remapped_vectors_reach_the_processor() {
     iommu.start_remapping(&mut fake, 0).unwrap();
     assert!(iommu.remapping() && iommu.enabled());
     iommu.start_remapping(&mut fake, 0).unwrap();
-    let (frame, index) = iommu.entry(0xffff);
-    assert_eq!(fake.table(frame)[index + 2], INTERRUPTS_CHECKED);
+    assert_eq!(
+        device_word(&mut fake, &iommu, 0xffff, 2),
+        INTERRUPTS_CHECKED
+    );
     iommu.remap(&mut fake, 0x18, 0x41, 3).unwrap();
     iommu.remap(&mut fake, 0x18, 0x42, 3).unwrap();
     assert_eq!(fake.commands, [1, 2, 5, 1, 2, 5, 1]);
-    let (frame, index) = iommu.entry(0x18);
-    let control = fake.table(frame)[index + 2];
+    let control = device_word(&mut fake, &iommu, 0x18, 2);
     assert_eq!(
         control & !ADDRESS,
         INTERRUPTS_CHECKED | INTERRUPTS_256 | INTERRUPTS_REMAPPED
@@ -226,20 +237,18 @@ fn only_remapped_vectors_reach_the_processor() {
     assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
     assert!(!iommu.enabled() && !iommu.remapping());
     assert_eq!(fake.registers[&CONTROL], 0);
-    let (frame, index) = iommu.entry(0x18);
-    assert_eq!(fake.table(frame)[index + 2], 0);
+    assert_eq!(device_word(&mut fake, &iommu, 0x18, 2), 0);
 }
 
 #[test]
 fn device_entries_leave_ats_off() {
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
-    let (frame, index) = iommu.entry(0x0018);
     let iotlb = 1 << (96 - 64);
     iommu.attach(&mut fake, 0x0018).unwrap();
-    assert_eq!(fake.table(frame)[index + 1] & iotlb, 0);
+    assert_eq!(device_word(&mut fake, &iommu, 0x0018, 1) & iotlb, 0);
     iommu.clear(&mut fake, 0x0018).unwrap();
-    assert_eq!(fake.table(frame)[index + 1] & iotlb, 0);
+    assert_eq!(device_word(&mut fake, &iommu, 0x0018, 1) & iotlb, 0);
 }
 
 #[test]

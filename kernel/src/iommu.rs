@@ -39,6 +39,7 @@ const CONTEXT_DONE: u64 = 0b11 << 59;
 const IOTLB_DONE: u64 = 0b11 << 57;
 const COHERENT: u64 = 1;
 const PAGE: u64 = 4096;
+const PAGE_BYTES: usize = 4096;
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 const QUEUE_TAIL: u32 = 0x88;
@@ -140,8 +141,9 @@ impl Iommu {
         self.enabled
     }
 
+    /// Writes entry `index` of the table at `frame`.
     fn write_table(&self, hardware: &mut impl Hardware, frame: u64, index: usize, value: u64) {
-        hardware.table(frame)[index] = value;
+        *table_entry(hardware, frame, index) = value;
         if self.extended & COHERENT == 0 {
             hardware.flush(frame);
         }
@@ -154,8 +156,8 @@ impl Iommu {
         if self.claimed(source) {
             return Err(Error::Shared);
         }
-        let id = self.domains.len() as u64 + 1;
-        if id >> (4 + 2 * (self.capability & 7).min(6)) != 0 {
+        let id = (self.domains.len() as u64).saturating_add(1);
+        if id >> self.domain_bits() != 0 {
             return Err(Error::NoDomains);
         }
         let context = self.context(hardware, source)?;
@@ -178,23 +180,47 @@ impl Iommu {
         source: u16,
         alias: u16,
     ) -> Result<(), Error> {
-        let at = self
-            .domains
-            .iter()
-            .position(|domain| domain.source == source)
-            .ok_or(Error::Unsupported)?;
-        if alias == source || self.domains[at].aliases.contains(&alias) {
+        let domain = self.domain(source)?;
+        if alias == source || domain.aliases.contains(&alias) {
             return Ok(());
         }
+        let (id, table) = (domain.id, domain.table);
         if self.claimed(alias) {
             return Err(Error::Shared);
         }
         let context = self.context(hardware, alias)?;
-        let (id, table) = (self.domains[at].id, self.domains[at].table);
         self.point(hardware, context, alias, id, table);
-        self.domains[at].aliases.push(alias);
+        self.domain_mut(source)?.aliases.push(alias);
         self.publish(hardware)?;
         Ok(())
+    }
+
+    fn domain(&self, source: u16) -> Result<&Domain, Error> {
+        self.domains
+            .iter()
+            .find(|domain| domain.source == source)
+            .ok_or(Error::Unsupported)
+    }
+
+    fn domain_mut(&mut self, source: u16) -> Result<&mut Domain, Error> {
+        self.domains
+            .iter_mut()
+            .find(|domain| domain.source == source)
+            .ok_or(Error::Unsupported)
+    }
+
+    /// Domain ID bits the unit supports: 4, 6, 8, ..., 16 (capability bits 2:0).
+    fn domain_bits(&self) -> u64 {
+        (self.capability & 7)
+            .min(6)
+            .saturating_mul(2)
+            .saturating_add(4)
+    }
+
+    /// The root table entry of `requester`'s bus.
+    fn root_entry(&self, hardware: &mut impl Hardware, requester: u16) -> RootEntry {
+        let [entry, _] = *table_pair(hardware, self.root, usize::from(requester >> 8));
+        RootEntry(entry)
     }
 
     fn claimed(&self, source: u16) -> bool {
@@ -204,23 +230,22 @@ impl Iommu {
     }
 
     fn context(&self, hardware: &mut impl Hardware, source: u16) -> Result<u64, Error> {
-        let bus = 2 * usize::from(source >> 8);
-        let context = RootEntry(hardware.table(self.root)[bus]).context_table();
+        let context = self.root_entry(hardware, source).context_table();
         if context != 0 {
             return Ok(context);
         }
         let context = hardware.allocate().ok_or(Error::NoMemory)?;
         let entry = RootEntry::pointing_at(context);
-        self.write_table(hardware, self.root, bus, entry.0);
+        self.write_table(hardware, self.root, low_slot(source >> 8), entry.0);
         Ok(context)
     }
 
     /// Points `source`'s context entry at `table`, for untranslated requests only (see
     /// [`ContextEntry`]). The high half is written first, so the entry turns present whole.
     fn point(&self, hardware: &mut impl Hardware, context: u64, source: u16, id: u64, table: u64) {
-        let slot = 2 * usize::from(source & 0xff);
+        let slot = low_slot(source & 0xff);
         let entry = ContextEntry::new(table, id, self.levels);
-        self.write_table(hardware, context, slot + 1, entry.high);
+        self.write_table(hardware, context, slot | 1, entry.high);
         self.write_table(hardware, context, slot, entry.low);
     }
 
@@ -232,25 +257,22 @@ impl Iommu {
         physical: u64,
         pages: u64,
     ) -> Result<(), Error> {
-        let table = self
-            .domains
-            .iter()
-            .find(|domain| domain.source == source)
-            .ok_or(Error::Unsupported)?
-            .table;
-        let limit = 1 << (12 + 9 * self.levels);
-        if address
-            .checked_add(pages.checked_mul(PAGE).ok_or(Error::Unsupported)?)
-            .is_none_or(|end| end > limit)
+        let table = self.domain(source)?.table;
+        let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
+        let limit = 1_u64
+            .checked_shl(level_shift(self.levels))
+            .unwrap_or(u64::MAX);
+        if address.checked_add(bytes).is_none_or(|end| end > limit)
+            || physical.checked_add(bytes).is_none()
         {
             return Err(Error::Unsupported);
         }
-        for page in 0..pages {
-            let at = address + page * PAGE;
+        for offset in (0..bytes).step_by(PAGE_BYTES) {
+            let at = address.saturating_add(offset);
             let mut frame = table;
             for level in (1..self.levels).rev() {
-                let index = (at >> (12 + 9 * level) & 0x1ff) as usize;
-                let entry = PageEntry(hardware.table(frame)[index]);
+                let index = page_index(at, level);
+                let entry = PageEntry(*table_entry(hardware, frame, index));
                 frame = if entry.present() {
                     entry.frame()
                 } else {
@@ -260,8 +282,8 @@ impl Iommu {
                     child
                 };
             }
-            let index = (at >> 12 & 0x1ff) as usize;
-            let entry = PageEntry::read_write(physical + page * PAGE);
+            let index = page_index(at, 0);
+            let entry = PageEntry::read_write(physical.saturating_add(offset));
             self.write_table(hardware, frame, index, entry.0);
         }
         self.publish(hardware)?;
@@ -278,20 +300,12 @@ impl Iommu {
         let fresh = hardware.allocate().ok_or(Error::NoMemory)?;
         let entry = ContextEntry::new(fresh, id, self.levels);
         for requester in core::iter::once(source).chain(domain.aliases.iter().copied()) {
-            let root = hardware.table(self.root)[2 * usize::from(requester >> 8)];
-            let context = RootEntry(root).context_table();
-            let slot = 2 * usize::from(requester & 0xff);
-            self.write_table(hardware, context, slot, entry.low);
+            let context = self.root_entry(hardware, requester).context_table();
+            self.write_table(hardware, context, low_slot(requester & 0xff), entry.low);
         }
-        if let Some(domain) = self
-            .domains
-            .iter_mut()
-            .find(|domain| domain.source == source)
-        {
-            domain.table = fresh;
-        }
+        self.domain_mut(source)?.table = fresh;
         self.invalidate(hardware)?;
-        release(hardware, old, self.levels - 1);
+        release(hardware, old, self.levels.saturating_sub(1));
         Ok(())
     }
 
@@ -325,9 +339,15 @@ impl Iommu {
             return None;
         }
         let index = u64::from(status >> 8 & 0xff);
-        let record = ((self.capability >> 24 & 0x3ff) * 16 + index * 16) as u32;
-        let (address, details) = (hardware.read(record, true), hardware.read(record + 8, true));
-        hardware.write(record + 8, FAULT_PENDING, true);
+        let record = (self.capability >> 24 & 0x3ff)
+            .saturating_add(index)
+            .saturating_mul(16) as u32;
+        let details_register = record.saturating_add(8);
+        let (address, details) = (
+            hardware.read(record, true),
+            hardware.read(details_register, true),
+        );
+        hardware.write(details_register, FAULT_PENDING, true);
         hardware.write(FAULT_STATUS, u64::from(FAULT_CLEAR), false);
         (details & FAULT_PENDING != 0).then_some((details as u16, address & entry::FRAME))
     }
@@ -354,15 +374,7 @@ impl Iommu {
         if !self.can_remap(x2apic) {
             return Err(Error::Unsupported);
         }
-        let mut frames = [0; 3];
-        for at in 0..frames.len() {
-            let Some(frame) = hardware.allocate() else {
-                frames[..at].iter().for_each(|&frame| hardware.free(frame));
-                return Err(Error::NoMemory);
-            };
-            frames[at] = frame;
-        }
-        let [frame, status, table] = frames;
+        let [frame, status, table] = allocate_all(hardware)?;
         if self.queue.is_none() {
             hardware.write(QUEUE_TAIL, 0, true);
             hardware.write(QUEUE_ADDRESS, frame, true);
@@ -401,9 +413,9 @@ impl Iommu {
             Destination::XApic(destination as u8)
         };
         let entry = RemapEntry::new(source, vector, destination, level);
-        let slot = 2 * usize::from(index);
+        let slot = low_slot(index.into());
         self.write_table(hardware, remapping.table, slot, 0);
-        self.write_table(hardware, remapping.table, slot + 1, entry.high);
+        self.write_table(hardware, remapping.table, slot | 1, entry.high);
         self.write_table(hardware, remapping.table, slot, entry.low);
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Ok(u16::from(index))
@@ -414,16 +426,13 @@ impl Iommu {
         let queue = self.queue.as_mut().ok_or(Error::Unsupported)?;
         hardware.table(queue.status)[0] = 0;
         for (index, &low) in descriptors.iter().chain([&WAIT_DESCRIPTOR]).enumerate() {
-            let slot = 2 * queue.tail as usize;
             let high = if index == descriptors.len() {
                 queue.status
             } else {
                 0
             };
-            let entries = hardware.table(queue.frame);
-            entries[slot] = low;
-            entries[slot + 1] = high;
-            queue.tail = (queue.tail + 1) % QUEUE_ENTRIES;
+            *table_pair(hardware, queue.frame, queue.tail as usize) = [low, high];
+            queue.tail = queue.tail.saturating_add(1) % QUEUE_ENTRIES;
         }
         if !coherent {
             hardware.flush(queue.frame);
@@ -490,7 +499,9 @@ impl Iommu {
         if hardware.read(CONTEXT_COMMAND, true) & CONTEXT_DONE == 0 {
             return Err(Error::Unsupported);
         }
-        let iotlb = ((self.extended >> 8 & 0x3ff) * 16 + 8) as u32;
+        let iotlb = (self.extended >> 8 & 0x3ff)
+            .saturating_mul(16)
+            .saturating_add(8) as u32;
         let request = INVALIDATE | IOTLB_GLOBAL | self.drain(1 << 49, 1 << 48);
         hardware.write(iotlb, request, true);
         wait(|| hardware.read(iotlb, true) & INVALIDATE == 0)?;
@@ -499,6 +510,57 @@ impl Iommu {
         }
         Ok(())
     }
+}
+
+/// The index of the low word of two-word entry `slot`; the high word follows it.
+fn low_slot(slot: u16) -> usize {
+    usize::from(slot).saturating_mul(2)
+}
+
+/// Entry `index` of the table at `frame`. Every caller passes an index below
+/// 512: a slot from an 8-bit number, or a 9-bit page table index.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every caller passes an index below 512"
+)]
+pub(crate) fn table_entry(hardware: &mut impl Hardware, frame: u64, index: usize) -> &mut u64 {
+    &mut hardware.table(frame)[index]
+}
+
+/// Entry `slot` of a table that keeps two words per entry, as `[low, high]`.
+/// Every caller passes a slot below 256: an 8-bit number or a ring position.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every caller passes a slot below 256"
+)]
+pub(crate) fn table_pair(hardware: &mut impl Hardware, frame: u64, slot: usize) -> &mut [u64; 2] {
+    &mut hardware.table(frame).as_chunks_mut::<2>().0[slot]
+}
+
+/// The 9-bit index of `address` in a page table at `level` (0 for the last).
+pub(crate) fn page_index(address: u64, level: u32) -> usize {
+    (address.checked_shr(level_shift(level)).unwrap_or(0) & 0x1ff) as usize
+}
+
+/// How far a page table index at `level` is shifted in an address.
+fn level_shift(level: u32) -> u32 {
+    level.saturating_mul(9).saturating_add(12)
+}
+
+/// Allocates three frames, or none: any taken before one fails are freed.
+pub(crate) fn allocate_all(hardware: &mut impl Hardware) -> Result<[u64; 3], Error> {
+    let mut frames = [0; 3];
+    for (taken, slot) in frames.iter_mut().enumerate() {
+        let Some(frame) = hardware.allocate() else {
+            frames
+                .iter()
+                .take(taken)
+                .for_each(|&frame| hardware.free(frame));
+            return Err(Error::NoMemory);
+        };
+        *slot = frame;
+    }
+    Ok(frames)
 }
 
 fn wait(mut done: impl FnMut() -> bool) -> Result<(), Error> {
@@ -513,7 +575,7 @@ fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
         let children = hardware.table(frame).map(PageEntry);
         for entry in children.iter().filter(|entry| entry.present()) {
-            release(hardware, entry.frame(), level - 1);
+            release(hardware, entry.frame(), level.saturating_sub(1));
         }
     }
     hardware.free(frame);

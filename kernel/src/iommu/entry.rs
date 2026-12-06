@@ -47,7 +47,7 @@ impl ContextEntry {
     pub(super) fn new(table: u64, id: u64, levels: u32) -> Self {
         debug_assert_eq!(table & !FRAME, 0);
         debug_assert!(u16::try_from(id).is_ok());
-        let width = u64::from(levels) - 2;
+        let width = u64::from(levels).saturating_sub(2);
         Self {
             low: table | PRESENT,
             high: width | id << 8,

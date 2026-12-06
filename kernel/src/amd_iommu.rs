@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use format::{InterruptEntry, PageEntry, command, device};
 
-use crate::iommu::{Error, Hardware};
+use crate::iommu::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
 
 mod format;
 
@@ -22,6 +22,9 @@ const ENTRIES_256: u64 = 8 << 56;
 const RING: u64 = 256 * 16;
 const DEVICE_PAGES: u32 = 512;
 const PAGE: u64 = 4096;
+const PAGE_BYTES: usize = 4096;
+/// Device table entries are 32 bytes, so a page holds 128.
+const PAGE_DEVICES: u64 = 128;
 const LIMIT: u64 = 1 << 48;
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
@@ -50,23 +53,10 @@ pub struct AmdIommu {
 impl AmdIommu {
     pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
         let devices = hardware.allocate_run(DEVICE_PAGES).ok_or(Error::NoMemory)?;
-        let mut frames = [0; 3];
-        for at in 0..frames.len() {
-            let Some(frame) = hardware.allocate() else {
-                frames[..at].iter().for_each(|&frame| hardware.free(frame));
-                (0..u64::from(DEVICE_PAGES)).for_each(|page| hardware.free(devices + page * PAGE));
-                return Err(Error::NoMemory);
-            };
-            frames[at] = frame;
-        }
-        let [commands, events, status] = frames;
-        for page in 0..u64::from(DEVICE_PAGES) {
-            let table = hardware.table(devices + page * PAGE);
-            for entry in table.chunks_exact_mut(device::WORDS) {
-                entry[device::DMA] = device::BLOCKED;
-            }
-            hardware.flush(devices + page * PAGE);
-        }
+        let [commands, events, status] = allocate_all(hardware).inspect_err(|_| {
+            (0..u64::from(DEVICE_PAGES)).for_each(|page| hardware.free(device_page(devices, page)));
+        })?;
+        set_every_device(hardware, devices, device::DMA, device::BLOCKED);
         Ok(Self {
             devices,
             commands,
@@ -159,13 +149,7 @@ impl AmdIommu {
     }
 
     fn check_interrupts(&self, hardware: &mut impl Hardware, control: u64) {
-        for page in 0..u64::from(DEVICE_PAGES) {
-            let table = hardware.table(self.devices + page * PAGE);
-            for entry in table.chunks_exact_mut(device::WORDS) {
-                entry[device::INTERRUPTS] = control;
-            }
-            hardware.flush(self.devices + page * PAGE);
-        }
+        set_every_device(hardware, self.devices, device::INTERRUPTS, control);
     }
 
     pub fn remap(
@@ -188,14 +172,14 @@ impl AmdIommu {
             None => (hardware.allocate().ok_or(Error::NoMemory)?, true),
         };
         let entry = InterruptEntry::new(vector, destination);
-        let slot = &mut hardware.table(table)[usize::from(vector / 2)];
+        let slot = table_entry(hardware, table, usize::from(vector / 2));
         let shift = u32::from(vector % 2) * 32;
         *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry.0) << shift;
         hardware.flush(table);
         if fresh {
             tables.push((source, table));
-            let (frame, index) = self.entry(source);
-            hardware.table(frame)[index + device::INTERRUPTS] = device::interrupts_remapped(table);
+            let (frame, entry) = self.device_entry(hardware, source);
+            entry[device::INTERRUPTS] = device::interrupts_remapped(table);
             hardware.flush(frame);
         }
         self.submit(
@@ -211,7 +195,8 @@ impl AmdIommu {
         if self.domains.iter().any(|domain| domain.source == source) {
             return Ok(());
         }
-        let id = u16::try_from(self.domains.len() + 1).map_err(|_| Error::NoDomains)?;
+        let id =
+            u16::try_from(self.domains.len().saturating_add(1)).map_err(|_| Error::NoDomains)?;
         let table = hardware.allocate().ok_or(Error::NoMemory)?;
         self.domains.push(Domain { source, id, table });
         self.point(hardware, source, id, table)
@@ -226,10 +211,9 @@ impl AmdIommu {
         id: u16,
         table: u64,
     ) -> Result<(), Error> {
-        let (frame, index) = self.entry(source);
-        let entry = hardware.table(frame);
-        entry[index + device::DOMAIN] = device::domain(id);
-        entry[index + device::DMA] = device::translated(table);
+        let (frame, entry) = self.device_entry(hardware, source);
+        entry[device::DOMAIN] = device::domain(id);
+        entry[device::DMA] = device::translated(table);
         hardware.flush(frame);
         self.submit(
             hardware,
@@ -240,11 +224,22 @@ impl AmdIommu {
         )
     }
 
-    const fn entry(&self, source: u16) -> (u64, usize) {
-        let byte = source as u64 * 32;
+    /// The frame holding `source`'s device table entry, and the entry itself.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the slot is below PAGE_DEVICES, the entries in a page"
+    )]
+    fn device_entry<'a>(
+        &self,
+        hardware: &'a mut impl Hardware,
+        source: u16,
+    ) -> (u64, &'a mut [u64; device::WORDS]) {
+        let source = u64::from(source);
+        let frame = device_page(self.devices, source / PAGE_DEVICES);
+        let slot = (source % PAGE_DEVICES) as usize;
         (
-            self.devices + byte / PAGE * PAGE,
-            (byte % PAGE / 8) as usize,
+            frame,
+            &mut hardware.table(frame).as_chunks_mut::<{ device::WORDS }>().0[slot],
         )
     }
 
@@ -262,29 +257,30 @@ impl AmdIommu {
             .find(|domain| domain.source == source)
             .ok_or(Error::Unsupported)?;
         let (table, id) = (domain.table, domain.id);
-        if address
-            .checked_add(pages.checked_mul(PAGE).ok_or(Error::Unsupported)?)
-            .is_none_or(|end| end > LIMIT)
+        let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
+        if address.checked_add(bytes).is_none_or(|end| end > LIMIT)
+            || physical.checked_add(bytes).is_none()
         {
             return Err(Error::Unsupported);
         }
-        for page in 0..pages {
-            let at = address + page * PAGE;
+        for offset in (0..bytes).step_by(PAGE_BYTES) {
+            let at = address.saturating_add(offset);
             let mut frame = table;
-            for level in (1..4u64).rev() {
-                let index = (at >> (12 + 9 * level) & 0x1ff) as usize;
-                let entry = PageEntry(hardware.table(frame)[index]);
+            for level in (1..4).rev() {
+                let index = page_index(at, level);
+                let entry = PageEntry(*table_entry(hardware, frame, index));
                 frame = if entry.present() {
                     entry.frame()
                 } else {
                     let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    hardware.table(frame)[index] = PageEntry::table(child, level).0;
+                    *table_entry(hardware, frame, index) =
+                        PageEntry::table(child, u64::from(level)).0;
                     hardware.flush(frame);
                     child
                 };
             }
-            hardware.table(frame)[(at >> 12 & 0x1ff) as usize] =
-                PageEntry::page(physical + page * PAGE).0;
+            *table_entry(hardware, frame, page_index(at, 0)) =
+                PageEntry::page(physical.saturating_add(offset)).0;
             hardware.flush(frame);
         }
         self.submit(hardware, &[command::invalidate_pages(id)])
@@ -313,9 +309,9 @@ impl AmdIommu {
             let index = (self.event_head / 8) as usize;
             let (event, address) = (
                 hardware.load(self.events, index),
-                hardware.load(self.events, index + 1),
+                hardware.load(self.events, index.saturating_add(1)),
             );
-            self.event_head = (self.event_head + 16) % RING;
+            self.event_head = self.event_head.saturating_add(16) % RING;
             found = found.or(format::page_fault(event, address));
         }
         hardware.write(EVENT_HEAD, self.event_head, true);
@@ -329,11 +325,9 @@ impl AmdIommu {
         self.waits = self.waits.wrapping_add(1).max(1);
         let token = self.waits;
         for &[low, high] in commands.iter().chain(&[command::wait(self.status, token)]) {
-            let index = (self.command_tail / 8) as usize;
-            let ring = hardware.table(self.commands);
-            ring[index] = low;
-            ring[index + 1] = high;
-            self.command_tail = (self.command_tail + 16) % RING;
+            let slot = (self.command_tail / 16) as usize;
+            *table_pair(hardware, self.commands, slot) = [low, high];
+            self.command_tail = self.command_tail.saturating_add(16) % RING;
         }
         hardware.flush(self.commands);
         hardware.write(COMMAND_TAIL, self.command_tail, true);
@@ -346,11 +340,31 @@ impl AmdIommu {
     }
 }
 
+/// The frame of page `page` of the device table at `devices`.
+const fn device_page(devices: u64, page: u64) -> u64 {
+    devices.saturating_add(page.saturating_mul(PAGE))
+}
+
+/// Sets word `word` of every device table entry to `value`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every caller passes a word below device::WORDS"
+)]
+fn set_every_device(hardware: &mut impl Hardware, devices: u64, word: usize, value: u64) {
+    for page in 0..u64::from(DEVICE_PAGES) {
+        let frame = device_page(devices, page);
+        for entry in hardware.table(frame).as_chunks_mut::<{ device::WORDS }>().0 {
+            entry[word] = value;
+        }
+        hardware.flush(frame);
+    }
+}
+
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
         let children = hardware.table(frame).map(PageEntry);
         for entry in children.iter().filter(|entry| entry.present()) {
-            release(hardware, entry.frame(), level - 1);
+            release(hardware, entry.frame(), level.saturating_sub(1));
         }
     }
     hardware.free(frame);
