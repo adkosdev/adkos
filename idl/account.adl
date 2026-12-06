@@ -57,6 +57,9 @@ protocol account = 8 @since(0) {
         /// The TPM changed, a new TPM or a new measured boot: the disk
         /// recovery code seals the disk to it again with `reseal`.
         reseal = 21,
+        /// The boot has options, which keep the TPM's secret: remove them, or
+        /// open the disk with its recovery code.
+        boot_options = 22,
     }
 
     /// Creates an account and unlocks it; answers its recovery code, shown once.

@@ -112,9 +112,11 @@ rollback), and a forged list (refused). Signing is deterministic and runs only
 on the build host; it is not hardened against timing attacks.
 
 Not covered yet: the loader itself is trusted as it is, so its own signature
-by UEFI Secure Boot (with our key enrolled) is still to come; it measures only
-its root key into the TPM ([below](#encrypted-users-and-the-tpm)), and the boot
-options in `\adkos\cmdline` are not signed.
+by UEFI Secure Boot (with our key enrolled) is still to come. The TPM seal
+already holds only for this loader and these boot options: the firmware
+measures the loader into PCR 4 and the loader measures its root key and the
+boot options in `\adkos\cmdline`
+([below](#encrypted-users-and-the-tpm)), but the options are not signed.
 
 ## Base slots (A/B)
 
@@ -1016,7 +1018,32 @@ TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
 and, during development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
-`PolicyPCR` on PCR 12 at its value when sealed and PCR 15 at its reset value.
+`PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed and PCRs 13 and
+15 at their reset value. The firmware measures every UEFI application it
+starts into PCR 4 before running it, so the seal holds only for the loader
+that made it: any other system, booted from the ESP or a USB stick, has its
+own loader in PCR 4 before it can run a single instruction, and extending
+PCR 12 with the public root key no longer releases the secret. PCR 7 holds
+the Secure Boot state, its key databases and the keys that let each image
+run, so turning Secure Boot on or off, or changing its keys, also keeps the
+secret. The loader extends PCR 13 with `\adkos\cmdline` when it holds more
+than ASCII whitespace, and stops if the firmware refuses the measurement (`boot options measured into pcr 13`), so a boot with options,
+even with the right loader, does not release it either; `users` checks PCR
+13 before it asks, and says `tpm changed, type the recovery code` rather than
+offering to seal the disk again, and it refuses to seal during such a boot.
+`users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
+that measured nothing: another system could reach the same values. A new
+loader, or firmware that starts other applications before it, changes PCR
+4, and a firmware update of the Secure Boot databases changes PCR 7; the
+TPM then refuses the secret, and the shell asks for the disk recovery code
+on every boot, which opens the disk and leaves the accounts unavailable,
+until an update seals to the new loader. This relies on the firmware
+measuring each application it starts, as the TCG PC client profile requires.
+The `keeps_users_encrypted_with_a_tpm` scenario boots the sealed disk with a
+loader whose PE time stamp differs and expects `tpm changed, type the
+recovery code`, then with the boot option `unused` and expects `boot options
+keep the tpm secret: remove them or type the recovery code`, then with
+options that are only whitespace and expects the disk to open.
 After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
@@ -1024,7 +1051,7 @@ the machine secret is zero and only the password protects the keys.
 Each sealed blob records a profile: the hash of its PCR bank, policy, session
 and names, and the AES key size of the storage primary that wraps it. When
 sealing, `users` asks the TPM for its allocated banks (`GetCapability`) and
-takes SHA-384 when a SHA-384 bank holds PCRs 12 and 15 and the loader's
+takes SHA-384 when a SHA-384 bank holds PCRs 4, 7, 12, 13 and 15 and the loader's
 measurement reached it (PCR 12 is not zero there), otherwise SHA-256, which
 is all many PC TPMs allocate. The loader needs no choice of its own: it
 measures through the firmware's `HashLogExtendEvent`, which extends every
@@ -1043,7 +1070,7 @@ help either: the primary it names has another name than the one pinned, and
 the TPM checks the sealed object's policy digest and its parent's key. Only
 the first seal follows the TPM's answers, and a device on the bus at that
 moment already sees the new secret in clear (below). PCR 15 is capped in
-every bank among SHA-256 and SHA-384 that holds PCRs 12 and 15. The
+every bank among SHA-256 and SHA-384 that holds those five PCRs. The
 session's nonces are as long as its hash's digest. The boot counter's NV
 index keeps its SHA-256 name: it guards no secret, and changing it would
 refuse counters already defined.
@@ -1063,7 +1090,8 @@ cannot stand in for the TPM's key. This closes passive sniffing of the bus and
 a device that answers for the TPM. It does not stop an active attacker on the
 bus of a discrete TPM who sends commands of their own: the policy needs no
 secret, only the right PCRs, so they can unseal through their own session
-before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
+before PCR 15 is capped, or after a TPM reset with PCRs 4, 7 and 12
+replayed. User files
 stay behind their passwords. Blobs sealed before pinning, or before the
 profile was recorded, are refused as a corrupt seal and left on disk: only an
 earlier release opens them. An encrypted disk with such a blob still opens
@@ -1171,9 +1199,13 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the shell asks again; after three wrong attempts each one waits, doubling
   from a second up to an hour, as account passwords do, counted in memory
   since the disk is not open yet. When the TPM refuses the secret because it
-  changed (its policy no longer holds, after a new loader or firmware, or
-  its primary has another name, a new or cleared TPM) and the disk is in the
-  current format, `start` answers `reseal` to whatever is typed. The shell
+  changed (a new or cleared TPM, whose primary has another name, or whose
+  PCRs no longer match), the disk is in the current format and this boot is
+  the one the seal recorded, `start` answers `reseal` to whatever is typed.
+  Each seal records a hash of PCRs 4 and 7 in the header, authenticated with
+  the volume key; `users` compares it with the current values before it
+  offers, and again after the recovery code opens the key, so a new loader,
+  other firmware or a forged record never leads to a new seal. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
   twice, or nothing for a server, and sends them with `reseal`. `users` opens

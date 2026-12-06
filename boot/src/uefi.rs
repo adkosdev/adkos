@@ -18,6 +18,7 @@ impl Status {
     pub const BUFFER_TOO_SMALL: Self = Self(Self::ERROR | 5);
     pub const OUT_OF_RESOURCES: Self = Self(Self::ERROR | 9);
     pub const NOT_FOUND: Self = Self(Self::ERROR | 0xe);
+    const VOLUME_FULL: Self = Self(Self::ERROR | 0xb);
     pub const SECURITY_VIOLATION: Self = Self(Self::ERROR | 0x1a);
 
     fn result(self) -> Result<(), Self> {
@@ -97,7 +98,8 @@ struct Rng {
 
 const EVENT_HEADER: u32 = 14;
 const LOADER_EVENT: u32 = 0x0d;
-const EVENT_NAME: &[u8] = b"adkos signing key";
+/// The longest description an event of ours carries in the event log.
+const MAX_EVENT_NAME: usize = 24;
 /// Where the event's data starts: after its size and its header.
 const EVENT_DATA: usize = 4 + EVENT_HEADER as usize;
 
@@ -754,18 +756,26 @@ impl Firmware {
         status.result().is_ok().then_some(bytes)
     }
 
-    pub fn measure(&self, pcr: u32, data: &[u8]) -> bool {
+    /// Extends `pcr` with the digest of `data` through the firmware's TCG2
+    /// protocol, logged under `name`: `Ok(false)` without the protocol, and
+    /// an error when the firmware refuses or `name` is longer than
+    /// [`MAX_EVENT_NAME`]. A full event log still counts as measured, since
+    /// the PCR was extended.
+    pub fn measure(&self, pcr: u32, data: &[u8], name: &[u8]) -> Result<bool, Status> {
         let Some(tcg2) = self.locate::<Tcg2>(&TCG2) else {
-            return false;
+            return Ok(false);
         };
-        let mut event = [0; EVENT_DATA + EVENT_NAME.len()];
-        let size = u32::try_from(event.len()).unwrap_or(0);
+        let mut event = [0; EVENT_DATA + MAX_EVENT_NAME];
+        let len = EVENT_DATA.saturating_add(name.len());
+        let (Some(text), Ok(size)) = (event.get_mut(EVENT_DATA..len), u32::try_from(len)) else {
+            return Err(Status::INVALID_PARAMETER);
+        };
+        text.copy_from_slice(name);
         event[0..4].copy_from_slice(&size.to_le_bytes());
         event[4..8].copy_from_slice(&EVENT_HEADER.to_le_bytes());
         event[8..10].copy_from_slice(&1u16.to_le_bytes());
         event[10..14].copy_from_slice(&pcr.to_le_bytes());
         event[14..18].copy_from_slice(&LOADER_EVENT.to_le_bytes());
-        event[EVENT_DATA..].copy_from_slice(EVENT_NAME);
         // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and the data and event buffers live across the call.
         let status = unsafe {
             ((*tcg2).hash_log_extend_event)(
@@ -776,7 +786,10 @@ impl Firmware {
                 event.as_mut_ptr(),
             )
         };
-        status.result().is_ok()
+        match status {
+            Status::VOLUME_FULL => Ok(true),
+            status => status.result().map(|()| true),
+        }
     }
 
     pub fn acpi_rsdp(&self) -> u64 {

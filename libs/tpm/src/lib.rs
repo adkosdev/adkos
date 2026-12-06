@@ -41,6 +41,19 @@ const TEST_PARMS: u32 = 0x18a;
 const CAP_PCRS: u32 = 5;
 pub const PCR: u32 = 15;
 pub const MEASURED: u32 = 12;
+/// The PCR where the firmware measures each UEFI application it starts, the
+/// loader among them, before running it.
+pub const BOOT_MANAGER: u32 = 4;
+/// The PCR where the firmware measures the Secure Boot state, its key
+/// databases and the key that let each image run.
+pub const SECURE_BOOT: u32 = 7;
+/// The PCR where the loader measures the boot options, when there are any.
+pub const OPTIONS: u32 = 13;
+/// The PCRs a secret is sealed to, in the order the TPM reports them: the
+/// loader the firmware ran, the Secure Boot state, the root key the loader
+/// measured, the boot options and PCR 15, which `users` caps after
+/// unsealing. The last two are sealed at their reset value.
+pub const SEALED_PCRS: [u32; 5] = [BOOT_MANAGER, SECURE_BOOT, MEASURED, OPTIONS, PCR];
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 /// The NV index of the boot counter that sealed volumes record as their epoch.
@@ -190,7 +203,10 @@ impl Command {
 }
 
 fn selection(hash: Hash) -> [u8; 10] {
-    let bitmap = (1u32 << MEASURED | 1u32 << PCR).to_le_bytes();
+    let bitmap = SEALED_PCRS
+        .iter()
+        .fold(0u32, |bits, pcr| bits | 1 << pcr)
+        .to_le_bytes();
     let mut bytes = [0; 10];
     bytes[..4].copy_from_slice(&1u32.to_be_bytes());
     bytes[4..6].copy_from_slice(&hash.id().to_be_bytes());
@@ -199,12 +215,13 @@ fn selection(hash: Hash) -> [u8; 10] {
     bytes
 }
 
-/// The policy digest of `PolicyPCR` on PCR 12 at `measured` and PCR 15 at
-/// its reset value in the `hash` bank, then `PolicyAuthValue`.
+/// The policy digest of `PolicyPCR` on PCRs 4, 7 and 12 at `measured`, in
+/// that order, and PCRs 13 and 15 at their reset value in the `hash` bank,
+/// then `PolicyAuthValue`.
 #[must_use]
-pub fn policy(hash: Hash, measured: &[u8]) -> Vec<u8> {
+pub fn policy(hash: Hash, measured: &[Vec<u8>; 3]) -> Vec<u8> {
     let zeros = vec![0; hash.size()];
-    let values = hash.digest(&[measured, &zeros].concat());
+    let values = hash.digest(&[&measured.concat()[..], &zeros, &zeros].concat());
     let pcrs = hash.digest(
         &[
             &zeros[..],
@@ -215,6 +232,21 @@ pub fn policy(hash: Hash, measured: &[u8]) -> Vec<u8> {
         .concat(),
     );
     hash.digest(&[&pcrs[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+}
+
+/// A record of a measured boot: the identifier of the `hash` bank and a
+/// digest of the loader the firmware ran (PCR 4, `manager`) and the Secure
+/// Boot state (PCR 7, `secure`) there.
+#[must_use]
+pub fn boot_record(hash: Hash, manager: &[u8], secure: &[u8]) -> Vec<u8> {
+    let digest = hash.digest(&[manager, secure].concat());
+    [&hash.id().to_be_bytes()[..], &digest].concat()
+}
+
+/// The bank a [`boot_record`] was made in.
+#[must_use]
+pub fn record_hash(record: &[u8]) -> Option<Hash> {
+    Hash::from_id(u16::from_be_bytes(*record.first_chunk()?))
 }
 
 #[must_use]
@@ -537,7 +569,7 @@ pub fn random_bytes(response: &[u8]) -> Result<&[u8], u32> {
     body(response)?.sized().ok_or(MALFORMED)
 }
 
-/// The allocated banks, among SHA-256 and SHA-384, that hold both PCRs of
+/// The allocated banks, among SHA-256 and SHA-384, that hold every PCR of
 /// the policy.
 pub fn banks(response: &[u8]) -> Result<Vec<Hash>, u32> {
     let mut reader = body(response)?;
@@ -556,7 +588,8 @@ pub fn banks(response: &[u8]) -> Result<Vec<Hash>, u32> {
                 .get(pcr as usize / 8)
                 .is_some_and(|byte| byte & 1 << (pcr % 8) != 0)
         };
-        if let Some(hash) = Hash::from_id(id).filter(|_| holds(MEASURED) && holds(PCR)) {
+        if let Some(hash) = Hash::from_id(id).filter(|_| SEALED_PCRS.iter().all(|&pcr| holds(pcr)))
+        {
             banks.push(hash);
         }
     }
@@ -570,11 +603,11 @@ pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
     Ok(object)
 }
 
-/// The values of PCRs 12 and 15 in the `hash` bank.
-pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 2], u32> {
+/// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
+pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 5], u32> {
     let mut reader = body(response)?;
     reader.u32().ok_or(MALFORMED)?;
-    if reader.take(selection(hash).len()) != Some(&selection(hash)[..]) || reader.u32() != Some(2) {
+    if reader.take(selection(hash).len()) != Some(&selection(hash)[..]) || reader.u32() != Some(5) {
         return Err(MALFORMED);
     }
     let mut value = || {
@@ -584,7 +617,7 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 2], u32> {
             .map(Vec::from)
             .ok_or(MALFORMED)
     };
-    Ok([value()?, value()?])
+    Ok([value()?, value()?, value()?, value()?, value()?])
 }
 
 /// The unsealed data, once the response HMAC proves it came encrypted from the

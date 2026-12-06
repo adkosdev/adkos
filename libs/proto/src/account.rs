@@ -126,6 +126,9 @@ pub enum Failure {
     /// The TPM changed, a new TPM or a new measured boot: the disk
     /// recovery code seals the disk to it again with `reseal`.
     Reseal,
+    /// The boot has options, which keep the TPM's secret: remove them, or
+    /// open the disk with its recovery code.
+    BootOptions,
 }
 
 impl Failure {
@@ -154,6 +157,7 @@ impl Failure {
             Self::TpmChanged => 19,
             Self::NotOwner => 20,
             Self::Reseal => 21,
+            Self::BootOptions => 22,
         }
     }
 
@@ -182,6 +186,7 @@ impl Failure {
             19 => Some(Self::TpmChanged),
             20 => Some(Self::NotOwner),
             21 => Some(Self::Reseal),
+            22 => Some(Self::BootOptions),
             _ => None,
         }
     }
@@ -203,7 +208,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -225,6 +230,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             18 => Self::TpmChanged,
             19 => Self::NotOwner,
             20 => Self::Reseal,
+            21 => Self::BootOptions,
             _ => Self::BadRequest,
         }
     }
@@ -1658,6 +1664,7 @@ mod tests {
             round_trip!(Failure::TpmChanged, level);
             round_trip!(Failure::NotOwner, level);
             round_trip!(Failure::Reseal, level);
+            round_trip!(Failure::BootOptions, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);

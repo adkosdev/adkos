@@ -242,9 +242,15 @@ impl Tpm {
 
     /// Releases a sealed blob with the profile it records, never one the TPM
     /// offers now, so a device answering for the TPM cannot move it to a
-    /// weaker bank or key.
+    /// weaker bank or key. A boot with options is refused before asking: the
+    /// TPM would refuse it too, and the refusal must not read as a changed
+    /// TPM, which the recovery code seals the disk to again.
     fn release(&mut self, blob: &[u8]) -> Result<[u8; SECRET], Failure> {
         let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
+        let [.., options, _] = self.pcrs(sealed.profile.hash)?;
+        if options.iter().any(|&byte| byte != 0) {
+            return Err("boot options");
+        }
         let primary = self.primary(sealed.profile)?;
         let secret = if sealed.pinned == primary.name {
             self.release_object(&primary, &sealed)
@@ -267,17 +273,30 @@ impl Tpm {
         secret
     }
 
-    /// Seals `secret` to PCRs 12 and 15 in the bank [`Self::bank`] picks,
-    /// under a primary with AES-256 when the TPM has it, and tells the
-    /// console which.
+    /// Seals `secret` to the loader the firmware ran (PCR 4), the Secure Boot
+    /// state (PCR 7), the root key the loader measured (PCR 12), and PCRs 13
+    /// and 15 at their reset value, in the bank [`Self::bank`] picks, under a
+    /// primary with AES-256 when the TPM has it, and tells the console which.
+    /// A boot that left PCR 4 or 12 unmeasured is refused, since another
+    /// system could reach the same values, and so is a boot with options.
     fn seal(&mut self, secret: &[u8; SECRET]) -> Result<Vec<u8>, Failure> {
-        let (hash, values) = self.bank()?;
-        if values[1].iter().any(|&byte| byte != 0) {
+        let (hash, [manager, secure, measured, options, cap]) = self.bank()?;
+        if cap.iter().any(|&byte| byte != 0) {
             return Err("pcr 15 in use");
         }
+        if options.iter().any(|&byte| byte != 0) {
+            return Err("boot options");
+        }
+        if [&manager, &measured]
+            .iter()
+            .any(|value| value.iter().all(|&byte| byte == 0))
+        {
+            return Err("boot not measured");
+        }
+        let boot = [manager, secure, measured];
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let policy = adkos_tpm::policy(hash, &values[0]);
+        let policy = adkos_tpm::policy(hash, &boot);
         let created = self.call(&adkos_tpm::create(primary.handle, secret, &policy, hash));
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         let created = created?;
@@ -293,21 +312,27 @@ impl Tpm {
         Ok(adkos_tpm::pin(profile, object, &primary.name))
     }
 
+    /// The hash of `hash`'s bank and a digest of PCRs 4 and 7 there.
+    fn boot_record(&mut self, hash: Hash) -> Result<Vec<u8>, Failure> {
+        let [manager, secure, ..] = self.pcrs(hash)?;
+        Ok(adkos_tpm::boot_record(hash, &manager, &secure))
+    }
+
     fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
         adkos_tpm::banks(&self.call(&adkos_tpm::pcr_banks())?).map_err(|_| "pcr banks")
     }
 
-    fn pcrs(&mut self, hash: Hash) -> Result<[Vec<u8>; 2], Failure> {
+    fn pcrs(&mut self, hash: Hash) -> Result<[Vec<u8>; 5], Failure> {
         adkos_tpm::pcr_values(&self.call(&adkos_tpm::read_pcrs(hash))?, hash)
             .map_err(|_| "pcr read")
     }
 
     /// The SHA-384 bank when the TPM has it and the loader's measurement
-    /// reached it, otherwise the SHA-256 bank, with PCRs 12 and 15 there.
-    fn bank(&mut self) -> Result<(Hash, [Vec<u8>; 2]), Failure> {
+    /// reached it, otherwise the SHA-256 bank, with the sealed PCRs there.
+    fn bank(&mut self) -> Result<(Hash, [Vec<u8>; 5]), Failure> {
         if self.banks()?.contains(&Hash::Sha384) {
             let values = self.pcrs(Hash::Sha384)?;
-            if values[0].iter().any(|&byte| byte != 0) {
+            if values[2].iter().any(|&byte| byte != 0) {
                 return Ok((Hash::Sha384, values));
             }
         }
@@ -535,8 +560,10 @@ enum Disk {
 struct Locked {
     request: wire::Header,
     header: Vec<u8>,
-    /// Whether `files` can store a new header in place of this one.
-    replaceable: bool,
+    /// Whether the recovery code may seal the disk again: the TPM refuses
+    /// the secret as changed, `files` can store a new header, and this boot
+    /// is the one the header records (see [`Service::reseal`]).
+    resealable: bool,
     machine: Result<[u8; SECRET], Failure>,
 }
 
@@ -691,17 +718,42 @@ impl Service {
     /// released from its header already; a header that does not parse is
     /// refused at once.
     fn lock_volume(&mut self, request: wire::Header, header: &[u8], replaceable: bool) {
-        let Some((sealed, _)) = slots::unpack(header) else {
+        let Some((sealed, slot_header)) = slots::unpack(header) else {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
         let machine = self.release(sealed);
+        let resealable = replaceable
+            && matches!(machine, Err("locked" | "tpm key changed"))
+            && self.same_boot(slots::recorded_boot(slot_header));
         self.disk = Disk::Locked(Locked {
             request,
             header: Vec::from(header),
-            replaceable,
+            resealable,
             machine,
         });
+    }
+
+    /// A record of the measured boot the machine secret `sealed` was sealed
+    /// in: the hash of its bank and a digest of PCRs 4 and 7 there, the
+    /// loader the firmware ran and the Secure Boot state; `None` without a
+    /// TPM.
+    fn boot_record(&mut self, sealed: &[u8]) -> Result<Option<Vec<u8>>, Failure> {
+        let (Some(tpm), Some(blob)) = (self.tpm.as_mut(), adkos_tpm::unpin(sealed)) else {
+            return Ok(None);
+        };
+        tpm.boot_record(blob.profile.hash).map(Some)
+    }
+
+    /// Whether this boot is the one `recorded`, by its own bank.
+    fn same_boot(&mut self, recorded: Option<&[u8]>) -> bool {
+        let hash = recorded.and_then(adkos_tpm::record_hash);
+        match (self.tpm.as_mut(), hash) {
+            (Some(tpm), Some(hash)) => tpm
+                .boot_record(hash)
+                .is_ok_and(|current| Some(&current[..]) == recorded),
+            _ => false,
+        }
     }
 
     fn disk_state(&self) -> account::Disk {
@@ -797,8 +849,8 @@ impl Service {
     }
 
     /// The header of the volume with `key`: the `sealed` machine secret, a
-    /// slot for `pin` with `machine` (with the TPM when there is one) and
-    /// one for the recovery `code`.
+    /// slot for `pin` with `machine` (with the TPM when there is one), one
+    /// for the recovery `code` and, with a TPM, the record of this boot.
     fn volume_header(
         &mut self,
         key: &Key,
@@ -807,6 +859,7 @@ impl Service {
         machine: &[u8; SECRET],
         sealed: &[u8],
     ) -> Result<Vec<u8>, Failure> {
+        let boot = self.boot_record(sealed)?;
         let factor = if self.tpm.is_some() {
             Factor::TpmPin
         } else {
@@ -818,20 +871,12 @@ impl Service {
         let random = self.random::<WRAP_RANDOM>()?;
         let code_slot =
             slots::slot(Factor::Recovery, code, &[], &random, key, COST).ok_or("no memory")?;
-        let slot_header = slots::encode(key, &[pin_slot, code_slot]).ok_or("no memory")?;
+        let mut slot_list = alloc::vec![pin_slot, code_slot];
+        if let Some(boot) = boot {
+            slot_list.push(slots::boot_slot(&boot).ok_or("no memory")?);
+        }
+        let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
         slots::pack(sealed, &slot_header).ok_or("too large")
-    }
-
-    /// Whether the TPM refuses the locked disk's secret because it changed,
-    /// a new TPM or a new measured boot, and `files` can store a new header:
-    /// only then does the recovery code seal the disk again. A seal that is
-    /// corrupt or from an earlier release is not, so whoever can write the
-    /// disk cannot make the owner seal it again and drop every account's
-    /// machine binding.
-    fn resealable(&self, locked: &Locked) -> bool {
-        self.tpm.is_some()
-            && locked.replaceable
-            && matches!(locked.machine, Err("locked" | "tpm key changed"))
     }
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
@@ -839,9 +884,17 @@ impl Service {
     /// header whose disk secret is `password`, or a new server secret when it
     /// is empty, which it answers. The slot for the old disk secret is
     /// dropped: it needs the old machine secret.
+    ///
+    /// Only the boot the header records, which its MAC under the volume key
+    /// covers, seals again: a new or cleared TPM in the same machine. A new
+    /// loader, a program the firmware runs before it, or a change of Secure
+    /// Boot is no reason, since sealing to it would hand the secret to
+    /// whatever now runs first. A seal that is corrupt or from an earlier
+    /// release is not one either, so whoever can write the disk cannot make
+    /// the owner seal it again and drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
-            Disk::Locked(locked) if self.resealable(&locked) => locked,
+            Disk::Locked(locked) if locked.resealable => locked,
             other => {
                 self.disk = other;
                 return Err("bad request");
@@ -853,6 +906,14 @@ impl Service {
         } else {
             self.open_by_code(&locked, code)
         };
+        let opened = opened.and_then(|(key, code)| {
+            let (_, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+            if self.same_boot(slots::authentic_boot(header, &key)) {
+                Ok((key, code))
+            } else {
+                Err("tampered")
+            }
+        });
         let (key, code) = match opened {
             Ok(opened) => opened,
             Err(failure) => {
@@ -959,7 +1020,7 @@ impl Service {
             }
         };
         let (failures, _) = self.disk_attempts;
-        if self.resealable(&locked) {
+        if locked.resealable {
             self.disk = Disk::Locked(locked);
             return Err("reseal");
         }
@@ -985,7 +1046,7 @@ impl Service {
     /// Answers `files` with the key and the boot counter, then its request
     /// to move the counter on. A disk opened by the recovery code while the
     /// TPM does not release the secret, but cannot be sealed again (see
-    /// [`Self::resealable`]), is not checked against the counter, and its
+    /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
     fn open_volume(&mut self, locked: &Locked, key: &Key) -> Result<Answer, Failure> {
         let epoch = match (&mut self.tpm, &locked.machine) {
@@ -1524,6 +1585,7 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
         .or_else(|| code.and_then(|code| slots::open(header, Factor::Recovery, &code, &[], COST)));
     match key {
         Some(key) => Ok(key),
+        None if code.is_none() && locked.machine == Err("boot options") => Err("boot options"),
         None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
         None => Err("wrong password"),
     }
@@ -1568,6 +1630,7 @@ fn code(failure: Failure) -> account::Failure {
         "weak password" => Code::WeakPassword,
         "tpm changed" => Code::TpmChanged,
         "reseal" => Code::Reseal,
+        "boot options" => Code::BootOptions,
         "not owner" => Code::NotOwner,
         _ => Code::Unavailable,
     }

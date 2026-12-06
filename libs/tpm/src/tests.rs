@@ -38,11 +38,11 @@ fn commands_match_the_specification_encoding() {
     assert_eq!(flush(0x8000_0001), hex("80010000000e0000016580000001"));
     assert_eq!(
         policy_pcr(0x0300_0000, Hash::Sha256),
-        hex("80010000001a0000017f03000000000000000001000b03009000")
+        hex("80010000001a0000017f03000000000000000001000b0390b000")
     );
     assert_eq!(
         policy_pcr(0x0300_0000, Hash::Sha384),
-        hex("80010000001a0000017f03000000000000000001000c03009000")
+        hex("80010000001a0000017f03000000000000000001000c0390b000")
     );
     let extended = extend(&[Hash::Sha256], b"event");
     assert_eq!(
@@ -93,18 +93,18 @@ fn test_parms_asks_for_the_primary_parameters() {
 }
 
 #[test]
-fn banks_holding_both_pcrs_are_listed() {
+fn banks_holding_every_sealed_pcr_are_listed() {
     let answer = |entries: &[u8], count: u32| {
         let body = [&[0][..], &5u32.to_be_bytes(), &count.to_be_bytes(), entries].concat();
         response(0, &body)
     };
-    let all = hex("000403ffffff000b03009000000c03009010000d03ffffff");
+    let all = hex("000403ffffff000b0390b000000c0390b010000d03ffffff");
     assert_eq!(
         banks(&answer(&all, 4)),
         Ok(vec![Hash::Sha256, Hash::Sha384])
     );
-    let only_12 = hex("000b03009000000c03001000");
-    assert_eq!(banks(&answer(&only_12, 2)), Ok(vec![Hash::Sha256]));
+    let without_13 = hex("000b0390b000000c03909000");
+    assert_eq!(banks(&answer(&without_13, 2)), Ok(vec![Hash::Sha256]));
     let short_select = hex("000c01ff");
     assert_eq!(banks(&answer(&short_select, 1)), Ok(vec![]));
     assert_eq!(banks(&answer(&all, 5)), Err(MALFORMED));
@@ -114,18 +114,18 @@ fn banks_holding_both_pcrs_are_listed() {
 }
 
 #[test]
-fn the_seal_policy_binds_the_measured_key_and_pcr_15_at_its_reset_value() {
-    let policy = policy(Hash::Sha256, &[5; 32]);
+fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_pcr_15_reset() {
+    let policy = policy(Hash::Sha256, &[vec![3; 32], vec![4; 32], vec![5; 32]]);
     assert_eq!(
         policy,
-        hex("edc745f40541a5f4cfcb8f66184260ca756afdb5d5caea652eab3715b79e01fb")
+        hex("4496a2dba416f3057c691cec74a4e9ed8f3f71a724a627d4c8bd4e702fd9e19b")
     );
     let command = create(0x8000_0000, &[7; 32], &policy, Hash::Sha256);
     assert!(command.windows(32).any(|window| window == policy));
     assert!(command.windows(4).any(|window| window == hex("0008000b")));
     assert_eq!(
         read_pcrs(Hash::Sha256),
-        hex("8001000000140000017e00000001000b03009000")
+        hex("8001000000140000017e00000001000b0390b000")
     );
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(expected_len(&primary(OLD)), Some(primary(OLD).len()));
@@ -133,7 +133,7 @@ fn the_seal_policy_binds_the_measured_key_and_pcr_15_at_its_reset_value() {
     assert_eq!(
         strong,
         hex(
-            "d9ecd901631edb58bbcc5019462587a6e93b82ffbcd3d1c0f096d0cf7dff1ba676f78867fd37be206e61c6590fa20926"
+            "f8a24eb66990fa6f264118fec786ff37cb1102b2f41b7b1bf91a4fe6e9a703b2f96e9838c51d16832ce74f8a6451e6a0"
         )
     );
     let command = create(0x8000_0000, &[7; 32], &strong, Hash::Sha384);
@@ -141,7 +141,7 @@ fn the_seal_policy_binds_the_measured_key_and_pcr_15_at_its_reset_value() {
     assert!(command.windows(4).any(|window| window == hex("0008000c")));
     assert_eq!(
         read_pcrs(Hash::Sha384),
-        hex("8001000000140000017e00000001000c03009000")
+        hex("8001000000140000017e00000001000c0390b000")
     );
     let created = primary(STRONG);
     assert!(created.windows(4).any(|window| window == hex("00060100")));
@@ -170,14 +170,29 @@ fn responses_are_checked_and_parsed() {
     let values = [
         &[0, 0, 0, 7][..],
         &selection(Hash::Sha256),
-        &[0, 0, 0, 2, 0, 32],
+        &[0, 0, 0, 5, 0, 32],
         &[1; 32],
         &[0, 32],
         &[2; 32],
+        &[0, 32],
+        &[3; 32],
+        &[0, 32],
+        &[4; 32],
+        &[0, 32],
+        &[5; 32],
     ]
     .concat();
     let read = |values: &[u8], hash| pcr_values(&response(0, values), hash);
-    assert_eq!(read(&values, Hash::Sha256), Ok([vec![1; 32], vec![2; 32]]));
+    assert_eq!(
+        read(&values, Hash::Sha256),
+        Ok([
+            vec![1; 32],
+            vec![2; 32],
+            vec![3; 32],
+            vec![4; 32],
+            vec![5; 32]
+        ])
+    );
     assert_eq!(
         read(&values[..values.len() - 1], Hash::Sha256),
         Err(MALFORMED)
@@ -186,20 +201,35 @@ fn responses_are_checked_and_parsed() {
     let strong = [
         &[0, 0, 0, 7][..],
         &selection(Hash::Sha384),
-        &[0, 0, 0, 2, 0, 48],
+        &[0, 0, 0, 5, 0, 48],
         &[1; 48],
         &[0, 48],
         &[2; 48],
+        &[0, 48],
+        &[3; 48],
+        &[0, 48],
+        &[4; 48],
+        &[0, 48],
+        &[5; 48],
     ]
     .concat();
-    assert_eq!(read(&strong, Hash::Sha384), Ok([vec![1; 48], vec![2; 48]]));
+    assert_eq!(
+        read(&strong, Hash::Sha384),
+        Ok([
+            vec![1; 48],
+            vec![2; 48],
+            vec![3; 48],
+            vec![4; 48],
+            vec![5; 48]
+        ])
+    );
     let mut narrow = strong.clone();
     narrow[19] = 32;
     assert_eq!(read(&narrow, Hash::Sha384), Err(MALFORMED));
 }
 
 fn policy_of_sha384() -> Vec<u8> {
-    policy(Hash::Sha384, &[5; 48])
+    policy(Hash::Sha384, &[vec![3; 48], vec![4; 48], vec![5; 48]])
 }
 
 #[test]
@@ -542,4 +572,18 @@ fn hashes_name_their_digests() {
     assert_eq!((Hash::Sha384.size(), Hash::Sha384.label()), (48, "sha384"));
     assert_eq!(Hash::Sha384.digest(b"abc"), adkos_crypto::sha384(b"abc"));
     assert_eq!(Hash::from_id(0x0004), None);
+}
+
+#[test]
+fn a_boot_record_names_its_bank() {
+    let record = boot_record(Hash::Sha384, &[1; 48], &[2; 48]);
+    assert_eq!(record.len(), 2 + 48);
+    assert_eq!(record_hash(&record), Some(Hash::Sha384));
+    assert_ne!(record, boot_record(Hash::Sha384, &[1; 48], &[3; 48]));
+    assert_eq!(
+        record_hash(&boot_record(Hash::Sha256, &[1; 32], &[2; 32])),
+        Some(Hash::Sha256)
+    );
+    assert_eq!(record_hash(&[0]), None);
+    assert_eq!(record_hash(&[0, 1]), None);
 }
