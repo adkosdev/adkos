@@ -77,16 +77,14 @@ impl System {
             .ok()
             .and_then(|len| call.user.read(address, len))
             .ok_or(Error::BadAddress)?;
-        let (image, signature) = bytes.split_at(bytes.len().saturating_sub(adkos_sign::SIGNATURE));
+        let (image, signature) = bytes
+            .split_last_chunk::<{ adkos_sign::SIGNATURE }>()
+            .ok_or(Error::BadAddress)?;
         let mut message = Vec::from(PROGRAM_DOMAIN);
         message.extend_from_slice(&adkos_sign::sha512(image));
-        let signed = match (
-            self.program_keys,
-            <&[u8; adkos_sign::SIGNATURE]>::try_from(signature),
-        ) {
-            (Some(keys), Ok(signature)) => keys.accepts(adkos_keys::PROGRAMS, &message, signature),
-            _ => false,
-        };
+        let signed = self
+            .program_keys
+            .is_some_and(|keys| keys.accepts(adkos_keys::PROGRAMS, &message, signature));
         if !signed {
             call.user.audit(format_args!(
                 "process {} loaded an unsigned program",

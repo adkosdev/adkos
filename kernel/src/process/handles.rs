@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use super::{Error, FOREVER, Rights};
+use super::{Error, FOREVER, Rights, store};
 use crate::speculation::index_within;
 
 pub type Entry<T> = (T, Rights, u64);
@@ -98,16 +98,7 @@ impl<T: Copy> Table<T> {
         if self.held >= self.limit {
             return None;
         }
-        let index = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.slots.len());
-        if let Some(slot) = self.slots.get_mut(index) {
-            *slot = Some(handle);
-        } else {
-            self.slots.push(Some(handle));
-        }
+        let index = store(&mut self.slots, handle);
         self.held = self.held.saturating_add(1);
         self.check_count();
         Some(index as u64)
