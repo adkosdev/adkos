@@ -79,7 +79,11 @@ impl<T: Copy> Table<T> {
     /// solver cannot bound, and the handle proofs check `held` themselves.
     fn check_count(&self) {
         #[cfg(not(kani))]
-        debug_assert_eq!(self.held, self.slots.iter().flatten().count());
+        debug_assert_eq!(
+            self.held,
+            self.slots.iter().flatten().count(),
+            "held must count the occupied slots"
+        );
     }
 
     pub const fn repay(&mut self, count: usize) {
@@ -173,5 +177,19 @@ impl<T: Copy> Table<T> {
     pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
         self.held = 0;
         self.slots.drain(..).flatten().map(|(object, _, _)| object)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FOREVER, Rights, Table};
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "held must count the occupied slots")]
+    fn a_count_that_drifts_from_the_slots_is_caught() {
+        let mut table = Table::new(4);
+        table.held = 1;
+        table.insert(((), Rights::ALL, FOREVER));
     }
 }
