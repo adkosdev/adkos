@@ -1287,6 +1287,10 @@ next boot opens with the new password and unlocks `dan` with his. `users` create
 each attempt before it checks the password, and refuses the attempt when the
 counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
 volume and still expects the attempt limit, and the right password afterwards.
+The time of the last failure is kept in memory for the last eight accounts
+that failed. Every other account waits from the latest time dropped from
+that list, or from the start of `users`, so failing on other accounts or
+restarting `users` never cuts a wait short (`adkos_vault::attempts`).
 
 ### Sessions, the powerbox and confirmations
 

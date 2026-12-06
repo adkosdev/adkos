@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod area;
+pub mod attempts;
 pub mod volume;
 
 use alloc::vec::Vec;

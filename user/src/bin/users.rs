@@ -14,6 +14,7 @@ use adkos_user::{
     FOREVER, MAX_MESSAGE, Registers, Text, account, channel, clock, close, entropy, file, protocol,
     sleep, volume, wait_any, write,
 };
+use adkos_vault::attempts::{self, Attempts};
 use adkos_vault::volume::{self as slots, Factor};
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
@@ -31,9 +32,6 @@ const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
 const SECRET: usize = 32;
-const FREE_ATTEMPTS: u32 = 3;
-const FIRST_DELAY: u64 = 1000;
-const MAX_DELAY: u64 = 3_600_000;
 const PATIENCE: u64 = 10_000;
 const MAX_UNLOCKED: usize = 8;
 const MAX_NAME: usize = 32;
@@ -571,7 +569,7 @@ struct Service {
     disk_attempts: (u32, u64),
     unlocked: Vec<(String, Key)>,
     kept: Vec<(String, Key)>,
-    failed: Vec<(String, u64)>,
+    attempts: Attempts,
     sessions: Vec<UserSession>,
 }
 
@@ -1071,16 +1069,11 @@ impl Service {
     ) -> Result<Key, Failure> {
         let counter = failures_path(name);
         let failures = match self.files.read(&counter) {
-            Ok(bytes) => bytes.try_into().map_or(0, u32::from_le_bytes),
+            Ok(bytes) => u32::from_le_bytes(bytes.try_into().map_err(|_| "tampered")?),
             Err("not found") => 0,
             Err(failure) => return Err(failure),
         };
-        let last = self
-            .failed
-            .iter()
-            .find(|entry| entry.0 == name)
-            .map_or(0, |entry| entry.1);
-        if waiting((failures, last)) {
+        if self.attempts.waiting(name, failures, clock()) {
             return Err("too many attempts, wait");
         }
         let machine = match (self.bound_to(name, machine)?, record) {
@@ -1092,15 +1085,12 @@ impl Service {
         self.files
             .write(&counter, &failures.saturating_add(1).to_le_bytes())
             .map_err(|_| "too many attempts, wait")?;
-        self.failed.retain(|entry| entry.0 != name);
         if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
             let _ = self.files.write(&counter, &0u32.to_le_bytes());
+            self.attempts.forget(name);
             return Ok(key);
         }
-        if self.failed.len() >= MAX_UNLOCKED {
-            self.failed.remove(0);
-        }
-        self.failed.push((String::from(name), clock()));
+        self.attempts.failed(name, clock());
         Err("wrong password")
     }
 
@@ -1606,13 +1596,7 @@ fn failures_path(name: &str) -> String {
 /// Whether attempts that failed `failures` times, the last at `last`, must
 /// still wait before the next.
 fn waiting((failures, last): (u32, u64)) -> bool {
-    clock() < last.saturating_add(delay(failures))
-}
-
-fn delay(failures: u32) -> u64 {
-    failures
-        .checked_sub(FREE_ATTEMPTS)
-        .map_or(0, |extra| (FIRST_DELAY << extra.min(12)).min(MAX_DELAY))
+    clock() < last.saturating_add(attempts::delay(failures))
 }
 
 fn valid(name: &str) -> bool {
@@ -1652,7 +1636,7 @@ fn main(tpm: u64) -> u64 {
         disk_attempts: (0, 0),
         unlocked: Vec::new(),
         kept: Vec::new(),
-        failed: Vec::new(),
+        attempts: Attempts::new(clock()),
         sessions: Vec::new(),
     };
     match tpm {
