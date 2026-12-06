@@ -132,10 +132,15 @@ pub struct Boot<'a> {
     pub program_keys: &'static [u8],
     /// Token of the base slot on trial, handed to `files` so it confirms only that slot.
     pub base_slot: u64,
+    /// The machine's name from the firmware, printable ASCII; empty if unknown.
+    pub machine: &'a [u8],
+    /// The firmware clock when the loader ran, if it gave one.
+    pub clock: Option<adkos_bootinfo::Clock>,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
+    log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
     let selftest = selftest(boot.command_line);
     let summary = MemorySummary::of(boot.memory);
@@ -198,6 +203,19 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
     }
     writeln!(platform, "adkos: idle")
+}
+
+/// Names the machine and the firmware clock, so a boot log says where and
+/// when it was taken.
+fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
+    match core::str::from_utf8(boot.machine) {
+        Ok(name) if !name.is_empty() => writeln!(platform, "adkos: machine {name}")?,
+        _ => writeln!(platform, "adkos: machine unknown")?,
+    }
+    match boot.clock {
+        Some(clock) => writeln!(platform, "adkos: firmware clock {clock}"),
+        None => writeln!(platform, "adkos: firmware clock unknown"),
+    }
 }
 
 /// Whether the boot options in `command_line` ask for the self-test.
@@ -1454,8 +1472,40 @@ mod tests {
                 base_slot: 0,
                 display: None,
                 hardware,
+                machine: b"Test Box 1.0",
+                clock: Some(adkos_bootinfo::Clock {
+                    year: 2026,
+                    month: 12,
+                    day: 6,
+                    hour: 9,
+                    minute: 5,
+                    second: 7,
+                }),
             },
         )
+    }
+
+    #[test]
+    fn names_an_unknown_machine_and_clock() {
+        for name in [&b""[..], b"\xff"] {
+            let mut platform = FakePlatform::new();
+            let boot = Boot {
+                memory: &MEMORY,
+                command_line: "",
+                initrd: &[],
+                program_keys: &[],
+                base_slot: 0,
+                display: None,
+                hardware: None,
+                machine: name,
+                clock: None,
+            };
+            log_origin(&mut platform, &boot).unwrap();
+            assert_eq!(
+                platform.console,
+                "adkos: machine unknown\nadkos: firmware clock unknown\n"
+            );
+        }
     }
 
     #[test]
@@ -1472,6 +1522,8 @@ mod tests {
         assert_eq!(
             platform.console,
             "adkos: hello from the kernel\n\
+             adkos: machine Test Box 1.0\n\
+             adkos: firmware clock 2026-12-06 09:05:07\n\
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: check memory ok frames=8\n\

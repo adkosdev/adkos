@@ -24,7 +24,7 @@ use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use adkos_acpi::{PhysicalMemory, Topology};
+use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::process::System;
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
@@ -451,7 +451,45 @@ fn discover(
     })
 }
 
+/// What the kernel learns from the loader and from the machine.
+fn boot<'a>(
+    info: &'a BootInfo,
+    (command_line, machine): (&'a str, &'a [u8]),
+    hardware: Option<Hardware>,
+) -> Boot<'a> {
+    Boot {
+        memory: slice::<MemoryRegion>(info.memory_map),
+        command_line,
+        machine,
+        clock: info.clock(),
+        initrd: slice::<u8>(info.initrd),
+        program_keys: slice::<u8>(info.keys),
+        base_slot: info.base_slot,
+        display: info
+            .display
+            .is_usable()
+            .then_some(adkos_kernel::process::Display {
+                base: info.display.base,
+                size: info.display.size,
+                width: info.display.width,
+                height: info.display.height,
+                stride: info.display.stride,
+                format: info.display.format,
+            }),
+        hardware,
+    }
+}
+
 impl Machine {
+    /// The machine's name from the SMBIOS tables at `entry`, if they give one.
+    fn name(&self, memory: &[MemoryRegion], entry: u64) -> Option<smbios::Name> {
+        let firmware = Firmware {
+            physical_offset: self.physical_offset,
+            memory,
+        };
+        (entry != 0).then(|| smbios::name(&firmware, entry))?
+    }
+
     fn direct_map<T>(&self, physical: u64) -> *mut T {
         with_exposed_provenance_mut(self.physical_offset.saturating_add(physical) as usize)
     }
@@ -531,28 +569,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     };
     let _ = writeln!(machine, "adkos: check page-tables {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
-    let _ = adkos_kernel::start(
-        &mut machine,
-        Boot {
-            memory,
-            command_line,
-            initrd: slice::<u8>(info.initrd),
-            program_keys: slice::<u8>(info.keys),
-            base_slot: info.base_slot,
-            display: info
-                .display
-                .is_usable()
-                .then_some(adkos_kernel::process::Display {
-                    base: info.display.base,
-                    size: info.display.size,
-                    width: info.display.width,
-                    height: info.display.height,
-                    stride: info.display.stride,
-                    format: info.display.format,
-                }),
-            hardware,
-        },
-    );
+    let name = machine.name(memory, info.smbios());
+    let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);
+    let _ = adkos_kernel::start(&mut machine, boot(info, (command_line, name), hardware));
     if hardware.is_none() {
         halt()
     }

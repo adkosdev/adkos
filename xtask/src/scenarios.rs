@@ -940,6 +940,8 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
+    session.expect("adkos: machine QEMU ")?;
+    session.expect("adkos: firmware clock 20")?;
     let checks = [
         "page-tables",
         "memory",

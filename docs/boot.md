@@ -11,7 +11,14 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    no segment may be writable and executable) and copies it to physical pages
    the firmware picks. Kernel pages get their own UEFI memory type so they are
    recognised in the final map.
-3. It reads the optional `\adkos\cmdline` boot options.
+3. It reads the optional `\adkos\cmdline` boot options and the firmware
+   clock (UEFI `GetTime`, local time on most PCs), and finds the SMBIOS
+   entry point. The kernel names the machine from the manufacturer, product
+   and version of the SMBIOS System Information structure
+   (`adkos_acpi::smbios`, which checks the entry point's checksum and never
+   reads serial numbers or UUIDs), and writes the name and the clock at the
+   top of its log (`adkos: machine ...`, `adkos: firmware clock ...`), so a
+   log says where and when it was taken.
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
@@ -217,9 +224,13 @@ All addresses are virtual, inside the physical memory window.
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
 | `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+| `smbios` | From version 7: physical address of the SMBIOS entry point, or 0 |
+| `clock` | From version 7: the firmware clock when the loader ran, or all zero when it gave none or a value out of range |
 
 From version 6 the structure only grows at its end: a kernel accepts any
-version from 6 on and reads the fields it knows, so the loader on the ESP,
+version from 6 on and reads only the fields that version has (the loader
+reserves whole pages, so the later fields of an older loader are never
+read, and stay inside its page), so the loader on the ESP,
 which slots do not replace, boots every slot built since. A version 5 kernel is
 refused; slots with one existed only in tests, since no update client has
 installed a slot yet.

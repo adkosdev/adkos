@@ -1,4 +1,4 @@
-use adkos_bootinfo::{Display, DisplayFormat};
+use adkos_bootinfo::{Clock, Display, DisplayFormat};
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
@@ -108,6 +108,35 @@ const ACPI_10_TABLE: Guid = Guid(
     0x11d3,
     [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
 );
+const SMBIOS_3_TABLE: Guid = Guid(
+    0xf2fd_1544,
+    0x9794,
+    0x4a2c,
+    [0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94],
+);
+const SMBIOS_TABLE: Guid = Guid(
+    0xeb9d_2d31,
+    0x2d88,
+    0x11d3,
+    [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+);
+
+/// `EFI_TIME`.
+#[repr(C)]
+#[derive(Debug, Default)]
+struct Time {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    pad: u8,
+    nanosecond: u32,
+    zone: i16,
+    daylight: u8,
+    pad_end: u8,
+}
 
 #[repr(C)]
 #[derive(Debug)]
@@ -141,7 +170,8 @@ pub struct SystemTable {
 #[derive(Debug)]
 pub struct RuntimeServices {
     header: TableHeader,
-    time: [usize; 4],
+    get_time: unsafe extern "efiapi" fn(*mut Time, *mut c_void) -> Status,
+    time: [usize; 3],
     set_virtual_address_map: usize,
     convert_pointer: usize,
     get_variable: unsafe extern "efiapi" fn(
@@ -658,6 +688,11 @@ impl Firmware {
     }
 
     pub fn acpi_rsdp(&self) -> u64 {
+        self.configuration_table(&[ACPI_20_TABLE, ACPI_10_TABLE])
+    }
+
+    /// The address of the first of the tables `guids` the firmware lists, or 0.
+    fn configuration_table(&self, guids: &[Guid]) -> u64 {
         let tables = if self.system_table.configuration_table.is_null() {
             &[][..]
         } else {
@@ -669,10 +704,36 @@ impl Firmware {
                 )
             }
         };
-        [ACPI_20_TABLE, ACPI_10_TABLE]
+        guids
             .iter()
             .find_map(|guid| tables.iter().find(|table| table.vendor_guid == *guid))
             .map_or(0, |table| table.vendor_table as u64)
+    }
+
+    pub fn smbios_entry(&self) -> u64 {
+        self.configuration_table(&[SMBIOS_3_TABLE, SMBIOS_TABLE])
+    }
+
+    /// The firmware clock, or [`Clock::UNKNOWN`] when it cannot be read.
+    pub fn clock(&self) -> Clock {
+        let Some(runtime) = self.runtime() else {
+            return Clock::UNKNOWN;
+        };
+        let mut time = Time::default();
+        // SAFETY: `time` is a valid output location and the capabilities pointer may be null.
+        let status = unsafe { (runtime.get_time)(&raw mut time, ptr::null_mut()) };
+        if status.result().is_err() {
+            return Clock::UNKNOWN;
+        }
+        Clock {
+            year: time.year,
+            month: time.month,
+            day: time.day,
+            hour: time.hour,
+            minute: time.minute,
+            second: time.second,
+        }
+        .checked()
     }
 
     pub fn allocate_pages(
