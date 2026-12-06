@@ -20,6 +20,8 @@ const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
 const ENTRIES_256: u64 = 8 << 56;
 const RING: u64 = 256 * 16;
+/// Device table entries invalidated in one submission, which leaves room in the ring for its wait.
+const INVALIDATIONS: usize = 128;
 const DEVICE_PAGES: u32 = 512;
 const PAGE: u64 = 4096;
 const PAGE_BYTES: usize = 4096;
@@ -99,20 +101,22 @@ impl AmdIommu {
             true,
         );
         self.enabled = true;
-        let attached: Vec<(u16, u16)> = self
-            .domains
-            .iter()
-            .map(|domain| (domain.source, domain.id))
-            .collect();
-        self.submit(hardware, &[])?;
-        attached.into_iter().try_for_each(|(source, id)| {
-            self.submit(
-                hardware,
-                &[
-                    command::invalidate_device(source),
-                    command::invalidate_pages(id),
-                ],
-            )
+        self.invalidate_every_device(hardware)?;
+        let ids: Vec<u16> = self.domains.iter().map(|domain| domain.id).collect();
+        ids.into_iter()
+            .try_for_each(|id| self.submit(hardware, &[command::invalidate_pages(id)]))
+    }
+
+    /// Drops every device table entry the unit cached, since turning it off and giving it a new
+    /// table does not: an entry the firmware left could otherwise keep translating into memory the
+    /// kernel reuses.
+    fn invalidate_every_device(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        (0..=u16::MAX).step_by(INVALIDATIONS).try_for_each(|first| {
+            let commands: [[u64; 2]; INVALIDATIONS] = core::array::from_fn(|index| {
+                let offset = u16::try_from(index).unwrap_or(0);
+                command::invalidate_device(first.saturating_add(offset))
+            });
+            self.submit(hardware, &commands)
         })
     }
 
