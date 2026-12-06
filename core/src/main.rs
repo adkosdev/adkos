@@ -388,6 +388,14 @@ fn discover(
         physical_offset: machine.physical_offset,
         memory,
     };
+    let segment = adkos_acpi::other_pci_segment(&firmware, rsdp);
+    if segment != Ok(None) {
+        let _ = writeln!(
+            machine,
+            "adkos: stopped: devices on a PCI segment other than 0 could reach memory ({segment:?})"
+        );
+        halt()
+    }
     let mut processors = Vec::new();
     let topology =
         adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {

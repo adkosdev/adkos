@@ -52,6 +52,8 @@ const IVRS_INFO: usize = 36;
 const IVRS_DMA_REMAP: u32 = 1 << 1;
 const IVRS_BLOCKS: usize = 48;
 const SPECIAL_IO_APIC: u8 = 1;
+const MCFG_REGIONS: usize = 44;
+const MCFG_REGION: usize = 16;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 const TPM_CRB: u32 = 7;
@@ -414,6 +416,64 @@ fn amd_unit(kind: u8, block: &[u8]) -> Option<AmdUnit<'_>> {
         kind,
         entries,
     })
+}
+
+/// A region of memory-mapped PCI configuration space (ECAM) the MCFG table lists: buses
+/// `first_bus..=last_bus` of PCI `segment`, 4 KiB per function, with `base` the address of bus 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ecam {
+    pub base: u64,
+    pub segment: u16,
+    pub first_bus: u8,
+    pub last_bus: u8,
+}
+
+/// Calls `region` with each ECAM region the MCFG table lists, and returns whether the table
+/// exists. A table whose regions do not fill it exactly is truncated.
+pub fn ecam(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    mut region: impl FnMut(Ecam),
+) -> Result<bool, Error> {
+    let Some((mcfg, address)) = find(memory, rsdp, *b"MCFG")? else {
+        return Ok(false);
+    };
+    let (regions, rest) = mcfg
+        .get(MCFG_REGIONS..)
+        .unwrap_or_default()
+        .as_chunks::<MCFG_REGION>();
+    if !rest.is_empty() {
+        return Err(Error::Truncated(address));
+    }
+    for entry in regions {
+        region(Ecam {
+            base: u64_at(entry, 0),
+            segment: u16::from_le_bytes([entry[8], entry[9]]),
+            first_bus: entry[10],
+            last_bus: entry[11],
+        });
+    }
+    Ok(true)
+}
+
+/// The first PCI segment other than 0 that an ECAM region, VT-d unit or AMD-Vi unit lists. The
+/// kernel reaches only segment 0, so a device elsewhere would keep the DMA the firmware left it. A
+/// table that cannot be read may hide a segment, so it is an error, but a machine without ACPI
+/// tables has segment 0 alone.
+pub fn other_pci_segment(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<u16>, Error> {
+    let mut other = None;
+    let mut note = |segment: u16| {
+        if segment != 0 {
+            other.get_or_insert(segment);
+        }
+    };
+    let read = ecam(memory, rsdp, |region| note(region.segment))
+        .and_then(|_| remapping(memory, rsdp, |unit| note(unit.segment)))
+        .and_then(|_| amd_remapping(memory, rsdp, |unit| note(unit.segment)));
+    match read {
+        Ok(_) | Err(Error::MissingRsdp) => Ok(other),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn topology(
