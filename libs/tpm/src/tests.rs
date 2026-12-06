@@ -587,3 +587,45 @@ fn a_boot_record_names_its_bank() {
     assert_eq!(record_hash(&[0]), None);
     assert_eq!(record_hash(&[0, 1]), None);
 }
+
+const SIGNING_TEMPLATE: &str = concat!(
+    "0001", "000b", "00040472", "0000", "0010", "0014", "000b", "0800", "00000000"
+);
+
+#[test]
+fn a_secure_boot_key_is_rsa_2048_signing_with_its_auth_value_alone() {
+    let command = create_signing_key(0x8000_0000, &[0xaa; 32], Hash::Sha256);
+    let expected = [
+        &hex(concat!(
+            "8002", "00000061", "00000153", "80000000", "00000009", "40000009", "0000", "00",
+            "0000", "0024", "0020"
+        ))[..],
+        &[0xaa; 32],
+        &hex(&["0000", "0018", SIGNING_TEMPLATE, "0000", "0000", "00000000"].concat()),
+    ]
+    .concat();
+    assert_eq!(command, expected);
+    let public = [&hex(SIGNING_TEMPLATE)[..], &hex("0100"), &[0x5a; MODULUS]].concat();
+    let object = |public: &[u8]| {
+        [
+            &hex("0003010203")[..],
+            &u16::try_from(public.len()).unwrap().to_be_bytes(),
+            public,
+        ]
+        .concat()
+    };
+    assert_eq!(
+        signing_modulus(&object(&public), Hash::Sha256),
+        Some([0x5a; MODULUS])
+    );
+    assert_eq!(signing_modulus(&object(&public), Hash::Sha384), None);
+    let short = &public[..public.len() - 1];
+    assert_eq!(signing_modulus(&object(short), Hash::Sha256), None);
+    let mut decrypts = public.clone();
+    decrypts[5] |= 0x02;
+    assert_eq!(signing_modulus(&object(&decrypts), Hash::Sha256), None);
+    let trailing = [&object(&public)[..], &[0]].concat();
+    assert_eq!(signing_modulus(&trailing, Hash::Sha256), None);
+    let sha384 = create_signing_key(0x8000_0000, &[0xaa; 32], Hash::Sha384);
+    assert_eq!(sha384[sum(&[HEADER, 4, 13, 2, 36, 2, 2])..][..2], [0, 0x0c]);
+}

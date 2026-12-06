@@ -1056,6 +1056,19 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
+Once the machine secret is released, `users` makes sure the TPM holds the
+machine's [Secure Boot](secure-boot.md) key: an RSA-2048 key that signs with
+RSASSA and SHA-256, created under the storage primary of the seal's profile
+on the first such boot, whose only authorization is a value derived from the
+machine secret and which does not count towards the TPM's lockout. Its blob,
+pinned to that primary as a sealed blob is, is kept in `/users/.secure-boot`
+(no account name has a dot). A new TPM, whose primary has another name, gets
+a new key. `users` prints a fingerprint of it, the first eight bytes of the
+SHA-256 of its modulus (`users secure boot key 0123456789abcdef`), and the
+TPM scenarios check that it stays the same on the same TPM and changes with a
+new one. Nothing signs with it yet. A TPM may take many seconds to make an
+RSA key; it happens once.
+
 Each sealed blob records a profile: the hash of its PCR bank, policy, session
 and names, and the AES key size of the storage primary that wraps it. When
 sealing, `users` asks the TPM for its allocated banks (`GetCapability`) and

@@ -30,6 +30,16 @@ const CFB: u16 = 0x0043;
 const P256: u16 = 0x0003;
 const STORAGE: u32 = 0x0003_0472;
 const SEALED: u32 = 0x0000_0412;
+const RSA: u16 = 0x0001;
+const RSASSA: u16 = 0x0014;
+/// `fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, `userWithAuth`, `noDA`
+/// and `sign`: a key made in this TPM, used with its auth value alone, whose
+/// wrong guesses do not count towards the TPM's lockout.
+const SIGNING: u32 = 0x0004_0472;
+/// The modulus of a Secure Boot key, in bytes: RSA-2048, the one size every
+/// UEFI firmware verifies.
+pub const MODULUS: usize = 256;
+const CREATE: u32 = 0x153;
 const POLICY: u8 = 0x01;
 const ENCRYPT: u8 = 0x40;
 const CLEAR: u16 = 0;
@@ -329,7 +339,7 @@ pub fn create(parent: u32, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> 
         .u16(NULL)
         .u16(0)
         .0;
-    Command::new(true, 0x153)
+    Command::new(true, CREATE)
         .u32(parent)
         .authorized(PASSWORD)
         .sized(&sensitive)
@@ -337,6 +347,50 @@ pub fn create(parent: u32, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> 
         .u16(0)
         .u32(0)
         .finish()
+}
+
+/// The public area of a Secure Boot key named with `hash`, up to its modulus:
+/// RSA-2048 with the default exponent, signing with RSASSA and SHA-256.
+fn signing_template(hash: Hash) -> Vec<u8> {
+    Command(Vec::new())
+        .u16(RSA)
+        .u16(hash.id())
+        .u32(SIGNING)
+        .u16(0)
+        .u16(NULL)
+        .u16(RSASSA)
+        .u16(SHA256)
+        .u16(2048)
+        .u32(0)
+        .0
+}
+
+/// Creates a Secure Boot key under `parent`, used with the auth value `auth`
+/// and named with `hash`.
+#[must_use]
+pub fn create_signing_key(parent: u32, auth: &[u8], hash: Hash) -> Vec<u8> {
+    let sensitive = Command(Vec::new()).sized(auth).u16(0).0;
+    let public = Command(signing_template(hash)).u16(0).0;
+    Command::new(true, CREATE)
+        .u32(parent)
+        .authorized(PASSWORD)
+        .sized(&sensitive)
+        .sized(&public)
+        .u16(0)
+        .u32(0)
+        .finish()
+}
+
+/// The modulus of a Secure Boot key `object` (its sized private and public
+/// areas, as [`sealed`] answers them) named with `hash`, or `None` when its
+/// public area is not one [`create_signing_key`] makes.
+#[must_use]
+pub fn signing_modulus(object: &[u8], hash: Hash) -> Option<[u8; MODULUS]> {
+    let mut reader = Reader(object);
+    let (_, public) = reader.object()?;
+    let mut unique = Reader(public.strip_prefix(&signing_template(hash)[..])?);
+    let modulus = unique.sized()?.try_into().ok()?;
+    (reader.0.is_empty() && unique.0.is_empty()).then_some(modulus)
 }
 
 #[must_use]
