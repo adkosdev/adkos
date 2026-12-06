@@ -180,11 +180,12 @@ impl<T: Copy> Table<T> {
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use super::{FOREVER, Rights, Table};
 
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "held must count the occupied slots")]
     fn a_count_that_drifts_from_the_slots_is_caught() {
         let mut table = Table::new(4);
