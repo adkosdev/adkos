@@ -60,7 +60,8 @@ impl Fake {
         let context = self.entry(root, 2 * usize::from(bus)) & ADDRESS;
         let mut frame = self.entry(context, 2 * usize::from(function)) & ADDRESS;
         for level in (0..levels).rev() {
-            let entry = self.entry(frame, (address >> (12 + 9 * level) & 0x1ff) as usize);
+            let shift = level.saturating_mul(9).saturating_add(12);
+            let entry = self.entry(frame, (address >> shift & 0x1ff) as usize);
             if entry & READ_WRITE != READ_WRITE {
                 return None;
             }
@@ -91,13 +92,13 @@ impl Hardware for Fake {
             QUEUE_TAIL if !self.stuck && value != 0 => {
                 let queue = self.registers[&QUEUE_ADDRESS];
                 while self.head != value >> 4 {
-                    let slot = 2 * self.head as usize;
-                    let [low, high] = [self.entry(queue, slot), self.entry(queue, slot + 1)];
+                    let slot = (self.head as usize).saturating_mul(2);
+                    let [low, high] = [self.entry(queue, slot), self.entry(queue, slot | 1)];
                     self.descriptors.push(low);
                     if low & 0xf == 5 {
                         self.table(high)[0] = low >> 32;
                     }
-                    self.head = (self.head + 1) % QUEUE_ENTRIES;
+                    self.head = self.head.saturating_add(1) % QUEUE_ENTRIES;
                 }
             }
             _ => {
@@ -110,7 +111,7 @@ impl Hardware for Fake {
         if self.tables.len() >= self.frames {
             return None;
         }
-        self.next += PAGE;
+        self.next = self.next.saturating_add(PAGE);
         self.tables.insert(self.next, Box::new([0; 512]));
         Some(self.next)
     }
@@ -129,7 +130,7 @@ impl Hardware for Fake {
     }
 
     fn flush(&mut self, _: u64) {
-        self.flushed += 1;
+        self.flushed = self.flushed.saturating_add(1);
     }
 
     fn load(&mut self, frame: u64, index: usize) -> u64 {

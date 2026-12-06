@@ -3,13 +3,10 @@
 
 extern crate alloc;
 
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod amd_iommu;
 pub mod cores;
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod iommu;
 mod memory;
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod pci;
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod process;
