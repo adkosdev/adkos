@@ -1054,6 +1054,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     let (code, _) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha256 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
+    signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
     session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
@@ -1155,6 +1156,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
+    let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
     session.type_serial(
@@ -1238,7 +1240,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         ],
     )?;
     drop(session);
-    reboots_with_the_same_and_a_new_tpm(esp, &code)
+    reboots_with_the_same_and_a_new_tpm(esp, &code, &key)
 }
 
 /// Creating an account takes the disk password or the disk recovery code,
@@ -1322,7 +1324,7 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 /// without encryption put in its place. With a new TPM the password no
 /// longer opens it: the recovery code opens it and seals it to the new TPM
 /// with a new password, and dan's recovery key binds his account to it.
-fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
+fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
     fs::copy(first.disk(), &copy)?;
@@ -1333,6 +1335,9 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     again.expect("adkos: process 9 says disk open")?;
     again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
+    if signing_key(&mut again)? != key {
+        return Err("the secure boot key changed on the same tpm".into());
+    }
     again.sees("adkos: process 9 says shell ready")?;
     again.type_serial(&format!(
         "do /user/dan create\r{DISK_PASSWORD}\rdanpass11\rdanpass11\r"
@@ -1357,15 +1362,27 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     drop(put_back);
     fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
-    reseals_to_a_new_tpm(esp, code, &dan)
+    reseals_to_a_new_tpm(esp, code, &dan, key)
+}
+
+/// The fingerprint of the Secure Boot key `users` reports once the disk is
+/// open.
+fn signing_key(session: &mut Session) -> Result<String> {
+    let line = session.sees("adkos: process 18 says users secure boot key ")?;
+    let fingerprint = line.rsplit(' ').next().unwrap_or_default();
+    if fingerprint.len() != 16 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("no secure boot key: {line}").into());
+    }
+    Ok(fingerprint.to_owned())
 }
 
 /// With a new TPM, the disk password is answered by the recovery prompt,
 /// which refuses anything but the recovery code; the recovery code and a new
 /// password seal the disk to the new TPM and adopt its boot counter, dan's
-/// account answers that the TPM changed until his recovery key binds it,
-/// and the next boot opens with the new password alone.
-fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str) -> Result {
+/// account answers that the TPM changed until its recovery key binds it,
+/// the new TPM gets a new Secure Boot key, and the next boot opens with the
+/// new password alone.
+fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result {
     const NEW_PASSWORD: &str = "kestrel42x";
     let says = |line: &str| format!("adkos: process 9 says {line}");
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
@@ -1384,6 +1401,9 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str) -> Result {
     other.sees("adkos: process 14 says files replaced the volume header")?;
     other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
     other.sees("adkos: process 18 says users ok tpm=yes")?;
+    if signing_key(&mut other)? == key {
+        return Err("a new tpm kept the old secure boot key".into());
+    }
     other.sees("adkos: process 9 says shell ready")?;
     other.type_serial(&format!(
         "do /user/dan unlock\rdanpass11\rdo /user/dan recover\r{dan}\rdanpass22\rdanpass22\r"

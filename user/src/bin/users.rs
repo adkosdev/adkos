@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_proto::account::Request;
-use adkos_tpm::{Hash, Profile};
+use adkos_tpm::{Hash, MODULUS, Profile};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Registers, Text, account, channel, clock, close, entropy, file, protocol,
     sleep, volume, wait_any, write,
@@ -31,8 +31,13 @@ const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
+/// The Secure Boot key's blob; a dot keeps it apart from every account name.
+const SIGNING_KEY: &str = "/users/.secure-boot";
+const SIGNING_AUTH: &[u8] = b"adkos secure boot";
 const SECRET: usize = 32;
 const PATIENCE: u64 = 10_000;
+/// How long a TPM may take to make an RSA key: tens of seconds on many.
+const KEY_PATIENCE: u64 = 300_000;
 const MAX_UNLOCKED: usize = 8;
 const MAX_NAME: usize = 32;
 const LARGEST: usize = 1 << 16;
@@ -100,7 +105,11 @@ impl Tpm {
     }
 
     fn until(&self, ready: impl Fn(&Self) -> bool) -> Option<()> {
-        let deadline = clock().saturating_add(PATIENCE);
+        self.within(PATIENCE, ready)
+    }
+
+    fn within(&self, patience: u64, ready: impl Fn(&Self) -> bool) -> Option<()> {
+        let deadline = clock().saturating_add(patience);
         loop {
             if ready(self) {
                 return Some(());
@@ -152,13 +161,23 @@ impl Tpm {
     }
 
     fn call(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
+        self.call_within(command, PATIENCE)
+    }
+
+    /// Sends `command` and waits up to `patience` for the TPM to finish it.
+    fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
         match self.1 {
-            Some(buffers) => self.call_crb(buffers, command),
-            None => self.call_fifo(command),
+            Some(buffers) => self.call_crb(buffers, command, patience),
+            None => self.call_fifo(command, patience),
         }
     }
 
-    fn call_crb(&mut self, buffers: Buffers, command: &[u8]) -> Result<Vec<u8>, Failure> {
+    fn call_crb(
+        &mut self,
+        buffers: Buffers,
+        command: &[u8],
+        patience: u64,
+    ) -> Result<Vec<u8>, Failure> {
         if command.len() > buffers.command_size {
             return Err("long command");
         }
@@ -169,7 +188,7 @@ impl Tpm {
             self.0.write_byte(buffers.command.saturating_add(at), byte);
         }
         self.0.write(CRB_START, 1);
-        let answered = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
+        let answered = self.within(patience, |tpm| tpm.0.read(CRB_START) & 1 == 0);
         if answered.is_none() {
             self.0.write(CRB_CANCEL, 1);
             let _ = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
@@ -187,7 +206,7 @@ impl Tpm {
         response.ok_or("no answer")
     }
 
-    fn call_fifo(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
+    fn call_fifo(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
         self.0.write_byte(STATUS, READY);
         self.until(|tpm| tpm.status() & READY != 0)
             .ok_or("not ready")?;
@@ -207,7 +226,7 @@ impl Tpm {
         }
         self.0.write_byte(STATUS, GO);
         let done = STATUS_VALID | AVAILABLE;
-        self.until(|tpm| tpm.status() & done == done)
+        self.within(patience, |tpm| tpm.status() & done == done)
             .ok_or("no answer")?;
         let mut response = Vec::new();
         let mut wanted = HEADER;
@@ -308,6 +327,41 @@ impl Tpm {
         );
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         Ok(adkos_tpm::pin(profile, object, &primary.name))
+    }
+
+    /// Creates a Secure Boot key used with `auth`, under a primary of the
+    /// profile a seal would take, and answers its blob, pinned to that
+    /// primary as a sealed blob is.
+    fn create_signing_key(&mut self, auth: &[u8]) -> Result<Vec<u8>, Failure> {
+        let (hash, _) = self.bank()?;
+        let profile = self.profile(hash)?;
+        let primary = self.primary(profile)?;
+        let created = self.call_within(
+            &adkos_tpm::create_signing_key(primary.handle, auth, hash),
+            KEY_PATIENCE,
+        );
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        let created = created?;
+        let object = adkos_tpm::sealed(&created).map_err(|_| "signing key")?;
+        Ok(adkos_tpm::pin(profile, object, &primary.name))
+    }
+
+    /// The modulus of the Secure Boot key `blob`, once this TPM has loaded
+    /// it under the primary it is pinned to.
+    fn load_signing_key(&mut self, blob: &[u8]) -> Result<[u8; MODULUS], Failure> {
+        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
+        let modulus = adkos_tpm::signing_modulus(key.object, key.profile.hash)
+            .ok_or("corrupt signing key")?;
+        let primary = self.primary(key.profile)?;
+        let loaded = if key.pinned == primary.name {
+            let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key");
+            load.and_then(|load| self.handle(&load))
+        } else {
+            Err("tpm key changed")
+        };
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        let _ = self.call(&adkos_tpm::flush(loaded?));
+        Ok(modulus)
     }
 
     /// The hash of `hash`'s bank and a digest of PCRs 4 and 7 there.
@@ -708,6 +762,35 @@ impl Service {
                 if self.tpm.is_some() { "yes" } else { "no" }
             ),
             Err(failure) => write!(line, "users unavailable reason={failure}"),
+        };
+        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        self.prepare_signing_key();
+    }
+
+    /// Makes sure this TPM holds the machine's Secure Boot key, creating it
+    /// on the first boot with the machine secret or a new TPM, and tells the
+    /// console a fingerprint of it. Its auth value is derived from the
+    /// machine secret, so only a boot that released the secret can sign.
+    fn prepare_signing_key(&mut self) {
+        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+            return;
+        };
+        let modulus = match self.files.read(SIGNING_KEY) {
+            Ok(blob) => match tpm.load_signing_key(&blob) {
+                Err("tpm key changed") => make_signing_key(tpm, &self.files, machine),
+                loaded => loaded,
+            },
+            Err("not found") => make_signing_key(tpm, &self.files, machine),
+            Err(failure) => Err(failure),
+        };
+        let mut line = Text::<96>::new();
+        let _ = match modulus {
+            Ok(modulus) => {
+                let fingerprint = fingerprint(&modulus);
+                let fingerprint = core::str::from_utf8(fingerprint.as_bytes()).unwrap_or_default();
+                write!(line, "users secure boot key {fingerprint}")
+            }
+            Err(failure) => write!(line, "users secure boot key unavailable reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
@@ -1649,6 +1732,30 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
     let mut tag = [0; 32];
     tag.copy_from_slice(&adkos_crypto::derive(machine, MACHINE_TAG, b"")[..32]);
     tag
+}
+
+/// Creates the Secure Boot key with an auth value derived from `machine`,
+/// and keeps its blob once the TPM has loaded it.
+fn make_signing_key(
+    tpm: &mut Tpm,
+    files: &Files,
+    machine: &[u8; SECRET],
+) -> Result<[u8; MODULUS], Failure> {
+    let auth = adkos_crypto::derive(machine, SIGNING_AUTH, b"");
+    let blob = tpm.create_signing_key(auth.first_chunk::<32>().ok_or("derive")?)?;
+    let modulus = tpm.load_signing_key(&blob)?;
+    files.write(SIGNING_KEY, &blob)?;
+    Ok(modulus)
+}
+
+/// The first eight bytes of the SHA-256 of `modulus`, in hex: enough for a
+/// person to tell two keys apart.
+fn fingerprint(modulus: &[u8; MODULUS]) -> Text<16> {
+    let mut text = Text::new();
+    for byte in adkos_crypto::sha256(modulus).iter().take(8) {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 /// Created with the user, so that a full volume cannot stop failures being counted.
