@@ -217,6 +217,11 @@ impl Iommu {
             .saturating_add(4)
     }
 
+    /// The first device address past what the page tables translate.
+    fn address_limit(&self) -> u64 {
+        1 << level_shift(self.levels)
+    }
+
     /// The root table entry of `requester`'s bus.
     fn root_entry(&self, hardware: &mut impl Hardware, requester: u16) -> RootEntry {
         let [entry, _] = *table_pair(hardware, self.root, usize::from(requester >> 8));
@@ -259,10 +264,9 @@ impl Iommu {
     ) -> Result<(), Error> {
         let table = self.domain(source)?.table;
         let bytes = pages.checked_mul(PAGE).ok_or(Error::Unsupported)?;
-        let limit = 1_u64
-            .checked_shl(level_shift(self.levels))
-            .unwrap_or(u64::MAX);
-        if address.checked_add(bytes).is_none_or(|end| end > limit)
+        if address
+            .checked_add(bytes)
+            .is_none_or(|end| end > self.address_limit())
             || physical.checked_add(bytes).is_none()
         {
             return Err(Error::Unsupported);
@@ -539,7 +543,7 @@ pub(crate) fn table_pair(hardware: &mut impl Hardware, frame: u64, slot: usize) 
 
 /// The 9-bit index of `address` in a page table at `level` (0 for the last).
 pub(crate) fn page_index(address: u64, level: u32) -> usize {
-    (address.checked_shr(level_shift(level)).unwrap_or(0) & 0x1ff) as usize
+    (address >> level_shift(level) & 0x1ff) as usize
 }
 
 /// How far a page table index at `level` is shifted in an address.

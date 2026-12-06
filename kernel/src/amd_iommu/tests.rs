@@ -116,9 +116,14 @@ impl Hardware for Fake {
     }
 }
 
-/// Word `word` of `source`'s device table entry.
+/// Word `word` of `source`'s 32-byte device table entry, found apart from
+/// `AmdIommu::device_entry`.
 fn device_word(fake: &mut Fake, iommu: &AmdIommu, source: u16, word: usize) -> u64 {
-    iommu.device_entry(fake, source).1[word]
+    let address = iommu
+        .devices
+        .saturating_add(u64::from(source).saturating_mul(32));
+    let index = ((address & 0xfff) / 8) as usize;
+    fake.table(address & !0xfff)[index.saturating_add(word)]
 }
 
 #[test]
