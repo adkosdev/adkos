@@ -391,6 +391,15 @@ pub struct Dma {
 }
 
 impl Dma {
+    /// The address a device uses for byte `offset` of this memory, or
+    /// `BadAddress` when `offset` lies past its end.
+    pub fn bus(&self, offset: usize) -> Result<u64, Error> {
+        (offset <= self.len)
+            .then(|| self.physical.checked_add(offset as u64))
+            .flatten()
+            .ok_or(Error::BadAddress)
+    }
+
     pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
         let mut physical = 0_u64;
         let address = checked(

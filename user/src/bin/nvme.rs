@@ -1,12 +1,11 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, SECTOR},
-    clock, nvme, pause,
+    clock, deadline, nvme, pause,
 };
 
 adkos_user::entry!(main);
@@ -100,15 +99,17 @@ impl Controller {
             return Err(Error::WrongObject);
         }
         let depth = nvme::queue_depth(capabilities, DEPTH).ok_or(Error::WrongObject)?;
-        let timeout = (capabilities >> 24 & 0xff) * 500;
+        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
         let timeout = timeout.max(MIN_TIMEOUT);
         let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES)?;
-        let at = |offset: usize| memory.physical + offset as u64;
-        let (submissions, completions) = (at(ADMIN_SUBMISSION_AT), at(ADMIN_COMPLETION_AT));
+        let (submissions, completions) = (
+            memory.bus(ADMIN_SUBMISSION_AT)?,
+            memory.bus(ADMIN_COMPLETION_AT)?,
+        );
         registers.write(CONFIGURATION, 0);
         settle(&registers, 0, timeout)?;
-        let depths = u32::from(depth - 1);
+        let depths = u32::from(depth.saturating_sub(1));
         registers.write(ADMIN_DEPTHS, depths << 16 | depths);
         for (offset, address) in [
             (ADMIN_SUBMISSIONS, submissions),
@@ -116,7 +117,7 @@ impl Controller {
         ] {
             let [low, high] = halves(address);
             registers.write(offset, low);
-            registers.write(offset + 4, high);
+            registers.write(offset.saturating_add(4), high);
         }
         registers.write(CONFIGURATION, ENTRY_SIZES | ENABLE);
         settle(&registers, READY, timeout)?;
@@ -136,8 +137,12 @@ impl Controller {
         Ok(controller)
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the format is four bits, and the depth is at least 2"
+    )]
     fn start(&mut self) -> Result<(), Error> {
-        let data = self.address(DATA);
+        let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
         let sectors = self.memory.read::<8>(DATA).map(u64::from_le_bytes);
         let format = self
@@ -153,20 +158,20 @@ impl Controller {
             }
             _ => return Err(Error::WrongObject),
         }
-        let depths = u32::from(self.depth - 1) << 16 | 1;
+        let depths = u32::from(self.depth.saturating_sub(1)) << 16 | 1;
         let interrupts = if self.line.is_some() {
             INTERRUPTS_ON
         } else {
             0
         };
-        let completions = self.address(COMPLETION_AT);
+        let completions = self.address(COMPLETION_AT)?;
         self.admin(
             CREATE_COMPLETIONS,
             0,
             completions,
             [depths, CONTIGUOUS | interrupts],
         )?;
-        let submissions = self.address(SUBMISSION_AT);
+        let submissions = self.address(SUBMISSION_AT)?;
         self.admin(
             CREATE_SUBMISSIONS,
             0,
@@ -175,8 +180,8 @@ impl Controller {
         )
     }
 
-    fn address(&self, offset: usize) -> u64 {
-        self.memory.physical + offset as u64
+    fn address(&self, offset: usize) -> Result<u64, Error> {
+        self.memory.bus(offset)
     }
 
     fn admin(
@@ -197,12 +202,17 @@ impl Controller {
         command[2..4].copy_from_slice(&self.next.to_le_bytes());
         command[4..8].copy_from_slice(&namespace.to_le_bytes());
         command[24..32].copy_from_slice(&data.to_le_bytes());
-        for (index, word) in words.iter().enumerate() {
-            command[40 + 4 * index..][..4].copy_from_slice(&word.to_le_bytes());
+        for (field, word) in command[40..52].chunks_exact_mut(4).zip(words) {
+            field.copy_from_slice(&word.to_le_bytes());
         }
         command
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "head and tail stay below the depth, the queue id is 0 or 1 and the stride \
+                  is at most 2^17 bytes"
+    )]
     fn submit(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
         if self.stuck {
             return Err(Error::WouldBlock);
@@ -218,7 +228,7 @@ impl Controller {
         barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
-        let limit = clock() + wait;
+        let limit = deadline(wait);
         while clock() < limit {
             let entry = queue.completions + usize::from(queue.head) * COMPLETION;
             let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
@@ -264,8 +274,8 @@ impl block::Disk for Controller {
         }
         let opcode = if write { WRITE } else { READ };
         let [low, high] = halves(sector);
-        let words = [low, high, count - 1];
-        let command = self.command(opcode, NAMESPACE, self.address(DATA), words);
+        let words = [low, high, count.saturating_sub(1)];
+        let command = self.command(opcode, NAMESPACE, self.address(DATA)?, words);
         self.submit(true, &command, LIMIT)?;
         if write || self.memory.read_into(DATA, data) {
             Ok(())
@@ -287,7 +297,7 @@ fn halves(value: u64) -> [u32; 2] {
 }
 
 fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> {
-    let limit = clock() + timeout;
+    let limit = deadline(timeout);
     loop {
         let status = registers.read(STATUS);
         if status & FATAL != 0 && ready == READY {
