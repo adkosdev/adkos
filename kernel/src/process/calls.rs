@@ -121,6 +121,7 @@ impl System {
             call::PORT_IN => self.port(&mut call, first, second, third, None),
             call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
             call::QUERY => self.query(&mut call, first, second, third, fourth),
+            call::READ => self.read_log(&mut call, first, second, (third, fourth)),
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => match self.entropy(&mut call, first, second) {
                 Err(Error::WouldBlock) => {

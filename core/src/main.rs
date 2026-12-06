@@ -14,6 +14,7 @@ mod iommu;
 #[cfg(kasan)]
 #[sanitize(address = "off")]
 mod kasan;
+mod log;
 mod scheduler;
 mod sync;
 mod user;
@@ -504,6 +505,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             halt()
         }
     }
+    log::start(command_line);
     let _ = write!(machine, "adkos: protections");
     for (name, enabled) in arch::protections() {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
@@ -527,7 +529,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     } else {
         "failed"
     };
-    let _ = writeln!(machine, "adkos: page table check {checked}");
+    let _ = writeln!(machine, "adkos: check page-tables {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     let _ = adkos_kernel::start(
         &mut machine,

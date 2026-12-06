@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 19;
+pub const VERSION: u64 = 20;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -40,6 +40,8 @@ pub mod call {
     pub const PRESSURE: u64 = 24;
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
+    /// Copies bytes of the boot log from an offset; see `adkos_user::read_log`.
+    pub const READ: u64 = 27;
 }
 
 /// Memory pressure levels, read from a pressure handle.

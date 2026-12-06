@@ -14,6 +14,7 @@ pub mod speculation;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -136,6 +137,7 @@ pub struct Boot<'a> {
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     let options = boot.command_line.split_whitespace();
+    let selftest = selftest(boot.command_line);
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -145,18 +147,10 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         summary.regions
     )?;
     writeln!(platform, "adkos: frames free={}", platform.free_frames())?;
-    match check_frames(platform) {
-        Ok(()) => writeln!(platform, "adkos: memory check ok frames={CHECKED_FRAMES}")?,
-        Err(error) => writeln!(platform, "adkos: memory check failed: {error:?}")?,
-    }
-    match check_heap(platform) {
-        Ok(mapped) => writeln!(
-            platform,
-            "adkos: heap check ok mapped={} KiB",
-            mapped / 1024
-        )?,
-        Err(error) => writeln!(platform, "adkos: heap check failed: {error:?}")?,
-    }
+    let frames = check_frames(platform).map(|()| format!("frames={CHECKED_FRAMES}"));
+    report(platform, "memory", frames)?;
+    let heap = check_heap(platform).map(|mapped| format!("mapped={} KiB", mapped / 1024));
+    report(platform, "heap", heap)?;
     match boot.hardware {
         Some(hardware) => {
             writeln!(
@@ -175,36 +169,26 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             let elapsed = sleep(platform, ticks);
             writeln!(platform, "adkos: woke after {elapsed} ticks")?;
             let deadline = ticks * THREAD_CHECK_SECONDS;
-            match check_threads(platform, hardware.online, deadline) {
-                Ok(cpus) => writeln!(platform, "adkos: threads ok count={THREADS} cpus={cpus}")?,
-                Err(error) => writeln!(platform, "adkos: thread check failed: {error:?}")?,
+            let threads = check_threads(platform, hardware.online, deadline)
+                .map(|cpus| format!("count={THREADS} cpus={cpus}"));
+            report(platform, "threads", threads)?;
+            let user = check_user(platform, boot.initrd, deadline)
+                .map(|count| format!("processes={count} aslr=yes"));
+            report(platform, "user-mode", user)?;
+            if selftest || options.clone().any(|option| option == STRESS_OPTION) {
+                let stress = check_stress(platform, boot.initrd, deadline)
+                    .map(|count| format!("processes={count}"));
+                report(platform, "stress", stress)?;
             }
-            match check_user(platform, boot.initrd, deadline) {
-                Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
-                Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
-            }
-            if options.clone().any(|option| option == STRESS_OPTION) {
-                match check_stress(platform, boot.initrd, deadline) {
-                    Ok(count) => writeln!(platform, "adkos: user stress ok processes={count}")?,
-                    Err(error) => writeln!(platform, "adkos: user stress check failed: {error:?}")?,
-                }
-            }
-            match start_drivers(
-                platform,
-                boot.memory,
-                boot.initrd,
-                boot.display,
-                adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
-                hardware.tpm,
-                boot.base_slot,
-            ) {
+            match start_drivers(platform, &boot, selftest) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    for option in options.filter(|&option| option != STRESS_OPTION) {
+    let known = [STRESS_OPTION, SELFTEST_OPTION];
+    for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
                 writeln!(platform, "adkos: injecting {option}")?;
@@ -214,6 +198,37 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
     }
     writeln!(platform, "adkos: idle")
+}
+
+/// Whether the boot options in `command_line` ask for the self-test.
+#[must_use]
+pub fn selftest(command_line: &str) -> bool {
+    command_line
+        .split_whitespace()
+        .any(|option| option == SELFTEST_OPTION)
+}
+
+/// Up to `len` bytes of `log` from `offset`; none past its end.
+#[must_use]
+pub fn window(log: &[u8], offset: u64, len: usize) -> &[u8] {
+    let rest = usize::try_from(offset)
+        .ok()
+        .and_then(|offset| log.get(offset..))
+        .unwrap_or_default();
+    rest.get(..len).unwrap_or(rest)
+}
+
+/// Writes the outcome of the check `name` in the line that `selftest` shows:
+/// `adkos: check <name> ok <details>` or `adkos: check <name> failed: <error>`.
+fn report(
+    platform: &mut impl Platform,
+    name: &str,
+    outcome: Result<String, impl fmt::Debug>,
+) -> fmt::Result {
+    match outcome {
+        Ok(details) => writeln!(platform, "adkos: check {name} ok {details}"),
+        Err(error) => writeln!(platform, "adkos: check {name} failed: {error:?}"),
+    }
 }
 
 fn sleep(platform: &mut impl Platform, ticks: u64) -> u64 {
@@ -364,6 +379,9 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
 ];
 /// The boot option that runs [`check_stress`]; the boot scenarios set it.
 const STRESS_OPTION: &str = "stress";
+/// The boot option that runs every check, [`check_stress`] among them, keeps
+/// the boot log and starts `selftest`, which shows the results.
+const SELFTEST_OPTION: &str = "selftest";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
     (20, "stress", 20, Expected::Exit),
@@ -425,6 +443,7 @@ const NET: u32 = 15;
 const ECHO: u32 = 16;
 const USB: u32 = 17;
 const USERS: u32 = 18;
+const SELFTEST: u32 = 19;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
 const MAX_BLOCKS: usize = 4;
@@ -530,30 +549,22 @@ fn claim(
 
 fn start_drivers(
     platform: &mut impl Platform,
-    memory: &[MemoryRegion],
-    initrd: &'static [u8],
-    display: Option<process::Display>,
-    program_keys: Option<adkos_keys::List<'static>>,
-    tpm: Option<(u64, bool)>,
-    base_slot: u64,
+    boot: &Boot<'_>,
+    selftest: bool,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
+    let Boot {
+        memory,
+        initrd,
+        display,
+        base_slot,
+        ..
+    } = *boot;
+    let tpm = boot.hardware.and_then(|hardware| hardware.tpm);
     let functions = pci::enumerate(platform, false);
     let claims = &mut claims(platform, memory, display, tpm);
     let (hardware, blocks, net) = hardware(platform, &functions, claims);
-    let mut drivers = Vec::from([
-        (INPUT, "input"),
-        (SHELL, "shell"),
-        (FILES, "files"),
-        (USERS, "users"),
-    ]);
-    if display.is_some() {
-        drivers.push((DISPLAY, "display"));
-    }
-    drivers.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
-    if net {
-        drivers.push((ECHO, "echo"));
-    }
+    let drivers = services(&hardware, display.is_some(), net, selftest);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -568,6 +579,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         terminal(system, keys, reader);
+        let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -576,17 +588,9 @@ fn start_drivers(
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
         let storage = users(system, tpm);
-        if let Some(display) = display {
-            let [shown, text] = system.channel();
-            system.register("display", Object::Display(display));
-            system.grant(SHELL, text, Rights::WRITE);
-            system.grant(
-                DISPLAY,
-                Object::Display(display),
-                Rights::MAP.with(Rights::READ),
-            );
-            system.grant(DISPLAY, Object::Console, Rights::WRITE);
-            system.grant(DISPLAY, shown, Rights::READ);
+        let text = display.map(|display| screen(system, display));
+        if selftest {
+            grant_selftest(system, text);
         }
         for &function in &functions {
             system.register("pci", Object::Pci(function));
@@ -637,6 +641,59 @@ fn start_drivers(
         net,
         [functions.len(), isolated, interrupts.len()],
     ))
+}
+
+/// The services to start, with their process ids.
+fn services(
+    hardware: &[Driven],
+    display: bool,
+    net: bool,
+    selftest: bool,
+) -> Vec<(u32, &'static str)> {
+    let mut services = Vec::from([
+        (INPUT, "input"),
+        (SHELL, "shell"),
+        (FILES, "files"),
+        (USERS, "users"),
+    ]);
+    if display {
+        services.push((DISPLAY, "display"));
+    }
+    if selftest {
+        services.push((SELFTEST, "selftest"));
+    }
+    services.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
+    if net {
+        services.push((ECHO, "echo"));
+    }
+    services
+}
+
+/// Hands the display to `display` and returns the shell's text channel to it.
+fn screen(system: &mut process::System, display: process::Display) -> process::Object {
+    use process::{Object, Rights};
+    let [shown, text] = system.channel();
+    system.register("display", Object::Display(display));
+    system.grant(SHELL, text, Rights::WRITE);
+    system.grant(
+        DISPLAY,
+        Object::Display(display),
+        Rights::MAP.with(Rights::READ),
+    );
+    system.grant(DISPLAY, Object::Console, Rights::WRITE);
+    system.grant(DISPLAY, shown, Rights::READ);
+    text
+}
+
+/// The console, the boot log and, when there is a display, the shell's text
+/// channel to it, in that order.
+fn grant_selftest(system: &mut process::System, text: Option<process::Object>) {
+    use process::{Object, Rights};
+    system.grant(SELFTEST, Object::Console, Rights::WRITE);
+    system.grant(SELFTEST, Object::Log, Rights::READ);
+    if let Some(text) = text {
+        system.grant(SELFTEST, text, Rights::WRITE);
+    }
 }
 
 fn terminal(system: &mut process::System, keys: process::Object, reader: process::Object) {
@@ -793,7 +850,7 @@ fn files_argument(blocks: usize, base_slot: u64) -> u64 {
 fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
     let answer = |present: bool| if present { "yes" } else { "no" };
     let [pci, isolated, interrupts] = counts;
-    alloc::format!(
+    format!(
         "display={} blocks={blocks} net={} pci={pci} isolated={isolated} interrupts={interrupts}",
         answer(display),
         answer(net)
@@ -1370,6 +1427,7 @@ mod tests {
     fn initrd() -> &'static [u8] {
         let files: Vec<(&str, &[u8])> = [
             "hello", "fault", "ping", "pong", "input", "shell", "files", "users", "stress",
+            "selftest",
         ]
         .into_iter()
         .map(|name| (name, name.as_bytes()))
@@ -1410,33 +1468,33 @@ mod tests {
     #[test]
     fn start_reports_memory_and_checks_frames() {
         let mut platform = FakePlatform::new();
-        boot(&mut platform, "stress").unwrap();
+        boot(&mut platform, "selftest").unwrap();
         assert_eq!(
             platform.console,
             "adkos: hello from the kernel\n\
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
-             adkos: memory check ok frames=8\n\
-             adkos: heap check ok mapped=0 KiB\n\
+             adkos: check memory ok frames=8\n\
+             adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
-             adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=9 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6\n\
+             adkos: check threads ok count=16 cpus=3\n\
+             adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
              adkos: process 4 code=0x500000000 stack=0x50000000000 killed page-fault code=0x7 address=0x50000014e\n\
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
-             adkos: user mode ok processes=6 aslr=yes\n\
+             adkos: check user-mode ok processes=6 aslr=yes\n\
              adkos: process 20 code=0x800000000 stack=0x80000000000 exited code=0\n\
              adkos: process 21 code=0x900000000 stack=0x90000000000 exited code=0\n\
              adkos: process 22 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
              adkos: process 23 code=0xb00000000 stack=0xb0000000000 exited code=0\n\
              adkos: process 24 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
              adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
-             adkos: user stress ok processes=6\n\
+             adkos: check stress ok processes=6\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: idle\n"
         );

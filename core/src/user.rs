@@ -147,6 +147,10 @@ impl UserAccess for Access<'_> {
         self.output.push('\n');
     }
 
+    fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
+        crate::log::read(offset, len)
+    }
+
     fn audit(&mut self, event: fmt::Arguments<'_>) {
         let _ = writeln!(self.output, "adkos: audit {event}");
     }

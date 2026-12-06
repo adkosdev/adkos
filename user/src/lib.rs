@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod account;
 pub mod app;
 pub mod block;
+pub mod checks;
 pub mod file;
 pub mod input;
 pub mod lane;
@@ -342,6 +343,21 @@ pub fn pressure_level(handle: u64) -> Result<u64, Error> {
     let mut level = [0; 8];
     receive(handle, &mut level)?;
     Ok(u64::from_le_bytes(level))
+}
+
+/// Copies bytes of the boot log from `offset` into `buffer`, up to 4 KiB,
+/// through a log handle, and returns how many; 0 at its end.
+pub fn read_log(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+    let len = checked(
+        call::READ,
+        [
+            handle,
+            offset,
+            buffer.as_mut_ptr().addr() as u64,
+            buffer.len() as u64,
+        ],
+    )?;
+    usize::try_from(len).map_err(|_| Error::BadAddress)
 }
 
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {

@@ -106,6 +106,10 @@ impl UserAccess for User {
         self.console.extend_from_slice(bytes);
     }
 
+    fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
+        crate::window(BOOT_LOG, offset, len).to_vec()
+    }
+
     fn audit(&mut self, event: fmt::Arguments<'_>) {
         self.audit.push(std::format!("{event}"));
     }
@@ -184,6 +188,7 @@ const QUOTA: Quota = Quota {
 };
 const A: u32 = 7;
 const B: u32 = 8;
+const BOOT_LOG: &[u8] = b"adkos: check memory ok\n";
 
 fn system() -> (System, User) {
     let mut system = System::new();
@@ -258,6 +263,37 @@ fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
     }
+}
+
+#[test]
+fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
+    let (mut system, mut user) = system();
+    let log = system.grant(A, Object::Log, Rights::READ).unwrap();
+    let blind = system.grant(A, Object::Log, Rights::WRITE).unwrap();
+    let mut read = |handle: u64, offset: u64, len: u64| {
+        user.memory.remove(&0x3000);
+        let result = call(
+            &mut system,
+            &mut user,
+            A,
+            call::READ,
+            [handle, offset, 0x3000, len],
+        );
+        let bytes = user.memory.get(&0x3000).cloned().unwrap_or_default();
+        (result, bytes)
+    };
+    assert_eq!(read(log, 0, 64), (BOOT_LOG.len() as u64, BOOT_LOG.to_vec()));
+    assert_eq!(read(log, 7, 5), (5, b"check".to_vec()));
+    assert_eq!(read(log, BOOT_LOG.len() as u64, 64), (0, Vec::new()));
+    assert_eq!(read(log, u64::MAX, 64), (0, Vec::new()));
+    let too_long = MAX_MESSAGE as u64 + 1;
+    assert_eq!(read(log, 0, too_long).0, Error::BadAddress.code());
+    assert_eq!(read(blind, 0, 64).0, Error::AccessDenied.code());
+    assert_eq!(read(0, 0, 64).0, Error::WrongObject.code());
+    assert_eq!(
+        call(&mut system, &mut user, A, call::READ, [log, 0, 0, 8]),
+        Error::BadAddress.code()
+    );
 }
 
 #[test]
