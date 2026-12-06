@@ -655,7 +655,13 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   wrapping long lines and scrolling. The text is UTF-8 and may carry the
   small set of VT escape sequences that `libs/console` documents: ink and
   paper colors, cursor moves along the line, erasing the rest of a row and
-  clearing the screen. A character the font lacks is drawn as `?`.
+  clearing the screen. A character the font lacks is drawn as `?`. The
+  shell sends only its own prompt and echo with escape sequences: text it
+  prints from files, network peers or services passes through
+  `adkos_console::printable`, which turns every control character into
+  `?`, so that text cannot move the cursor, change colors, erase what is
+  shown or draw the amber prompt. The only other writer, `selftest`, shows
+  the names of the kernel's checks.
   Scrolling moves the pixels of the text area up one row in a single copy
   and paints the last row, instead of redrawing glyphs.
 
