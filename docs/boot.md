@@ -623,7 +623,11 @@ data after relocation stays writable.
 Drivers are ordinary processes that hold device handles, so a driver only
 reaches the hardware it was given and a bug in it cannot touch the kernel.
 
-- **Display.** The loader reads the UEFI graphics output mode (32-bit RGB or
+- **Display.** Before printing, the loader switches the graphics output to
+  the screen's native resolution, from the first detailed timing of its
+  EDID, when exactly one output has an EDID and a 32-bit RGB or BGR mode of
+  that size exists whose framebuffer is at most 64 MiB; otherwise it keeps
+  the firmware's mode. The loader reads the UEFI graphics output mode (32-bit RGB or
   BGR framebuffers; anything else is reported as no display) and passes base,
   size, width, height and stride in the boot information. The kernel wraps it
   in a display object: `describe` returns the geometry and `map` maps the
