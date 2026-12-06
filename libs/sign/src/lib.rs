@@ -3,7 +3,7 @@
 #![allow(
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
-    reason = "cryptographic code on fixed-size blocks and limbs reads as its specification; known-answer tests, fuzzing and debug overflow checks guard it"
+    reason = "cryptographic code on fixed-size blocks and limbs reads as its specification; known-answer tests and debug overflow checks guard it"
 )]
 #![expect(
     clippy::cast_possible_truncation,

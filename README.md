@@ -1,6 +1,6 @@
 # adkos
 
-A capability-based microkernel operating system, written from scratch in Rust.
+A capability-based microkernel operating system, designed from scratch in Rust.
 
 I have wanted to build my own operating system since I was a kid. It was always
 too big for me; with AI, I finally am. More at [adkos.dev](https://adkos.dev).
@@ -184,7 +184,7 @@ docs/     design and guides
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
 [updates](docs/updates.md), [capsules and profiles](docs/capsules.md),
-[device authority](docs/authority.md),
+[device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
 ## License
