@@ -1028,7 +1028,12 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   from the TPM alone, is refused (`files refused an encrypted volume of an
   older format`) and left as it is: only an earlier release opens it;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
-  its sealed blob in `/file/users/machine`.
+  its sealed blob in `/file/users/machine`, unless the TPM holds the boot
+  counter, which only setting up an encrypted volume defines: `users` then
+  refuses it (`users unavailable reason=encrypted machine`) and `files` does
+  not serve it (`files refused a volume without encryption on an encrypted
+  machine`), so a disk swapped in, or a block driver that forges one, cannot
+  stand in for the encrypted disk.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `none` and

@@ -197,16 +197,6 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>,
             .ok()?;
             (answer.key.0, &[][..], answer.epoch)
         }
-        volume::Request::None(_) => {
-            let _: Result<volume::NoneResponse, _> = protocol::ask(
-                users,
-                encode,
-                (&mut buffer, &mut slot),
-                volume::SINCE,
-                no_failure,
-            );
-            return None;
-        }
         _ => return None,
     };
     Some((key.try_into().ok()?, Vec::from(header), epoch))
@@ -269,7 +259,7 @@ fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Option<u64> {
 /// and leaves the disk closed, so the shell does not wait for it forever.
 fn release_users(users: u64, counter: u64) {
     if counter != 0 {
-        tell_none(users);
+        let _ = tell_none(users);
     }
 }
 
@@ -277,12 +267,21 @@ fn no_failure(_: u32) -> Option<()> {
     None
 }
 
-/// Tells users that no volume is encrypted.
-fn tell_none(users: u64) {
-    let _ = ask(
+/// Tells `users` that no volume is encrypted; false when it refuses.
+fn tell_none(users: u64) -> bool {
+    let request = volume::Request::None(volume::NoneRequest::default());
+    let mut buffer = [0; MAX_MESSAGE];
+    let mut slot = 0;
+    let answer: Result<volume::NoneResponse, _> = protocol::ask(
         users,
-        &volume::Request::None(volume::NoneRequest::default()),
+        |bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
+        },
+        (&mut buffer, &mut slot),
+        volume::SINCE,
+        no_failure,
     );
+    answer.is_ok()
 }
 
 /// The header that `users` stored after the magic, or `None` when it does
@@ -412,10 +411,10 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         }
         let fresh = first.starts_with(SCRATCH);
         let encrypted = fresh || first.starts_with(CRYPT);
+        if asked {
+            continue;
+        }
         let mounted = if encrypted {
-            if asked {
-                continue;
-            }
             asked = true;
             open(users, disk, fresh, sectors)
         } else {
@@ -425,9 +424,16 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
                 first: 0,
             })
             .ok()
-            .inspect(|_| {
+            .filter(|_| {
                 asked = true;
-                tell_none(users);
+                let accepted = tell_none(users);
+                if !accepted {
+                    let _ = write(
+                        CONSOLE,
+                        b"files refused a volume without encryption on an encrypted machine",
+                    );
+                }
+                accepted
             })
         };
         if let Some(fs) = mounted {
@@ -450,7 +456,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         }
     }
     if !asked {
-        tell_none(users);
+        let _ = tell_none(users);
     }
     Ok(None)
 }
