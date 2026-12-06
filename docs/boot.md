@@ -26,8 +26,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
-   the boot information, exits boot services and translates the firmware
-   memory map into adkos memory kinds, sorted and merged.
+   the boot information and builds blocking tables for each VT-d unit (see
+   "DMA at the handover" below). It exits boot services, turns those units
+   on and translates the firmware memory map into adkos memory kinds, sorted
+   and merged.
 5. It enables write protection, loads the new page tables and jumps to the
    kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the
@@ -702,9 +704,30 @@ Not done yet: there is one keyboard layout.
 
 ## DMA at the handover
 
-Until ExitBootServices the firmware alone guards memory from DMA. After it,
-devices keep the bus mastering and IOMMU state the firmware left, and the
-kernel closes that window in two steps. Before either, it stops the boot when
+Until ExitBootServices the firmware alone guards memory from DMA. The loader
+then keeps every VT-d unit blocking until the kernel takes it over:
+
+- **Before ExitBootServices**, with the kernel and initrd already read, it
+  builds tables for each VT-d unit of segment 0 in pages of the kernel's own
+  memory type, which the kernel never reuses: a root table that lists no
+  device, so every device faults, except each device a reserved memory region
+  (RMRR) of the DMAR table lists, which is mapped to that region at the
+  region's own address, as the firmware needs for an integrated GPU's stolen
+  memory or its USB keyboard emulation. A region is mapped only when it
+  covers whole pages that the UEFI memory map reports as kept by the
+  firmware, so no device reaches memory the loader or the kernel uses. It
+  prints `iommu units=N ready to block`. While the boot framebuffer is shown, a unit whose whole scope is
+  display controllers is left as the firmware set it, as the kernel leaves it.
+- **Right after ExitBootServices**, before it enters the kernel, it points
+  each unit at those tables and turns translation on, or swaps them in under
+  translation the firmware left on. An invalidation queue the firmware left
+  on is first emptied and turned off, since the driver invalidates through
+  registers until the kernel starts its own queue. Doing it after the call
+  means no firmware code can turn the unit off again on its way out, and
+  between the call and this step only the loader's own code runs.
+
+The kernel's VT-d driver is the one the loader uses (`libs/iommu`). The
+kernel then closes the rest of the window in two steps. Before either, it stops the boot when
 the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
 table), or cannot be read to tell: it reaches only segment 0, so a device on
 another segment would keep its DMA. It prints `stopped: devices on a PCI segment other
@@ -728,12 +751,14 @@ without ACPI tables has segment 0 alone.
    own tables, which hold no device yet, so every device faults until it is
    isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
    whose entries are valid with reads and writes refused. It prints
-   `iommu units=N active=yes blocking=N pre-boot=yes|no`. A VT-d unit whose
-   whole scope resolves to display controllers is left as the firmware set it while
-   the boot framebuffer is shown, since the kernel does not yet map the
-   reserved memory regions (RMRR) an integrated GPU scans out of. For the
-   same reason a USB controller behind a blocking unit no longer serves the
-   firmware's keyboard emulation.
+   `iommu units=N active=yes blocking=N pre-boot=yes|no translating=N`,
+   where `translating` counts the VT-d units that already translated when the
+   kernel took them (through the loader's tables, or the firmware's). A VT-d
+   unit whose whole scope resolves to display controllers is left as the
+   loader or firmware set it while the boot framebuffer is shown, since the
+   kernel's own tables do not map the reserved memory regions an integrated
+   GPU scans out of. For the same reason a USB controller behind a blocking
+   unit no longer serves the firmware's keyboard emulation.
 
 The kernel never turns firmware protection off before its own blocking tables
 are in place. On VT-d, translation the firmware left on stays on: the kernel's

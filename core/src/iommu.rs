@@ -407,6 +407,14 @@ pub fn block(framebuffer: bool) -> usize {
         .count()
 }
 
+/// How many VT-d units already translated when the kernel took them, through tables the loader
+/// or the firmware set.
+pub fn found_translating() -> usize {
+    let units = &IOMMU.lock().units;
+    let translating = |remapper: &&Remapper| matches!(&remapper.engine, Engine::Intel(iommu) if iommu.found_translating());
+    units.iter().filter(translating).count()
+}
+
 fn serves_only_graphics(remapper: &Remapper) -> bool {
     let class = |source| (config(source, CLASS) >> 16) as u16;
     matches!(remapper.engine, Engine::Intel(_))

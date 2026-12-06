@@ -14,9 +14,11 @@ version = "0.1.0"
 name = "adkos-boot"
 version = "0.1.0"
 dependencies = [
+ "adkos-acpi",
  "adkos-bootinfo",
  "adkos-elf",
  "adkos-gpt",
+ "adkos-iommu",
  "adkos-keys",
  "adkos-sign",
 ]

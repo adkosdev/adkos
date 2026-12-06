@@ -43,6 +43,7 @@ const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 const DMAR_STRUCTURES: usize = 48;
 const HARDWARE_UNIT: u16 = 0;
+const RESERVED_MEMORY: u16 = 1;
 const INCLUDE_ALL: u8 = 1;
 const ENDPOINT: u8 = 1;
 const BRIDGE: u8 = 2;
@@ -243,6 +244,44 @@ pub fn remapping<'a>(
             && let Some(found) = hardware_unit(entry)
         {
             unit(found);
+        }
+    }
+    Ok(true)
+}
+
+/// A reserved memory region (RMRR) of the DMAR table: memory from `base` to `limit` inclusive that
+/// the firmware keeps for the DMA of the devices its scopes list, such as an integrated GPU's
+/// stolen memory or the buffers of the firmware's USB keyboard emulation (Intel VT-d
+/// specification, "Reserved Memory Region Reporting Structure").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReservedRegion<'a> {
+    pub segment: u16,
+    pub base: u64,
+    pub limit: u64,
+    pub scopes: Scopes<'a>,
+}
+
+/// Calls `region` with each reserved memory region the DMAR table lists, and returns whether the
+/// table exists. An entry shorter than its 24-byte header is skipped.
+pub fn reserved_regions<'a>(
+    memory: &'a impl PhysicalMemory,
+    rsdp: u64,
+    mut region: impl FnMut(ReservedRegion<'a>),
+) -> Result<bool, Error> {
+    let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
+        return Ok(false);
+    };
+    for entry in Structures::new(dmar, DMAR_STRUCTURES) {
+        let entry = entry.ok_or(Error::Truncated(address))?;
+        if dmar_kind(entry) == RESERVED_MEMORY
+            && let Some((header, scopes)) = entry.split_first_chunk::<24>()
+        {
+            region(ReservedRegion {
+                segment: u16::from_le_bytes([header[6], header[7]]),
+                base: u64_at(header, 8),
+                limit: u64_at(header, 16),
+                scopes: Scopes { bytes: scopes },
+            });
         }
     }
     Ok(true)

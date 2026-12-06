@@ -148,7 +148,8 @@ const SCENARIOS: [(&str, Check); 33] = [
             .iommu(Some("intel-iommu,intremap=off"))
             .nvme()
             .boot()?;
-        session.expect("adkos: iommu units=1 active=yes")?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
         session.expect("adkos: interrupt remapping=no")?;
         session.expect("adkos: dma refused for ")?;
         Ok(())

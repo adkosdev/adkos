@@ -47,6 +47,13 @@ impl Fake {
         }
     }
 
+    /// Whether queued invalidation is on, which makes the unit ignore register-based requests.
+    fn queued(&self) -> bool {
+        self.registers
+            .get(&STATUS)
+            .is_some_and(|&status| status as u32 & QUEUE_ON != 0)
+    }
+
     fn entry(&mut self, frame: u64, index: usize) -> u64 {
         self.table(frame)[index]
     }
@@ -83,7 +90,7 @@ impl Hardware for Fake {
                 self.registers
                     .insert(STATUS, value & !u64::from(FLUSH_WRITES));
             }
-            CONTEXT_COMMAND | IOTLB if !self.stuck => {
+            CONTEXT_COMMAND | IOTLB if !self.stuck && !self.queued() => {
                 let done = if offset == IOTLB { 1 << 57 } else { 1 << 59 };
                 let refused = self.refused == Some(offset);
                 self.registers
@@ -380,8 +387,10 @@ fn invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done() {
             .filter(|&&(at, value)| at == COMMAND && value as u32 & FLUSH_WRITES != 0)
             .count()
     };
-    assert_eq!(flushes(&fake), 1);
+    assert_eq!(flushes(&fake), 0);
     iommu.enable(&mut fake).unwrap();
+    assert_eq!(flushes(&fake), 1);
+    iommu.attach(&mut fake, 0x0020).unwrap();
     assert_eq!(flushes(&fake), 2);
     let iotlb = fake.writes.iter().find(|&&(at, _)| at == IOTLB).unwrap().1;
     assert_eq!(iotlb & DRAIN, DRAIN);
@@ -504,4 +513,46 @@ fn protected_memory_is_released_only_behind_the_unit_own_tables() {
             .iter()
             .any(|&(offset, _)| offset == PROTECTED_MEMORY)
     );
+}
+
+#[test]
+fn tables_built_before_the_unit_is_enabled_leave_its_registers_alone() {
+    let mut fake = Fake::new(
+        CAPABILITIES | CACHING_MODE | NEEDS_WRITE_FLUSH,
+        EXTENDED_CAPABILITIES,
+    );
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.alias(&mut fake, 0x0018, 0x0100).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x8000, 0x8000, 1).unwrap();
+    assert_eq!(fake.writes, []);
+}
+
+#[test]
+fn a_queue_the_firmware_left_on_is_emptied_and_stopped_before_the_unit_is_taken() {
+    let queued = |fake: &Fake| fake.registers[&STATUS] as u32 & QUEUE_ON != 0;
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    fake.registers
+        .insert(STATUS, u64::from(TRANSLATE | QUEUE_ON));
+    fake.registers.insert(QUEUE_TAIL, 2 << 4);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+    assert!(queued(&fake) && !fake.registers.contains_key(&ROOT));
+    fake.registers.insert(QUEUE_HEAD, 2 << 4);
+    iommu.enable(&mut fake).unwrap();
+    assert!(!queued(&fake));
+    assert_eq!(fake.registers[&STATUS] as u32 & TRANSLATE, TRANSLATE);
+    assert_eq!(fake.registers[&ROOT], iommu.root);
+
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.registers.insert(STATUS, u64::from(QUEUE_ON));
+    fake.registers.insert(QUEUE_ADDRESS, 0x9000);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    let stopped = fake
+        .writes
+        .iter()
+        .position(|&(at, value)| at == COMMAND && value as u32 & QUEUE_ON == 0);
+    let moved = fake.writes.iter().position(|&(at, _)| at == QUEUE_ADDRESS);
+    assert!(stopped.is_some() && stopped < moved);
 }
