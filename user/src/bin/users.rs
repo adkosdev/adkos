@@ -81,6 +81,14 @@ type Failure = &'static str;
 
 struct Tpm(Registers, Option<Buffers>);
 
+/// The kind of a salted session: a policy session releases a sealed object,
+/// an HMAC session authorizes creating one.
+#[derive(Clone, Copy)]
+enum SessionKind {
+    Policy,
+    Hmac,
+}
+
 #[derive(Clone, Copy)]
 struct Buffers {
     command: usize,
@@ -314,10 +322,11 @@ impl Tpm {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
         let policy = adkos_tpm::policy(hash, &boot);
-        let created = self.call(&adkos_tpm::create(primary.handle, secret, &policy, hash));
+        let object = self.create(&primary, hash, PATIENCE, |parent| {
+            adkos_tpm::create_sealed(parent, secret, &policy, hash)
+        });
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        let created = created?;
-        let object = adkos_tpm::sealed(&created).map_err(|_| "seal")?;
+        let object = object.map_err(|_| "seal")?;
         let mut line = Text::<64>::new();
         let _ = write!(
             line,
@@ -326,7 +335,7 @@ impl Tpm {
             profile.aes
         );
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        Ok(adkos_tpm::pin(profile, object, &primary.name))
+        Ok(adkos_tpm::pin(profile, &object, &primary.name))
     }
 
     /// Creates a Secure Boot key used with `auth`, under a primary of the
@@ -336,14 +345,11 @@ impl Tpm {
         let (hash, _) = self.bank()?;
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let created = self.call_within(
-            &adkos_tpm::create_signing_key(primary.handle, auth, hash),
-            KEY_PATIENCE,
-        );
+        let object = self.create(&primary, hash, KEY_PATIENCE, |parent| {
+            adkos_tpm::create_signing_key(parent, auth, hash)
+        });
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        let created = created?;
-        let object = adkos_tpm::sealed(&created).map_err(|_| "signing key")?;
-        Ok(adkos_tpm::pin(profile, object, &primary.name))
+        Ok(adkos_tpm::pin(profile, &object?, &primary.name))
     }
 
     /// The modulus of the Secure Boot key `blob`, once this TPM has loaded
@@ -423,27 +429,9 @@ impl Tpm {
         sealed: &adkos_tpm::Sealed,
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "NONCE is the size of the largest hash"
-        )]
-        let (nonce, fresh) = (
-            &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()],
-            &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()],
-        );
-        let (share, salt) = Self::share(hash, &primary.point)?;
-        let started = self.call(&adkos_tpm::session(primary.handle, nonce, &share, hash))?;
-        let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
-        let Ok((_, theirs)) = adkos_tpm::started(&started) else {
-            let _ = self.call(&adkos_tpm::flush(handle));
-            return Err("refused");
-        };
-        let session = adkos_tpm::Session {
-            handle,
-            hash,
-            key: adkos_tpm::session_key(hash, &salt, theirs, nonce),
-            nonce: Vec::from(theirs),
-        };
+        let fresh = &Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Policy)?;
+        let handle = session.handle;
         let answer = self
             .call(&adkos_tpm::policy_pcr(handle, hash))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
@@ -463,6 +451,71 @@ impl Tpm {
             let _ = self.call(&adkos_tpm::flush(handle));
         }
         secret
+    }
+
+    /// Starts a session of `kind` on `hash`, salted to `primary` with an
+    /// ECDH share, so that only the TPM can know its key.
+    fn start_session(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        hash: Hash,
+        kind: SessionKind,
+    ) -> Result<adkos_tpm::Session, Failure> {
+        let nonce = Self::nonce(hash)?;
+        let (share, salt) = Self::share(hash, &primary.point)?;
+        let start = match kind {
+            SessionKind::Policy => adkos_tpm::session(primary.handle, &nonce, &share, hash),
+            SessionKind::Hmac => adkos_tpm::hmac_session(primary.handle, &nonce, &share, hash),
+        };
+        let started = self.call(&start)?;
+        let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
+        let Ok((_, theirs)) = adkos_tpm::started(&started) else {
+            let _ = self.call(&adkos_tpm::flush(handle));
+            return Err("refused");
+        };
+        Ok(adkos_tpm::Session {
+            handle,
+            hash,
+            key: adkos_tpm::session_key(hash, &salt, theirs, &nonce),
+            nonce: Vec::from(theirs),
+        })
+    }
+
+    /// Creates an object under `primary` through a salted HMAC session that
+    /// hides its sensitive area on the bus, with `command` building the
+    /// request; answers the object once the TPM's answer is authenticated.
+    fn create(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        hash: Hash,
+        patience: u64,
+        command: impl Fn(&adkos_tpm::Parent<'_>) -> Vec<u8>,
+    ) -> Result<Vec<u8>, Failure> {
+        let nonce = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let parent = adkos_tpm::Parent {
+            handle: primary.handle,
+            name: &primary.name,
+            session: &session,
+            nonce: &nonce,
+        };
+        let answer = self.call_within(&command(&parent), patience);
+        let created = answer.and_then(|answer| {
+            adkos_tpm::created(&answer, &session, &nonce)
+                .map(Vec::from)
+                .map_err(|_| "create")
+        });
+        if created.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
+        created
+    }
+
+    /// A fresh nonce as long as `hash`'s digest.
+    fn nonce(hash: Hash) -> Result<Vec<u8>, Failure> {
+        let mut nonce = Vec::from(Self::fresh::<{ adkos_tpm::NONCE }>()?);
+        nonce.truncate(hash.size());
+        Ok(nonce)
     }
 
     fn fresh<const N: usize>() -> Result<[u8; N], Failure> {

@@ -41,7 +41,9 @@ const SIGNING: u32 = 0x0004_0472;
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
 const POLICY: u8 = 0x01;
+const HMAC_SESSION: u8 = 0x00;
 const ENCRYPT: u8 = 0x40;
+const DECRYPT: u8 = 0x20;
 const CLEAR: u16 = 0;
 const POLICY_PCR: u32 = 0x17f;
 const POLICY_AUTH_VALUE: u32 = 0x16b;
@@ -183,18 +185,19 @@ impl Command {
         self.u32(9).u32(session).u16(0).u8(0).u16(0)
     }
 
-    /// An auth area with the session handle, a nonce, the attributes and an
-    /// HMAC.
-    fn encrypted(self, session: &Session, nonce: &[u8], cp_hash: &[u8]) -> Self {
+    /// An auth area with the session handle, a nonce, `attributes` and an
+    /// HMAC over `cp_hash`, keyed with the session key and an empty auth
+    /// value.
+    fn session_auth(self, session: &Session, nonce: &[u8], attributes: u8, cp_hash: &[u8]) -> Self {
         let proof = hmac(
             session.hash,
             &session.key,
-            &[cp_hash, nonce, &session.nonce, &[ENCRYPT]],
+            &[cp_hash, nonce, &session.nonce, &[attributes]],
         );
         let auth = Self(Vec::new())
             .u32(session.handle)
             .sized(nonce)
-            .u8(ENCRYPT)
+            .u8(attributes)
             .sized(&proof)
             .0;
         self.u32(u32::try_from(auth.len()).unwrap_or(0))
@@ -327,9 +330,50 @@ pub fn primary(profile: Profile) -> Vec<u8> {
         .finish()
 }
 
+/// The parent a new object is created under, with its name, and the salted
+/// HMAC session that hides the object's sensitive area on the bus.
+#[derive(Debug)]
+pub struct Parent<'a> {
+    pub handle: u32,
+    pub name: &'a [u8],
+    pub session: &'a Session,
+    pub nonce: &'a [u8],
+}
+
+/// Creates an object under `parent` from its sensitive and public areas. The
+/// sensitive area, the first parameter, crosses the bus masked with a `KDFa`
+/// stream over the session key and both nonces (the decrypt attribute), and
+/// the HMAC authorizes the parent's empty auth value.
+fn create(parent: &Parent<'_>, sensitive: &[u8], public: &[u8]) -> Vec<u8> {
+    let session = parent.session;
+    let mask = kdfa(
+        session.hash,
+        &session.key,
+        b"XOR",
+        parent.nonce,
+        &session.nonce,
+        sensitive.len(),
+    );
+    let masked: Vec<u8> = sensitive.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+    let parameters = Command(Vec::new())
+        .sized(&masked)
+        .sized(public)
+        .u16(0)
+        .u32(0)
+        .0;
+    let cp_hash = session
+        .hash
+        .digest(&[&CREATE.to_be_bytes()[..], parent.name, &parameters].concat());
+    Command::new(true, CREATE)
+        .u32(parent.handle)
+        .session_auth(session, parent.nonce, DECRYPT, &cp_hash)
+        .bytes(&parameters)
+        .finish()
+}
+
 /// Seals `secret` under `parent` with `policy`, named with `hash`.
 #[must_use]
-pub fn create(parent: u32, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> {
+pub fn create_sealed(parent: &Parent<'_>, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> {
     let sensitive = Command(Vec::new()).u16(0).sized(secret).0;
     let public = Command(Vec::new())
         .u16(KEYED_HASH)
@@ -339,14 +383,7 @@ pub fn create(parent: u32, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> 
         .u16(NULL)
         .u16(0)
         .0;
-    Command::new(true, CREATE)
-        .u32(parent)
-        .authorized(PASSWORD)
-        .sized(&sensitive)
-        .sized(&public)
-        .u16(0)
-        .u32(0)
-        .finish()
+    create(parent, &sensitive, &public)
 }
 
 /// The public area of a Secure Boot key named with `hash`, up to its modulus:
@@ -368,21 +405,14 @@ fn signing_template(hash: Hash) -> Vec<u8> {
 /// Creates a Secure Boot key under `parent`, used with the auth value `auth`
 /// and named with `hash`.
 #[must_use]
-pub fn create_signing_key(parent: u32, auth: &[u8], hash: Hash) -> Vec<u8> {
+pub fn create_signing_key(parent: &Parent<'_>, auth: &[u8], hash: Hash) -> Vec<u8> {
     let sensitive = Command(Vec::new()).sized(auth).u16(0).0;
     let public = Command(signing_template(hash)).u16(0).0;
-    Command::new(true, CREATE)
-        .u32(parent)
-        .authorized(PASSWORD)
-        .sized(&sensitive)
-        .sized(&public)
-        .u16(0)
-        .u32(0)
-        .finish()
+    create(parent, &sensitive, &public)
 }
 
 /// The modulus of a Secure Boot key `object` (its sized private and public
-/// areas, as [`sealed`] answers them) named with `hash`, or `None` when its
+/// areas, as [`created`] answers them) named with `hash`, or `None` when its
 /// public area is not one [`create_signing_key`] makes.
 #[must_use]
 pub fn signing_modulus(object: &[u8], hash: Hash) -> Option<[u8; MODULUS]> {
@@ -411,6 +441,17 @@ pub fn load(parent: u32, sealed: &[u8]) -> Option<Vec<u8>> {
 /// whose responses can be encrypted with the session key.
 #[must_use]
 pub fn session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash) -> Vec<u8> {
+    start_session(key, nonce, share, hash, POLICY)
+}
+
+/// An HMAC session on `hash` salted to `key` with the ECDH share `share`,
+/// which authorizes a command and hides its first parameter.
+#[must_use]
+pub fn hmac_session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash) -> Vec<u8> {
+    start_session(key, nonce, share, hash, HMAC_SESSION)
+}
+
+fn start_session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash, kind: u8) -> Vec<u8> {
     let point = Command(Vec::new())
         .sized(&share[..32])
         .sized(&share[32..])
@@ -420,7 +461,7 @@ pub fn session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash) -> Vec<u8> 
         .u32(NOBODY)
         .sized(nonce)
         .sized(&point)
-        .u8(POLICY)
+        .u8(kind)
         .u16(XOR)
         .u16(hash.id())
         .u16(hash.id())
@@ -461,7 +502,7 @@ pub fn unseal(item: u32, name: &[u8], session: &Session, nonce: &[u8]) -> Vec<u8
         .digest(&[&UNSEAL.to_be_bytes()[..], name].concat());
     Command::new(true, UNSEAL)
         .u32(item)
-        .encrypted(session, nonce, &cp_hash)
+        .session_auth(session, nonce, ENCRYPT, &cp_hash)
         .finish()
 }
 
@@ -650,11 +691,48 @@ pub fn banks(response: &[u8]) -> Result<Vec<Hash>, u32> {
     Ok(banks)
 }
 
-pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
-    let mut reader = body(response)?;
-    reader.u32().ok_or(MALFORMED)?;
-    let (object, _) = reader.object().ok_or(MALFORMED)?;
+/// The created object, its sized private and public areas, once the
+/// response HMAC proves it came from the TPM.
+pub fn created<'r>(response: &'r [u8], session: &Session, nonce: &[u8]) -> Result<&'r [u8], u32> {
+    let (parameters, _, _) = authenticated(response, CREATE, session, nonce)?;
+    let (object, _) = Reader(parameters).object().ok_or(MALFORMED)?;
     Ok(object)
+}
+
+/// The response parameters of `code`, the TPM's new nonce and the session
+/// attributes, once the response HMAC, keyed with the session key and an
+/// empty auth value, proves they came from the TPM.
+fn authenticated<'r>(
+    response: &'r [u8],
+    code: u32,
+    session: &Session,
+    nonce: &[u8],
+) -> Result<(&'r [u8], &'r [u8], u8), u32> {
+    let mut reader = body(response)?;
+    if response.first_chunk() != Some(&SESSIONS.to_be_bytes()) {
+        return Err(MALFORMED);
+    }
+    let len = usize::try_from(reader.u32().ok_or(MALFORMED)?).map_err(|_| MALFORMED)?;
+    let parameters = reader.take(len).ok_or(MALFORMED)?;
+    let fresh = reader.sized().ok_or(MALFORMED)?;
+    let attributes = reader.u8().ok_or(MALFORMED)?;
+    let proof = reader.sized().ok_or(MALFORMED)?;
+    if !reader.0.is_empty() {
+        return Err(MALFORMED);
+    }
+    let hash = session.hash;
+    let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
+    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
+    let differences = expected
+        .iter()
+        .zip(proof)
+        .fold(u8::from(proof.len() != expected.len()), |any, (a, b)| {
+            any | (a ^ b)
+        });
+    if differences != 0 {
+        return Err(MALFORMED);
+    }
+    Ok((parameters, fresh, attributes))
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
@@ -678,34 +756,13 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 5], u32> {
 /// TPM, decrypted with the session key: the TPM masks it with a `KDFa` stream
 /// over its new nonce and the caller's.
 pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
-    let mut reader = body(response)?;
-    if response.first_chunk() != Some(&SESSIONS.to_be_bytes()) {
-        return Err(MALFORMED);
-    }
-    let len = usize::try_from(reader.u32().ok_or(MALFORMED)?).map_err(|_| MALFORMED)?;
-    let parameters = reader.take(len).ok_or(MALFORMED)?;
+    let (parameters, fresh, attributes) = authenticated(response, UNSEAL, session, nonce)?;
     let mut fields = Reader(parameters);
     let data = fields.sized().ok_or(MALFORMED)?;
-    let fresh = reader.sized().ok_or(MALFORMED)?;
-    let attributes = reader.u8().ok_or(MALFORMED)?;
-    let proof = reader.sized().ok_or(MALFORMED)?;
-    if !fields.0.is_empty() || !reader.0.is_empty() || attributes & ENCRYPT == 0 {
+    if !fields.0.is_empty() || attributes & ENCRYPT == 0 {
         return Err(MALFORMED);
     }
-    let hash = session.hash;
-    let rp_hash =
-        hash.digest(&[&0u32.to_be_bytes()[..], &UNSEAL.to_be_bytes(), parameters].concat());
-    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
-    let differences = expected
-        .iter()
-        .zip(proof)
-        .fold(u8::from(proof.len() != expected.len()), |any, (a, b)| {
-            any | (a ^ b)
-        });
-    if differences != 0 {
-        return Err(MALFORMED);
-    }
-    let mask = kdfa(hash, &session.key, b"XOR", fresh, nonce, data.len());
+    let mask = kdfa(session.hash, &session.key, b"XOR", fresh, nonce, data.len());
     Ok(data
         .iter()
         .zip(mask)
