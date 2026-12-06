@@ -184,12 +184,12 @@ fn bridges() -> Vec<Bridge> {
             if config(first, 0) & 0xffff == 0xffff {
                 continue;
             }
-            let functions = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
-                1
+            let last = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
+                first
             } else {
-                8
+                first | 7
             };
-            found.extend((first..first.saturating_add(functions)).filter_map(bridge));
+            found.extend((first..=last).filter_map(bridge));
         }
     }
     found

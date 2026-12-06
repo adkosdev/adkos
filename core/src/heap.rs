@@ -85,12 +85,10 @@ impl Heap {
     #[cfg_attr(kasan, sanitize(address = "off"))]
     fn refill(&mut self, class: usize, size: usize) -> bool {
         let span = size.max(PAGE);
-        let Some((start, end)) = self
-            .next
-            .checked_next_multiple_of(span as u64)
-            .and_then(|start| Some((start, start.checked_add(span as u64)?)))
-            .filter(|&(_, end)| end <= END)
-        else {
+        let Some(start) = self.next.checked_next_multiple_of(span as u64) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(span as u64).filter(|&end| end <= END) else {
             return false;
         };
         let pages = span / PAGE;
