@@ -92,3 +92,28 @@ fn a_disk_is_known_by_how_it_starts() {
     let too_long = [PREVIOUS, &u16::MAX.to_le_bytes()].concat();
     assert_eq!(kind(&area(&too_long, &[])), Kind::Previous(None));
 }
+
+#[test]
+fn a_header_is_replaced_in_the_older_copy() {
+    let first = new(b"first").unwrap();
+    let found = newest(&first).unwrap();
+    let (at, copy) = replace(&found, b"second").unwrap();
+    assert_eq!(at, COPY_SECTORS);
+    let mut area = first;
+    area[at * SECTOR..][..COPY].copy_from_slice(&copy);
+    let found = newest(&area).unwrap();
+    assert_eq!(
+        (found.index, found.generation, found.header),
+        (1, 1, &b"second"[..])
+    );
+    let (at, copy) = replace(&found, b"third").unwrap();
+    assert_eq!(at, 0);
+    area[..COPY].copy_from_slice(&copy);
+    assert_eq!(newest(&area).unwrap().header, b"third");
+    let last = Newest {
+        index: 0,
+        generation: u32::MAX,
+        header: b"",
+    };
+    assert_eq!(replace(&last, b"next"), None);
+}

@@ -163,13 +163,13 @@ impl Device for Volume {
 
 /// Asks users for the key of the volume, and for a new volume the header to
 /// store in it, with the value of the boot counter.
-fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>, u64)> {
+fn ask(users: u64, request: &volume::Request<'_>) -> Option<Answer> {
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let encode = |bytes: &mut [u8], handles: &mut [u64]| {
         request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    let (key, header, epoch) = match request {
+    let (key, header, epoch, adopt) = match request {
         volume::Request::New(_) => {
             let answer: volume::NewResponse<'_> = protocol::ask(
                 users,
@@ -179,7 +179,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>,
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, answer.header.0, answer.epoch)
+            (answer.key.0, answer.header.0, answer.epoch, false)
         }
         volume::Request::Open(_) => {
             let answer: volume::OpenResponse<'_> = protocol::ask(
@@ -190,11 +190,26 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>,
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, &[][..], answer.epoch)
+            (answer.key.0, answer.header.0, answer.epoch, answer.adopt)
         }
         _ => return None,
     };
-    Some((key.try_into().ok()?, Vec::from(header), epoch))
+    Some(Answer {
+        key: key.try_into().ok()?,
+        header: Vec::from(header),
+        epoch,
+        adopt,
+    })
+}
+
+/// What `users` answers `new` or `open` with: the volume key, the header to
+/// store (empty to keep the stored one), the boot counter's value and
+/// whether the volume adopts it.
+struct Answer {
+    key: [u8; KEY],
+    header: Vec<u8>,
+    epoch: u64,
+    adopt: bool,
 }
 
 /// Asks users to move the boot counter on, and answers its new value.
@@ -306,26 +321,36 @@ fn write_area(disk: &mut Disk, header: &[u8]) -> Option<()> {
 fn open(users: u64, disk: Disk, kind: &Kind<'_>, sectors: u64) -> Option<Fs<Volume>> {
     match kind {
         Kind::Scratch => format_encrypted(users, disk, sectors),
-        Kind::Current(newest) => mount_encrypted(users, disk, newest.header, area::SECTORS),
-        Kind::Previous(header) => {
-            mount_encrypted(users, disk, header.unwrap_or_default(), area::COPY_SECTORS)
-        }
+        Kind::Current(newest) => mount_encrypted(users, disk, newest.header, Some(newest)),
+        Kind::Previous(header) => mount_encrypted(users, disk, header.unwrap_or_default(), None),
         Kind::First | Kind::Plain => None,
     }
 }
 
-/// Asks `users` for the key that opens `header`, then mounts the volume from
-/// sector `first` if it is sealed and in step with the boot counter.
-fn mount_encrypted(users: u64, disk: Disk, header: &[u8], first: usize) -> Option<Fs<Volume>> {
-    let first = first as u64;
-    let request = volume::OpenRequest::default().with_header(Bytes(header));
-    let (key, _, epoch) = ask(users, &volume::Request::Open(request))?;
+/// Asks `users` for the key that opens `header`, then mounts the volume if
+/// it is sealed and in step with the boot counter. When `users` sealed a new
+/// machine secret, the header it answers replaces `stored` once the volume
+/// has recorded the epoch, so a cut in between leaves the old header, which
+/// is sealed again on the next boot. A new boot counter is adopted as the
+/// volume's epoch. A disk in the previous format, without `stored`, cannot
+/// take a new header and is never sealed again.
+fn mount_encrypted(
+    users: u64,
+    disk: Disk,
+    header: &[u8],
+    stored: Option<&area::Newest<'_>>,
+) -> Option<Fs<Volume>> {
+    let first = stored.map_or(area::COPY_SECTORS, |_| area::SECTORS) as u64;
+    let request = volume::OpenRequest::default()
+        .with_header(Bytes(header))
+        .with_replaceable(stored.is_some());
+    let answer = ask(users, &volume::Request::Open(request))?;
     let volume = Volume {
         disk,
-        cipher: Some(Xts::new(&key)),
+        cipher: Some(Xts::new(&answer.key)),
         first,
     };
-    let mounted = Fs::mount_sealed(volume, seal_key(&key));
+    let mounted = Fs::mount_sealed(volume, seal_key(&answer.key));
     if matches!(mounted, Err(Error::Denied)) {
         let _ = write(
             CONSOLE,
@@ -333,18 +358,48 @@ fn mount_encrypted(users: u64, disk: Disk, header: &[u8], first: usize) -> Optio
         );
     }
     let Ok(mut fs) = mounted else {
-        release_users(users, epoch);
+        release_users(users, answer.epoch);
         return None;
     };
-    check_epoch(users, &mut fs, epoch)?;
+    let adopted = !answer.adopt || fs.set_epoch(answer.epoch).is_ok();
+    let stored_new = answer.header.is_empty() || replace_header(&mut fs, stored, &answer.header);
+    if !adopted || !stored_new {
+        release_users(users, answer.epoch);
+        return None;
+    }
+    check_epoch(users, &mut fs, answer.epoch)?;
     Some(fs)
+}
+
+/// Writes `header` over the older copy of the header area, before the
+/// volume, and flushes it; tells the console either way.
+fn replace_header(fs: &mut Fs<Volume>, stored: Option<&area::Newest<'_>>, header: &[u8]) -> bool {
+    let disk = &mut fs.device_mut().disk;
+    let replaced = stored
+        .and_then(|stored| area::replace(stored, header))
+        .is_some_and(|(at, copy)| {
+            let sectors = copy.as_chunks::<BLOCK>().0;
+            (at..)
+                .zip(sectors)
+                .all(|(at, sector)| disk.write(at as u64, sector))
+                && disk.flush()
+        });
+    let line: &[u8] = if replaced {
+        b"files replaced the volume header"
+    } else {
+        b"files cannot replace the volume header"
+    };
+    let _ = write(CONSOLE, line);
+    replaced
 }
 
 /// Asks `users` for a new key and header, writes the header area and
 /// formats a sealed volume after it.
 fn format_encrypted(users: u64, mut disk: Disk, sectors: u64) -> Option<Fs<Volume>> {
     let request = volume::Request::New(volume::NewRequest::default());
-    let (key, header, epoch) = ask(users, &request)?;
+    let Answer {
+        key, header, epoch, ..
+    } = ask(users, &request)?;
     write_area(&mut disk, &header)?;
     let first = area::SECTORS as u64;
     let volume = Volume {

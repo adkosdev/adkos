@@ -889,6 +889,41 @@ fn start_disk(console: &mut Console) -> fmt::Result {
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
     match accounts::call::<accounts::StartResponse>(USERS, &request, &mut reply, &mut slot) {
         Ok(_) => writeln!(console, "disk open"),
+        Err(accounts::Fault::Failed(accounts::Failure::Reseal)) => reseal_disk(console),
+        Err(fault) => refused(fault, console),
+    }
+}
+
+/// Opens a disk whose TPM no longer releases its secret with the recovery
+/// code and seals it to this machine again, with a new disk password, or a
+/// new server secret when none is typed.
+fn reseal_disk(console: &mut Console) -> fmt::Result {
+    let mut code = [0; LINE];
+    let code = ask_secret(
+        console,
+        format_args!(
+            "tpm changed: type the disk recovery code; each user then needs their recovery key"
+        ),
+        &mut code,
+    )?;
+    let (mut password, mut again) = ([0; LINE], [0; LINE]);
+    let asked = format_args!("new disk password, or nothing for a server:");
+    let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
+        return writeln!(console, "error: passwords differ");
+    };
+    let request = accounts::Request::Reseal(
+        accounts::ResealRequest::default()
+            .with_code(Text(code))
+            .with_password(Text(password)),
+    );
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
+        Ok(sealed) if sealed.secret.0.is_empty() => writeln!(console, "disk open and sealed again"),
+        Ok(sealed) => writeln!(
+            console,
+            "disk open and sealed again\ndisk secret: {}",
+            sealed.secret.0
+        ),
         Err(fault) => refused(fault, console),
     }
 }
