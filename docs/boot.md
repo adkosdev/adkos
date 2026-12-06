@@ -252,6 +252,7 @@ Space separated. Unknown options are reported and ignored.
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
+| `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
 | `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone (see [Self-test](#self-test)) |
 
 ## Self-test
@@ -1323,16 +1324,20 @@ empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
 once something happens or the patience runs out.
 
-The `echo` program is the first client. It listens on TCP and UDP port 7 and
-sends every byte back. `net` reports `net ok mac=... ip=... mask=...
-router=...`, then the router's MAC, and logs every TCP connection it accepts
-and closes. The boot scenarios attach a QEMU user network that forwards a
-host UDP and a host TCP port to port 7. They expect the lease, the router, an
-echoed datagram, and 100 000 bytes sent over TCP to come back intact before
-the connection closes. Then the shell runs `do /net/tcp/10.0.2.2:<port> send
-hola adkos` against a TCP server on the host: the host must receive the line,
-and the shell must print the host's answer. The same command to a closed host
-port must end with `error: PeerClosed`.
+The `echo` program, started only with the `echo` boot option, is a test
+client: it listens on TCP and UDP port 7 and sends every byte back. A normal
+boot starts no listener. `net` ends a client whose channel has no other end,
+so it serves only the shell when `echo` is not started. `net` reports `net ok
+mac=... ip=... mask=... router=...`, then the router's MAC, and logs every TCP
+connection it accepts and closes. The boot scenarios set `echo` and attach a
+QEMU user network that forwards a host UDP and a host TCP port to port 7.
+They expect the lease, the router, an echoed datagram, and 100 000 bytes sent
+over TCP to come back intact before the connection closes. Then the shell runs
+`do /net/tcp/10.0.2.2:<port> send hola adkos` against a TCP server on the
+host: the host must receive the line, and the shell must print the host's
+answer. The same command to a closed host port must end with `error:
+PeerClosed`. The self-test scenario sets no `echo` and checks that a datagram
+to port 7 gets no answer.
 
 Timeouts use the `clock` call (one second before a retransmission, two
 seconds between DHCP discovers), and DHCP transaction ids and initial
