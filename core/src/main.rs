@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "adkos only targets 64-bit CPUs"
@@ -9,6 +8,7 @@
 
 extern crate alloc;
 
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod arch;
 mod heap;
 mod iommu;
@@ -59,7 +59,10 @@ fn allocate_frame() -> Option<u64> {
 
 fn allocate_contiguous(pages: u32) -> Option<u64> {
     let address = FRAMES.lock().as_mut()?.allocate_contiguous(pages)?;
-    Some(handed_out(address, u64::from(pages) * FRAME_SIZE as u64))
+    Some(handed_out(
+        address,
+        u64::from(pages).saturating_mul(FRAME_SIZE as u64),
+    ))
 }
 
 fn allocate_large() -> Option<u64> {
@@ -93,10 +96,14 @@ struct Machine {
 }
 
 impl Write for Machine {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`len` goes back to 0 when it reaches `LINE`"
+    )]
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for byte in text.bytes() {
             self.line[self.len] = byte;
-            self.len += 1;
+            self.len = self.len.saturating_add(1);
             if byte == b'\n' || self.len == LINE {
                 let _guard = user::OUTPUT.lock();
                 self.serial.write_bytes(&self.line[..self.len]);
@@ -248,10 +255,12 @@ impl Platform for Machine {
 }
 
 fn clock() -> u64 {
-    arch::ticks() * 1000 / u64::from(TIMER_HZ)
+    arch::ticks().saturating_mul(MILLISECONDS_PER_TICK)
 }
 
 const TIMER_HZ: u32 = 100;
+/// A tick in milliseconds; `TIMER_HZ` divides 1000.
+const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 const PAGE: u64 = 4096;
 /// The top of the 32-bit space, which x86 chipsets keep for their own
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
@@ -273,16 +282,19 @@ const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
 fn place_registers(random: Option<u64>) {
-    let start = REGISTERS_START + adkos_bootinfo::slide(random, REGISTERS_ROOM, arch::LARGE);
+    let start =
+        REGISTERS_START.saturating_add(adkos_bootinfo::slide(random, REGISTERS_ROOM, arch::LARGE));
     REGISTERS.store(start, Ordering::Relaxed);
     REGISTERS_NEXT.store(start, Ordering::Relaxed);
 }
 
 fn map_page(physical: u64) -> Option<u64> {
     let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
-    let end = REGISTERS.load(Ordering::Relaxed) + REGISTERS_SIZE;
+    let end = REGISTERS
+        .load(Ordering::Relaxed)
+        .saturating_add(REGISTERS_SIZE);
     (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
-        .then_some(page + physical % PAGE)
+        .then_some(page.saturating_add(physical % PAGE))
 }
 
 struct IoApic(*mut u32);
@@ -313,7 +325,7 @@ fn route_legacy(line: u8, owner: u32) -> Option<u8> {
             continue;
         };
         let apic = IoApic(with_exposed_provenance_mut(window as usize));
-        let entries = (apic.read(VERSION) >> 16 & 0xff) + 1;
+        let entries = (apic.read(VERSION) >> 16 & 0xff).saturating_add(1);
         let Some(index) = route
             .gsi
             .checked_sub(controller.base)
@@ -336,8 +348,9 @@ fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         } else {
             (entry >> 32) as u32
         };
-        apic.write(REDIRECTIONS + 2 * index + 1, high);
-        apic.write(REDIRECTIONS + 2 * index, low | entry as u32);
+        let redirection = REDIRECTIONS.saturating_add(index.saturating_mul(2));
+        apic.write(redirection.saturating_add(1), high);
+        apic.write(redirection, low | entry as u32);
         return Some(vector);
     }
     None
@@ -356,7 +369,7 @@ impl PhysicalMemory for Firmware<'_> {
             .any(|region| region.start <= address && end <= region.end())
             .then(|| {
                 let pointer = core::ptr::with_exposed_provenance::<u8>(
-                    (self.physical_offset + address) as usize,
+                    self.physical_offset.saturating_add(address) as usize,
                 );
                 // SAFETY: the range was checked to lie inside a region of the memory map, mapped through the physical window.
                 unsafe { core::slice::from_raw_parts(pointer, len) }
@@ -392,14 +405,14 @@ fn discover(
         .ok()
         .flatten()
         .map(|tpm| (tpm.base, tpm.crb));
-    let (mut units, mut started) = (0, 0);
+    let (mut units, mut started) = (0_usize, 0_usize);
     let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
-        units += 1;
-        started += usize::from(iommu::start(&unit));
+        units = units.saturating_add(1);
+        started = started.saturating_add(usize::from(iommu::start(&unit)));
     });
     let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
-        units += 1;
-        started += usize::from(iommu::start_amd(&unit));
+        units = units.saturating_add(1);
+        started = started.saturating_add(usize::from(iommu::start_amd(&unit)));
     });
     if [intel, amd].iter().any(|found| *found != Ok(false)) {
         iommu::mark_present(intel.is_ok() && amd.is_ok());
@@ -440,7 +453,7 @@ fn discover(
 
 impl Machine {
     fn direct_map<T>(&self, physical: u64) -> *mut T {
-        with_exposed_provenance_mut((self.physical_offset + physical) as usize)
+        with_exposed_provenance_mut(self.physical_offset.saturating_add(physical) as usize)
     }
 }
 

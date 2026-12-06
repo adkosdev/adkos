@@ -56,7 +56,7 @@ impl Access<'_> {
             .map_large(address, physical, crate::allocate_frame);
         if !mapped {
             for page in (0..LARGE).step_by(PAGE as usize) {
-                crate::free_frame(physical + page);
+                crate::free_frame(physical.saturating_add(page));
             }
         }
         mapped
@@ -85,9 +85,10 @@ impl UserAccess for Access<'_> {
             .ok()
             .and_then(crate::allocate_contiguous)
             .ok_or(false)?;
-        let Some(address) = self.map_physical(physical, pages * PAGE, (true, false)) else {
+        let Some(address) = self.map_physical(physical, pages.saturating_mul(PAGE), (true, false))
+        else {
             for page in 0..pages {
-                crate::free_frame(physical + page * PAGE);
+                crate::free_frame(physical.saturating_add(page.saturating_mul(PAGE)));
             }
             return Err(false);
         };
@@ -100,27 +101,26 @@ impl UserAccess for Access<'_> {
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
-        let start = (0..8)
+        let (start, end) = (0..8)
             .map(|_| random_page(CODE_START).next_multiple_of(align))
-            .find(|&start| {
-                start
-                    .checked_add(size)
-                    .is_some_and(|end| self.space.free(start, end))
+            .find_map(|start| {
+                let end = start.checked_add(size)?;
+                self.space.free(start, end).then_some((start, end))
             })?;
-        let end = start + size;
         let mut address = start;
         while address < end {
-            if address.is_multiple_of(LARGE) && end - address >= LARGE && self.map_large(address) {
-                address += LARGE;
+            let room = end.saturating_sub(address);
+            if address.is_multiple_of(LARGE) && room >= LARGE && self.map_large(address) {
+                address = address.saturating_add(LARGE);
             } else if self
                 .space
                 .map(address, true, false, crate::allocate_frame)
                 .is_some()
             {
-                address += PAGE;
+                address = address.saturating_add(PAGE);
             } else {
-                self.space
-                    .unmap_heap(start, (address - start) / PAGE, crate::free_frame);
+                let mapped = address.saturating_sub(start) / PAGE;
+                self.space.unmap_heap(start, mapped, crate::free_frame);
                 return None;
             }
         }
@@ -153,7 +153,7 @@ impl UserAccess for Access<'_> {
 
     fn stats(&mut self) -> Stats {
         Stats {
-            free_kib: crate::free_frames() as u64 * (PAGE / 1024),
+            free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
             ticks: arch::ticks(),
             usage: arch::usage(),
         }
@@ -204,7 +204,8 @@ impl UserAccess for Access<'_> {
     }
 
     fn held(&mut self) -> u64 {
-        self.space.held() + self.device.map_or(0, |pci| crate::iommu::tables(&pci))
+        let tables = self.device.map_or(0, |pci| crate::iommu::tables(&pci));
+        self.space.held().saturating_add(tables)
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
@@ -229,7 +230,8 @@ struct Session<'a> {
 }
 
 fn random_page(start: u64) -> u64 {
-    start + arch::random() % REGION_PAGES * PAGE
+    let page = arch::random() % REGION_PAGES;
+    start.saturating_add(page.saturating_mul(PAGE))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -322,7 +324,12 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
         && (0..STACK_PAGES).all(|page| {
             space
-                .map(stack + page * PAGE, true, false, crate::allocate_frame)
+                .map(
+                    stack.saturating_add(page.saturating_mul(PAGE)),
+                    true,
+                    false,
+                    crate::allocate_frame,
+                )
                 .is_some()
         });
     let device = SYSTEM.lock().device(id);
@@ -335,11 +342,11 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             device,
             outcome: None,
         };
-        let top = stack + STACK_PAGES * PAGE - 8;
+        let top = stack.saturating_add(STACK_PAGES * PAGE).saturating_sub(8);
         enter(
             &mut session,
             roots,
-            code + executable.entry(),
+            code.saturating_add(executable.entry()),
             top,
             argument,
         );
@@ -416,10 +423,10 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
         return false;
     }
     for segment in executable.segments() {
-        let start = base + segment.address;
-        let first = start - start % PAGE;
-        let data_end = start + segment.data.len() as u64;
-        for page in (first..base + segment.end()).step_by(PAGE as usize) {
+        let start = base.saturating_add(segment.address);
+        let first = start.saturating_sub(start % PAGE);
+        let data_end = start.saturating_add(segment.data.len() as u64);
+        for page in (first..base.saturating_add(segment.end())).step_by(PAGE as usize) {
             let Some(bytes) = space.map(
                 page,
                 segment.writable,
@@ -428,16 +435,23 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
             ) else {
                 return false;
             };
-            let (from, to) = (start.max(page), data_end.min(page + PAGE));
+            let (from, to) = (start.max(page), data_end.min(page.saturating_add(PAGE)));
             if from < to {
-                let source = (from - start) as usize..(to - start) as usize;
-                bytes[(from - page) as usize..(to - page) as usize]
-                    .copy_from_slice(&segment.data[source]);
+                let within = |origin: u64| {
+                    from.saturating_sub(origin) as usize..to.saturating_sub(origin) as usize
+                };
+                let (Some(target), Some(source)) =
+                    (bytes.get_mut(within(page)), segment.data.get(within(start)))
+                else {
+                    return false;
+                };
+                target.copy_from_slice(source);
             }
         }
     }
     executable.relocations().all(|(offset, addend)| {
-        space.write(base + offset, &(base.wrapping_add(addend)).to_le_bytes())
+        base.checked_add(offset)
+            .is_some_and(|at| space.write(at, &(base.wrapping_add(addend)).to_le_bytes()))
     })
 }
 
