@@ -1,0 +1,85 @@
+# Audited code
+
+Part of the [foundations](FOUNDATIONS.md).
+
+The base prefers audited or widely used code to its own. Where an audited or
+widely used `no_std` crate does what a part of the base does, the crate
+replaces our code; our code stays only where no such crate exists, where the
+part defines one of our own formats, or where it is the trusted core that the
+kernel's proofs will cover. Code written and checked by one author is the
+riskiest code in a system, above all in cryptography and in parsers of
+untrusted input.
+
+## Which crate is accepted
+
+A crate compiled into an image must meet every rule below. A crate that misses
+one is not used, and the part stays in our code.
+
+1. **Assurance**, in this order of preference: a formal proof of the code
+   itself (as HACL\* and libcrux give), a public independent audit of the
+   version used or a later diff of it, or wide use with a `safe-to-deploy`
+   audit imported by `cargo vet` from one of the organizations in
+   [what each tool covers](FOUNDATIONS.md#what-each-tool-covers).
+2. **No format changes.** It reads and writes exactly what our code did:
+   official vectors and our existing tests pass before and after the switch,
+   so no key, signature, sealed blob, disk, wire message or boot image
+   changes. A switch that would change a format is asked of the project owner
+   first.
+3. **Fits the image.** `no_std`, without `alloc` where the loader or kernel
+   uses it, builds for `x86_64-unknown-none` without SSE, default features off
+   and only the portable backend unless a vector backend is checked too.
+4. **Our checks still apply.** The timing tests run against a cryptographic
+   crate as they ran against our code, and the fuzz targets, proofs and boot
+   scenarios of the part it replaces keep running against it.
+5. **Pinned and reviewed.** One version in `Cargo.lock`, accepted by
+   `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
+   reason stated in the pull request that brings it. The first crate in an
+   image also updates the supply chain row of [Known debt](debt.md#known-debt).
+
+Each crate sits behind the module of ours that used to hold the code, so the rest of the
+base does not change when a crate is switched, and one that later loses its
+footing can be replaced in one place.
+
+## Inventory
+
+Every part that does cryptography or parses untrusted input, and the other
+parts a crate could take, with the crate and whether it does.
+Each switch is one pull request, in the order of the first table: the code
+that guards the most, or faces the most hostile input, first.
+
+### Switched, in this order
+
+| Part | Faces | Replacement | Assurance |
+|------|-------|-------------|-----------|
+| ML-DSA-65 and SHAKE (`libs/sign`) | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)) |
+| Ed25519 (`libs/sign`) | images and key lists at boot | `ed25519-dalek`, `curve25519-dalek` | [audited by Quarkslab](https://blog.quarkslab.com/security-audit-of-dalek-libraries.html); widely used |
+| Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | any network peer | `smoltcp` | widely used and fuzzed; no public audit |
+| P-256 ECDH (`libs/crypto`) | the TPM bus | `p256` | [audited by zkSecurity](https://reports.zksecurity.xyz/reports/near-p256/) in 2025 (field and group arithmetic; constant time was out of scope, so the timing tests decide) |
+| ELF (`libs/elf`) | every program image | `object`, read-only ELF | widely used (the Rust standard library's backtraces), fuzzed |
+| AES-256 (`libs/crypto`) | disk sectors, sealing | `aes`, portable bitsliced backend | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's AES-GCM |
+| ChaCha20 (kernel random pool) | every key drawn | `chacha20` | reviewed by NCC Group in 2020 with RustCrypto's ChaCha20-Poly1305, as above |
+| SHA-256, SHA-384, SHA-512, HMAC-SHA512, BLAKE2b (`libs/crypto`, `libs/sign`) | measured boot, TPM, tags | `libcrux-sha2`, `libcrux-hmac`, `libcrux-blake2`, or else `sha2`, `hmac`, `blake2` | the libcrux ones derived from HACL\*, proved; the others widely used |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/tpm`, `libs/wire`) | disks, firmware, the TPM, other processes | `zerocopy`, one library per pull request | built by Google, checked with Kani and Miri; used in [the Linux kernel](https://rust.docs.kernel.org/src/zerocopy/lib.rs.html) and Fuchsia |
+| VT escape sequences (`libs/console`) | text from programs | `vte` | widely used (Alacritty) |
+| UEFI calls (`boot`) | the firmware | `uefi` | widely used; moves our `unsafe` at the firmware boundary into it |
+| Argon2id (`libs/crypto`) | passwords | `argon2`, if an audit or an imported review is found | otherwise kept |
+
+### Kept as ours
+
+| Part | Why |
+|------|-----|
+| SLH-DSA (`libs/sign`) | no audited or proved crate exists; checked by a NIST vector and our tests, and gets the NIST ACVP vectors |
+| XTS mode, sealing construction, key derivation (`libs/crypto`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
+| Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
+| Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
+| ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
+| GPT (`libs/gpt`) | no `no_std` crate; gets `zerocopy` for its layouts |
+| TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std`; gets `zerocopy` |
+| HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
+| `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
+| Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
+| Shell and terminal | not a parser of hostile input beyond the VT sequences above |
+
+TLS ([roadmap](roadmap.md) item 9) is not written by hand when it comes: it
+uses `rustls`, [audited by Cure53](https://cure53.de/pentest-report_rustls.pdf), with hybrid key exchange
+(X25519MLKEM768) only and a provider that meets these rules.

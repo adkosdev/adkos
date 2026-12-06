@@ -5,15 +5,16 @@ Status: the reference for every design decision, together with [architecture.md]
 ## Vision
 
 adkos is a base, not a finished product. The project builds a minimal
-operating system written from scratch in Rust: the kernel, its stable
+operating system designed from scratch in Rust: the kernel, its stable
 interfaces, the drivers needed to boot and test it, and the tools and
 documentation to build on it. It is not designed around any app, desktop or
 device. Apps, services, desktops, systems for phones or devices and most
 drivers are what others build on top, as ordinary isolated programs, and the
-base assumes nothing about them. Every subsystem is our own design and our own
-code. We study the history of operating systems to keep what proved right and
-discard what proved wrong, and we do not copy code or graft pieces from other
-projects.
+base assumes nothing about them. Every subsystem is our own design. Its code is
+ours, or an audited or widely used crate where one does the same work
+([audited code](dependencies.md)); we do not graft in other systems' kernels
+or drivers. We study the history of operating systems to keep what proved
+right and discard what proved wrong.
 
 The base has three aims, with the same weight:
 
@@ -71,7 +72,7 @@ what works and where they fall short.
   - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
   - *Sweep at each phase end.* Dead and duplicated code is removed when a phase closes.
 - **Efficiency per watt, behind security.** Every profile, from a server to a laptop or a phone, gets the most work out of each joule and each byte: idle hardware sleeps, background work waits or runs on efficient cores, and unused memory is given back. An efficiency measure is accepted only when it weakens no security property and, under the performance policy, leaves no benchmark median worse; otherwise it is left out.
-- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when checked (`cargo xtask deny`) and reviewed (`cargo xtask vet`): today libfuzzer-sys for the fuzzers, proptest for the `adkfs` property tests and Loom for the ring's interleavings.
+- **Own design, audited code.** The design is ours; the code is audited or widely used wherever such code exists. An audited or widely used `no_std` crate replaces our code for the same work, above all in cryptography and in parsers of untrusted input, when it meets the rules of [audited code](dependencies.md), which also lists every part and whether it is switched. Our code stays where no such crate exists, for our own formats, and in the small trusted core of the kernel. No third-party drivers in the base. Every external crate is checked (`cargo xtask deny`) and reviewed (`cargo xtask vet`); host tooling may also use crates that do not ship, such as libfuzzer-sys, proptest and Loom.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust. The heap allocator and the user runtime's DMA, shared-memory and allocator code are still exceptions, listed in [Known debt](debt.md#known-debt).
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
@@ -142,11 +143,11 @@ In [architecture.md](architecture.md).
 - **Language**: identifiers, crates, files, commits and docs in English.
 - **No comments**: code explains itself through names, types and small functions. The exceptions are documentation comments (`///` and `//!`) and a `// SAFETY:` comment, required on every `unsafe` block and `unsafe impl` in `core`, `boot` and the user runtime, stating the invariants that make it sound; `clippy::undocumented_unsafe_blocks` enforces it.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
-- **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions. `clippy::indexing_slicing` and `clippy::arithmetic_side_effects` are denied too, so a hostile length or offset cannot panic or wrap: code uses `get`, slice splitting and checked, saturating or wrapping arithmetic, which states what happens at the edge. Tests may index. `libs/crypto` and `libs/sign` are exempt for good, since their fixed-size block and limb arithmetic reads as its specification and known-answer tests, fuzzing and debug overflow checks guard it, and so is `xtask`, a host tool. Where an invariant bounds an index or a sum, a narrow `#[expect]` names it.
+- **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions. `clippy::indexing_slicing` and `clippy::arithmetic_side_effects` are denied too, so a hostile length or offset cannot panic or wrap: code uses `get`, slice splitting and checked, saturating or wrapping arithmetic, which states what happens at the edge. Tests may index. `libs/crypto` and `libs/sign` are exempt for good, since their fixed-size block and limb arithmetic reads as its specification and known-answer tests and debug overflow checks guard it, and so is `xtask`, a host tool. Where an invariant bounds an index or a sum, a narrow `#[expect]` names it.
 - **Documentation**: `cargo xtask lint` builds every crate's documentation, private items included, and fails on any rustdoc warning, such as a link to an item that does not exist.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it. The exceptions still left are in [Known debt](debt.md#known-debt).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
-- **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
+- **Dependencies**: `no_std`; the kernel's trusted core written in-house, other parts on the crates of [audited code](dependencies.md); toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
 
 ## Repository layout
