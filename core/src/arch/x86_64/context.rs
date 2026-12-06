@@ -44,7 +44,7 @@ pub fn initial_frame(top: u64, argument: u64) -> ([u64; SAVED + 1], u64) {
     let mut frame = [0; SAVED + 1];
     frame[R12] = argument;
     frame[SAVED] = (&raw const adkos_thread_start).addr() as u64;
-    (frame, top - size_of_val(&frame) as u64)
+    (frame, top.saturating_sub(size_of_val(&frame) as u64))
 }
 
 pub fn enable_interrupts() {

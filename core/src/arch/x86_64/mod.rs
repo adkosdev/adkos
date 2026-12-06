@@ -180,6 +180,7 @@ pub fn jitter() -> u64 {
     let mut index = start;
     for step in 0..64 {
         index = index.wrapping_mul(5).wrapping_add(step) % 64;
+        #[expect(clippy::indexing_slicing, reason = "`index` is reduced modulo 64")]
         let slot = &mut memory[index as usize];
         *slot = core::hint::black_box(slot.wrapping_add(start));
     }
@@ -193,7 +194,9 @@ fn timestamp() -> u64 {
 }
 
 pub fn physical_window(physical: u64) -> usize {
-    (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize
+    PHYSICAL_OFFSET
+        .load(Ordering::Relaxed)
+        .saturating_add(physical) as usize
 }
 
 pub fn flush_frame(frame: *mut u8) {
@@ -215,22 +218,21 @@ pub fn clear_frame(physical: u64) {
 /// Copies `bytes` into the frame at `physical` from `offset`, within the frame.
 pub fn write_frame(physical: u64, offset: u64, bytes: &[u8]) {
     let start = offset as usize;
-    assert!(start <= PAGE as usize && bytes.len() <= PAGE as usize - start);
+    assert!(start <= PAGE as usize && bytes.len() <= (PAGE as usize).saturating_sub(start));
     let target = table(physical).cast::<u8>().wrapping_add(start);
     // SAFETY: the range lies in a frame of live shared memory, mapped through the physical window; no reference is made, so a process that maps it only sees the bytes change.
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
 fn table(physical: u64) -> *mut [u64; 512] {
-    core::ptr::with_exposed_provenance_mut(
-        (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize,
-    )
+    core::ptr::with_exposed_provenance_mut(physical_window(physical))
 }
 
 fn unmap_lower_half(physical_offset: u64) {
     let root = root_table();
-    let table =
-        core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root) as usize);
+    let table = core::ptr::with_exposed_provenance_mut::<[u64; 512]>(
+        physical_offset.saturating_add(root) as usize,
+    );
     // SAFETY: the root table is mapped through the physical window and the lower half is no longer used once the kernel runs.
     unsafe {
         (&mut *table)[..LOWER_HALF_ENTRIES].fill(NOT_PRESENT);
@@ -275,6 +277,10 @@ fn leaf(
 }
 
 /// The entry that maps `virtual_address` at `depth` (0 for the last level), creating the tables above it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a slot is masked to 9 bits, below 512"
+)]
 fn entry(
     mut physical: u64,
     virtual_address: u64,
@@ -282,8 +288,11 @@ fn entry(
     user: bool,
     mut allocate: impl FnMut() -> Option<u64>,
 ) -> Option<*mut u64> {
-    let slot = |level: u32| ((virtual_address >> (12 + 9 * level)) & 511) as usize;
-    for level in (depth + 1..4).rev() {
+    let slot = |level: u32| {
+        let shift = level.saturating_mul(9).saturating_add(12);
+        ((virtual_address >> shift) & 511) as usize
+    };
+    for level in (depth.saturating_add(1)..4).rev() {
         // SAFETY: page tables are mapped through the physical window and only changed under the heap or stack locks.
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
         if *entry & PRESENT == 0 {

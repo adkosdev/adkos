@@ -248,13 +248,13 @@ impl AddressSpace {
         depth: u32,
         mut allocate: impl FnMut() -> Option<u64>,
     ) -> Option<*mut u64> {
-        let mut allocated = 0;
+        let mut allocated = 0_u64;
         let entry = table_entry(self.root, address, depth, true, || {
             let table = allocate()?;
-            allocated += 1;
+            allocated = allocated.saturating_add(1);
             Some(table)
         });
-        self.allocated += allocated;
+        self.allocated = self.allocated.saturating_add(allocated);
         self.mirror(address);
         debug_assert!(allocated == 0 || self.top_entries().is_some());
         entry
@@ -285,7 +285,7 @@ impl AddressSpace {
             return None;
         }
         let frame = allocate()?;
-        self.allocated += 1;
+        self.allocated = self.allocated.saturating_add(1);
         let writable = if writable { WRITABLE } else { 0 };
         let flags = writable | if executable { 0 } else { NO_EXECUTE };
         // SAFETY: the frame is fresh and owned by this space, mapped through the physical window.
@@ -304,12 +304,11 @@ impl AddressSpace {
         physical: u64,
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
-        let fits = address
-            .checked_add(LARGE)
-            .is_some_and(|end| end <= USER_END)
-            && address.is_multiple_of(LARGE)
-            && physical.is_multiple_of(LARGE);
-        if !fits || !self.free(address, address + LARGE) {
+        let Some(end) = address.checked_add(LARGE).filter(|&end| end <= USER_END) else {
+            return false;
+        };
+        let aligned = address.is_multiple_of(LARGE) && physical.is_multiple_of(LARGE);
+        if !aligned || !self.free(address, end) {
             return false;
         }
         let Some(entry) = self.grow(address, 1, allocate) else {
@@ -321,20 +320,20 @@ impl AddressSpace {
                 return false;
             }
             for page in (0..LARGE).step_by(PAGE as usize) {
-                (*table(physical + page)).fill(0);
+                (*table(physical.saturating_add(page))).fill(0);
             }
             *entry = physical | PRESENT | USER | WRITABLE | HUGE | NO_EXECUTE;
         }
-        self.allocated += LARGE / PAGE;
-        self.large += 1;
+        self.allocated = self.allocated.saturating_add(LARGE / PAGE);
+        self.large = self.large.saturating_add(1);
         true
     }
 
     pub fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).ok()?;
-        self.pages(address, len as u64, PRESENT | USER, |page, range| {
-            bytes.extend_from_slice(&page[range]);
+        self.pages(address, len as u64, PRESENT | USER, |part| {
+            bytes.extend_from_slice(part);
         })?;
         Some(bytes)
     }
@@ -345,21 +344,22 @@ impl AddressSpace {
             address,
             bytes.len() as u64,
             PRESENT | USER | WRITABLE,
-            |page, range| {
-                let (now, later) = rest.split_at(range.len());
-                page[range].copy_from_slice(now);
+            |part| {
+                let (now, later) = rest.split_at(part.len());
+                part.copy_from_slice(now);
                 rest = later;
             },
         )
         .is_some()
     }
 
+    #[expect(clippy::indexing_slicing, reason = "each range lies inside one page")]
     fn pages(
         &self,
         address: u64,
         len: u64,
         needed: u64,
-        mut visit: impl FnMut(&mut [u8; PAGE as usize], core::ops::Range<usize>),
+        mut visit: impl FnMut(&mut [u8]),
     ) -> Option<()> {
         let end = address.checked_add(len).filter(|&end| end <= USER_END)?;
         let walk = |visit: &mut dyn FnMut(u64, core::ops::Range<usize>)| {
@@ -370,19 +370,20 @@ impl AddressSpace {
                     return None;
                 }
                 let offset = cursor % PAGE;
-                let chunk = (PAGE - offset).min(end - cursor);
-                visit(entry & ADDRESS, offset as usize..(offset + chunk) as usize);
-                cursor += chunk;
+                let chunk = PAGE.saturating_sub(offset).min(end.saturating_sub(cursor));
+                visit(
+                    entry & ADDRESS,
+                    offset as usize..offset.saturating_add(chunk) as usize,
+                );
+                cursor = cursor.saturating_add(chunk);
             }
             Some(())
         };
         walk(&mut |_, _| {})?;
         walk(&mut |frame, range| {
             // SAFETY: every page was checked to be a user page of this space with the needed rights, mapped through the physical window, and no other reference to it exists here.
-            visit(
-                unsafe { &mut *table(frame).cast::<[u8; PAGE as usize]>() },
-                range,
-            );
+            let page = unsafe { &mut *table(frame).cast::<[u8; PAGE as usize]>() };
+            visit(&mut page[range]);
         })
     }
 
@@ -402,7 +403,7 @@ impl AddressSpace {
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let pages = size.div_ceil(PAGE);
-        let frames = (0..pages).map(|page| physical + page * PAGE);
+        let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
         let access = if uncached {
             WRITABLE | UNCACHED
         } else {
@@ -478,16 +479,17 @@ impl AddressSpace {
                     let first = *entry & ADDRESS;
                     *entry = NOT_PRESENT;
                     core::arch::asm!("invlpg [{}]", in(reg) cursor, options(nostack, preserves_flags));
-                    (0..frames).for_each(|frame| free(first + frame * PAGE));
+                    (0..frames)
+                        .for_each(|frame| free(first.saturating_add(frame.saturating_mul(PAGE))));
                 }
-                self.allocated -= frames;
+                self.allocated = self.allocated.saturating_sub(frames);
             }
-            cursor += frames * PAGE;
+            cursor = cursor.saturating_add(frames.saturating_mul(PAGE));
         }
-        let mut region = address - address % LARGE;
+        let mut region = address.saturating_sub(address % LARGE);
         while region < end {
             self.prune(region, &mut free);
-            region += LARGE;
+            region = region.saturating_add(LARGE);
         }
         true
     }
@@ -496,17 +498,17 @@ impl AddressSpace {
         let mut cursor = address;
         while cursor < end {
             if large_at(self.root, cursor) {
-                if !cursor.is_multiple_of(LARGE) || end - cursor < LARGE {
+                if !cursor.is_multiple_of(LARGE) || end.saturating_sub(cursor) < LARGE {
                     return None;
                 }
-                cursor += LARGE;
+                cursor = cursor.saturating_add(LARGE);
                 continue;
             }
             let entry = translate(self.root, cursor)?;
             if entry & (PRESENT | USER | DEVICE) != PRESENT | USER {
                 return None;
             }
-            cursor += PAGE;
+            cursor = cursor.saturating_add(PAGE);
         }
         Some(())
     }
@@ -534,7 +536,7 @@ impl AddressSpace {
             self.mirror(address);
             debug_assert!(self.top_entries().is_some());
             free(child);
-            self.allocated -= 1;
+            self.allocated = self.allocated.saturating_sub(1);
         }
     }
 
@@ -568,7 +570,7 @@ impl AddressSpace {
                 unsafe {
                     if owned {
                         (*table(frame).cast::<[u8; PAGE as usize]>()).fill(0);
-                        self.allocated += 1;
+                        self.allocated = self.allocated.saturating_add(1);
                     }
                     *entry = frame | PRESENT | USER | access | kind | NO_EXECUTE;
                 }
@@ -581,7 +583,7 @@ impl AddressSpace {
         let mut released = release(self.root, 3, &mut free);
         if self.user_root != 0 {
             free(self.user_root);
-            released += 1;
+            released = released.saturating_add(1);
         }
         (self.allocated, released)
     }
@@ -601,7 +603,7 @@ fn translate(root: u64, address: u64) -> Option<u64> {
     // SAFETY: `table_entry` returns a valid entry of this space's page tables.
     let directory = unsafe { *directory };
     if directory & (PRESENT | HUGE) == PRESENT | HUGE {
-        let frame = (directory & ADDRESS & !(LARGE - 1)) + (address % LARGE) / PAGE * PAGE;
+        let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
         return Some(frame | directory & (PRESENT | USER | WRITABLE));
     }
     let entry = leaf(root, address, false, || None)?;
@@ -609,28 +611,33 @@ fn translate(root: u64, address: u64) -> Option<u64> {
     Some(unsafe { *entry })
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`entries` is at most 512, the table's length"
+)]
 fn release(physical: u64, level: u32, free: &mut impl FnMut(u64)) -> u64 {
     let entries = if level == 3 { LOWER_HALF_ENTRIES } else { 512 };
     // SAFETY: page tables of a space that no CPU uses any more are mapped through the physical window.
     let children = unsafe { &(&*table(physical))[..entries] };
-    let mut released = 1;
+    let mut released = 1_u64;
     for &entry in children.iter().filter(|&&entry| entry & PRESENT != 0) {
-        released += if level == 0 {
+        let count = if level == 0 {
             if entry & DEVICE != 0 {
                 continue;
             }
             free(entry & ADDRESS);
             1
         } else if entry & HUGE != 0 {
-            let frames = 1 << (9 * level);
-            let first = entry & ADDRESS & !(frames * PAGE - 1);
-            for frame in 0..frames {
-                free(first + frame * PAGE);
+            let bytes = PAGE << level.saturating_mul(9);
+            let first = entry & ADDRESS & !bytes.saturating_sub(1);
+            for frame in (first..first.saturating_add(bytes)).step_by(PAGE as usize) {
+                free(frame);
             }
-            frames
+            bytes / PAGE
         } else {
-            release(entry & ADDRESS, level - 1, free)
+            release(entry & ADDRESS, level.saturating_sub(1), free)
         };
+        released = released.saturating_add(count);
     }
     free(physical);
     released
