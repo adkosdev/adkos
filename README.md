@@ -191,6 +191,7 @@ Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 
 [MIT](LICENSE). The terminal font in `libs/console` is a bitmap rendering of
 IBM Plex Mono, under the SIL Open Font License 1.1
-([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The `libcrux` crates compiled into
-the images are under the Apache License 2.0
-([LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)).
+([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates compiled
+into the images keep their own licences, in [LICENSES](LICENSES): Apache 2.0
+for `libcrux`, BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and
+`subtle`.

@@ -5,7 +5,13 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.cargo-machete]
+# Named only to build its portable code (force-soft) for ed25519-dalek.
+ignored = ["sha2"]
+
 [dependencies]
+ed25519-dalek.workspace = true
+sha2.workspace = true
 libcrux-ml-dsa.workspace = true
 libcrux-sha3.workspace = true
 

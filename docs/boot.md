@@ -44,9 +44,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 ## Signed images
 
-`libs/sign` holds SHA-512, Ed25519 (RFC 8032) and SLH-DSA-SHAKE-192s
-(FIPS 205) of our own, and ML-DSA-65 (FIPS 204) and SHAKE256 from the proved
-`libcrux-ml-dsa` and `libcrux-sha3` ([audited code](dependencies.md)), checked
+`libs/sign` holds SHA-512 and SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+Ed25519 (RFC 8032) from the audited `ed25519-dalek`, and ML-DSA-65 (FIPS 204)
+and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`
+([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
