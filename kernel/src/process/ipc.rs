@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::{
     Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights, System,
-    UserAccess, read_message,
+    UserAccess, peer, read_message,
 };
 
 impl System {
@@ -62,9 +62,8 @@ impl System {
         else {
             return Err(Error::WrongObject);
         };
-        let peer = 1 - end;
-        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
-        if channel.references[peer] == 0 {
+        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
+        if channel.peer_closed(end) {
             return Err(Error::PeerClosed);
         }
         let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
@@ -85,17 +84,17 @@ impl System {
         } else {
             Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
         };
-        if let Some(channel) = self.channels[id].as_mut() {
-            channel.inbox[peer].push_back(Message {
+        if let Some(channel) = self.channel_at_mut(id) {
+            channel.inbox_mut(peer(end)).push_back(Message {
                 bytes,
                 handle,
                 sender: Some(owner),
             });
         }
         if let Some(sender) = self.processes.get_mut(&call.id) {
-            sender.messages -= 1;
+            sender.messages = sender.messages.saturating_sub(1);
         }
-        self.notify(Object::Channel { id, end: peer });
+        self.notify(Object::Channel { id, end: peer(end) });
         Ok(len)
     }
 
@@ -118,7 +117,7 @@ impl System {
             Vec::new()
         } else {
             call.user
-                .read(address, count * 8)
+                .read(address, count.saturating_mul(8))
                 .ok_or(Error::BadAddress)?
         };
         let mut objects = Vec::with_capacity(count);
@@ -161,9 +160,9 @@ impl System {
 
     fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
         match object {
-            Object::Channel { id, end } => self.channels[id].as_ref().is_none_or(|channel| {
-                !channel.inbox[end].is_empty() || channel.references[1 - end] == 0
-            }),
+            Object::Channel { id, end } => self
+                .channel_at(id)
+                .is_none_or(|channel| !channel.inbox(end).is_empty() || channel.peer_closed(end)),
             Object::Interrupt { vector } => call.user.interrupted(vector),
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => {
@@ -227,9 +226,9 @@ impl System {
             }
             _ => return Err(Error::WrongObject),
         };
-        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
-        let Some(message) = channel.inbox[end].front() else {
-            return Err(if channel.references[1 - end] == 0 {
+        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
+        let Some(message) = channel.inbox(end).front() else {
+            return Err(if channel.peer_closed(end) {
                 Error::PeerClosed
             } else {
                 Error::WouldBlock
@@ -257,9 +256,9 @@ impl System {
         {
             return Err(Error::BadAddress);
         }
-        let message = self.channels[id]
-            .as_mut()
-            .and_then(|channel| channel.inbox[end].pop_front())
+        let message = self
+            .channel_at_mut(id)
+            .and_then(|channel| channel.inbox_mut(end).pop_front())
             .ok_or(Error::WouldBlock)?;
         if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
             process.handles.insert(handle);

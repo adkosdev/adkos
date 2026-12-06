@@ -19,10 +19,11 @@ impl System {
             .ok_or(Error::BadAddress)?;
         let mut bytes = [0; crate::random::MAX_REQUEST];
         call.user.entropy(&mut self.random);
-        if !self.random.fill(&mut bytes[..len]) {
+        let bytes = bytes.split_at_mut(len).0;
+        if !self.random.fill(bytes) {
             return Err(Error::WouldBlock);
         }
-        if call.user.write(address, &bytes[..len]) {
+        if call.user.write(address, bytes) {
             Ok(len as u64)
         } else {
             Err(Error::BadAddress)
@@ -79,9 +80,9 @@ impl System {
         let port = u16::try_from(offset)
             .ok()
             .filter(|&offset| offset.is_multiple_of(width.into()))
-            .filter(|&offset| u32::from(offset) + u32::from(width) <= u32::from(count))
-            .filter(|&offset| u32::from(base) + u32::from(offset) + u32::from(width) <= 0x1_0000)
-            .map(|offset| base + offset)
+            .filter(|&offset| u32::from(offset).saturating_add(width.into()) <= u32::from(count))
+            .and_then(|offset| base.checked_add(offset))
+            .filter(|&port| u32::from(port).saturating_add(width.into()) <= 0x1_0000)
             .ok_or(Error::BadAddress)?;
         match value {
             Some(value) => {

@@ -37,6 +37,10 @@ impl<T: Copy> Table<T> {
             .map(|(object, rights, _)| (object, rights))
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`index_within` returns an index below the length"
+    )]
     pub fn entry(&self, index: u64) -> Option<Entry<T>> {
         self.slots[index_within(index, self.slots.len())?]
     }
@@ -59,13 +63,13 @@ impl<T: Copy> Table<T> {
     }
 
     pub const fn spare(&self) -> usize {
-        self.limit - self.held
+        self.limit.saturating_sub(self.held)
     }
 
     pub fn lend(&mut self, count: usize) -> bool {
         let lent = count <= self.spare();
         if lent {
-            self.limit -= count;
+            self.limit = self.limit.saturating_sub(count);
         }
         lent
     }
@@ -98,12 +102,13 @@ impl<T: Copy> Table<T> {
             .slots
             .iter()
             .position(Option::is_none)
-            .unwrap_or_else(|| {
-                self.slots.push(None);
-                self.slots.len() - 1
-            });
-        self.slots[index] = Some(handle);
-        self.held += 1;
+            .unwrap_or(self.slots.len());
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = Some(handle);
+        } else {
+            self.slots.push(Some(handle));
+        }
+        self.held = self.held.saturating_add(1);
         self.check_count();
         Some(index as u64)
     }
@@ -117,15 +122,19 @@ impl<T: Copy> Table<T> {
             return false;
         };
         *slot = Some(handle);
-        self.held += 1;
+        self.held = self.held.saturating_add(1);
         self.check_count();
         true
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`index_within` returns an index below the length"
+    )]
     pub fn take(&mut self, index: u64) -> Option<Entry<T>> {
         let index = index_within(index, self.slots.len())?;
         let taken = self.slots[index].take()?;
-        self.held -= 1;
+        self.held = self.held.saturating_sub(1);
         self.check_count();
         Some(taken)
     }
@@ -148,7 +157,7 @@ impl<T: Copy> Table<T> {
                 expired.push(object);
             }
         }
-        self.held -= expired.len();
+        self.held = self.held.saturating_sub(expired.len());
         self.check_count();
         expired
     }

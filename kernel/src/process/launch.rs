@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
     LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner, PROGRAM_DOMAIN,
-    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess,
+    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
@@ -23,6 +23,9 @@ const fn share(spare: u64, asked: u64) -> u64 {
         asked
     }
 }
+
+/// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
+const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
 impl System {
     pub(super) fn spawn(
@@ -67,15 +70,14 @@ impl System {
             return Err(Error::WrongObject);
         };
         let options = launch_options(call, options)?;
-        let signature = adkos_sign::SIGNATURE as u64;
-        if len <= signature || len > MAX_IMAGE + signature {
+        if len <= adkos_sign::SIGNATURE as u64 || len > MAX_SIGNED_IMAGE {
             return Err(Error::BadAddress);
         }
         let bytes = usize::try_from(len)
             .ok()
             .and_then(|len| call.user.read(address, len))
             .ok_or(Error::BadAddress)?;
-        let (image, signature) = bytes.split_at(bytes.len() - adkos_sign::SIGNATURE);
+        let (image, signature) = bytes.split_at(bytes.len().saturating_sub(adkos_sign::SIGNATURE));
         let mut message = Vec::from(PROGRAM_DOMAIN);
         message.extend_from_slice(&adkos_sign::sha512(image));
         let signed = match (
@@ -121,14 +123,18 @@ impl System {
         let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
         let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         let remaining = caller.budget.saturating_sub(caller.used);
-        let spare = (caller.handles.spare() + moved).saturating_sub(2) as u64;
+        let spare = caller
+            .handles
+            .spare()
+            .saturating_add(moved)
+            .saturating_sub(2) as u64;
         let quota = Quota {
             pages: if asked.pages == 0 {
                 remaining.min(free)
             } else {
                 asked.pages
             },
-            handles: share(spare, asked.handles).max(moved as u64 + 1),
+            handles: share(spare, asked.handles).max((moved as u64).saturating_add(1)),
             messages: share(caller.messages, asked.messages),
             programs: share(caller.programs.saturating_sub(1), asked.programs),
         };
@@ -160,7 +166,7 @@ impl System {
         }
         let moved = words(call, options.handles.0, options.handles.1)?;
         for (index, &handle) in moved.iter().enumerate() {
-            if moved[..index].contains(&handle) {
+            if moved.iter().take(index).any(|&earlier| earlier == handle) {
                 return Err(Error::AccessDenied);
             }
             self.check(call, handle, Rights::TRANSFER, "transfer")?;
@@ -191,16 +197,16 @@ impl System {
         };
         let lent = Quota {
             pages: charged,
-            programs: quota.programs + 1,
+            programs: quota.programs.saturating_add(1),
             ..quota
         };
-        caller.used += lent.pages;
-        caller.lent += lent.pages;
+        caller.used = caller.used.saturating_add(lent.pages);
+        caller.lent = caller.lent.saturating_add(lent.pages);
         caller
             .handles
             .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
-        caller.messages -= lent.messages;
-        caller.programs -= lent.programs;
+        caller.messages = caller.messages.saturating_sub(lent.messages);
+        caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
         self.processes.insert(call.id, caller);
         self.processes.insert(id, child);
@@ -209,27 +215,20 @@ impl System {
         self.grant(id, channel, both);
         self.retain(channel);
         if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel)
-            && let Some(Some(channel)) = self.channels.get_mut(id)
+            && let Some(channel) = self.channel_at_mut(id)
         {
-            channel.inbox[end].push_back(Message {
+            channel.inbox_mut(end).push_back(Message {
                 bytes: bytes.clone(),
                 handle: None,
                 sender: None,
             });
         }
-        let exit = self
-            .exits
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or_else(|| {
-                self.exits.push(None);
-                self.exits.len() - 1
-            });
-        self.exits[exit] = Some(Exit {
+        let record = Exit {
             child: Some(id),
             report: None,
             references: 1,
-        });
+        };
+        let exit = store(&mut self.exits, record);
         let process = Object::Process { id: exit };
         let watch = self.grant(call.id, process, Rights::ALL.without(Rights::MAP));
         let talk = self.grant(call.id, parent, both);
@@ -355,12 +354,12 @@ impl System {
             .flat_map(|channel| channel.inbox.iter_mut().flatten());
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
-            kept.messages += 1;
+            kept.messages = kept.messages.saturating_add(1);
         }
         for memory in self.memories.iter_mut().flatten() {
             if Some(memory.owner) == child {
                 memory.owner = parent;
-                kept.pages += memory.frames.len() as u64;
+                kept.pages = kept.pages.saturating_add(memory.frames.len() as u64);
             }
         }
         kept

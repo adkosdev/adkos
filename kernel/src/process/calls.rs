@@ -44,14 +44,14 @@ impl System {
         let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
             return bad;
         };
-        let mut done = 0;
+        let mut done = 0_u64;
         let mut outcome = None;
         while done < queue::SLOTS
             && header[0] != header[1]
             && header[2].wrapping_sub(header[3]) < queue::SLOTS
         {
-            let entry = base
-                + 8 * (queue::SUBMISSIONS + header[1] % queue::SLOTS * queue::ENTRY_WORDS as u64);
+            let slot = (header[1] % queue::SLOTS).saturating_mul(queue::ENTRY_WORDS as u64);
+            let entry = queue_word(base, queue::SUBMISSIONS.saturating_add(slot));
             let Some([tag, number, arguments @ ..]) =
                 read_words::<{ queue::ENTRY_WORDS }>(user, entry)
             else {
@@ -69,14 +69,15 @@ impl System {
                     break;
                 }
             };
-            let completion = base + 8 * (queue::COMPLETIONS + header[2] % queue::SLOTS * 2);
+            let slot = (header[2] % queue::SLOTS).saturating_mul(2);
+            let completion = queue_word(base, queue::COMPLETIONS.saturating_add(slot));
             if !write_words(user, completion, [tag, value]) {
                 outcome = Some(bad);
                 break;
             }
             header[1] = header[1].wrapping_add(1);
             header[2] = header[2].wrapping_add(1);
-            done += 1;
+            done = done.saturating_add(1);
             if outcome.is_some() {
                 break;
             }
@@ -155,13 +156,19 @@ impl System {
     }
 }
 
+/// The address of word `word` of the call queue at `base`, which is below
+/// `USER_END`.
+const fn queue_word(base: u64, word: u64) -> u64 {
+    base.saturating_add(word.saturating_mul(8))
+}
+
 fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Option<[u64; N]> {
-    let bytes = user.read(address, N * 8)?;
+    let bytes = user.read(address, size_of::<[u64; N]>())?;
     let mut words = [0; N];
     for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
         *word = u64::from_le_bytes(chunk.try_into().ok()?);
     }
-    (bytes.len() == N * 8).then_some(words)
+    (bytes.len() == size_of::<[u64; N]>()).then_some(words)
 }
 
 fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: [u64; N]) -> bool {
@@ -170,6 +177,6 @@ fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: 
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     bytes
-        .get(..N * 8)
+        .get(..size_of::<[u64; N]>())
         .is_some_and(|bytes| user.write(address, bytes))
 }
