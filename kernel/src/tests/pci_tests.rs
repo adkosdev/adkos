@@ -383,7 +383,7 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
         (idle, 0x1c, 0x0000_0001, 0xffff_ffff),
         (idle, 0x20, 0, 0),
         (idle, 0x24, 0, 0),
-        (idle, 0x30, 0xfeb8_0000, 0xfffe_0001),
+        (idle, 0x30, 0xfeb8_0001, 0xfffe_0001),
         (past_gap, 0x00, 0xa323_8086, 0),
         (past_gap, 0x04, 0x0001, 0),
         (past_gap, 0x08, 0x0c05_0000, 0),
@@ -394,7 +394,7 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
         (past_gap, 0x1c, 0, 0),
         (past_gap, 0x20, 0x0000_efa1, 0xffff_ffe1),
         (past_gap, 0x24, 0, 0),
-        (past_gap, 0x30, 0, 0),
+        (past_gap, 0x30, 0xfeba_0000, 0xffff_0001),
         (disk, 0x10, 0x0000_1801, 0xffff_ffe1),
         (disk, 0x04, 0, 0),
     ]);
@@ -410,11 +410,11 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
         "the idle function's registers"
     );
     assert!(!claims.take(0x1_0010_0000, 0x1000), "its 64-bit BAR");
+    assert!(!claims.take(0xfeb9_f000, 0x1000), "its expansion ROM");
     assert!(
-        !claims.take(0xfeb9_f000, 0x1000),
-        "its expansion ROM, turned off"
+        claims.take(0xfeba_0000, 0x1000),
+        "past it, an expansion ROM turned off"
     );
-    assert!(claims.take(0xfeba_0000, 0x1000), "past the ROM");
     assert!(claims.take(0x1_0020_0000, 0x1000));
     assert_eq!(
         platform.config[&at(&idle, 0x04)],
@@ -428,7 +428,7 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
     );
     assert_eq!(
         platform.config[&at(&idle, 0x30)],
-        0xfeb8_0000,
+        0xfeb8_0001,
         "ROM BAR restored"
     );
     let mut taken = ports;
