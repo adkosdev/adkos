@@ -37,6 +37,7 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-console",
  "adkos-elf",
+ "adkos-iommu",
  "adkos-kernel",
 ]
 
@@ -73,6 +74,10 @@ version = "0.1.0"
 
 [[package]]
 name = "adkos-initrd"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-iommu"
 version = "0.1.0"
 
 [[package]]

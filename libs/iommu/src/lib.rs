@@ -1,14 +1,23 @@
+#![no_std]
+#![forbid(unsafe_code)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "register fields are narrower than the registers that hold them"
 )]
 
+//! Drivers for the IOMMU units the kernel programs, Intel VT-d here and AMD-Vi in [`amd`]: the
+//! tables they read and the registers that start them, block every device and map its DMA. They
+//! reach the hardware only through [`Hardware`], which the kernel supplies today and the loader
+//! will supply too, each with its own register access and memory.
+
+extern crate alloc;
+
 use alloc::vec::Vec;
 
 use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 
+pub mod amd;
 mod entry;
-pub mod topology;
 
 const CAPABILITY: u32 = 0x08;
 const EXTENDED: u32 = 0x10;

@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use format::{InterruptEntry, PageEntry, command, device};
 
-use crate::iommu::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
+use crate::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
 
 mod format;
 
