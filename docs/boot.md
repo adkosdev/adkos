@@ -1119,11 +1119,37 @@ command under the session key, which covers the request to encrypt, and
 `users` appends the primary's name to the blob; before every unseal it refuses
 a blob without one or a primary whose name differs, so a device on the bus
 cannot stand in for the TPM's key. This closes passive sniffing of the bus and
-a device that answers for the TPM. It does not stop an active attacker on the
-bus of a discrete TPM who sends commands of their own: the policy needs no
-secret, only the right PCRs, so they can unseal through their own session
-before PCR 15 is capped, or after a TPM reset with PCRs 4, 7 and 12
-replayed. User files
+a device that answers for the TPM.
+
+The sealed object also has an auth value: a key derived from the disk
+secret (the password, or a server's secret), which `PolicyAuthValue`
+requires. `users` proves it by the HMAC of the unseal command, keyed with
+the session key and the auth value, so it never crosses the bus, and asks
+the TPM for the machine secret only once the secret is typed at the disk
+prompt; until then it checks only what it can without it (the boot has no
+options, and the TPM's primary is the pinned one). An active attacker on the
+bus of a discrete TPM, who can send commands of their own, therefore needs
+the disk secret too, and each wrong guess counts towards the TPM's
+dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
+wrong password). Each time it seals or releases, `users` checks that lockout:
+while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
+values, one forgiven every ten minutes of TPM uptime, then gives the
+hierarchy a random auth value and forgets it, taking the change as done only
+with the TPM's HMAC over its answer, so no one can reset the count or raise
+the limits (`users lockout open reason=...` when that fails); a TPM whose
+lockout hierarchy already has an auth value keeps its own limits. The auth
+value keys the HMAC without its trailing zero bytes, as the TPM uses it. A TPM that was not
+shut down in order counts its next boot as one wrong value, which the limit
+leaves room for. `users` sends a command again when the TPM answers
+`TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
+at the disk prompt opens its slot without the TPM, so on that boot the
+machine secret stays sealed and the accounts unavailable (`users
+unavailable reason=opened by recovery code`). A disk sealed before seals had
+an auth value (the previous format of the seal) is released as before, with
+none, and is not converted in place, as [names](naming.md) asks of every
+format: a copy of its old header would still unseal the same machine secret,
+and a previous release could no longer read it. It gets the auth value only
+when it is made again. User files
 stay behind their passwords. Blobs sealed before pinning, or before the
 profile was recorded, are refused as a corrupt seal and left on disk: only an
 earlier release opens them. An encrypted disk with such a blob still opens
