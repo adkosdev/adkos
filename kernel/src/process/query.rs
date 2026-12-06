@@ -1,5 +1,5 @@
 //! What a process can ask about the system: entropy, handle descriptions,
-//! port access and system records.
+//! port access, system records and the boot log.
 
 use alloc::string::String;
 use core::fmt::Write;
@@ -130,6 +130,30 @@ impl System {
         }
         if call.user.write(reply, records.as_bytes()) {
             Ok(records.len() as u64)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    /// Copies up to `len` bytes of the boot log from `offset` to `address`
+    /// and returns how many; 0 past its end.
+    pub(super) fn read_log(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        offset: u64,
+        (address, len): (u64, u64),
+    ) -> Result<u64, Error> {
+        let (Object::Log, _) = self.check(call, handle, Rights::READ, "read")? else {
+            return Err(Error::WrongObject);
+        };
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&len| len <= MAX_MESSAGE)
+            .ok_or(Error::BadAddress)?;
+        let bytes = call.user.log(offset, len);
+        if call.user.write(address, &bytes) {
+            Ok(bytes.len() as u64)
         } else {
             Err(Error::BadAddress)
         }

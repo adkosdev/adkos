@@ -236,6 +236,29 @@ Space separated. Unknown options are reported and ignored.
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
+| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` (see [Self-test](#self-test)) |
+
+## Self-test
+
+Each check the boot runs reports one line, `adkos: check <name> ok
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`,
+`memory`, `heap`, `threads`, `user-mode` and, with `stress` or `selftest`,
+`stress`. `adkos_user::checks::parse` reads them.
+
+With `selftest`, the kernel keeps a copy of everything written to the
+serial console from just after its page tables are set up, so a machine
+without a serial port still has its log: up to 256 KiB, kept in the kernel
+heap, past which output is no longer copied. The log is a kernel object
+that the kernel hands, with the read right, only to the `selftest` program;
+the `read` call copies up to 4 KiB of it from an offset, and returns 0 past
+its end. Without the option nothing is kept and no program gets the object,
+so what people type and what programs print stays out of any copy.
+
+`selftest` reads the log from the start and shows each check on the screen,
+`ok` in green or `FAIL` in red, and on the console. When the log has not
+grown for 5 seconds, or after 2 minutes, it shows `selftest done checks=<n>
+failed=<n>` and exits. The `shows_every_check_in_selftest` scenario boots
+with the option and expects every check and a summary without failures.
 
 ## Current limits
 
@@ -382,7 +405,7 @@ kernel stack of the next thread on every switch.
   switch to the full root on entry from user mode and back before
   returning. The one walk that adds page tables to a process and the one
   that removes them copy the top-level entry they touched to the second
-  root, before a removed table is freed. At boot, `adkos: page table check
+  root, before a removed table is freed. At boot, `adkos: check page-tables
   ok` says that a process space mapped a page at each end of one top-level
   entry (512 GiB), unmapped them in turn, kept the entry until the second
   was gone, kept both roots equal below the kernel half and gave every frame
@@ -407,7 +430,8 @@ kernel stack of the next thread on every switch.
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `kill` and `pressure` on a process handle; `spawn` and
+  bytes), `query`, `read` (up to 4 KiB of the boot log from an offset),
+  `kill` and `pressure` on a process handle; `spawn` and
   `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
@@ -517,7 +541,7 @@ every round checks that the clock did not go back, that the version and the
 message are right, and that a value it carries across the calls (in a register
 or on its stack, as the compiler chooses) still matches a copy it wrote to
 memory. Each must exit with 0 and free its frames, and no channel may be left
-over (`adkos: user stress ok processes=6`). The check is an option because it
+over (`adkos: check stress ok processes=6`). The check is an option because it
 costs half a second of every CPU: the scenarios that boot the whole system set
 it, among them `boots_with_512_mib_and_4_cpus` on four CPUs and the ones on
 other CPU models, and they reject any panic or exception. The window is

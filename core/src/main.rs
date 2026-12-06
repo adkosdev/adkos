@@ -14,6 +14,7 @@ mod iommu;
 #[cfg(kasan)]
 #[sanitize(address = "off")]
 mod kasan;
+mod log;
 mod scheduler;
 mod sync;
 mod user;
@@ -475,12 +476,8 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     };
     let framebuffer = info.display.is_usable();
     let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
-    let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
     let memory = slice::<MemoryRegion>(info.memory_map);
-    let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or_else(|_| {
-        let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
-        ""
-    });
+    let command_line = core::str::from_utf8(slice::<u8>(info.command_line));
     let Some(storage) = FrameAllocator::storage(memory) else {
         let _ = writeln!(machine, "adkos: no memory for the frame allocator");
         halt()
@@ -504,6 +501,18 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             halt()
         }
     }
+    let selftest = command_line.is_ok_and(|line| {
+        line.split_whitespace()
+            .any(|option| option == adkos_kernel::SELFTEST_OPTION)
+    });
+    if selftest && !log::keep() {
+        let _ = writeln!(machine, "adkos: no memory for the boot log");
+    }
+    let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
+    let command_line = command_line.unwrap_or_else(|_| {
+        let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
+        ""
+    });
     let _ = write!(machine, "adkos: protections");
     for (name, enabled) in arch::protections() {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
@@ -527,7 +536,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     } else {
         "failed"
     };
-    let _ = writeln!(machine, "adkos: page table check {checked}");
+    let _ = writeln!(machine, "adkos: check page-tables {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     let _ = adkos_kernel::start(
         &mut machine,

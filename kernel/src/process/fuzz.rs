@@ -74,6 +74,9 @@ impl UserAccess for Machine {
         address >= 0x1000
     }
     fn console(&mut self, _: u32, _: &[u8]) {}
+    fn log(&mut self, offset: u64, len: usize) -> Vec<u8> {
+        vec![b'l'; len.min(usize::from(offset < 64) * 64)]
+    }
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
         (size > 0).then_some(physical)
     }
@@ -188,7 +191,12 @@ fn random_system_calls_never_panic_or_leak() {
     let [one, other] = system.channel();
     system.grant(a, one, Rights::ALL);
     system.grant(b, other, Rights::ALL);
-    for object in [Object::Launcher, Object::Namespace, Object::Dma] {
+    for object in [
+        Object::Launcher,
+        Object::Namespace,
+        Object::Dma,
+        Object::Log,
+    ] {
         system.grant(a, object, Rights::ALL);
     }
     let mut random = Random(0x9e37_79b9_7f4a_7c15);

@@ -54,6 +54,7 @@ impl Serial {
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {
+        crate::log::record(bytes);
         for &byte in bytes {
             if byte == b'\n' {
                 self.send(b'\r');

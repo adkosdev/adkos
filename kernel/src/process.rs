@@ -62,7 +62,7 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::FILL + 1;
+const CALLS: u64 = call::READ + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -113,6 +113,7 @@ pub enum Object {
     Registers { base: u64, size: u64 },
     Process { id: usize },
     Pressure { id: u32, serial: u64 },
+    Log,
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +194,8 @@ pub trait UserAccess {
     /// Copies `bytes` into the frame at `physical` from `offset`; they fit.
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]);
     fn console(&mut self, process: u32, bytes: &[u8]);
+    /// Up to `len` bytes of the boot log from `offset`; none past its end.
+    fn log(&mut self, offset: u64, len: usize) -> Vec<u8>;
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: u16, width: u8) -> u32;
