@@ -32,6 +32,8 @@ adkos-wire = { path = "libs/wire" }
 adkos-proto = { path = "libs/proto" }
 adkos-serve = { path = "libs/serve" }
 adkos-kernel = { path = "kernel" }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
+libcrux-sha3 = { version = "=0.0.12", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
@@ -54,6 +56,12 @@ arithmetic_side_effects = "deny"
 panic = "abort"
 
 [profile.dev.package.adkos-sign]
+opt-level = 3
+
+[profile.dev.package.libcrux-ml-dsa]
+opt-level = 3
+
+[profile.dev.package.libcrux-sha3]
 opt-level = 3
 
 [profile.dev.package.adkos-fs]

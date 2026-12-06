@@ -19,6 +19,18 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy."libcrux-intrinsics:0.0.10"]
+dependency-criteria = { core-models = [], hax-lib = [] }
+
+[policy."libcrux-ml-dsa:0.0.12"]
+dependency-criteria = { core-models = [], hax-lib = [] }
+
+[policy."libcrux-secrets:0.0.8"]
+dependency-criteria = { crabgrind = [], hax-lib = [] }
+
+[policy."libcrux-sha3:0.0.12"]
+dependency-criteria = { hax-lib = [] }
+
 [[exemptions.arbitrary]]
 version = "1.5.0"
 criteria = "safe-to-deploy"
@@ -43,10 +55,54 @@ criteria = "safe-to-deploy"
 version = "0.2.191"
 criteria = "safe-to-deploy"
 
+[[exemptions.libcrux-intrinsics]]
+version = "0.0.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-macros]]
+version = "0.0.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-ml-dsa]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-platform]]
+version = "0.0.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-secrets]]
+version = "0.0.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-sha3]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-traits]]
+version = "0.0.10"
+criteria = "safe-to-deploy"
+
 [[exemptions.libfuzzer-sys]]
 version = "0.4.13"
 criteria = "safe-to-deploy"
 
+[[exemptions.proc-macro2]]
+version = "1.0.107"
+criteria = "safe-to-deploy"
+
 [[exemptions.r-efi]]
 version = "6.0.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.rand]]
+version = "0.10.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.syn]]
+version = "3.0.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-ident]]
+version = "1.0.27"
 criteria = "safe-to-deploy"

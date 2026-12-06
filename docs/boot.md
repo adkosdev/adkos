@@ -44,8 +44,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 ## Signed images
 
-`libs/sign` is our own implementation of SHA-512, SHAKE128/256, Ed25519
-(RFC 8032), ML-DSA-65 (FIPS 204) and SLH-DSA-SHAKE-192s (FIPS 205), checked
+`libs/sign` holds SHA-512, Ed25519 (RFC 8032) and SLH-DSA-SHAKE-192s
+(FIPS 205) of our own, and ML-DSA-65 (FIPS 204) and SHAKE256 from the proved
+`libcrux-ml-dsa` and `libcrux-sha3` ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
@@ -395,7 +396,7 @@ run reuses the memory of the first without mapping more.
 ## Threads and scheduling
 
 Kernel threads run on every CPU from one global run queue. Each thread has a
-64 KiB stack in its own virtual range, at a random start,
+96 KiB stack (ML-DSA verification alone takes about 68 KiB) in its own virtual range, at a random start,
 above an unmapped guard page, and stacks of finished threads are reused. A
 switch saves the callee-saved registers on the old stack and loads the new
 stack pointer; the thread that was switched out is put back on the queue (or

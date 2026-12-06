@@ -7,17 +7,14 @@
 )]
 #![expect(
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    reason = "the algorithms mix 64-bit limbs, coefficients modulo q and byte encodings"
+    reason = "the algorithms mix 64-bit limbs and byte encodings"
 )]
 #![expect(
     clippy::many_single_char_names,
-    reason = "the code keeps the variable names of RFC 8032, FIPS 204 and FIPS 205"
+    reason = "the code keeps the variable names of RFC 8032 and FIPS 205"
 )]
 
 mod ed25519;
-mod keccak;
 mod mldsa;
 mod sha512;
 mod slhdsa;
@@ -48,13 +45,14 @@ pub fn public_key(seed: &[u8; SEED]) -> [u8; PUBLIC_KEY] {
     public
 }
 
+/// `None` in the rare case that ML-DSA's rejection sampling gives up.
 #[must_use]
-pub fn sign(seed: &[u8; SEED], message: &[u8]) -> [u8; SIGNATURE] {
+pub fn sign(seed: &[u8; SEED], message: &[u8]) -> Option<[u8; SIGNATURE]> {
     let (classic, lattice) = halves(seed);
     let mut signature = [0; SIGNATURE];
     signature[..ed25519::SIGNATURE].copy_from_slice(&ed25519::sign(&classic, message));
-    signature[ed25519::SIGNATURE..].copy_from_slice(&mldsa::sign(&lattice, CONTEXT, message));
-    signature
+    signature[ed25519::SIGNATURE..].copy_from_slice(&mldsa::sign(&lattice, CONTEXT, message)?);
+    Some(signature)
 }
 
 #[must_use]
@@ -84,11 +82,17 @@ pub fn root_public_key(seed: &[u8; ROOT_SEED]) -> [u8; ROOT_PUBLIC_KEY] {
 }
 
 /// Writes the root signature of `message` into `signature`, which is too
-/// large to return on the stack.
-pub fn root_sign(seed: &[u8; ROOT_SEED], message: &[u8], signature: &mut [u8; ROOT_SIGNATURE]) {
+/// large to return on the stack; `None` when [`sign`] gives none.
+#[must_use]
+pub fn root_sign(
+    seed: &[u8; ROOT_SEED],
+    message: &[u8],
+    signature: &mut [u8; ROOT_SIGNATURE],
+) -> Option<()> {
     let (hybrid, hashed) = root_halves(seed);
-    signature[..SIGNATURE].copy_from_slice(&sign(&hybrid, message));
+    signature[..SIGNATURE].copy_from_slice(&sign(&hybrid, message)?);
     signature[SIGNATURE..].copy_from_slice(&slhdsa::sign(&hashed, CONTEXT, message));
+    Some(())
 }
 
 #[must_use]

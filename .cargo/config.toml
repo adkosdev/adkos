@@ -3,3 +3,8 @@ xtask = "run --quiet --package xtask --"
 
 [target.x86_64-unknown-none]
 rustflags = ["-C", "relocation-model=pie", "-C", "code-model=kernel"]
+
+# libcrux turns on its AVX2 code on every x86_64 build; the images are built
+# without SSE, so only its portable code is compiled.
+[env]
+LIBCRUX_DISABLE_SIMD256 = { value = "1", force = true }

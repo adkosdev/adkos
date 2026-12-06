@@ -1842,7 +1842,7 @@ fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
     let mut message = adkos_abi::PROGRAM_DOMAIN.to_vec();
     message.extend_from_slice(&adkos_sign::sha512(program));
     let mut bytes = program.to_vec();
-    bytes.extend_from_slice(&adkos_sign::sign(seed, &message));
+    bytes.extend_from_slice(&adkos_sign::sign(seed, &message).unwrap());
     bytes
 }
 
@@ -3243,7 +3243,7 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
         messages: 1,
         programs: 0,
     };
-    assert_eq!(kernel_pages(quota), 25);
+    assert_eq!(kernel_pages(quota), 33);
 }
 
 #[test]
@@ -3385,11 +3385,11 @@ fn kernel_pages_count_every_quota_and_round_up() {
             programs,
         })
     };
-    assert_eq!(pages(0, 0, 0), 20);
-    assert_eq!(pages(1, 0, 0), 21);
-    assert_eq!(pages(0, 2, 0), 23);
-    assert_eq!(pages(0, 0, 3), 80);
-    assert_eq!(pages(5, 3, 2), 65);
+    assert_eq!(pages(0, 0, 0), 28);
+    assert_eq!(pages(1, 0, 0), 29);
+    assert_eq!(pages(0, 2, 0), 31);
+    assert_eq!(pages(0, 0, 3), 112);
+    assert_eq!(pages(5, 3, 2), 89);
 }
 
 #[test]

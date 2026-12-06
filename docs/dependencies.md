@@ -47,11 +47,11 @@ parts a crate could take, with the crate and whether it does.
 Each switch is one pull request, in the order of the first table: the code
 that guards the most, or faces the most hostile input, first.
 
-### Switched, in this order
+### Switched or to switch, in this order
 
 | Part | Faces | Replacement | Assurance |
 |------|-------|-------------|-----------|
-| ML-DSA-65 and SHAKE (`libs/sign`) | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)) |
+| ML-DSA-65 and SHAKE (`libs/sign`), switched | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)); adds 24 `unsafe` sites (`libcrux-secrets` 22, `libcrux-platform` 2 for CPUID), and verification takes about 68 KiB of stack, so kernel threads have 96 KiB |
 | Ed25519 (`libs/sign`) | images and key lists at boot | `ed25519-dalek`, `curve25519-dalek` | [audited by Quarkslab](https://blog.quarkslab.com/security-audit-of-dalek-libraries.html); widely used |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | any network peer | `smoltcp` | widely used and fuzzed; no public audit |
 | P-256 ECDH (`libs/crypto`) | the TPM bus | `p256` | [audited by zkSecurity](https://reports.zksecurity.xyz/reports/near-p256/) in 2025 (field and group arithmetic; constant time was out of scope, so the timing tests decide) |
@@ -68,7 +68,7 @@ that guards the most, or faces the most hostile input, first.
 
 | Part | Why |
 |------|-----|
-| SLH-DSA (`libs/sign`) | no audited or proved crate exists; checked by a NIST vector and our tests, and gets the NIST ACVP vectors |
+| SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by a NIST vector and our tests, and gets the NIST ACVP vectors |
 | XTS mode, sealing construction, key derivation (`libs/crypto`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
 | Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
