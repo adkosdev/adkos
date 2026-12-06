@@ -49,6 +49,8 @@ pub const COUNTER: u32 = 0x0180_ad00;
 pub const UNINITIALIZED: u32 = 0x14a;
 /// The answer to defining an index that already exists.
 pub const DEFINED: u32 = 0x14c;
+/// The answer to reading the public area of an index that does not exist.
+pub const NO_INDEX: u32 = 0x18b;
 const AUTH_WRITE: u32 = 1 << 2;
 const NV_COUNTER: u32 = 1 << 4;
 const AUTH_READ: u32 = 1 << 18;
