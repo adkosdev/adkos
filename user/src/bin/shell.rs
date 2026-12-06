@@ -42,6 +42,7 @@ const PAGES_PER_MIB: u64 = 256;
 struct Console {
     line: [u8; 2 * LINE],
     len: usize,
+    cut: bool,
     screen: bool,
 }
 
@@ -61,13 +62,18 @@ impl Write for Console {
 }
 
 impl Console {
+    /// Adds `character` to the line; from the first one that does not fit,
+    /// the rest of the line is cut.
     fn push(&mut self, character: char) {
         let mut buffer = [0; 4];
         let bytes = character.encode_utf8(&mut buffer).as_bytes();
         let end = self.len.saturating_add(bytes.len());
-        if let Some(slot) = self.line.get_mut(self.len..end) {
-            slot.copy_from_slice(bytes);
-            self.len = end;
+        match self.line.get_mut(self.len..end) {
+            Some(slot) if !self.cut => {
+                slot.copy_from_slice(bytes);
+                self.len = end;
+            }
+            _ => self.cut = true,
         }
     }
 
@@ -80,6 +86,7 @@ impl Console {
         write(CONSOLE, line).map_err(|_| fmt::Error)?;
         self.screen = self.screen && show(line);
         self.len = 0;
+        self.cut = false;
         Ok(())
     }
 }
@@ -982,6 +989,7 @@ fn main(_: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
         len: 0,
+        cut: false,
         screen: true,
     };
     if open_disk(&mut console)

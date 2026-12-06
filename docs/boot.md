@@ -654,7 +654,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   shell sends only its own prompt and echo with escape sequences: text it
   prints from files, network peers or services passes through
   `adkos_console::printable`, which turns every control character into
-  `?`, so that text cannot clear the screen or fake a password prompt.
+  `?`, so that text cannot move the cursor, change colors, erase what is
+  shown or draw the amber prompt. The only other writer, `selftest`, shows
+  the names of the kernel's checks.
   Scrolling moves the pixels of the text area up one row in a single copy
   and paints the last row, instead of redrawing glyphs.
 
