@@ -222,3 +222,32 @@ fn a_servers_disk_secret_does_not_prove_the_owner() {
     let with_tpm = volume(Factor::TpmPin, &secret, &code);
     assert!(!proves_owner(&with_tpm, &secret, Some(&TPM), CHEAP));
 }
+
+#[test]
+fn the_boot_record_is_authenticated_with_the_header() {
+    let random = [7; WRAP_RANDOM];
+    let code = slot(
+        Factor::Recovery,
+        &[3; super::CODE],
+        &[],
+        &random,
+        &KEY,
+        CHEAP,
+    )
+    .unwrap();
+    let boot = boot_slot(b"\x00\x0bdigest").unwrap();
+    let header = encode(&KEY, &[code.clone(), boot]).unwrap();
+    assert_eq!(recorded_boot(&header), Some(&b"\x00\x0bdigest"[..]));
+    assert_eq!(authentic_boot(&header, &KEY), Some(&b"\x00\x0bdigest"[..]));
+    assert_eq!(authentic_boot(&header, &[9; crate::KEY]), None);
+    assert_eq!(factors(&header), [Factor::Recovery]);
+    assert!(open(&header, Factor::Recovery, &[3; super::CODE], &[], CHEAP).is_some());
+    let mut forged = header.clone();
+    let at = forged.len() - TAG - 1;
+    forged[at] ^= 1;
+    assert_ne!(recorded_boot(&forged), recorded_boot(&header));
+    assert_eq!(authentic_boot(&forged, &KEY), None);
+    let without = encode(&KEY, &[code]).unwrap();
+    assert_eq!(authentic_boot(&without, &KEY), None);
+    assert_eq!(boot_slot(&[0; MAX_BOOT + 1]), None);
+}

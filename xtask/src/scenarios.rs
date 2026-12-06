@@ -1304,6 +1304,9 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
     Ok(())
 }
 
+/// What the shell asks when the TPM changed and the disk can be sealed again.
+const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
+
 /// Types `secret` at the boot prompt of a locked disk.
 fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
     session.expect("adkos: process 9 says disk locked: type its password or recovery code")?;
@@ -1312,7 +1315,9 @@ fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
 }
 
 /// The disk opens again with its password and the same TPM, after a wrong
-/// password is refused, and dan's account is made; a copy of the disk from
+/// password is refused, and dan's account is made; another loader or boot
+/// options on the same machine cannot release the machine secret; a copy of
+/// the disk from
 /// before that boot is then refused by the boot counter, and so is a disk
 /// without encryption put in its place. With a new TPM the password no
 /// longer opens it: the recovery code opens it and seals it to the new TPM
@@ -1338,6 +1343,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
         again.reject(secret)?;
     }
     drop(again);
+    keeps_the_seal_from_another_loader_and_options(esp)?;
     let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let current = put_back.disk().with_extension("current");
     fs::rename(put_back.disk(), &current)?;
@@ -1365,16 +1371,14 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str) -> Result {
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
-    let asked =
-        says("tpm changed: type the disk recovery code; each user then needs their recovery key");
     opens_the_disk(&mut other, DISK_PASSWORD)?;
-    other.expect(&asked)?;
+    other.expect(RESEAL_PROMPT)?;
     other.type_serial(&format!(
         "{DISK_PASSWORD}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"
     ))?;
     other.expect(&says("error: wrong password"))?;
     opens_the_disk(&mut other, DISK_PASSWORD)?;
-    other.expect(&asked)?;
+    other.expect(RESEAL_PROMPT)?;
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
@@ -1403,6 +1407,61 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str) -> Result {
     next.type_serial("do /user/dan unlock\rdanpass22\r")?;
     next.expect(&says("unlocked dan"))?;
     Ok(())
+}
+
+/// A loader that differs from the one that sealed the machine secret, as
+/// another system booted from the ESP or a USB stick would, changes what the
+/// firmware measures into PCR 4, so the TPM keeps the secret even though it
+/// measures the same root key, and the shell does not offer to seal the disk
+/// to it. Boot options, which the loader measures into PCR 13, keep it too;
+/// options of whitespace alone are none. Both are put back afterwards.
+fn keeps_the_seal_from_another_loader_and_options(esp: &Path) -> Result {
+    let loader = esp.join("EFI/BOOT/BOOTX64.EFI");
+    let original = fs::read(&loader)?;
+    fs::write(&loader, with_another_timestamp(&original)?)?;
+    let locked = boots_locked(esp, "tpm changed, type the recovery code");
+    fs::write(&loader, original)?;
+    locked?;
+    let options = esp.join("adkos/cmdline");
+    fs::write(&options, "unused")?;
+    let locked = boots_locked(
+        esp,
+        "boot options keep the tpm secret: remove them or type the recovery code",
+    );
+    fs::write(&options, " \n")?;
+    let opened = locked.and_then(|()| {
+        let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        session.expect("adkos: process 9 says disk open").map(drop)
+    });
+    fs::remove_file(options)?;
+    opened
+}
+
+/// Boots the kept disk with the same TPM and expects its password to be
+/// refused with `error`.
+fn boots_locked(esp: &Path, error: &str) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    session.sees("adkos-boot: signing key measured into pcr 12")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session
+        .expect(&format!("adkos: process 9 says error: {error}"))
+        .map(drop)
+}
+
+/// `image` with the time stamp of its PE header changed, which the firmware
+/// hashes with the rest of the image when it measures it.
+fn with_another_timestamp(image: &[u8]) -> Result<Vec<u8>> {
+    let mut image = image.to_vec();
+    let header = image
+        .get(0x3c..0x40)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_le_bytes)
+        .ok_or("the loader has no PE header")?;
+    let stamp = usize::try_from(header)? + 8;
+    let byte = image.get_mut(stamp).ok_or("the loader has no PE header")?;
+    *byte ^= 1;
+    Ok(image)
 }
 
 /// A plain volume put in place of the encrypted disk, as a disk swapped in or

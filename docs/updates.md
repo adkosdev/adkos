@@ -66,7 +66,10 @@ list that already exists.
   escape hatch.
 - **Updates do not lock users out**: user secrets are sealed to the *root
   key* that signs the key list, measured in PCR 12, not to the hash of an image, so a new base unseals
-  the same secrets and an image signed by anyone else does not.
+  the same secrets and an image signed by anyone else does not. They are
+  also sealed to the loader the firmware measured (PCR 4), so an update that
+  replaces the loader must seal them again for the new one before it
+  restarts (see [Known debt](debt.md#known-debt)).
 
 ## Supply chain
 

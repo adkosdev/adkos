@@ -28,6 +28,12 @@ const SEALED_LEN: usize = 2;
 const VERSION: u8 = 1;
 const SLOT_HEADER: usize = 4;
 const MAC_LABEL: &[u8] = b"adkos slot header";
+/// The kind of the slot that records the boot the TPM secret was sealed to.
+/// It wraps no key, so readers that do not know it skip it like any unknown
+/// kind.
+const BOOT: u8 = 6;
+/// The longest boot record: a hash identifier and a SHA-512 digest.
+pub const MAX_BOOT: usize = 2 + 64;
 
 /// What a slot asks for besides its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +122,39 @@ pub fn slot(
     slot.extend_from_slice(&len.to_le_bytes());
     slot.extend_from_slice(&record);
     Some(slot)
+}
+
+/// A slot that records `boot`, a digest of the measured boot the TPM secret
+/// was sealed to, so that only the same boot seals a new secret after the
+/// TPM changed; `None` past [`MAX_BOOT`]. The header's MAC covers it.
+#[must_use]
+pub fn boot_slot(boot: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(boot.len())
+        .ok()
+        .filter(|_| boot.len() <= MAX_BOOT)?;
+    Some([&[BOOT, VERSION][..], &len.to_le_bytes(), boot].concat())
+}
+
+/// The boot recorded in `header`, unauthenticated: use it only to choose
+/// what to ask for.
+#[must_use]
+pub fn recorded_boot(header: &[u8]) -> Option<&[u8]> {
+    let (slots, _) = parse(header)?;
+    slots
+        .iter()
+        .find(|slot| slot.kind == BOOT && slot.version == VERSION)
+        .map(|slot| slot.payload)
+}
+
+/// The boot recorded in `header`, once the header's MAC checks under the
+/// volume `key`.
+#[must_use]
+pub fn authentic_boot<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
+    let (_, body) = parse(header)?;
+    let (signed, stored) = header.split_at_checked(body)?;
+    tags_match(&mac(key, signed), stored.try_into().ok()?)
+        .then(|| recorded_boot(header))
+        .flatten()
 }
 
 fn mac(key: &Key, body: &[u8]) -> [u8; TAG] {

@@ -25,6 +25,7 @@ const RELEASE_PATH: &str = "\\adkos\\release";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
 const RELEASE: usize = 16;
 const MEASURED_PCR: u32 = 12;
+const OPTIONS_PCR: u32 = 13;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 const KASLR_SPAN: u64 = 1 << 30;
@@ -35,6 +36,7 @@ enum BootError {
     KernelUnreadable(Status),
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
+    OptionsUnmeasured(Status),
     InitrdUnreadable(Status),
     SignatureUnreadable(Status),
     SignatureInvalid,
@@ -64,6 +66,9 @@ impl fmt::Display for BootError {
             Self::KernelInvalid(error) => write!(formatter, "invalid kernel image ({error:?})"),
             Self::CommandLineUnreadable(status) => {
                 write!(formatter, "cannot read {COMMAND_LINE_PATH} ({status})")
+            }
+            Self::OptionsUnmeasured(status) => {
+                write!(formatter, "cannot measure {COMMAND_LINE_PATH} ({status})")
             }
             Self::InitrdUnreadable(status) => {
                 write!(formatter, "cannot read {INITRD_PATH} ({status})")
@@ -107,6 +112,7 @@ impl BootError {
         match self {
             Self::KernelUnreadable(status)
             | Self::CommandLineUnreadable(status)
+            | Self::OptionsUnmeasured(status)
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
             | Self::KeysUnreadable(status)
@@ -165,6 +171,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         let kernel = load_kernel(&firmware, file)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
+        measure_options(&firmware, command_line)?;
         handoff::prepare(&firmware, &kernel, command_line, initrd, keys, base_slot)
     });
     match prepared {
@@ -214,13 +221,33 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
     );
-    if firmware.measure(MEASURED_PCR, PUBLIC_KEY) {
+    if firmware.measure(MEASURED_PCR, PUBLIC_KEY, b"adkos signing key") == Ok(true) {
         let _ = writeln!(
             Console(firmware),
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
     Ok((image.kernel, image.initrd, keys, image.token))
+}
+
+/// Extends PCR 13 with the boot options, when there are any besides ASCII
+/// whitespace, so the TPM keeps the machine secret from a boot with
+/// options, which it is sealed without. Options the firmware refuses to
+/// measure stop the boot rather than run unmeasured.
+fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootError> {
+    if command_line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    let measured = firmware
+        .measure(OPTIONS_PCR, command_line, b"adkos boot options")
+        .map_err(BootError::OptionsUnmeasured)?;
+    if measured {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: boot options measured into pcr {OPTIONS_PCR}"
+        );
+    }
+    Ok(())
 }
 
 struct Image {
