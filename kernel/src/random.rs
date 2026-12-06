@@ -13,7 +13,10 @@ const HARDWARE_WORDS: usize = 4;
 
 const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
-#[expect(clippy::indexing_slicing, reason = "every lane `block` passes holds indices below 16")]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every lane `block` passes holds indices below 16"
+)]
 fn quarter(state: &mut [u32; 16], [a, b, c, d]: [usize; 4]) {
     state[a] = state[a].wrapping_add(state[b]);
     state[d] = (state[d] ^ state[a]).rotate_left(16);

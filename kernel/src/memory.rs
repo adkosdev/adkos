@@ -60,10 +60,10 @@ impl<'a> FrameAllocator<'a> {
     pub fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
         let bytes = words_for(regions).checked_mul(WORD_BYTES)?;
         let size = bytes.div_ceil(PAGE_SIZE).checked_mul(PAGE_SIZE)?;
-        let start = usable(regions)
-            .find(|range| range.end.saturating_sub(range.start) >= size)?
-            .start;
-        Some(start..start.checked_add(size)?)
+        usable(regions).find_map(|range| {
+            let end = range.start.checked_add(size)?;
+            (end <= range.end).then_some(range.start..end)
+        })
     }
 
     #[must_use]
@@ -99,11 +99,12 @@ impl<'a> FrameAllocator<'a> {
     }
 
     pub fn allocate(&mut self) -> Option<Frame> {
-        let start = self.next_word;
-        let word = (start..self.free_map.len())
-            .chain(0..start)
-            .find(|&word| self.free_map.get(word).is_some_and(|&bits| bits != 0))?;
-        let bits = self.free_map.get_mut(word)?;
+        let start = self.next_word.min(self.free_map.len());
+        let (before, after) = self.free_map.split_at_mut(start);
+        let (word, bits) = (start..)
+            .zip(after)
+            .chain((0..).zip(before))
+            .find(|(_, bits)| **bits != 0)?;
         let bit = bits.trailing_zeros();
         *bits &= !(1 << bit);
         self.free = self.free.saturating_sub(1);
@@ -118,20 +119,28 @@ impl<'a> FrameAllocator<'a> {
                 .free_map
                 .windows(words)
                 .position(|run| run.iter().all(|&bits| bits == u64::MAX))?;
-            self.free_map.iter_mut().skip(first).take(words).for_each(|bits| *bits = 0);
+            self.free_map
+                .iter_mut()
+                .skip(first)
+                .take(words)
+                .for_each(|bits| *bits = 0);
             self.free = self.free.saturating_sub(count as usize);
             return Some(address_of(first, 0));
         }
         if !(1..u64::BITS).contains(&count) {
             return None;
         }
-        let mask = (1_u64 << count).wrapping_sub(1);
-        let (word, bit) = self.free_map.iter().enumerate().find_map(|(word, &bits)| {
-            (0..=u64::BITS.saturating_sub(count))
-                .find(|&bit| bits >> bit & mask == mask)
-                .map(|bit| (word, bit))
-        })?;
-        *self.free_map.get_mut(word)? &= !(mask << bit);
+        let mask = (1_u64 << count).saturating_sub(1);
+        let (word, bits, bit) = self
+            .free_map
+            .iter_mut()
+            .enumerate()
+            .find_map(|(word, bits)| {
+                let bit = (0..=u64::BITS.saturating_sub(count))
+                    .find(|&bit| *bits >> bit & mask == mask)?;
+                Some((word, bits, bit))
+            })?;
+        *bits &= !(mask << bit);
         self.free = self.free.saturating_sub(count as usize);
         Some(address_of(word, bit))
     }
@@ -164,7 +173,9 @@ impl<'a> FrameAllocator<'a> {
             let count = BITS.saturating_sub(bit).min(last.saturating_sub(frame));
             let mask = (u64::MAX >> BITS.saturating_sub(count)) << bit;
             if let Some(bits) = self.free_map.get_mut(word_of(frame)) {
-                self.free = self.free.saturating_add((mask & !*bits).count_ones() as usize);
+                self.free = self
+                    .free
+                    .saturating_add((mask & !*bits).count_ones() as usize);
                 *bits |= mask;
             }
             frame = frame.saturating_add(count);

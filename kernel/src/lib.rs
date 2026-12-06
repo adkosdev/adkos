@@ -21,8 +21,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
 use core::fmt::{self, Write};
+use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::MemoryRegion;
@@ -411,8 +411,9 @@ impl Expected {
             ) => {
                 fault == "page-fault"
                     && code == PAGE_FAULT_USER_WRITE
-                    && address
-                        .is_some_and(|address| (run.code..run.code.saturating_add(run.size)).contains(&address))
+                    && address.is_some_and(|address| {
+                        (run.code..run.code.saturating_add(run.size)).contains(&address)
+                    })
             }
             _ => false,
         }
@@ -459,7 +460,8 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
         programs: if id == SHELL { SERVICE.programs } else { 0 },
         ..SERVICE
     };
-    let weights = NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
+    let weights =
+        NonZeroU64::new(ids.iter().map(|&id| weight(id)).sum()).unwrap_or(NonZeroU64::MIN);
     let kernel = ids
         .iter()
         .map(|&id| process::kernel_pages(quota(id)))
@@ -958,6 +960,18 @@ fn images(
         .collect()
 }
 
+/// The index and id of the first process that has not finished yet.
+fn first_unfinished(
+    processes: &[(u32, &'static str, u64, Expected)],
+    runs: &[Option<UserRun>],
+) -> Option<(usize, u32)> {
+    processes
+        .iter()
+        .zip(runs)
+        .enumerate()
+        .find_map(|(index, (&(id, ..), run))| run.is_none().then_some((index, id)))
+}
+
 /// Starts `processes`, waits for all of them, reports how each ended and
 /// checks that each ended as expected, released its frames and left nothing
 /// behind.
@@ -974,7 +988,7 @@ fn run_user(
     }
     let mut runs: Vec<Option<UserRun>> = alloc::vec![None; processes.len()];
     let start = platform.ticks();
-    while let Some(waiting) = runs.iter().position(Option::is_none) {
+    while let Some((waiting, id)) = first_unfinished(processes, &runs) {
         platform.system(&mut |system| {
             for ((id, ..), run) in processes.iter().zip(runs.iter_mut()) {
                 if run.is_none() {
@@ -986,7 +1000,6 @@ fn run_user(
             continue;
         }
         if elapsed(platform, start) > timeout {
-            let id = processes.get(waiting).map_or(0, |&(id, ..)| id);
             return Err(UserCheckError::TimedOut(id));
         }
         platform.yield_now();
@@ -1271,7 +1284,7 @@ mod tests {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
                 (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
                 (_, 2) => killed("general-protection", 0, None),
-                (_, 3) => killed("page-fault", 7, Some(code | 0x14e)),
+                (_, 3) => killed("page-fault", 7, Some(code.saturating_add(0x14e))),
                 _ => UserOutcome::Exited(0),
             };
             let run = UserRun {
@@ -1280,7 +1293,11 @@ mod tests {
                 stack: code << 8,
                 outcome: Some(outcome),
                 frames: 9,
-                released: if self.user_flaw == Some(UserFlaw::Leaking) { 8 } else { 9 },
+                released: if self.user_flaw == Some(UserFlaw::Leaking) {
+                    8
+                } else {
+                    9
+                },
             };
             if self.user_flaw != Some(UserFlaw::Hung) || id != PONG {
                 self.system.finish(id, run);
