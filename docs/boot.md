@@ -1094,8 +1094,9 @@ again, so a device that answers for the TPM on a later boot cannot steer the
 release to a weaker bank or key. Changing the profile in the blob does not
 help either: the primary it names has another name than the one pinned, and
 the TPM checks the sealed object's policy digest and its parent's key. Only
-the first seal follows the TPM's answers, and a device on the bus at that
-moment already sees the new secret in clear (below). PCR 15 is capped in
+the first seal follows the TPM's answers, and a device answering for the TPM
+at that moment can offer a primary of its own and read the new secret
+(below). PCR 15 is capped in
 every bank among SHA-256 and SHA-384 that holds those five PCRs. The
 session's nonces are as long as its hash's digest. The boot counter's NV
 index keeps its SHA-256 name: it guards no secret, and changing it would
@@ -1128,8 +1129,16 @@ machine the data is copied off under the earlier release; after the update the
 machine is set up from scratch, which seals a new machine secret, and
 the old volume is not opened again. The session's ECDH
 secret comes from the kernel's generator, which without `RDSEED` and `RDRAND`
-waits for timing jitter (see Clock and entropy). Sealing itself still
-sends the new secret in clear, once, when the machine or the volume is set up.
+waits for timing jitter (see Clock and entropy). Sealing goes through a
+salted HMAC session of the same kind with the decrypt attribute, so the new
+secret, the first parameter of `TPM2_Create`, crosses the bus masked with a
+`KDFa` stream over the session key and both nonces; the HMAC authorizes the
+primary's empty auth value, and `users` keeps the created object only when the
+answer's HMAC proves it came from the TPM. The Secure Boot key's auth value is
+sent the same way. A passive probe on the bus therefore sees neither; a device
+answering for the TPM when the primary is first created still can (the TPM
+bus row of [Known debt](debt.md#known-debt)). The design for the rest of the
+bus and for rollback is in [TPM hardening](tpm.md).
 
 P-256 is classical cryptography, which the [principles](FOUNDATIONS.md#principles) treat as
 broken and accept only as an extra layer beside a post-quantum one: the salted

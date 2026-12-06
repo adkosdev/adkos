@@ -120,7 +120,8 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
         policy,
         hex("4496a2dba416f3057c691cec74a4e9ed8f3f71a724a627d4c8bd4e702fd9e19b")
     );
-    let command = create(0x8000_0000, &[7; 32], &policy, Hash::Sha256);
+    let session = test_session(Hash::Sha256);
+    let command = create_sealed(&parent(&session), &[7; 32], &policy, Hash::Sha256);
     assert!(command.windows(32).any(|window| window == policy));
     assert!(command.windows(4).any(|window| window == hex("0008000b")));
     assert_eq!(
@@ -136,7 +137,8 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
             "f8a24eb66990fa6f264118fec786ff37cb1102b2f41b7b1bf91a4fe6e9a703b2f96e9838c51d16832ce74f8a6451e6a0"
         )
     );
-    let command = create(0x8000_0000, &[7; 32], &strong, Hash::Sha384);
+    let session = test_session(Hash::Sha384);
+    let command = create_sealed(&parent(&session), &[7; 32], &strong, Hash::Sha384);
     assert!(command.windows(48).any(|window| window == strong));
     assert!(command.windows(4).any(|window| window == hex("0008000c")));
     assert_eq!(
@@ -161,8 +163,6 @@ fn responses_are_checked_and_parsed() {
     short.pop();
     assert_eq!(random_bytes(&short), Err(MALFORMED));
     let blob = [0, 2, 1, 2, 0, 1, 3];
-    let created = response(0, &[&[0, 0, 0, 9][..], &blob, &[0, 0, 0xff]].concat());
-    assert_eq!(sealed(&created), Ok(&blob[..]));
     assert!(load(0x8000_0000, &blob).is_some_and(|command| command.ends_with(&blob)));
     assert_eq!(load(0x8000_0000, &blob[..5]), None);
     assert_eq!(load(0x8000_0000, &[&blob[..], &[0]].concat()), None);
@@ -295,7 +295,7 @@ fn tpm_point() -> [u8; 64] {
     hex(&[SHARED_X, SHARED_Y].concat()).try_into().unwrap()
 }
 
-fn created(area: &[u8]) -> Vec<u8> {
+fn primary_answer(area: &[u8]) -> Vec<u8> {
     let body = [
         &[0x80, 0, 0, 1, 0, 0, 0, 0][..],
         &u16::try_from(area.len()).unwrap().to_be_bytes(),
@@ -318,24 +318,27 @@ fn area(profile: Profile) -> Vec<u8> {
 
 #[test]
 fn the_primary_key_is_parsed_and_named() {
-    let primary = primary_key(&created(&area(OLD)), OLD).unwrap();
+    let primary = primary_key(&primary_answer(&area(OLD)), OLD).unwrap();
     assert_eq!(primary.handle, 0x8000_0001);
     assert_eq!(primary.point, tpm_point());
     assert_eq!(
         primary.name,
         hex("000b100dca452ea397196111500cca7a8071e739b6630de3db1bb458e707e457b6f4")
     );
-    let strong = primary_key(&created(&area(STRONG)), STRONG).unwrap();
+    let strong = primary_key(&primary_answer(&area(STRONG)), STRONG).unwrap();
     assert_eq!(
         strong.name,
         hex(
             "000ce928010c80aa540ba036ddd6eec74e2d693d88f9eea79c001dc9ebd5fe27b1c0e961a28633c93983ebf602954c7eb00b"
         )
     );
-    assert_eq!(primary_key(&created(&area(OLD)), STRONG), Err(MALFORMED));
+    assert_eq!(
+        primary_key(&primary_answer(&area(OLD)), STRONG),
+        Err(MALFORMED)
+    );
     let mut other = area(OLD);
     other[4] ^= 1;
-    assert_eq!(primary_key(&created(&other), OLD), Err(MALFORMED));
+    assert_eq!(primary_key(&primary_answer(&other), OLD), Err(MALFORMED));
     let x = hex(SHARED_X);
     let stripped = [
         &template(OLD)[..],
@@ -348,10 +351,10 @@ fn the_primary_key_is_parsed_and_named() {
     let mut padded = tpm_point();
     padded[0] = 0;
     assert_eq!(
-        primary_key(&created(&stripped), OLD).map(|primary| primary.point),
+        primary_key(&primary_answer(&stripped), OLD).map(|primary| primary.point),
         Ok(padded)
     );
-    let whole = created(&area(OLD));
+    let whole = primary_answer(&area(OLD));
     let short = whole[..whole.len() - 1].to_vec();
     assert_eq!(primary_key(&short, OLD), Err(MALFORMED));
 }
@@ -519,6 +522,8 @@ fn the_session_is_salted_and_encrypts_with_xor() {
     assert!(command.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000b000b")].concat()));
     let strong = session(0x8000_0001, &ours, &tpm_point(), Hash::Sha384);
     assert!(strong.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000c000c")].concat()));
+    let hmac_only = hmac_session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
+    assert!(hmac_only.ends_with(&[&hex(SHARED_Y)[..], &hex("00000a000b000b")].concat()));
     let answer = response(0, &[3, 0, 0, 0, 0, 2, 7, 8]);
     let (handle, nonce) = started(&answer).unwrap();
     assert_eq!((handle, nonce), (0x0300_0000, &[7, 8][..]));
@@ -588,23 +593,35 @@ fn a_boot_record_names_its_bank() {
     assert_eq!(record_hash(&[0, 1]), None);
 }
 
+/// `TPM2_Create` of a Secure Boot key through the session of
+/// [`test_session`], computed apart from this crate with Python's `hmac` and
+/// `hashlib` from TPM 2.0 part 1 (`KDFa`, XOR parameter encryption, cpHash).
+const SIGNING_KEY_COMMAND: &str = concat!(
+    "80020000008500000153800000000000002d0200000000043333333320002089bc3e4f243f",
+    "2f3bfd8aef2dd8885d3ce484bcd7ec182669eb0e0cb644f7f64000248e3d08a438f67ca3bd",
+    "cce1391979d7c33c0abd5145b175a14782374b377e0cdf735ea45f00180001000b00040472",
+    "000000100014000b0800000000000000000000000000"
+);
+
 const SIGNING_TEMPLATE: &str = concat!(
     "0001", "000b", "00040472", "0000", "0010", "0014", "000b", "0800", "00000000"
 );
 
 #[test]
 fn a_secure_boot_key_is_rsa_2048_signing_with_its_auth_value_alone() {
-    let command = create_signing_key(0x8000_0000, &[0xaa; 32], Hash::Sha256);
-    let expected = [
-        &hex(concat!(
-            "8002", "00000061", "00000153", "80000000", "00000009", "40000009", "0000", "00",
-            "0000", "0024", "0020"
-        ))[..],
-        &[0xaa; 32],
-        &hex(&["0000", "0018", SIGNING_TEMPLATE, "0000", "0000", "00000000"].concat()),
-    ]
-    .concat();
-    assert_eq!(command, expected);
+    let session = test_session(Hash::Sha256);
+    let command = create_signing_key(&parent(&session), &[0xaa; 32], Hash::Sha256);
+    assert_eq!(command, hex(SIGNING_KEY_COMMAND));
+    let (sensitive, public) = created_areas(&session, &command);
+    assert_eq!(
+        sensitive,
+        [&hex("0020")[..], &[0xaa; 32], &hex("0000")].concat()
+    );
+    assert_eq!(public, hex(&[SIGNING_TEMPLATE, "0000"].concat()));
+    let session = test_session(Hash::Sha384);
+    let command = create_signing_key(&parent(&session), &[0xaa; 32], Hash::Sha384);
+    let (_, public) = created_areas(&session, &command);
+    assert_eq!(public[2..4], [0, 0x0c]);
     let public = [&hex(SIGNING_TEMPLATE)[..], &hex("0100"), &[0x5a; MODULUS]].concat();
     let object = |public: &[u8]| {
         [
@@ -626,6 +643,124 @@ fn a_secure_boot_key_is_rsa_2048_signing_with_its_auth_value_alone() {
     assert_eq!(signing_modulus(&object(&decrypts), Hash::Sha256), None);
     let trailing = [&object(&public)[..], &[0]].concat();
     assert_eq!(signing_modulus(&trailing, Hash::Sha256), None);
-    let sha384 = create_signing_key(0x8000_0000, &[0xaa; 32], Hash::Sha384);
-    assert_eq!(sha384[sum(&[HEADER, 4, 13, 2, 36, 2, 2])..][..2], [0, 0x0c]);
+}
+
+fn test_session(hash: Hash) -> Session {
+    Session {
+        handle: 0x0200_0000,
+        hash,
+        key: vec![0x11; hash.size()],
+        nonce: vec![0x22; hash.size()],
+    }
+}
+
+const PARENT_NAME: [u8; 6] = [0, 0x0b, 1, 2, 3, 4];
+const CALLER_NONCE: [u8; 4] = [0x33; 4];
+
+fn parent(session: &Session) -> Parent<'_> {
+    Parent {
+        handle: 0x8000_0000,
+        name: &PARENT_NAME,
+        session,
+        nonce: &CALLER_NONCE,
+    }
+}
+
+/// The sensitive area of a `TPM2_Create` once unmasked, and its public area,
+/// after checking the auth area: the HMAC session with the decrypt attribute
+/// and an HMAC over the command's parameters.
+fn created_areas(session: &Session, command: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut reader = Reader(command);
+    assert_eq!(reader.u16(), Some(SESSIONS));
+    assert_eq!(reader.u32().map(|len| len as usize), Some(command.len()));
+    assert_eq!(reader.u32(), Some(CREATE));
+    assert_eq!(reader.u32(), Some(0x8000_0000));
+    let auth_len = reader.u32().unwrap() as usize;
+    let mut auth = Reader(reader.take(auth_len).unwrap());
+    let parameters = reader.0;
+    assert_eq!(auth.u32(), Some(session.handle));
+    assert_eq!(auth.sized(), Some(&CALLER_NONCE[..]));
+    assert_eq!(auth.u8(), Some(DECRYPT));
+    let cp_hash = session
+        .hash
+        .digest(&[&CREATE.to_be_bytes()[..], &PARENT_NAME, parameters].concat());
+    let proof = hmac(
+        session.hash,
+        &session.key,
+        &[&cp_hash, &CALLER_NONCE, &session.nonce, &[DECRYPT]],
+    );
+    assert_eq!(auth.sized(), Some(&proof[..]));
+    assert!(auth.0.is_empty());
+    let mut fields = Reader(parameters);
+    let masked = fields.sized().unwrap();
+    let mask = kdfa(
+        session.hash,
+        &session.key,
+        b"XOR",
+        &CALLER_NONCE,
+        &session.nonce,
+        masked.len(),
+    );
+    let sensitive: Vec<u8> = masked.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+    let public = fields.sized().unwrap().to_vec();
+    assert_eq!(fields.0, hex("000000000000"));
+    (sensitive, public)
+}
+
+#[test]
+fn a_created_object_is_taken_only_with_the_tpm_hmac() {
+    let session = test_session(Hash::Sha256);
+    let object = [0, 2, 1, 2, 0, 1, 3];
+    let parameters = [&object[..], &[0, 0, 0xff]].concat();
+    let fresh = [0x44; 4];
+    let answer = |parameters: &[u8], proof: &[u8], attributes: u8| {
+        let body = [
+            &u32::try_from(parameters.len()).unwrap().to_be_bytes()[..],
+            parameters,
+            &[0, 4],
+            &fresh,
+            &[attributes],
+            &u16::try_from(proof.len()).unwrap().to_be_bytes(),
+            proof,
+        ]
+        .concat();
+        let mut bytes = response(0, &body);
+        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+        bytes
+    };
+    let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &CREATE.to_be_bytes(), &parameters].concat());
+    let proof_with = |key: &[u8]| {
+        hmac(
+            Hash::Sha256,
+            key,
+            &[&rp_hash, &fresh, &CALLER_NONCE, &[DECRYPT]],
+        )
+    };
+    let proof = proof_with(&session.key);
+    let genuine = answer(&parameters, &proof, DECRYPT);
+    assert_eq!(created(&genuine, &session, &CALLER_NONCE), Ok(&object[..]));
+    let mut untagged = genuine.clone();
+    untagged[..2].copy_from_slice(&NO_SESSIONS.to_be_bytes());
+    let mut trailing = genuine.clone();
+    trailing.push(0);
+    let len = u32::try_from(trailing.len()).unwrap().to_be_bytes();
+    trailing[2..6].copy_from_slice(&len);
+    let mut failed = genuine.clone();
+    failed[6..10].copy_from_slice(&0x101u32.to_be_bytes());
+    for refused in [
+        answer(&parameters, &proof_with(&[0x12; 32]), DECRYPT),
+        answer(&parameters, &proof, 0),
+        untagged,
+        trailing,
+    ] {
+        assert_eq!(created(&refused, &session, &CALLER_NONCE), Err(MALFORMED));
+    }
+    assert_eq!(created(&failed, &session, &CALLER_NONCE), Err(0x101));
+    let mut forged = parameters.clone();
+    forged[2] ^= 1;
+    assert_eq!(
+        created(&answer(&forged, &proof, DECRYPT), &session, &CALLER_NONCE),
+        Err(MALFORMED)
+    );
+    assert_eq!(created(&genuine, &session, &[0x55; 4]), Err(MALFORMED));
 }
