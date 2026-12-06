@@ -392,8 +392,8 @@ fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
 #[test]
 fn amd_units_list_their_device_ranges_once() {
     let devices = [
-        2, 0x10, 0, 0, 3, 0x00, 1, 0, 4, 0xff, 1, 0, 0x42, 0x08, 0, 0, 0, 0x20, 0, 0, 0x48, 0, 0,
-        0, 0, 0xa0, 0, 1, 0x99, 0, 0,
+        2, 0x10, 0, 0, 3, 0x00, 1, 0, 4, 0xff, 1, 0, 0x42, 0x08, 0, 0, 0, 0x20, 0, 0, 0x43, 0x00,
+        2, 0, 0, 0x30, 0, 0, 4, 0x0f, 2, 0, 0x48, 0, 0, 0, 0, 0xa0, 0, 1, 0x99, 0, 0,
     ];
     let mut body = std::vec![0; 12];
     body.extend(ivhd(0x10, 0xfeb8_0000, &[1, 0, 0, 0]));
@@ -419,7 +419,14 @@ fn amd_units_list_their_device_ranges_once() {
     let (ranges, io_apics) = devices(&units[0]);
     assert_eq!(
         ranges,
-        [(0x10, 0x10), (0x100, 0x1ff), (0x08, 0x08), (0x20, 0x20)]
+        [
+            (0x10, 0x10),
+            (0x100, 0x1ff),
+            (0x08, 0x08),
+            (0x20, 0x20),
+            (0x30, 0x30),
+            (0x200, 0x20f)
+        ]
     );
     assert_eq!(io_apics, [(0, 0xa0)]);
     assert_eq!(devices(&units[1]), (Vec::new(), Vec::new()));
