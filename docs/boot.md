@@ -705,9 +705,9 @@ Not done yet: there is one keyboard layout.
 Until ExitBootServices the firmware alone guards memory from DMA. After it,
 devices keep the bus mastering and IOMMU state the firmware left, and the
 kernel closes that window in two steps. Before either, it stops the boot when
-the ACPI tables list a PCI segment other than 0 (in MCFG, DMAR or IVRS), or
-cannot be read to tell: it reaches only segment 0, so a device on another
-segment would keep its DMA. It prints `stopped: devices on a PCI segment other
+the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
+table), or cannot be read to tell: it reaches only segment 0, so a device on
+another segment would keep its DMA. It prints `stopped: devices on a PCI segment other
 than 0 could reach memory` with the segment or the table error. A machine
 without ACPI tables has segment 0 alone.
 

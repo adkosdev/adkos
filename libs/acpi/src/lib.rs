@@ -237,21 +237,19 @@ pub fn remapping<'a>(
     let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
         return Ok(false);
     };
-    let mut entries = dmar.get(DMAR_STRUCTURES..).unwrap_or_default();
-    while let [kind_low, kind_high, len_low, len_high, ..] = *entries {
-        let len = usize::from(u16::from_le_bytes([len_low, len_high]));
-        let (entry, rest) = entries
-            .split_at_checked(len)
-            .filter(|_| len >= 4)
-            .ok_or(Error::Truncated(address))?;
-        if u16::from_le_bytes([kind_low, kind_high]) == HARDWARE_UNIT
+    for entry in Structures::new(dmar, DMAR_STRUCTURES) {
+        let entry = entry.ok_or(Error::Truncated(address))?;
+        if dmar_kind(entry) == HARDWARE_UNIT
             && let Some(found) = hardware_unit(entry)
         {
             unit(found);
         }
-        entries = rest;
     }
     Ok(true)
+}
+
+fn dmar_kind(entry: &[u8]) -> u16 {
+    array_at(entry, 0).map_or(u16::MAX, |kind| u16::from_le_bytes(*kind))
 }
 
 /// The VT-d unit a DMAR hardware unit entry describes, or `None` when the
@@ -356,15 +354,11 @@ pub fn amd_remapping<'a>(
     let Some((ivrs, address)) = find(memory, rsdp, *b"IVRS")? else {
         return Ok(false);
     };
-    let blocks = Blocks {
-        bytes: ivrs.get(IVRS_BLOCKS..).unwrap_or_default(),
-    };
+    let blocks = Structures::new(ivrs, IVRS_BLOCKS);
     if blocks.clone().any(|block| block.is_none()) {
         return Err(Error::Truncated(address));
     }
-    let units = blocks
-        .flatten()
-        .filter_map(|(kind, block)| amd_unit(kind, block));
+    let units = blocks.flatten().filter_map(amd_unit);
     for (at, first) in units.clone().enumerate() {
         let same_base = |other: &AmdUnit<'_>| other.base == first.base;
         if !units.clone().take(at).any(|earlier| same_base(&earlier)) {
@@ -379,40 +373,54 @@ pub fn amd_remapping<'a>(
     Ok(true)
 }
 
-/// The IVRS blocks as their type and bytes, or `None` for a block whose
-/// length runs past the table, which ends them.
+/// The structures of a DMAR or IVRS table from `start`, each with its type first and its 16-bit
+/// length at byte 2, or `None` for one whose length runs past the table, which ends them.
 #[derive(Debug, Clone)]
-struct Blocks<'a> {
+struct Structures<'a> {
     bytes: &'a [u8],
 }
 
-impl<'a> Iterator for Blocks<'a> {
-    type Item = Option<(u8, &'a [u8])>;
+impl<'a> Structures<'a> {
+    fn new(table: &'a [u8], start: usize) -> Self {
+        Self {
+            bytes: table.get(start..).unwrap_or_default(),
+        }
+    }
+}
+
+impl<'a> Iterator for Structures<'a> {
+    type Item = Option<&'a [u8]>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let [kind, _, low, high, ..] = *self.bytes else {
+        let [_, _, low, high, ..] = *self.bytes else {
             return None;
         };
         let len = usize::from(u16::from_le_bytes([low, high]));
-        let Some((block, rest)) = self.bytes.split_at_checked(len).filter(|_| len >= 4) else {
+        let Some((structure, rest)) = self.bytes.split_at_checked(len).filter(|_| len >= 4) else {
             self.bytes = &[];
             return Some(None);
         };
         self.bytes = rest;
-        Some(Some((kind, block)))
+        Some(Some(structure))
     }
 }
 
-fn amd_unit(kind: u8, block: &[u8]) -> Option<AmdUnit<'_>> {
-    let header = match kind {
-        0x10 => 24,
-        0x11 | 0x40 => 40,
-        _ => return None,
-    };
-    let entries = block.get(header..)?;
+/// The length of the header of an IVRS block that describes an AMD-Vi unit, or `None` for
+/// another block.
+const fn amd_unit_header(kind: u8) -> Option<usize> {
+    match kind {
+        0x10 => Some(24),
+        0x11 | 0x40 => Some(40),
+        _ => None,
+    }
+}
+
+fn amd_unit(block: &[u8]) -> Option<AmdUnit<'_>> {
+    let kind = *block.first()?;
+    let entries = block.get(amd_unit_header(kind)?..)?;
     Some(AmdUnit {
         base: u64_at(block, 8),
-        segment: u16::from_le_bytes([*block.get(16)?, *block.get(17)?]),
+        segment: u16_at(block, 16)?,
         kind,
         entries,
     })
@@ -438,41 +446,76 @@ pub fn ecam(
     let Some((mcfg, address)) = find(memory, rsdp, *b"MCFG")? else {
         return Ok(false);
     };
-    let (regions, rest) = mcfg
-        .get(MCFG_REGIONS..)
-        .unwrap_or_default()
-        .as_chunks::<MCFG_REGION>();
-    if !rest.is_empty() {
-        return Err(Error::Truncated(address));
-    }
-    for entry in regions {
-        region(Ecam {
-            base: u64_at(entry, 0),
-            segment: u16::from_le_bytes([entry[8], entry[9]]),
-            first_bus: entry[10],
-            last_bus: entry[11],
-        });
+    for entry in mcfg_regions(mcfg).ok_or(Error::Truncated(address))? {
+        region(ecam_region(entry));
     }
     Ok(true)
 }
 
-/// The first PCI segment other than 0 that an ECAM region, VT-d unit or AMD-Vi unit lists. The
-/// kernel reaches only segment 0, so a device elsewhere would keep the DMA the firmware left it. A
-/// table that cannot be read may hide a segment, so it is an error, but a machine without ACPI
-/// tables has segment 0 alone.
+fn ecam_region(entry: &[u8; MCFG_REGION]) -> Ecam {
+    Ecam {
+        base: u64_at(entry, 0),
+        segment: u16::from_le_bytes([entry[8], entry[9]]),
+        first_bus: entry[10],
+        last_bus: entry[11],
+    }
+}
+
+/// The MCFG table's region entries, or `None` when they do not fill it exactly.
+fn mcfg_regions(mcfg: &[u8]) -> Option<&[[u8; MCFG_REGION]]> {
+    let (regions, rest) = mcfg.get(MCFG_REGIONS..).unwrap_or_default().as_chunks();
+    rest.is_empty().then_some(regions)
+}
+
+/// The first PCI segment other than 0 that an ECAM region, VT-d unit or AMD-Vi unit block lists,
+/// in every MCFG, DMAR and IVRS table. The kernel reaches only segment 0, so a device elsewhere
+/// would keep the DMA the firmware left it. A table or entry that cannot be read may hide a
+/// segment, so it is an error, but a machine without ACPI tables has segment 0 alone.
 pub fn other_pci_segment(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<u16>, Error> {
-    let mut other = None;
-    let mut note = |segment: u16| {
-        if segment != 0 {
-            other.get_or_insert(segment);
-        }
+    let tables = match root_tables(memory, rsdp) {
+        Err(Error::MissingRsdp) => return Ok(None),
+        tables => tables?,
     };
-    let read = ecam(memory, rsdp, |region| note(region.segment))
-        .and_then(|_| remapping(memory, rsdp, |unit| note(unit.segment)))
-        .and_then(|_| amd_remapping(memory, rsdp, |unit| note(unit.segment)));
-    match read {
-        Ok(_) | Err(Error::MissingRsdp) => Ok(other),
-        Err(error) => Err(error),
+    let mut other = None;
+    for address in tables {
+        for signature in [*b"MCFG", *b"DMAR", *b"IVRS"] {
+            if let Some(table) = table(memory, address, signature)? {
+                let mut note = |segment| {
+                    if segment != 0 {
+                        other.get_or_insert(segment);
+                    }
+                };
+                segments(signature, table, &mut note).ok_or(Error::Truncated(address))?;
+            }
+        }
+    }
+    Ok(other)
+}
+
+/// Calls `segment` with the PCI segment of every ECAM region, VT-d unit or AMD-Vi unit block of
+/// the MCFG, DMAR or IVRS `table`, or returns `None` when one of them cannot be read.
+fn segments(signature: [u8; 4], table: &[u8], segment: &mut impl FnMut(u16)) -> Option<()> {
+    if signature == *b"MCFG" {
+        for entry in mcfg_regions(table)? {
+            segment(ecam_region(entry).segment);
+        }
+        Some(())
+    } else if signature == *b"DMAR" {
+        Structures::new(table, DMAR_STRUCTURES).try_for_each(|entry| {
+            let entry = entry?;
+            if dmar_kind(entry) == HARDWARE_UNIT {
+                segment(u16_at(entry, 6)?);
+            }
+            Some(())
+        })
+    } else {
+        Structures::new(table, IVRS_BLOCKS).try_for_each(|block| {
+            let block = block?;
+            if amd_unit_header(*block.first()?).is_some() {
+                segment(u16_at(block, 16)?);
+            }
+            Some(())
+        })
     }
 }
 
@@ -747,6 +790,10 @@ fn verify(bytes: &[u8], address: u64) -> Result<(), Error> {
 /// The `N` bytes at `offset`, or `None` if they run past the end.
 fn array_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<&[u8; N]> {
     bytes.get(offset..)?.first_chunk()
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
+    array_at(bytes, offset).map(|bytes| u16::from_le_bytes(*bytes))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {

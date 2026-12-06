@@ -687,3 +687,45 @@ fn other_pci_segments_come_from_ecam_and_both_iommu_kinds() {
     assert_eq!(other(&with_dmar(&[broken])), Err(Error::Truncated(FADT)));
     assert_eq!(other_pci_segment(&Memory::default(), 0), Ok(None));
 }
+
+#[test]
+fn a_segment_hidden_from_the_iommu_parsers_still_counts() {
+    let mut short = unit(0, 0xfed9_0000, &[]);
+    short.truncate(8);
+    short[2] = 8;
+    short[6] = 1;
+    assert_eq!(other_pci_segment(&with_dmar(&[short]), RSDP), Ok(Some(1)));
+    let mut too_short = unit(0, 0, &[]);
+    too_short.truncate(6);
+    too_short[2] = 6;
+    assert_eq!(
+        other_pci_segment(&with_dmar(&[too_short]), RSDP),
+        Err(Error::Truncated(FADT))
+    );
+    let ivrs = |blocks: &[Vec<u8>]| {
+        let mut body = std::vec![0; 12];
+        for block in blocks {
+            body.extend(block);
+        }
+        let mut memory = machine(2, standard_madt());
+        memory.0.insert(FADT, sdt(*b"IVRS", &body));
+        other_pci_segment(&memory, RSDP)
+    };
+    let mut short = ivhd(0x10, 0xfeb8_0000, &[]);
+    short[0] = 0x11;
+    short[16] = 2;
+    assert_eq!(ivrs(&[short]), Ok(Some(2)));
+    let mut older = ivhd(0x10, 0xfeb8_0000, &[]);
+    older[16] = 3;
+    assert_eq!(ivrs(&[older, ivhd(0x40, 0xfeb8_0000, &[])]), Ok(Some(3)));
+}
+
+#[test]
+fn every_mcfg_table_counts() {
+    let mut memory = with_mcfg(&[(0xb000_0000, 0, 0, 0xff)]);
+    let mut body = std::vec![0; 8];
+    body.extend_from_slice(&0xc000_0000_u64.to_le_bytes());
+    body.extend_from_slice(&[4, 0, 0, 0xff, 0, 0, 0, 0]);
+    memory.0.insert(MADT, sdt(*b"MCFG", &body));
+    assert_eq!(other_pci_segment(&memory, RSDP), Ok(Some(4)));
+}
