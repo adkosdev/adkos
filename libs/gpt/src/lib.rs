@@ -5,6 +5,10 @@ pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
 /// `docs/boot.md`.
+/// The partition types of an installed disk's staging and data partitions;
+/// see `docs/installer.md`.
+pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
+pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
 pub const MAX_ENTRIES: usize = 128 * 128;
 

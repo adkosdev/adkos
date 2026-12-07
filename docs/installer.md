@@ -49,7 +49,11 @@ or set firmware variables, hands work to the loader. It holds two copies of
 a small header, as the volume header area does, so a power loss in a write
 leaves the older copy whole. A header has a magic (`adkos-stage-1`), a
 generation, a list of entries (kind, offset, length, SHA-384) and a SHA-384
-over all that. The kinds:
+over all that. The rest of the partition is split in two halves, one for
+each copy: a writer puts the payloads in the half of the older copy,
+flushes, then writes that copy's header, so the newer copy and its payloads
+stay whole until the new ones are complete (`libs/secure-boot`,
+`staging`). The kinds:
 
 - **signed loader**: the running loader with its Authenticode signature;
 - **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's

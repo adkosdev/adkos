@@ -6,7 +6,7 @@ use adkos_crypto::sha256;
 
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
-    hash_list, image_digest, sign,
+    hash_list, image_digest, sign, staging,
 };
 
 const OPTIONAL: usize = 0x58;
@@ -362,4 +362,79 @@ fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
             .windows(signer_tail.len())
             .any(|window| window == signer_tail)
     );
+}
+
+const STAGING_LEN: u64 = 64 * 1024;
+
+/// The first two sectors of a staging partition after writing `staged`
+/// over `sectors`.
+#[expect(clippy::arithmetic_side_effects, reason = "one of two sectors")]
+fn write_header(sectors: &mut [u8; 2 * staging::SECTOR], staged: &staging::Staged) {
+    let at = staged.index * staging::SECTOR;
+    sectors[at..at + staging::SECTOR].copy_from_slice(&staged.header);
+}
+
+#[test]
+fn staging_alternates_copies_and_halves() {
+    use staging::Kind;
+    let mut sectors = [0; 2 * staging::SECTOR];
+    assert_eq!(staging::newest(&sectors, STAGING_LEN), None);
+    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"loader")]).unwrap();
+    assert_eq!((first.index, first.entries[0].offset), (0, 4096));
+    write_header(&mut sectors, &first);
+    let newest = staging::newest(&sectors, STAGING_LEN).unwrap();
+    assert_eq!((newest.index, newest.generation), (0, 0));
+    assert!(newest.entries[0].holds(b"loader"));
+    assert!(!newest.entries[0].holds(b"loadex"));
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let second = staging::stage(Some(&newest), STAGING_LEN, &payloads).unwrap();
+    let half = 4096 + (STAGING_LEN - 4096) / 2;
+    assert_eq!(second.index, 1);
+    assert_eq!(
+        second
+            .entries
+            .iter()
+            .map(|entry| entry.offset)
+            .collect::<Vec<_>>(),
+        [half, half + 512]
+    );
+    let before_header = staging::newest(&sectors, STAGING_LEN).unwrap();
+    assert_eq!(before_header, newest);
+    write_header(&mut sectors, &second);
+    let newest = staging::newest(&sectors, STAGING_LEN).unwrap();
+    assert_eq!((newest.index, newest.generation), (1, 1));
+    assert_eq!(newest.entries, second.entries);
+}
+
+#[test]
+fn staging_refuses_bad_copies_and_plans() {
+    use staging::Kind;
+    let mut sectors = [0; 2 * staging::SECTOR];
+    let staged = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"loader")]).unwrap();
+    write_header(&mut sectors, &staged);
+    sectors[20] ^= 1;
+    assert_eq!(staging::newest(&sectors, STAGING_LEN), None);
+    sectors[20] ^= 1;
+    assert_eq!(staging::newest(&sectors, 4096 + 512), None);
+    let big = std::vec![0; usize::try_from(STAGING_LEN).unwrap() / 2];
+    assert_eq!(
+        staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, &big)]),
+        None
+    );
+    let twice: [(Kind, &[u8]); 2] = [(Kind::Database, b"a"), (Kind::Database, b"b")];
+    assert_eq!(staging::stage(None, STAGING_LEN, &twice), None);
+    let five: [(Kind, &[u8]); 5] = [
+        (Kind::SignedLoader, b"a"),
+        (Kind::Database, b"b"),
+        (Kind::KeyExchangeKey, b"c"),
+        (Kind::PlatformKey, b"d"),
+        (Kind::SignedLoader, b"e"),
+    ];
+    assert_eq!(staging::stage(None, STAGING_LEN, &five), None);
+    let last = staging::Header {
+        index: 0,
+        generation: u32::MAX,
+        entries: Vec::new(),
+    };
+    assert_eq!(staging::stage(Some(&last), STAGING_LEN, &[]), None);
 }
