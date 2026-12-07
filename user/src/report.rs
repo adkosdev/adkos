@@ -68,6 +68,75 @@ pub fn leave_out(log: &[u8], id: u64) -> Vec<u8> {
     kept
 }
 
+/// `log` with every MAC address replaced by `<mac>` and every IPv4
+/// address by `<ip>`, so a report can be shared without naming the
+/// machine's network.
+#[must_use]
+pub fn scrub(log: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(&first) = rest.first() {
+        let run = rest.iter().take_while(|&&byte| address_byte(byte)).count();
+        let (word, after) = rest.split_at(run.max(1));
+        if run == 0 {
+            kept.push(first);
+        } else {
+            scrub_word(word, &mut kept);
+        }
+        rest = after;
+    }
+    kept
+}
+
+/// Adds `word` to `kept` with its addresses replaced. A sentence's final
+/// `.` is not part of an address, and an IPv4 address can be followed by
+/// `:port`.
+fn scrub_word(word: &[u8], kept: &mut Vec<u8>) {
+    let mut body = word;
+    while let Some(shorter) = body.strip_suffix(b".") {
+        body = shorter;
+    }
+    if is_mac(body) {
+        kept.extend_from_slice(b"<mac>");
+    } else {
+        for piece in body.split_inclusive(|&byte| byte == b':' || byte == b'-') {
+            let (address, separator) = match piece.split_last() {
+                Some((&separator @ (b':' | b'-'), address)) => (address, Some(separator)),
+                _ => (piece, None),
+            };
+            kept.extend_from_slice(if is_ipv4(address) { b"<ip>" } else { address });
+            kept.extend(separator);
+        }
+    }
+    kept.extend_from_slice(word.get(body.len()..).unwrap_or_default());
+}
+
+const fn address_byte(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || matches!(byte, b':' | b'-' | b'.')
+}
+
+/// Six pairs of hex digits joined by `:` or `-`.
+fn is_mac(word: &[u8]) -> bool {
+    let parts: Vec<&[u8]> = word.split(|&byte| byte == b':' || byte == b'-').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|part| part.len() == 2 && part.iter().all(u8::is_ascii_hexdigit))
+}
+
+/// Four decimal numbers up to 255 joined by `.`.
+fn is_ipv4(word: &[u8]) -> bool {
+    let parts: Vec<&[u8]> = word.split(|&byte| byte == b'.').collect();
+    parts.len() == 4
+        && parts.iter().all(|part| {
+            (1..=3).contains(&part.len())
+                && core::str::from_utf8(part)
+                    .ok()
+                    .and_then(|number| number.parse::<u8>().ok())
+                    .is_some()
+        })
+}
+
 /// The first sector after the last record.
 pub fn end(disk: &mut impl Disk) -> Result<u64, Fault> {
     let mut at = 0;
@@ -297,6 +366,15 @@ mod tests {
         assert_eq!(
             leave_out(log, 9),
             b"adkos: hello\nadkos: process 19 says ok\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn scrubs_network_addresses_and_keeps_the_rest() {
+        let log = b"net ok mac=52:54:00:12:34:56 ip=10.0.2.15 mask=255.255.255.0\nnet neighbor 10.0.2.2 mac=52-55-0A-00-02-02.\nnet tcp 10.0.2.2:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1";
+        assert_eq!(
+            scrub(log),
+            b"net ok mac=<mac> ip=<ip> mask=<ip>\nnet neighbor <ip> mac=<mac>.\nnet tcp <ip>:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1".to_vec()
         );
     }
 }
