@@ -7,9 +7,9 @@ use adkos_gpt::{
 };
 
 use crate::Result;
-use crate::build::{INITRD_PATH, KERNEL_PATH, RELEASE_PATH, SIGNATURE_PATH};
+use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
-const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
+const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const KERNEL_AT: usize = 4096;
 const ENTRIES: usize = 128;
 const ALIGN: u64 = 2048;
@@ -24,20 +24,25 @@ const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
 /// The staging partition's size: 4 MiB.
 const STAGING_BLOCKS: u64 = 8192;
 
+/// The image of a base slot (`adkos-slot-2`): a header with the lengths and
+/// the release record, the signature at byte 512, then the kernel, the
+/// initrd and the loader, each from a block.
 pub fn image(esp: &Path) -> Result<Vec<u8>> {
     let kernel = fs::read(esp.join(KERNEL_PATH))?;
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
+    let loader = fs::read(esp.join(LOADER_PATH)).unwrap_or_default();
     let mut image = vec![0; KERNEL_AT];
     image[..16].copy_from_slice(MAGIC);
     image[16..24].copy_from_slice(&u64::try_from(kernel.len())?.to_le_bytes());
     image[24..32].copy_from_slice(&u64::try_from(initrd.len())?.to_le_bytes());
     image[32..48].copy_from_slice(&fs::read(esp.join(RELEASE_PATH))?);
+    image[48..56].copy_from_slice(&u64::try_from(loader.len())?.to_le_bytes());
     let signature = fs::read(esp.join(SIGNATURE_PATH))?;
     image[BLOCK..BLOCK + signature.len()].copy_from_slice(&signature);
-    image.extend_from_slice(&kernel);
-    image.resize(image.len().next_multiple_of(BLOCK), 0);
-    image.extend_from_slice(&initrd);
-    image.resize(image.len().next_multiple_of(BLOCK), 0);
+    for part in [&kernel, &initrd, &loader] {
+        image.extend_from_slice(part);
+        image.resize(image.len().next_multiple_of(BLOCK), 0);
+    }
     Ok(image)
 }
 

@@ -6,7 +6,7 @@ use adkos_keys::List;
 use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
 use crate::{BootError, Console, Image, check};
 
-const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
+const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
 const KERNEL_AT: usize = PAGE_SIZE;
 const MAX_SLOTS: usize = 4;
@@ -135,15 +135,19 @@ fn read(
             .map(|bytes| u64::from_le_bytes(*bytes))
             .and_then(|value| usize::try_from(value).ok())
     };
-    let (kernel, initrd) = (
+    let (kernel, initrd, loader) = (
         length(16).ok_or(BootError::SlotImage)?,
         length(24).ok_or(BootError::SlotImage)?,
+        length(48).ok_or(BootError::SlotImage)?,
     );
-    let initrd_at = kernel
-        .checked_next_multiple_of(BLOCK)
-        .and_then(|kernel| KERNEL_AT.checked_add(kernel))
-        .ok_or(BootError::SlotImage)?;
-    let total = initrd_at.checked_add(initrd).ok_or(BootError::SlotImage)?;
+    let after = |start: usize, len: usize| {
+        len.checked_next_multiple_of(BLOCK)
+            .and_then(|len| start.checked_add(len))
+            .ok_or(BootError::SlotImage)
+    };
+    let initrd_at = after(KERNEL_AT, kernel)?;
+    let loader_at = after(initrd_at, initrd)?;
+    let total = loader_at.checked_add(loader).ok_or(BootError::SlotImage)?;
     let capacity = partition
         .last
         .checked_sub(partition.first)
@@ -171,6 +175,7 @@ fn read(
     Ok(Image {
         kernel: part(KERNEL_AT, kernel)?,
         initrd: part(initrd_at, initrd)?,
+        loader: part(loader_at, loader)?,
         release: image
             .get(32..)
             .and_then(<[u8]>::first_chunk)

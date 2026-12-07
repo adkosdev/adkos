@@ -28,7 +28,7 @@ const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const RELEASE: usize = 16;
 const MEASURED_PCR: u32 = 12;
 const OPTIONS_PCR: u32 = 13;
@@ -40,6 +40,7 @@ const KASLR_ALIGN: u64 = PAGE;
 #[derive(Debug)]
 enum BootError {
     KernelUnreadable(Status),
+    LoaderUnreadable(Status),
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
     OptionsUnmeasured(Status),
@@ -69,6 +70,9 @@ impl fmt::Display for BootError {
             Self::KernelUnreadable(status) => {
                 write!(formatter, "cannot read {KERNEL_PATH} ({status})")
             }
+            Self::LoaderUnreadable(status) => {
+                write!(formatter, "cannot read {} ({status})", x86_64::LOADER_PATH)
+            }
             Self::KernelInvalid(error) => write!(formatter, "invalid kernel image ({error:?})"),
             Self::CommandLineUnreadable(status) => {
                 write!(formatter, "cannot read {COMMAND_LINE_PATH} ({status})")
@@ -85,7 +89,7 @@ impl fmt::Display for BootError {
             Self::SignatureUnreadable(status) => {
                 write!(formatter, "cannot read {SIGNATURE_PATH} ({status})")
             }
-            Self::SignatureInvalid => write!(formatter, "kernel or initrd signature is invalid"),
+            Self::SignatureInvalid => write!(formatter, "release signature is invalid"),
             Self::KeysUnreadable(status) => write!(formatter, "cannot read {KEYS_PATH} ({status})"),
             Self::KeysInvalid => write!(formatter, "key list is not signed by the root key"),
             Self::KeysRolledBack(version, seen) => write!(
@@ -119,6 +123,7 @@ impl BootError {
     const fn status(&self) -> Status {
         match self {
             Self::KernelUnreadable(status)
+            | Self::LoaderUnreadable(status)
             | Self::CommandLineUnreadable(status)
             | Self::OptionsUnmeasured(status)
             | Self::ReleaseUnmeasured(status)
@@ -289,6 +294,9 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
 struct Image {
     kernel: &'static [u8],
     initrd: &'static [u8],
+    /// The loader the release was signed with: in a slot, the copy it holds;
+    /// on the ESP, the file the firmware starts.
+    loader: &'static [u8],
     release: &'static [u8; RELEASE],
     signature: &'static [u8; adkos_sign::SIGNATURE],
     confirmed: bool,
@@ -300,6 +308,9 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
     let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
+    let loader = firmware
+        .read_file(x86_64::LOADER_PATH)
+        .map_err(BootError::LoaderUnreadable)?;
     let signature = firmware
         .read_file(SIGNATURE_PATH)
         .map_err(BootError::SignatureUnreadable)?
@@ -313,6 +324,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
     Ok(Image {
         kernel,
         initrd,
+        loader,
         release,
         signature,
         confirmed: true,
@@ -325,14 +337,17 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
 /// answers the floor in force, raised to the image's own when it is
 /// confirmed.
 fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Result<u64, BootError> {
-    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 128];
+    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 3 * 64];
     let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
     let (record, hashes) = rest.split_at_mut(RELEASE);
     domain.copy_from_slice(BOOT_DOMAIN);
     record.copy_from_slice(image.release);
-    let (kernel_hash, initrd_hash) = hashes.split_at_mut(64);
-    kernel_hash.copy_from_slice(&adkos_sign::sha512(image.kernel));
-    initrd_hash.copy_from_slice(&adkos_sign::sha512(image.initrd));
+    for (hash, part) in hashes
+        .chunks_exact_mut(64)
+        .zip([image.kernel, image.initrd, image.loader])
+    {
+        hash.copy_from_slice(&adkos_sign::sha512(part));
+    }
     if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
         return Err(BootError::SignatureInvalid);
     }

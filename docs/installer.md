@@ -112,8 +112,8 @@ Each step is a small pull request with its own scenario.
 2. `files` taking the data partition (done; the TPM scenarios boot a disk
    with one), and the loader finding its slots (done), staging and data
    partition on its own disk.
-3. `adkos-slot-2` with the loader, and `users` staging the signed loader and
-   variable writes.
+3. `adkos-slot-2` with the loader (done: the release signature covers it),
+   and `users` staging the signed loader and variable writes.
 4. The loader applying staging in setup mode; a scenario on OVMF's Secure
    Boot firmware enrols, then runs only the signed loader.
 5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).

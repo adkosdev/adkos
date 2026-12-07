@@ -64,12 +64,15 @@ against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
 boot key from the key list below. The signed message is
-`adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
-the SHA-512 of the initrd; `\adkos\signature` holds the Ed25519 signature followed by the
+`adkos-boot-3`, a zero byte, the release record, and the SHA-512 of the
+kernel, of the initrd and of the loader the release was built with; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
-kernel, the initrd or the signature stops the boot with `kernel or initrd
-signature is invalid`.
+kernel, the initrd, the loader or the signature stops the boot with `release
+signature is invalid`. Booting from the ESP files, the loader hashes its own
+file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`); from a slot, the
+copy of the loader the slot holds, which `users` will sign for Secure Boot
+([installer](installer.md#a-loader-in-every-base-slot)).
 
 The loader embeds one root public key, which signs nothing but the key list
 `\adkos\keys`. The root adds SLH-DSA-SHAKE-192s, whose security rests on
@@ -173,10 +176,11 @@ pointing to block 1) with its entries inside its own metadata area (before the u
 backup whose layout differs from the primary is ignored, so a write never lands
 outside the table. The usable blocks must also leave room for the protective
 MBR and both copies' tables, so a partition never covers a table even when
-only one copy was read. A slot holds `adkos-slot-1` padded to 16 bytes,
-the kernel and initrd lengths, the release record, the boot signature at byte
-512, the kernel at byte 4096 and the initrd after it; lengths beyond the
-partition are refused.
+only one copy was read. A slot holds `adkos-slot-2` padded to 16 bytes,
+the kernel and initrd lengths, the release record, the loader length (byte
+48), the boot signature at byte 512, the kernel at byte 4096, then the initrd
+and the loader, each from a block; lengths beyond the partition are
+refused.
 
 Each slot keeps its boot state in the type-specific attribute bits of its
 entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),

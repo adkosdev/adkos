@@ -1659,7 +1659,7 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
             2,
             old,
             &[old],
-            "adkos-boot: error: kernel or initrd signature is invalid",
+            "adkos-boot: error: release signature is invalid",
         ),
         (
             1,
@@ -1717,7 +1717,7 @@ fn enforces_the_base_security_floor(esp: &Path) -> Result {
     release[0] = 9;
     fs::write(esp.join(build::RELEASE_PATH), release)?;
     let mut session = boot(esp, 128)?;
-    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: error: release signature is invalid")?;
     session.reject("adkos: hello")
 }
 
@@ -1757,7 +1757,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     slots::write_slots(&other, &[(&new, slot(9, 0, true))])?;
     slots::clear_esp(&other)?;
     let mut session = machine().other_disk(other.clone()).boot()?;
-    session.expect("adkos-boot: slot 2 refused: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: slot 2 refused: release signature is invalid")?;
     session.expect("adkos-boot: base version=1 floor=0")?;
     session.reject("adkos-boot: base version=2")?;
     session.expect("adkos-boot: slot 1 confirmed")?;
@@ -1829,7 +1829,7 @@ fn rejects_tampered_initrd(esp: &Path) -> Result {
     bytes[middle] ^= 1;
     fs::write(&initrd, bytes)?;
     let mut session = boot(esp, 128)?;
-    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: error: release signature is invalid")?;
     session.reject("adkos-boot: kernel at")?;
     session.reject("adkos: hello")
 }
