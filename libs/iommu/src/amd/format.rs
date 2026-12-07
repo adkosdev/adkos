@@ -120,6 +120,7 @@ pub(super) mod command {
     const INVALIDATE_DEVICE: u64 = 2 << 60;
     const INVALIDATE_PAGES: u64 = 3 << 60;
     const INVALIDATE_INTERRUPTS: u64 = 5 << 60;
+    const INVALIDATE_ALL: u64 = 8 << 60;
     /// Bits 63:12 of an address with S set (bit 0) and PDE (bit 1): every
     /// page and every table entry of the domain.
     const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
@@ -142,6 +143,12 @@ pub(super) mod command {
     /// domain `id`.
     pub fn invalidate_pages(id: u16) -> [u64; 2] {
         [INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES]
+    }
+
+    /// `INVALIDATE_IOMMU_ALL`: the unit drops everything it cached, device table entries
+    /// included.
+    pub fn invalidate_all() -> [u64; 2] {
+        [INVALIDATE_ALL, 0]
     }
 
     /// `INVALIDATE_INTERRUPT_TABLE`: the unit drops `source`'s cached

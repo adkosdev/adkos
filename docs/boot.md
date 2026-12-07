@@ -726,8 +726,9 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
   tables and turned on again, since its base registers may not change while
-  it runs, and then told to drop every device table entry it cached, since
-  an entry the firmware left could otherwise keep translating into memory
+  it runs, and then told to drop every device table entry it cached (one
+  `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
+  device ID), since an entry the firmware left could otherwise keep translating into memory
   the kernel reuses; the kernel does the same when it swaps in its own
   table. An invalidation queue the firmware left
   on is first emptied and turned off, since the driver invalidates through

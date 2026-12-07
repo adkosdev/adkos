@@ -34,7 +34,7 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
-            registers: HashMap::new(),
+            registers: HashMap::from([(EXTENDED_FEATURES, INVALIDATE_ALL)]),
             tables: HashMap::new(),
             next: 0x10_0000,
             frames: 1024,
@@ -90,6 +90,9 @@ impl Hardware for Fake {
                 self.commands.push(low >> 60);
                 if low >> 60 == 2 {
                     self.cached.remove(&((low & 0xffff) as u16));
+                }
+                if low >> 60 == 8 {
+                    self.cached.clear();
                 }
                 if low >> 60 == 1 {
                     self.table(low & ADDRESS & !7)[0] = high;
@@ -151,9 +154,7 @@ fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     assert!(iommu.enabled());
     assert_eq!(fake.registers[&CONTROL] & ENABLE, ENABLE);
     assert_eq!(fake.registers[&DEVICE_TABLE] & 0x1ff, 511);
-    let invalidated = fake.commands.iter().filter(|&&command| command == 2);
-    assert_eq!(invalidated.count(), 1 << 16);
-    assert_eq!(fake.commands[fake.commands.len() - 2..], [3, 1]);
+    assert_eq!(fake.commands, [8, 1, 3, 1]);
     fake.commands.clear();
     assert_eq!(
         device_word(&mut fake, &iommu, 0xffff, 0),
@@ -294,6 +295,26 @@ fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
 
 #[test]
 fn a_new_device_table_drops_every_entry_the_unit_cached() {
+    let fake = new_device_table_drops_cached_entries(true);
+    assert_eq!(
+        fake.commands
+            .iter()
+            .filter(|&&command| command == 2)
+            .count(),
+        0
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "65 536 commands take twenty minutes under Miri")]
+fn a_unit_without_invalidate_all_drops_each_device_entry() {
+    let fake = new_device_table_drops_cached_entries(false);
+    let invalidated = fake.commands.iter().filter(|&&command| command == 2);
+    assert_eq!(invalidated.count(), 1 << 16);
+}
+
+/// The loader's unit replaces the firmware's tables, with or without `INVALIDATE_IOMMU_ALL`.
+fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
     let mut fake = Fake::new();
     fake.frames = 2048;
     let mut firmware = AmdIommu::new(&mut fake).unwrap();
@@ -303,7 +324,11 @@ fn a_new_device_table_drops_every_entry_the_unit_cached() {
         .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
         .unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_0000), Some(0x5000));
+    if !invalidate_all {
+        fake.registers.remove(&EXTENDED_FEATURES);
+    }
     let mut loader = AmdIommu::new(&mut fake).unwrap();
     loader.enable(&mut fake).unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_0000), None);
+    fake
 }

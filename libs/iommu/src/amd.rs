@@ -10,11 +10,14 @@ const DEVICE_TABLE: u32 = 0x00;
 const COMMAND_BUFFER: u32 = 0x08;
 const EVENT_LOG: u32 = 0x10;
 const CONTROL: u32 = 0x18;
+const EXTENDED_FEATURES: u32 = 0x30;
 const COMMAND_HEAD: u32 = 0x2000;
 const COMMAND_TAIL: u32 = 0x2008;
 const EVENT_HEAD: u32 = 0x2010;
 const EVENT_TAIL: u32 = 0x2018;
 const ENABLE: u64 = 1;
+/// `IASup`: the unit takes `INVALIDATE_IOMMU_ALL`.
+const INVALIDATE_ALL: u64 = 1 << 6;
 const EVENT_LOG_ON: u64 = 1 << 2;
 const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
@@ -111,6 +114,9 @@ impl AmdIommu {
     /// table does not: an entry the firmware left could otherwise keep translating into memory the
     /// kernel reuses.
     fn invalidate_every_device(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if hardware.read(EXTENDED_FEATURES, true) & INVALIDATE_ALL != 0 {
+            return self.submit(hardware, &[command::invalidate_all()]);
+        }
         (0..=u16::MAX).step_by(INVALIDATIONS).try_for_each(|first| {
             let commands: [[u64; 2]; INVALIDATIONS] = core::array::from_fn(|index| {
                 let offset = u16::try_from(index).unwrap_or(0);
