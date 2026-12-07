@@ -4,7 +4,7 @@
 //! Format", "Calculating the PE Image Hash"): the headers without the
 //! checksum and the certificate table entry, each section's raw data in
 //! file order, then any data after the sections, up to the certificate
-//! table.
+//! table. It also builds the signature itself ([`SecureBootKey`]).
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -13,6 +13,11 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use adkos_crypto::Sha256;
+
+pub use sign::{RSA_SIZE, SecureBootKey, attributes_to_sign};
+
+mod der;
+mod sign;
 
 const DOS_SIGNATURE: &[u8; 2] = b"MZ";
 /// `e_lfanew`: where the PE signature starts.
@@ -53,6 +58,13 @@ pub fn authenticode_sha256(image: &[u8]) -> Option<[u8; 32]> {
     }
     hash.update(image.get(hashed..layout.signed_end)?);
     Some(hash.finish())
+}
+
+/// Where the certificate table entry of `image` lies, when it is a PE32+
+/// image this crate can hash and has no certificate table yet.
+fn unsigned_certificate_entry(image: &[u8]) -> Option<usize> {
+    let layout = Layout::of(image)?;
+    (layout.signed_end == image.len()).then_some(layout.certificates)
 }
 
 /// Where the parts of a PE32+ image that the hash skips or covers lie.

@@ -115,7 +115,15 @@ authority for both loaders.
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
    Started: `libs/pe` computes the SHA-256 Authenticode hash of a PE32+
-   image whose certificate table, if any, ends the file.
+   image whose certificate table, if any, ends the file, and builds the
+   key's self-signed certificate (`CN=adkos Secure Boot`, a CA that never
+   expires, its serial from the key's modulus) and the Authenticode
+   signature (PKCS #7 `SignedData`) it appends to the image in a new
+   certificate table. The TPM signs the SHA-256 digest of each part
+   (`SecureBootKey::certificate_to_sign`, `attributes_to_sign`); the image
+   must end on 8 bytes, so the signed copy keeps its hash. Nothing calls
+   the TPM to sign yet. All of it is the same for x86-64 and AArch64
+   images.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and

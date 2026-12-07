@@ -2,7 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::authenticode_sha256;
+use super::{RSA_SIZE, SecureBootKey, attributes_to_sign, authenticode_sha256, der};
 
 const OPTIONAL: usize = 0x58;
 const CERTIFICATES: usize = 0x18;
@@ -114,4 +114,84 @@ fn the_certificate_table_must_end_the_image_after_the_sections() {
         authenticode_sha256(&empty_section),
         authenticode_sha256(&image)
     );
+}
+
+/// The test image without its certificate table.
+#[expect(clippy::arithmetic_side_effects, reason = "a fixed test image")]
+fn unsigned_image() -> Vec<u8> {
+    let mut image = image();
+    image.truncate(image.len() - CERTIFICATES);
+    put(&mut image, OPTIONAL + 144, 0);
+    put(&mut image, OPTIONAL + 148, 0);
+    image
+}
+
+fn key() -> SecureBootKey {
+    SecureBootKey::new([0xab; RSA_SIZE])
+}
+
+#[test]
+fn der_lengths_use_the_fewest_bytes() {
+    assert_eq!(der::octets(&[7; 3])[..2], [0x04, 3]);
+    assert_eq!(der::octets(&[7; 0x80])[..3], [0x04, 0x81, 0x80]);
+    assert_eq!(der::octets(&[7; 0x100])[..4], [0x04, 0x82, 0x01, 0x00]);
+    assert_eq!(der::unsigned(&[0, 0, 0x7f]), [0x02, 1, 0x7f]);
+    assert_eq!(der::unsigned(&[0x80]), [0x02, 2, 0, 0x80]);
+    assert_eq!(der::unsigned(&[0, 0]), [0x02, 1, 0]);
+}
+
+#[test]
+fn the_certificate_and_attributes_match_the_checked_encoding() {
+    let to_sign = key().certificate_to_sign();
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    assert!(
+        certificate
+            .windows(to_sign.len())
+            .any(|part| part == to_sign)
+    );
+    for (bytes, digest) in [
+        (
+            to_sign,
+            "50880c946e5bd9f24417882ba6d7a45ac154508c4d739738fbb04f0e864d9d4f",
+        ),
+        (
+            certificate,
+            "3fb9eaf85e6309774c8dc433f1f3356154a4e1d4bffe27d86b316ced06bfd3e3",
+        ),
+        (
+            attributes_to_sign(&[0x11; 32]),
+            "3c03a1e1b43f953e10299e958dd2eb33bfcd9a2a58d083b267bb35dcfe542a83",
+        ),
+    ] {
+        assert_eq!(adkos_crypto::sha256(&bytes).to_vec(), hex(digest));
+    }
+}
+
+#[test]
+fn signing_appends_a_certificate_table_and_keeps_the_hash() {
+    let image = unsigned_image();
+    let signed = key()
+        .signed_image(&image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&image));
+    assert_eq!(signed[..OPTIONAL + 144], image[..OPTIONAL + 144]);
+    assert!(signed.len().is_multiple_of(8));
+    let table = u32::try_from(image.len()).unwrap();
+    let size = u32::try_from(signed.len() - image.len()).unwrap();
+    assert_eq!(signed[OPTIONAL + 144..OPTIONAL + 148], table.to_le_bytes());
+    assert_eq!(signed[OPTIONAL + 148..OPTIONAL + 152], size.to_le_bytes());
+    let header = &signed[image.len()..image.len() + 8];
+    assert_eq!(header, [size.to_le_bytes(), [0, 2, 2, 0]].concat());
+    assert_eq!(signed[image.len() + 8], 0x30);
+}
+
+#[test]
+fn signing_refuses_a_signed_or_unaligned_image() {
+    let key = key();
+    let sign = |image: &[u8]| key.signed_image(image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE]);
+    assert!(sign(&image()).is_none());
+    let mut unaligned = unsigned_image();
+    unaligned.push(0);
+    assert!(sign(&unaligned).is_none());
+    assert!(sign(b"MZ").is_none());
 }
