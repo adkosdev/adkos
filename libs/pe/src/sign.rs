@@ -81,6 +81,16 @@ impl SecureBootKey {
         ])
     }
 
+    /// The signature in `certificate` when it is exactly this key's
+    /// certificate, as [`Self::certificate`] makes it; it does not check
+    /// the signature itself.
+    #[must_use]
+    pub fn certificate_signature(&self, certificate: &[u8]) -> Option<[u8; RSA_SIZE]> {
+        let start = certificate.len().checked_sub(RSA_SIZE)?;
+        let signature: [u8; RSA_SIZE] = certificate.get(start..)?.try_into().ok()?;
+        (self.certificate(&signature) == certificate).then_some(signature)
+    }
+
     /// `image` with an Authenticode signature appended in a new certificate
     /// table, given the key's `certificate_signature` (see
     /// [`Self::certificate`]) and its `image_signature` over

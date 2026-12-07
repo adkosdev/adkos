@@ -114,6 +114,7 @@ adkos-fs.workspace = true
 adkos-gpt.workspace = true
 adkos-heap.workspace = true
 adkos-net.workspace = true
+adkos-pe.workspace = true
 adkos-proto.workspace = true
 adkos-ring.workspace = true
 adkos-serve.workspace = true

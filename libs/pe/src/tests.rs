@@ -227,3 +227,17 @@ fn signing_refuses_a_signed_or_unaligned_image() {
     assert!(sign(b"MZ").is_none());
     assert!(sign(&[]).is_none());
 }
+
+#[test]
+fn only_the_keys_own_certificate_gives_its_signature() {
+    let key = key();
+    let certificate = key.certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(
+        key.certificate_signature(&certificate),
+        Some([0x5a; RSA_SIZE])
+    );
+    let other = SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(key.certificate_signature(&other), None);
+    assert_eq!(key.certificate_signature(&certificate[1..]), None);
+    assert_eq!(key.certificate_signature(&[]), None);
+}

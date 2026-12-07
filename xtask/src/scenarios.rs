@@ -1467,10 +1467,14 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// The fingerprint of the Secure Boot key `users` reports once the disk is
-/// open.
+/// open, after the TPM signed its certificate.
 fn signing_key(session: &mut Session) -> Result<String> {
     let line = session.sees("adkos: process 18 says users secure boot key ")?;
-    let fingerprint = line.rsplit(' ').next().unwrap_or_default();
+    let fingerprint = line
+        .trim_end()
+        .strip_suffix(" certified")
+        .and_then(|rest| rest.rsplit(' ').next())
+        .unwrap_or_default();
     if fingerprint.len() != 16 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(format!("no secure boot key: {line}").into());
     }

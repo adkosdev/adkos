@@ -63,6 +63,9 @@ const POLICY_AUTH_VALUE: u32 = 0x16b;
 const UNSEAL: u32 = 0x15e;
 const GET_CAPABILITY: u32 = 0x17a;
 const TEST_PARMS: u32 = 0x18a;
+const SIGN: u32 = 0x15d;
+/// `TPM_ST_HASHCHECK`: the tag of the empty ticket an unrestricted key signs with.
+const HASHCHECK: u16 = 0x8024;
 const CAP_PCRS: u32 = 5;
 const CAP_PROPERTIES: u32 = 6;
 const PERMANENT: u32 = 0x200;
@@ -827,6 +830,50 @@ pub fn undefine_release() -> Vec<u8> {
         .u32(RELEASE)
         .authorized(PASSWORD)
         .finish()
+}
+
+/// `TPM2_Sign` of the SHA-256 `digest` with the Secure Boot key `key`,
+/// named `name`, through `session`, a salted HMAC session keyed with the
+/// session key followed by the key's auth value. The key signs with its own
+/// scheme, RSASSA-PKCS1-v1_5 with SHA-256, and being unrestricted needs no
+/// ticket.
+#[must_use]
+pub fn sign(
+    (key, name): (u32, &[u8]),
+    digest: &[u8; 32],
+    session: &Session,
+    nonce: &[u8],
+) -> Vec<u8> {
+    let parameters = Command(Vec::new())
+        .sized(digest)
+        .u16(NULL)
+        .u16(HASHCHECK)
+        .u32(NOBODY)
+        .u16(0)
+        .0;
+    let cp_hash = session
+        .hash
+        .digest(&[&SIGN.to_be_bytes()[..], name, &parameters].concat());
+    Command::new(true, SIGN)
+        .u32(key)
+        .session_auth(session, nonce, 0, &cp_hash)
+        .bytes(&parameters)
+        .finish()
+}
+
+/// The RSASSA signature with SHA-256 in an answer to [`sign`], once the
+/// response HMAC proves it came from the TPM.
+pub fn signature(response: &[u8], session: &Session, nonce: &[u8]) -> Result<[u8; MODULUS], u32> {
+    let (parameters, _, _) = authenticated(response, SIGN, session, nonce)?;
+    let mut fields = Reader(parameters);
+    if fields.u16() != Some(RSASSA) || fields.u16() != Some(SHA256) {
+        return Err(MALFORMED);
+    }
+    let signature = fields.sized().ok_or(MALFORMED)?;
+    if !fields.0.is_empty() {
+        return Err(MALFORMED);
+    }
+    signature.try_into().map_err(|_| MALFORMED)
 }
 
 /// `PolicySecret` with the key `key`, named `name`, in the policy session
