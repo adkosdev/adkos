@@ -298,14 +298,8 @@ fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
     adkos_kernel::pci::bus_master(
         pci,
         on,
-        |address| {
-            arch::port_out(crate::PCI_ADDRESS, address, 4);
-            arch::port_in(crate::PCI_DATA, 4)
-        },
-        |address, value| {
-            arch::port_out(crate::PCI_ADDRESS, address, 4);
-            arch::port_out(crate::PCI_DATA, value, 4);
-        },
+        |address| crate::pci::read((address >> 8) as u16, (address & 0xfc) as u16),
+        |address, value| crate::pci::write((address >> 8) as u16, (address & 0xfc) as u16, value),
     );
 }
 
