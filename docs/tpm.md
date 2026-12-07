@@ -17,28 +17,45 @@ that release unseals the machine secret like any other.
 **Design.** Both values move to a TPM NV index, `0x0180ad01`, of 16 bytes:
 the key list version, then the floor, each a big-endian `u64`.
 
-- **Only a genuine boot raises them.** The index's auth value is derived
-  from the machine secret (`derive(machine, "adkos release floor")`), and
-  writing needs it, through a salted HMAC session, so the value never
-  crosses the bus. The loader cannot write it, since it never holds the
-  secret: it passes the version and floor it accepted to `users` in the
-  boot information, and `users` raises the index once it has released the
-  secret. The index is read with the owner hierarchy's empty auth
+- **Only a genuine boot raises them.** The index is written only through a
+  policy (`TPMA_NV_POLICYWRITE`): `PolicySecret` with the machine's
+  [Secure Boot](secure-boot.md) key, whose auth value is derived from the
+  machine secret and is proved through a salted HMAC session, so it never
+  crosses the bus. The policy is part of the index's name, so an index
+  someone deletes and defines again in its place, with the same name, can
+  only be written with that key; with any other policy its name changes and
+  the seal's `PolicyNV` fails. `users` computes the key's name from the
+  public area in its own blob, never from the TPM's answer. The loader cannot write it, since it never
+  holds the secret: it passes the version and floor it accepted to `users` in the
+  boot information, and `users` raises the index, never lowers it, once it
+  has released the secret and loaded the key, writing the larger of each
+  value it reads from the index and the loader's. The index is read with the owner hierarchy's empty auth
   (`OWNERREAD`), so the loader and the seal's `PolicyNV` read it without
   the secret.
-- **The loader enforces them.** It reads the index through the firmware's
-  TCG2 protocol and refuses a key list or a release below it, as it does
-  with the UEFI variables today, which it keeps as a second copy.
-- **The seal depends on them.** The seal policy adds `PolicyNV` on the index:
-  the version and the floor must be at least the values when sealing. Each
-  time `users` raises the index, it seals the machine secret again with the
-  new values, and `files` writes the new header as a reseal does. Someone
-  who deletes the index with the owner hierarchy (whose auth is empty) and
-  defines it again with lower values and an auth value of their own gets a
-  boot of the old release, but the TPM refuses it the secret: the policy
-  compares the contents, and the index's name, which the policy also binds,
-  does not depend on its auth value. Deleting the index and not defining it
-  again does the same.
+- **The loader enforces and measures them.** It reads the index through
+  the firmware's TCG2 protocol, refuses a key list or a release below it or
+  below the UEFI variables, which it keeps as a second copy, and extends
+  PCR 14 with the version and floor it read from the index. That read is
+  not authenticated, so a device on the bus can make the loader start an
+  older release, but it then measures values other than the index holds.
+- **The seal depends on them.** The seal binds PCR 14 to the values when
+  sealing, and adds `PolicyNV` on the index, requiring exactly those values
+  (`TPM_EO_EQ` over all 16 bytes). Together they mean that the values the
+  loader enforced are the ones the TPM holds: a loader misled on the bus
+  measures other values and fails `PolicyPCR`, and a copy of an older
+  header, sealed to older values, fails `PolicyNV` once the index has
+  risen, since no one but the machine can write it, and it only rises. A
+  check of "at least" the sealed values would hold for every older seal and
+  stop nothing. To raise the index, `users` first seals the machine secret
+  to the new values (PCR 14 as the loader will extend it), `files` writes
+  the new header as a reseal does, and only then does `users` write the
+  index; a power loss between the two leaves a seal the next boot cannot
+  open, which the recovery code seals again. Someone who deletes the index
+  with the owner hierarchy (whose auth is empty) can define it again, but
+  never write it: an index that was never written fails `PolicyNV`, so the
+  TPM refuses the secret, as it does when the index is deleted and not
+  defined again. A new Secure Boot key, made only for a new TPM, means a
+  new index, defined when the disk is sealed again.
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.
@@ -88,4 +105,9 @@ are closed:
    is released.
 4. The NV index of version and floor, the loader reading it, `users`
    raising it, and `PolicyNV` in the seal (rollback). This changes the seal
-   and the boot information.
+   and the boot information. Started: `libs/tpm` builds the commands that
+   define the index, write it through `PolicySecret` with the key and read
+   it through salted sessions, and the `PolicyNV` term of the seal policy.
+   Left: the loader reading and measuring it (PCR 14), the boot
+   information carrying the values it accepted, and `users` raising the
+   index and sealing to it.

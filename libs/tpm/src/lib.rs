@@ -41,6 +41,11 @@ const SIGNING: u32 = 0x0004_0472;
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
 const NV_READ: u32 = 0x14e;
+const NV_WRITE: u32 = 0x137;
+const NV_DEFINE_SPACE: u32 = 0x12a;
+const NV_INCREMENT: u32 = 0x134;
+const POLICY_NV: u32 = 0x149;
+const POLICY_SECRET: u32 = 0x151;
 const POLICY: u8 = 0x01;
 const HMAC_SESSION: u8 = 0x00;
 const ENCRYPT: u8 = 0x40;
@@ -77,10 +82,21 @@ pub const DEFINED: u32 = 0x14c;
 pub const NO_INDEX: u32 = 0x18b;
 const AUTH_WRITE: u32 = 1 << 2;
 const NV_COUNTER: u32 = 1 << 4;
+const POLICY_WRITE: u32 = 1 << 3;
+const WRITE_ALL: u32 = 1 << 23;
+const OWNER_READ: u32 = 1 << 17;
 const AUTH_READ: u32 = 1 << 18;
 const NO_DA: u32 = 1 << 25;
 const WRITTEN: u32 = 1 << 29;
 const COUNTER_ATTRIBUTES: u32 = AUTH_WRITE | NV_COUNTER | AUTH_READ | NO_DA;
+/// The NV index that keeps the key list version and the security floor the
+/// loader enforces, each a big-endian `u64`, in that order.
+pub const RELEASE: u32 = 0x0180_ad01;
+/// The size of the [`RELEASE`] index: the key list version, then the floor.
+pub const RELEASE_SIZE: u16 = 16;
+const RELEASE_ATTRIBUTES: u32 = POLICY_WRITE | WRITE_ALL | OWNER_READ | NO_DA;
+/// `TPM_EO_EQ`: the index's bytes equal the operand.
+const EQUAL: u16 = 0;
 /// Room for a session nonce: the largest digest. A session's nonces are as
 /// long as its hash's digest.
 pub const NONCE: usize = 48;
@@ -546,12 +562,7 @@ fn counter_public() -> Vec<u8> {
 /// so a power loss cannot make it jump.
 #[must_use]
 pub fn define_counter() -> Vec<u8> {
-    Command::new(true, 0x12a)
-        .u32(OWNER)
-        .authorized(PASSWORD)
-        .u16(0)
-        .sized(&counter_public())
-        .finish()
+    define_space(&counter_public())
 }
 
 #[must_use]
@@ -561,7 +572,7 @@ pub fn read_counter_public() -> Vec<u8> {
 
 #[must_use]
 pub fn increment_counter() -> Vec<u8> {
-    Command::new(true, 0x134)
+    Command::new(true, NV_INCREMENT)
         .u32(COUNTER)
         .u32(COUNTER)
         .authorized(PASSWORD)
@@ -573,27 +584,217 @@ pub fn increment_counter() -> Vec<u8> {
 /// came from the TPM.
 #[must_use]
 pub fn read_counter(session: &Session, nonce: &[u8]) -> Vec<u8> {
-    let parameters = Command(Vec::new()).u16(8).u16(0).0;
     let name = counter_name();
+    nv_read((COUNTER, &name), (COUNTER, &name), 8, session, nonce)
+}
+
+/// `TPM2_NV_Read` of `size` bytes of `index`, authorized as `by` through
+/// `session`, a salted HMAC session with an empty auth value; each handle
+/// comes with its name, which the HMAC covers.
+fn nv_read(
+    by: (u32, &[u8]),
+    index: (u32, &[u8]),
+    size: u16,
+    session: &Session,
+    nonce: &[u8],
+) -> Vec<u8> {
+    let parameters = Command(Vec::new()).u16(size).u16(0).0;
     let cp_hash = session
         .hash
-        .digest(&[&NV_READ.to_be_bytes()[..], &name, &name, &parameters].concat());
+        .digest(&[&NV_READ.to_be_bytes()[..], by.1, index.1, &parameters].concat());
     Command::new(true, NV_READ)
-        .u32(COUNTER)
-        .u32(COUNTER)
+        .u32(by.0)
+        .u32(index.0)
         .session_auth(session, nonce, 0, &cp_hash)
         .bytes(&parameters)
+        .finish()
+}
+
+/// `TPM2_NV_DefineSpace` of `public` under the owner hierarchy, with an
+/// empty auth value for the index and the owner's empty password.
+fn define_space(public: &[u8]) -> Vec<u8> {
+    Command::new(true, NV_DEFINE_SPACE)
+        .u32(OWNER)
+        .authorized(PASSWORD)
+        .u16(0)
+        .sized(public)
         .finish()
 }
 
 /// The boot counter's name once written: its public area hashes with
 /// SHA-256, with `TPMA_NV_WRITTEN` set.
 fn counter_name() -> Vec<u8> {
-    let mut public = counter_public();
+    written_name(counter_public())
+}
+
+/// The policy that writes the [`RELEASE`] index: `PolicySecret` with the
+/// key named `writer`, whose auth value only the machine knows, so an index
+/// someone defines again in its place, with the same name, cannot be
+/// written by them.
+#[must_use]
+pub fn writer_policy(writer: &[u8]) -> Vec<u8> {
+    let zeros = [0; 32];
+    let secret = Hash::Sha256.digest(&[&zeros[..], &POLICY_SECRET.to_be_bytes(), writer].concat());
+    Hash::Sha256.digest(&secret)
+}
+
+/// The public area of the [`RELEASE`] index written with `writer`'s
+/// [`writer_policy`], before it is first written.
+fn release_public(writer: &[u8]) -> Vec<u8> {
+    Command(Vec::new())
+        .u32(RELEASE)
+        .u16(SHA256)
+        .u32(RELEASE_ATTRIBUTES)
+        .sized(&writer_policy(writer))
+        .u16(RELEASE_SIZE)
+        .0
+}
+
+/// The name of the [`RELEASE`] index written with `writer`: before its
+/// first write, and once `written`, when `TPMA_NV_WRITTEN` is set.
+#[must_use]
+pub fn release_name(writer: &[u8], written: bool) -> Vec<u8> {
+    let public = release_public(writer);
+    if written {
+        written_name(public)
+    } else {
+        name(Hash::Sha256, &public)
+    }
+}
+
+/// The name of the index `public` once written, with `TPMA_NV_WRITTEN` set.
+fn written_name(mut public: Vec<u8>) -> Vec<u8> {
     if let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) {
         *attributes = (u32::from_be_bytes(*attributes) | WRITTEN).to_be_bytes();
     }
     name(Hash::Sha256, &public)
+}
+
+/// Defines the [`RELEASE`] index under the owner hierarchy, written only
+/// with `writer`'s [`writer_policy`] and read with the owner's empty auth.
+#[must_use]
+pub fn define_release(writer: &[u8]) -> Vec<u8> {
+    define_space(&release_public(writer))
+}
+
+/// `PolicySecret` with the key `key`, named `name`, in the policy session
+/// `policy`: the key's auth value is proved through `session`, a salted HMAC
+/// session keyed with the session key followed by that auth value.
+#[must_use]
+pub fn policy_secret(
+    (key, name): (u32, &[u8]),
+    policy: u32,
+    session: &Session,
+    nonce: &[u8],
+) -> Vec<u8> {
+    let parameters = Command(Vec::new()).u16(0).u16(0).u16(0).u32(0).0;
+    let cp_hash = session.hash.digest(
+        &[
+            &POLICY_SECRET.to_be_bytes()[..],
+            name,
+            &policy.to_be_bytes(),
+            &parameters,
+        ]
+        .concat(),
+    );
+    Command::new(true, POLICY_SECRET)
+        .u32(key)
+        .u32(policy)
+        .session_auth(session, nonce, 0, &cp_hash)
+        .bytes(&parameters)
+        .finish()
+}
+
+/// Writes `version` and `floor` to the [`RELEASE`] index, named `name`,
+/// through `session`, a salted policy session that has run
+/// [`policy_secret`] with the writer key.
+#[must_use]
+pub fn write_release(
+    session: &Session,
+    nonce: &[u8],
+    name: &[u8],
+    (version, floor): (u64, u64),
+) -> Vec<u8> {
+    let parameters = Command(Vec::new())
+        .sized(&release_bytes(version, floor))
+        .u16(0)
+        .0;
+    let cp_hash = session
+        .hash
+        .digest(&[&NV_WRITE.to_be_bytes()[..], name, name, &parameters].concat());
+    Command::new(true, NV_WRITE)
+        .u32(RELEASE)
+        .u32(RELEASE)
+        .session_auth(session, nonce, 0, &cp_hash)
+        .bytes(&parameters)
+        .finish()
+}
+
+/// Reads the written [`RELEASE`] index, written with `writer`, with the
+/// owner hierarchy's empty auth value through `session`, a salted HMAC
+/// session, so that [`release_values`] can check that the values came from
+/// the TPM.
+#[must_use]
+pub fn read_release(writer: &[u8], session: &Session, nonce: &[u8]) -> Vec<u8> {
+    let owner = OWNER.to_be_bytes();
+    let name = release_name(writer, true);
+    nv_read(
+        (OWNER, &owner),
+        (RELEASE, &name),
+        RELEASE_SIZE,
+        session,
+        nonce,
+    )
+}
+
+/// Requires in the policy session `session` that the [`RELEASE`] index holds
+/// exactly `version` and `floor`, read with the owner hierarchy's empty
+/// auth value.
+#[must_use]
+pub fn policy_release(session: u32, (version, floor): (u64, u64)) -> Vec<u8> {
+    Command::new(true, POLICY_NV)
+        .u32(OWNER)
+        .u32(RELEASE)
+        .u32(session)
+        .authorized(PASSWORD)
+        .sized(&release_bytes(version, floor))
+        .u16(0)
+        .u16(EQUAL)
+        .finish()
+}
+
+/// `digest` extended with [`policy_release`] for `version` and `floor`, on
+/// the index written with `writer`.
+#[must_use]
+pub fn release_policy(
+    hash: Hash,
+    digest: &[u8],
+    writer: &[u8],
+    (version, floor): (u64, u64),
+) -> Vec<u8> {
+    let operand = Command(Vec::new())
+        .bytes(&release_bytes(version, floor))
+        .u16(0)
+        .u16(EQUAL)
+        .0;
+    hash.digest(
+        &[
+            digest,
+            &POLICY_NV.to_be_bytes(),
+            &hash.digest(&operand),
+            &release_name(writer, true),
+        ]
+        .concat(),
+    )
+}
+
+/// The [`RELEASE`] index's contents: `version`, then `floor`.
+fn release_bytes(version: u64, floor: u64) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    let (first, second) = bytes.split_at_mut(8);
+    first.copy_from_slice(&version.to_be_bytes());
+    second.copy_from_slice(&floor.to_be_bytes());
+    bytes
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -958,14 +1159,43 @@ pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
 /// The boot counter's value, once the response HMAC of `session` proves it
 /// came from the TPM.
 pub fn counter_value(response: &[u8], session: &Session, nonce: &[u8]) -> Result<u64, u32> {
+    nv_bytes(response, session, nonce).map(u64::from_be_bytes)
+}
+
+/// The `N` bytes an `NV_Read` answered, once the response HMAC of `session`
+/// proves they came from the TPM.
+fn nv_bytes<const N: usize>(
+    response: &[u8],
+    session: &Session,
+    nonce: &[u8],
+) -> Result<[u8; N], u32> {
     let (parameters, _, _) = authenticated(response, NV_READ, session, nonce)?;
     let mut reader = Reader(parameters);
-    let value: [u8; 8] = reader
+    reader
         .sized()
         .and_then(|bytes| bytes.try_into().ok())
         .filter(|_| reader.0.is_empty())
-        .ok_or(MALFORMED)?;
-    Ok(u64::from_be_bytes(value))
+        .ok_or(MALFORMED)
+}
+
+/// Checks the answer to [`policy_secret`] by its HMAC.
+pub fn secret_proved(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
+    authenticated(response, POLICY_SECRET, session, nonce).map(drop)
+}
+
+/// Checks the answer to [`write_release`] by its HMAC.
+pub fn release_written(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
+    authenticated(response, NV_WRITE, session, nonce).map(drop)
+}
+
+/// The key list version and the floor in the [`RELEASE`] index, once the
+/// response HMAC of `session` proves they came from the TPM.
+pub fn release_values(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(u64, u64), u32> {
+    let values = nv_bytes::<16>(response, session, nonce)?;
+    let ([version, floor], []) = values.as_chunks::<8>() else {
+        return Err(MALFORMED);
+    };
+    Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
 }
 
 #[cfg(test)]
