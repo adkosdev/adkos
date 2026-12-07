@@ -140,6 +140,19 @@ pub fn refresh_esp(path: &Path, esp: &Path) -> Result {
     Ok(())
 }
 
+/// Clears the start of the ESP of the installed disk at `path`, so the
+/// firmware cannot boot it, as a disk holding slots but no loader.
+pub fn clear_esp(path: &Path) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let partition = table.sole(ESP).ok_or("no ESP")?;
+    if !disk.write(partition.first, &[0; 8 * BLOCK]) {
+        return Err("cannot clear the ESP".into());
+    }
+    Ok(())
+}
+
 /// Writes each image into the next base slot of the installed disk at
 /// `path`, with its state, as an update or a test of the slots would.
 pub fn write_slots(path: &Path, slots: &[(&[u8], Slot)]) -> Result {

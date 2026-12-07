@@ -96,6 +96,8 @@ pub struct Machine {
     tpm: Option<(&'static str, &'static str)>,
     installed: bool,
     kept: bool,
+    /// A second disk the machine has besides the one it boots.
+    other_disk: Option<PathBuf>,
 }
 
 impl Machine {
@@ -110,6 +112,7 @@ impl Machine {
             tpm: None,
             installed: false,
             kept: false,
+            other_disk: None,
         }
     }
 
@@ -204,6 +207,14 @@ impl Machine {
     /// Where swtpm keeps the TPM's state between boots.
     pub fn tpm_state(&self) -> PathBuf {
         sibling(&self.esp, "tpm")
+    }
+
+    /// Attaches the disk image at `path` as well as the disk the machine boots.
+    pub fn other_disk(self, path: PathBuf) -> Self {
+        Self {
+            other_disk: Some(path),
+            ..self
+        }
     }
 
     /// Boots from the scratch disk a previous boot left, instead of a new one;
@@ -301,6 +312,15 @@ impl Machine {
         Ok(self.disk())
     }
 
+    fn other_drive(&self) -> Vec<String> {
+        self.other_disk.as_ref().map_or(Vec::new(), |path| {
+            vec![
+                "-drive".to_owned(),
+                format!("if=virtio,format=raw,file={}", escape(path)),
+            ]
+        })
+    }
+
     /// The ESP drive the firmware boots from, unless the installed disk
     /// holds the ESP.
     fn esp_drive(&self) -> Result<Vec<String>> {
@@ -362,6 +382,7 @@ impl Machine {
                 &format!("if=pflash,format=raw,file={}", escape(&variables)),
             ])
             .args(self.esp_drive()?)
+            .args(self.other_drive())
             .args([
                 "-netdev",
                 &format!(

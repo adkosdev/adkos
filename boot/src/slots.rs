@@ -11,6 +11,14 @@ const SIGNATURE_AT: usize = BLOCK;
 const KERNEL_AT: usize = PAGE_SIZE;
 const MAX_SLOTS: usize = 4;
 
+/// Says why the boot disk gives no base slots, so the ESP files boot.
+fn without_slots(firmware: &Firmware, reason: &str) {
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: no base slots on the boot disk ({reason})"
+    );
+}
+
 /// The image of the base slot to boot, checked against `list` and the
 /// floor `kept` in the TPM, and the floor in force; `None` without slots.
 pub fn boot(
@@ -20,12 +28,15 @@ pub fn boot(
 ) -> Result<Option<(Image, u64)>, BootError> {
     let buffer = firmware.allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)?;
     let Some(mut disk) = firmware.boot_disk() else {
+        without_slots(firmware, "no whole disk of 512-byte blocks found");
         return Ok(None);
     };
     let Some(mut table) = Table::load(&mut disk, buffer) else {
+        without_slots(firmware, "no valid partition table");
         return Ok(None);
     };
     if table.slots().next().is_none() {
+        without_slots(firmware, "no slot partitions");
         return Ok(None);
     }
     let mut indices = [0; MAX_SLOTS];

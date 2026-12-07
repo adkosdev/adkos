@@ -1732,6 +1732,9 @@ const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
 
 fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let seed = build::signing_seed()?;
+    let other = Machine::new(esp.to_path_buf())
+        .disk()
+        .with_extension("other");
     let machine = || {
         Machine::new(esp.to_path_buf())
             .memory(128)
@@ -1740,6 +1743,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     };
     let disk = machine().disk();
     qemu::plain_installed_disk(esp)?;
+    fs::copy(&disk, &other)?;
     build::sign_release(esp, &seed, (1, 0))?;
     let old = slots::image(esp)?;
     build::sign_release(esp, &seed, (2, 2))?;
@@ -1750,12 +1754,16 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
         &disk,
         &[(&old, slot(1, 0, true)), (&broken, slot(2, 2, false))],
     )?;
-    let mut session = machine().boot()?;
+    slots::write_slots(&other, &[(&new, slot(9, 0, true))])?;
+    slots::clear_esp(&other)?;
+    let mut session = machine().other_disk(other.clone()).boot()?;
     session.expect("adkos-boot: slot 2 refused: kernel or initrd signature is invalid")?;
     session.expect("adkos-boot: base version=1 floor=0")?;
+    session.reject("adkos-boot: base version=2")?;
     session.expect("adkos-boot: slot 1 confirmed")?;
     session.expect("adkos: drivers started")?;
     drop(session);
+    fs::remove_file(&other)?;
     let states = slots::states(&disk)?;
     if states[1].priority != 0 || states.iter().any(|slot| slot.trying) {
         return Err(format!("a refused slot stays bootable: {states:?}").into());

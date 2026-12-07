@@ -1,4 +1,5 @@
 use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
+use adkos_gpt::device_path;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
@@ -58,11 +59,6 @@ const DEVICE_PATH: Guid = Guid(
     0x11d2,
     [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
-/// The type and subtype of the node that ends a device path.
-const END_OF_PATH: u8 = 0x7f;
-const END_ENTIRE_PATH: u8 = 0xff;
-/// The longest device path the loader follows, far beyond any real one.
-const MAX_DEVICE_PATH: usize = 4096;
 const BLOCK_IO: Guid = Guid(
     0x964e_5b21,
     0x6459,
@@ -1016,19 +1012,16 @@ impl Firmware {
         let image: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE).ok()?;
         // SAFETY: `image` is the loaded image protocol returned by the firmware.
         let partition = self.device_path(unsafe { (*image).device_handle })?;
-        let handle = self
-            .handles(&BLOCK_IO)
-            .iter()
-            .filter_map(|&handle| Some((handle, self.device_path(handle)?)))
-            .filter(|(_, disk)| disk.len() < partition.len() && partition.starts_with(disk))
-            .max_by_key(|(_, disk)| disk.len())?
-            .0;
-        self.block_disk(handle)
+        let disks = self.handles(&BLOCK_IO).iter().filter_map(|&handle| {
+            self.whole_disk_media(handle)?;
+            Some((handle, self.device_path(handle)?))
+        });
+        self.block_disk(device_path::whole_disk(partition, disks)?)
     }
 
-    /// The block protocol of `handle`, when it is a whole disk of 512-byte
-    /// blocks present in the machine.
-    fn block_disk(&self, handle: Handle) -> Option<BlockDisk> {
+    /// The block protocol and media of `handle`, when it is a whole disk of
+    /// 512-byte blocks present in the machine.
+    fn whole_disk_media(&self, handle: Handle) -> Option<(*mut BlockIo, &'static Media)> {
         let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
         // SAFETY: `io` is null or a block protocol returned by the firmware, whose media
         // pointer is null or valid.
@@ -1037,9 +1030,12 @@ impl Firmware {
             && media.logical_partition == 0
             && media.block_size as usize == adkos_gpt::BLOCK
             && media.io_align as usize <= PAGE_SIZE;
-        let bounce = whole
-            .then(|| self.allocate_pages(MemoryType::LoaderData, 1).ok())
-            .flatten()?;
+        whole.then_some((io, media))
+    }
+
+    fn block_disk(&self, handle: Handle) -> Option<BlockDisk> {
+        let (io, media) = self.whole_disk_media(handle)?;
+        let bounce = self.allocate_pages(MemoryType::LoaderData, 1).ok()?;
         Some(BlockDisk {
             io,
             media_id: media.id,
@@ -1050,26 +1046,21 @@ impl Firmware {
 
     /// The device path of `handle` without its end node, when the firmware
     /// gives one whose nodes are well formed and span at most
-    /// [`MAX_DEVICE_PATH`] bytes.
+    /// [`device_path::MAX_LEN`] bytes.
     fn device_path(&self, handle: Handle) -> Option<&'static [u8]> {
         let path: *const u8 = self.protocol::<u8>(handle, &DEVICE_PATH).ok()?;
         let mut len = 0usize;
         loop {
-            if path.is_null() || len > MAX_DEVICE_PATH {
+            if path.is_null() || len > device_path::MAX_LEN {
                 return None;
             }
             // SAFETY: a device path is a list of nodes, each giving its length in its
             // four-byte header, closed by an end node; `len` is where a node starts.
-            let [kind, subtype, low, high] =
-                unsafe { path.add(len).cast::<[u8; 4]>().read_unaligned() };
-            if kind == END_OF_PATH && subtype == END_ENTIRE_PATH {
-                break;
+            let header = unsafe { path.add(len).cast::<[u8; 4]>().read_unaligned() };
+            match device_path::node(header)? {
+                device_path::Node::End => break,
+                device_path::Node::Next(node) => len = len.saturating_add(node),
             }
-            let node = usize::from(u16::from_le_bytes([low, high]));
-            if node < 4 {
-                return None;
-            }
-            len = len.saturating_add(node);
         }
         // SAFETY: the nodes before the end node span `len` bytes at `path`, which the
         // firmware keeps until boot services end.

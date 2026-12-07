@@ -204,7 +204,11 @@ choose among signed releases at or above the floor. The loader looks for
 slots only on the disk it was started from: the whole disk whose UEFI device
 path begins the path of the partition holding the loader, so another disk
 with slots, such as an install stick or a second system, never changes what
-boots. Without slots on that disk the loader boots the files on the ESP.
+boots. Without slots on that disk (no whole disk of 512-byte blocks found,
+no valid table, or no slot partitions) the loader says why (`adkos-boot: no
+base slots on the boot disk (...)`) and boots the files on the ESP, which
+meet the same signature and floor checks. The device path rules live in
+`libs/gpt` (`device_path`), where host tests reach them.
 
 QEMU boots from a 64 MiB FAT32 image of the ESP directory, which `cargo
 xtask` writes itself (`xtask/src/fat.rs`: 8.3 names where they fit, long
@@ -217,7 +221,8 @@ with a flipped byte in slot B (entry 2): slot B is refused and disabled, and
 slot A boots. It then gives slot B a valid new release with one try (it boots
 on trial, `files` confirms it, the floor stays at 0), boots again (slot B
 confirmed, floor raised to 2), and finally gives the old release the highest
-priority (refused below the floor, slot B boots).
+priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
+a newer valid release at a higher priority, and expects it to be ignored.
 
 Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
 the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
