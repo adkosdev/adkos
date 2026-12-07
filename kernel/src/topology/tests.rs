@@ -141,6 +141,9 @@ fn without_acs_devices_behind_one_root_slot_share_a_group() {
 fn ports_that_isolate_split_their_groups() {
     let every_port = [0x0008, 0x0100, 0x0200, 0x0208];
     let split = devices(&switch(), &ENDPOINTS, &every_port);
+    let shared = devices(&switch(), &ENDPOINTS, &[]);
+    assert!(split.groups() > shared.groups());
+    assert!(shared.groups() >= 1);
     assert_eq!(split.group(0x0300), Some(0x0300));
     assert_eq!(split.group(0x0400), Some(0x0400));
     let without_root = devices(&switch(), &ENDPOINTS, &every_port[1..]);

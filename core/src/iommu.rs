@@ -535,6 +535,12 @@ pub fn read_topology() -> usize {
         .count()
 }
 
+/// How many groups the devices of segment 0 fall into; see
+/// [`Topology::groups`].
+pub fn groups() -> usize {
+    IOMMU.lock().topology.get_or_insert_with(topology).groups()
+}
+
 /// The register ranges of every IOMMU unit the firmware lists, started or not.
 pub fn registers() -> Vec<(u64, u64)> {
     IOMMU.lock().registers.clone()

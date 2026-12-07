@@ -419,6 +419,12 @@ fn discover(
         .ok()
         .flatten()
         .map(|tpm| (tpm.base, tpm.crb));
+    let interface = match tpm {
+        Some((_, true)) => "crb",
+        Some((_, false)) => "fifo",
+        None => "none",
+    };
+    let _ = writeln!(machine, "adkos: tpm {interface}");
     let (mut units, mut started) = (0_usize, 0_usize);
     let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units = units.saturating_add(1);
@@ -445,6 +451,7 @@ fn discover(
     );
     let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
+    let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");
