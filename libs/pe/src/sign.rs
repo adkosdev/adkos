@@ -18,8 +18,8 @@ use crate::der::{
 /// The bytes of an RSA-2048 modulus or signature.
 pub const RSA_SIZE: usize = 256;
 
-const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
-const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+pub(crate) const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+pub(crate) const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const SHA256_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
 const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
@@ -153,7 +153,7 @@ impl SecureBootKey {
         let [content_type, message_digest] = attributes(hash);
         let signer = sequence(&[
             &small(1),
-            &sequence(&[&name(), &self.serial()]),
+            &self.issuer_and_serial(),
             &digest_algorithm,
             &set_of_under(context(0), &[&content_type, &message_digest]),
             &algorithm(RSA_ENCRYPTION),
@@ -163,13 +163,23 @@ impl SecureBootKey {
             &small(1),
             &set_of(&[&digest_algorithm]),
             &content,
-            &constructed(context(0), &[&self.certificate(certificate_signature)]),
+            &self.certificates(certificate_signature),
             &set_of(&[&signer]),
         ]);
         sequence(&[
             &object(SIGNED_DATA),
             &constructed(context(0), &[&signed_data]),
         ])
+    }
+
+    /// The signer's `IssuerAndSerialNumber`, naming the key's certificate.
+    pub(crate) fn issuer_and_serial(&self) -> Vec<u8> {
+        sequence(&[&name(), &self.serial()])
+    }
+
+    /// The `certificates` field of a `SignedData`: the key's certificate.
+    pub(crate) fn certificates(&self, certificate_signature: &[u8; RSA_SIZE]) -> Vec<u8> {
+        constructed(context(0), &[&self.certificate(certificate_signature)])
     }
 
     /// A positive serial number from the key, so each machine's certificate
@@ -266,7 +276,7 @@ fn extension(identifier: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
 }
 
 /// An `AlgorithmIdentifier` with `NULL` parameters.
-fn algorithm(identifier: &[u8]) -> Vec<u8> {
+pub(crate) fn algorithm(identifier: &[u8]) -> Vec<u8> {
     sequence(&[&object(identifier), &null()])
 }
 
