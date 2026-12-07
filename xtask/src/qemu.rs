@@ -20,6 +20,7 @@ const KEY_GAP_MS: u64 = 20;
 pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
+pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 const FILE_CHUNK: usize = 32 * 1024;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -176,6 +177,15 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             ..self
         }
+    }
+
+    /// An `NVMe` disk behind a PCI Express root port, which offers ACS.
+    pub fn nvme_behind_a_root_port(self) -> Self {
+        Self {
+            scratch: "nvme,drive=scratch,serial=adkos,bus=rp1",
+            ..self
+        }
+        .option("-device", ROOT_PORT)
     }
 
     pub fn usb_storage(self) -> Self {

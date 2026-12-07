@@ -9,14 +9,28 @@ const CAPABILITY_POINTER: u8 = 0x34;
 const CAPABILITIES: u32 = 1 << 20;
 const MAX_CAPABILITIES: usize = 48;
 const EXPRESS: u32 = 0x10;
+const UPSTREAM: u32 = 5;
 const TO_PCI: u32 = 7;
 const TO_EXPRESS: u32 = 8;
+const EXTENDED: u16 = 0x100;
+const MAX_EXTENDED: usize = 960;
+const ACS: u32 = 0x0d;
+/// Source validation, translation blocking, request redirect, completion redirect and upstream
+/// forwarding: with them on, a port sends every request from below it up to the IOMMU instead of
+/// straight to a neighbour, and refuses requests that claim to be translated already, as no device
+/// gets ATS.
+const ACS_ISOLATION: u32 = 0b1_1111;
+/// Direct translated peer-to-peer: with it on, requests that claim to be translated skip the
+/// redirect and go straight to a neighbour.
+const ACS_DIRECT_TRANSLATED: u32 = 1 << 6;
 
 /// How a bridge forwards the requester ID of the requests it carries upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
-    /// A PCI Express port: requests keep their own ID.
+    /// A PCI Express root or downstream port: requests keep their own ID.
     Express,
+    /// The upstream port of a PCI Express switch: requests keep their own ID.
+    Upstream,
     /// A PCI Express to PCI bridge: requests take the secondary bus with device and function 0.
     ToPci,
     /// A PCI to PCI Express bridge: requests take the bridge's ID.
@@ -54,6 +68,7 @@ impl Bridge {
                 let header = config(at);
                 if header & 0xff == EXPRESS {
                     link = match header >> 20 & 0xf {
+                        UPSTREAM => Link::Upstream,
                         TO_PCI => Link::ToPci,
                         TO_EXPRESS => Link::ToExpress,
                         _ => Link::Express,
@@ -100,7 +115,7 @@ pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
     let mut bus = source >> 8;
     while let Some(parent) = parent(bus, bridges).ok()? {
         let alias = match parent.link {
-            Link::Express => None,
+            Link::Express | Link::Upstream => None,
             Link::ToPci => Some(u16::from(parent.secondary) << 8),
             Link::ToExpress | Link::Conventional => Some(parent.source),
         };
@@ -112,30 +127,162 @@ pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
     Some(found)
 }
 
-/// Returns the slot (bus and device, function 0) on a root bus that `source` is reached through:
-/// its own slot, or that of the topmost bridge above it. The kernel does not read the PCI Express access
-/// control services (ACS), so it assumes that devices behind one slot can send each other DMA
-/// that never reaches the IOMMU, as the functions of one device and the ports of one switch can,
-/// while devices on different slots of a root bus cannot. `None` means the bridges are
-/// inconsistent.
-#[must_use]
-pub fn group(source: u16, bridges: &[Bridge]) -> Option<u16> {
-    let mut top = source;
-    while let Some(parent) = parent(top >> 8, bridges).ok()? {
-        top = parent.source;
+/// Turns on the access control services (ACS) isolation a function offers, through
+/// `config(offset)` and `write(offset, value)` on its extended configuration space, and returns
+/// whether it now isolates: it has the capability, every isolation control it offers is on and
+/// direct translated peer-to-peer is off.
+/// Controls a function does not offer count as on, as the specification makes them unnecessary
+/// there and Linux reads them.
+pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16, u32)) -> bool {
+    let mut at = EXTENDED;
+    for _ in 0..MAX_EXTENDED {
+        let header = config(at);
+        if header == 0 || header == u32::MAX {
+            return false;
+        }
+        if header & 0xffff == ACS {
+            let at = at.saturating_add(4);
+            let word = config(at);
+            if word == u32::MAX {
+                return false;
+            }
+            let offered = word & ACS_ISOLATION;
+            let control = (word >> 16 | offered) & !ACS_DIRECT_TRANSLATED;
+            write(at, word & 0xffff | control << 16);
+            let control = config(at) >> 16;
+            return control & offered == offered && control & ACS_DIRECT_TRANSLATED == 0;
+        }
+        at = (header >> 20 & 0xffc) as u16;
+        if at < EXTENDED {
+            return false;
+        }
     }
-    Some(top & !0x7)
+    false
 }
 
-/// Whether `source` is the only device of its group among `isolated`, so that its DMA to any of
-/// them passes through the IOMMU. Inconsistent bridges count as a shared group.
-#[must_use]
-pub fn alone(source: u16, isolated: &[u16], bridges: &[Bridge]) -> bool {
-    let own = group(source, bridges);
-    own.is_some()
-        && isolated
+/// The bridges and functions of segment 0, and which functions isolate their DMA with ACS.
+#[derive(Debug, Default)]
+pub struct Topology {
+    pub bridges: Vec<Bridge>,
+    pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Function {
+    pub source: u16,
+    pub acs: bool,
+}
+
+impl Topology {
+    /// Whether `source` isolates with ACS. A bridge to or from conventional PCI never does, as
+    /// the specification does not apply ACS to it.
+    fn acs(&self, source: u16) -> bool {
+        let express = |bridge: &Bridge| {
+            bridge.source != source || matches!(bridge.link, Link::Express | Link::Upstream)
+        };
+        self.bridges.iter().all(express) && self.functions.contains(&Function { source, acs: true })
+    }
+
+    fn all_acs(&self, mut on: impl FnMut(u16) -> bool) -> bool {
+        self.functions
             .iter()
-            .all(|&other| other == source || group(other, bridges) != own)
+            .filter(|function| on(function.source))
+            .all(|function| self.acs(function.source))
+    }
+
+    /// Whether `source` and every other function of its device isolate, so that none of them
+    /// sends straight to another.
+    fn slot_isolates(&self, source: u16) -> bool {
+        self.acs(source) && self.all_acs(|other| other & !0x7 == source & !0x7)
+    }
+
+    /// The functions of `source`'s device share a group unless every one of them isolates.
+    fn slot(&self, source: u16) -> u16 {
+        if self.slot_isolates(source) {
+            source
+        } else {
+            source & !0x7
+        }
+    }
+
+    /// Whether a root or downstream port keeps the DMA of the devices below it from reaching
+    /// anything but the IOMMU: it isolates, and so does every function that could send straight to
+    /// it, the other functions of its device and, in a switch, every port beside it.
+    fn isolates(&self, port: u16) -> Option<bool> {
+        let in_switch = parent(port >> 8, &self.bridges)
+            .ok()?
+            .is_some_and(|above| above.link == Link::Upstream);
+        Some(if in_switch {
+            self.acs(port) && self.all_acs(|other| other >> 8 == port >> 8)
+        } else {
+            self.slot_isolates(port)
+        })
+    }
+
+    /// Whether every bridge from `bridge` up to the root bus isolates, as Linux requires: a switch's
+    /// upstream port passes everything up, so it counts unless it shares its device with functions
+    /// that do not all isolate.
+    fn path_isolates(&self, mut bridge: Bridge) -> Option<bool> {
+        for _ in 0..=u8::MAX {
+            let isolates = match bridge.link {
+                Link::Express => self.isolates(bridge.source)?,
+                Link::Upstream => {
+                    self.alone_in_slot(bridge.source) || self.slot_isolates(bridge.source)
+                }
+                Link::ToPci | Link::ToExpress | Link::Conventional => false,
+            };
+            if !isolates {
+                return Some(false);
+            }
+            match parent(bridge.source >> 8, &self.bridges).ok()? {
+                Some(above) => bridge = *above,
+                None => return Some(true),
+            }
+        }
+        None
+    }
+
+    fn alone_in_slot(&self, source: u16) -> bool {
+        self.functions
+            .iter()
+            .all(|function| function.source == source || function.source & !0x7 != source & !0x7)
+    }
+
+    /// Returns the representative of the group of devices that can send `source` DMA that never
+    /// reaches the IOMMU, or that it can send such DMA to, at least as coarsely as Linux: walking up
+    /// from `source`, a bridge whose whole path to the root bus isolates ends the group, and any
+    /// other bridge adds everything below it. The root complex is trusted to route requests between its
+    /// slots through the IOMMU, as Linux trusts it. `None` means the bridges are inconsistent.
+    #[must_use]
+    pub fn group(&self, source: u16) -> Option<u16> {
+        let mut member = source;
+        for _ in 0..=u8::MAX {
+            let Some(above) = parent(member >> 8, &self.bridges).ok()? else {
+                return Some(self.slot(member));
+            };
+            let ends = match above.link {
+                Link::Express => self.path_isolates(*above)?,
+                Link::Upstream => self.isolates(member)? && self.path_isolates(*above)?,
+                Link::ToPci | Link::ToExpress | Link::Conventional => false,
+            };
+            if ends {
+                return Some(self.slot(member));
+            }
+            member = above.source;
+        }
+        None
+    }
+
+    /// Whether `source` is the only device of its group among `isolated`, so that its DMA to any of
+    /// them passes through the IOMMU. Inconsistent bridges count as a shared group.
+    #[must_use]
+    pub fn alone(&self, source: u16, isolated: &[u16]) -> bool {
+        let own = self.group(source);
+        own.is_some()
+            && isolated
+                .iter()
+                .all(|&other| other == source || self.group(other) != own)
+    }
 }
 
 /// The devices a remapping unit translates, as resolved from its ACPI device scope.
