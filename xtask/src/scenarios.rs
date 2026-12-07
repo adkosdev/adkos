@@ -1395,10 +1395,10 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     Ok(())
 }
 
-/// Fails if any of `clear_text` is found in the data partition of the
-/// installed disk at `disk`; the ESP and slots hold the system in clear.
+/// Fails if any of `clear_text` is found on the installed disk at `disk`
+/// outside its ESP and base slot, which hold the system in clear.
 fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
-    let image = slots::data_partition(disk)?;
+    let image = slots::outside_the_system(disk)?;
     for clear in clear_text {
         if image.windows(clear.len()).any(|window| window == *clear) {
             return Err(format!(

@@ -10,8 +10,9 @@ come with the rest of item 10.
 
 ## One disk, five partitions
 
-Today a test machine has the loader on an ESP, its base slots on a second
-disk and its volume on a third, whole. An installed machine has one GPT disk
+A test machine without a TPM has the loader on an ESP drive, its base slots
+on a second disk and its volume on a third, whole; one with a TPM boots an
+installed disk. An installed machine has one GPT disk
 with a protective MBR, the same on x86-64 and AArch64:
 
 | Partition | Type | Size | Holds |

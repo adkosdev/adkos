@@ -11,6 +11,14 @@ const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
 const KERNEL_AT: usize = 4096;
 const ENTRIES: usize = 128;
 const ALIGN: u64 = 2048;
+/// The unique GUIDs of an installed test disk's partitions, in order.
+const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
+    *b"adkos-part-esp\0\0",
+    *b"adkos-part-slota",
+    *b"adkos-part-slotb",
+    *b"adkos-part-stage",
+    *b"adkos-part-data\0",
+];
 /// The staging partition's size: 4 MiB.
 const STAGING_BLOCKS: u64 = 8192;
 
@@ -128,13 +136,11 @@ pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
         if size == 0 {
             return Err("an installed disk partition is empty".into());
         }
-        let mut unique = *b"adkos-partition-";
-        unique[15] = b'0' + u8::try_from(index)?;
         adkos_gpt::entry(
             &mut entries,
             index,
             kind,
-            unique,
+            INSTALLED_UNIQUE[index],
             (first, first + size - 1),
             attributes,
         )
@@ -161,27 +167,43 @@ pub fn refresh_installed_disk(path: &Path, esp: &Path) -> Result {
     let esp_partition = table.sole(ESP).ok_or("no ESP")?;
     let (_, slot) = table.slots().next().ok_or("no base slot")?;
     let base = image(esp)?;
-    if blocks(&base) > slot.last - slot.first + 1 {
-        return Err("the base outgrew its slot".into());
-    }
     let esp_image = crate::fat::image(esp, u32::try_from(esp_partition.first)?)?;
+    if blocks(&base) > slot.last - slot.first + 1
+        || blocks(&esp_image) > esp_partition.last - esp_partition.first + 1
+    {
+        return Err("the ESP or the base outgrew its partition".into());
+    }
     if !(disk.write(esp_partition.first, &esp_image) && disk.write(slot.first, &base)) {
         return Err("cannot write the installed disk".into());
     }
     Ok(())
 }
 
-/// The bytes of the data partition of the installed disk at `path`.
-pub fn data_partition(path: &Path) -> Result<Vec<u8>> {
+/// The installed disk at `path` with its ESP and base slot A zeroed: what
+/// is left holds only what the running system wrote.
+pub fn outside_the_system(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = fs::read(path)?;
     let mut disk = Sparse::open(path)?;
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
-    let data = table.sole(DATA).ok_or("no data partition")?;
-    let mut bytes = vec![0; usize::try_from(data.last - data.first + 1)? * BLOCK];
-    if !disk.read(data.first, &mut bytes) {
-        return Err("cannot read the data partition".into());
+    let esp = table.sole(ESP).ok_or("no ESP")?;
+    let (_, slot) = table.slots().next().ok_or("no base slot")?;
+    for partition in [esp, slot] {
+        let start = usize::try_from(partition.first)? * BLOCK;
+        let end = usize::try_from(partition.last + 1)? * BLOCK;
+        bytes
+            .get_mut(start..end)
+            .ok_or("partition outside the disk")?
+            .fill(0);
     }
     Ok(bytes)
+}
+
+/// Writes `image` to a new file at `path`, skipping pages of zeros, so they
+/// stay holes.
+pub fn write_sparse(path: &Path, image: &[u8]) -> Result {
+    let mut disk = Sparse::create(path, blocks(image))?;
+    disk.fill(0, image)
 }
 
 fn blocks(data: &[u8]) -> u64 {
@@ -314,49 +336,128 @@ mod tests {
     use super::*;
     use adkos_gpt::Partition;
 
+    /// A temporary directory holding an ESP with a base, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Result<Self> {
+            let root = std::env::temp_dir().join(format!("adkos-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("esp/adkos"))?;
+            let scratch = Self(root);
+            scratch.base(b"kernel")?;
+            Ok(scratch)
+        }
+
+        fn esp(&self) -> std::path::PathBuf {
+            self.0.join("esp")
+        }
+
+        fn disk(&self) -> std::path::PathBuf {
+            self.0.join("disk.img")
+        }
+
+        fn base(&self, kernel: &[u8]) -> Result {
+            let esp = self.esp();
+            fs::write(esp.join(KERNEL_PATH), kernel)?;
+            fs::write(esp.join(INITRD_PATH), b"initrd")?;
+            fs::write(esp.join(RELEASE_PATH), [1; 16])?;
+            fs::write(esp.join(SIGNATURE_PATH), b"signature")?;
+            Ok(())
+        }
+
+        fn table(&self) -> Result<(Vec<u8>, Vec<Partition>)> {
+            let bytes = fs::read(self.disk())?;
+            let mut disk = File(
+                bytes
+                    .chunks_exact(BLOCK)
+                    .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
+                    .collect(),
+            );
+            let mut buffer = vec![0; TABLE_BUFFER];
+            let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
+            let partitions = (0..5).filter_map(|index| table.partition(index)).collect();
+            Ok((bytes, partitions))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn start(partition: &Partition) -> usize {
+        usize::try_from(partition.first).unwrap_or(usize::MAX) * BLOCK
+    }
+
     #[test]
     fn an_installed_disk_holds_each_partition_once() -> Result {
-        let root = std::env::temp_dir().join(format!("adkos-installed-{}", std::process::id()));
-        let esp = root.join("esp");
-        fs::create_dir_all(esp.join("adkos"))?;
-        for (path, bytes) in [
-            (KERNEL_PATH, &b"kernel"[..]),
-            (INITRD_PATH, b"initrd"),
-            (RELEASE_PATH, &[1; 16]),
-            (SIGNATURE_PATH, b"signature"),
-        ] {
-            fs::write(esp.join(path), bytes)?;
-        }
+        let scratch = Scratch::new("installed")?;
         let volume = vec![7; 3 * BLOCK];
-        let path = root.join("disk.img");
-        let written = write_installed_disk(&path, &esp, &volume);
-        let bytes = fs::read(&path);
-        let empty = write_installed_disk(&path, &esp, &[]);
-        fs::remove_dir_all(&root)?;
-        written?;
-        let bytes = bytes?;
-        assert!(empty.is_err());
-        let mut disk = File(
-            bytes
-                .chunks_exact(BLOCK)
-                .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-                .collect(),
-        );
-        let mut buffer = vec![0; TABLE_BUFFER];
-        let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
-        for kind in [ESP, STAGING, DATA] {
-            table.sole(kind).ok_or("a partition is missing")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &volume)?;
+        assert!(write_installed_disk(&scratch.disk(), &scratch.esp(), &[]).is_err());
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &volume)?;
+        let (bytes, partitions) = scratch.table()?;
+        let kinds: Vec<[u8; 16]> = partitions.iter().map(|partition| partition.kind).collect();
+        assert_eq!(kinds, [ESP, SLOT, SLOT, STAGING, DATA]);
+        for pair in partitions.windows(2) {
+            assert!(pair[0].last < pair[1].first);
         }
-        let esp_start = usize::try_from(table.sole(ESP).ok_or("no ESP")?.first)? * BLOCK;
-        assert_eq!(&bytes[esp_start + 82..esp_start + 90], b"FAT32   ");
-        let slots: Vec<Partition> = table.slots().map(|(_, slot)| slot).collect();
-        assert_eq!(slots.len(), 2);
-        assert!(Slot::from_attributes(slots[0].attributes).successful);
-        assert_eq!(slots[1].attributes, 0);
-        let slot_start = usize::try_from(slots[0].first)? * BLOCK;
-        assert_eq!(&bytes[slot_start..slot_start + 16], MAGIC);
-        let data = usize::try_from(table.sole(DATA).ok_or("no data")?.first)? * BLOCK;
-        assert_eq!(bytes[data..data + volume.len()], volume);
+        assert!(
+            partitions
+                .iter()
+                .all(|partition| partition.first % ALIGN == 0)
+        );
+        let [esp, slot_a, slot_b, _, data] = &partitions[..] else {
+            return Err("five partitions".into());
+        };
+        assert_eq!(&bytes[start(esp) + 82..start(esp) + 90], b"FAT32   ");
+        assert!(Slot::from_attributes(slot_a.attributes).successful);
+        assert_eq!(slot_b.attributes, 0);
+        assert_eq!(&bytes[start(slot_a)..start(slot_a) + 16], MAGIC);
+        assert_eq!(bytes[start(data)..start(data) + volume.len()], volume);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_keeps_all_but_the_esp_and_base() -> Result {
+        let scratch = Scratch::new("refresh")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (before, partitions) = scratch.table()?;
+        let staging = start(&partitions[3]);
+        let mut changed = fs::read(scratch.disk())?;
+        changed[staging] = 9;
+        fs::write(scratch.disk(), &changed)?;
+        scratch.base(b"kernel 2")?;
+        refresh_installed_disk(&scratch.disk(), &scratch.esp())?;
+        let (after, _) = scratch.table()?;
+        let kernel = start(&partitions[1]) + KERNEL_AT;
+        assert_eq!(&after[kernel..kernel + 8], b"kernel 2");
+        assert_eq!(after[staging], 9);
+        assert_eq!(
+            after[start(&partitions[4])..],
+            before[start(&partitions[4])..]
+        );
+        scratch.base(&vec![
+            1;
+            usize::try_from(
+                partitions[1].last - partitions[1].first + 1
+            )? * BLOCK
+        ])?;
+        assert!(refresh_installed_disk(&scratch.disk(), &scratch.esp()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_what_the_system_wrote_is_left_outside_it() -> Result {
+        let scratch = Scratch::new("outside")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (_, partitions) = scratch.table()?;
+        let left = outside_the_system(&scratch.disk())?;
+        assert!(!left.windows(6).any(|window| window == b"kernel"));
+        assert!(!left.windows(8).any(|window| window == b"FAT32   "));
+        assert_eq!(left[start(&partitions[4])], 7);
         Ok(())
     }
 }

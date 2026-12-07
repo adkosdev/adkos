@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, UdpSocket};
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -22,8 +22,6 @@ const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 const FILE_CHUNK: usize = 32 * 1024;
-/// The unit in which the ESP image is written, skipping units of zeros.
-const PAGE: usize = 4096;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -204,9 +202,9 @@ impl Machine {
         sibling(&self.esp, "scratch.img")
     }
 
-    /// Whether the machine boots one installed disk, as attached in place of
-    /// the scratch disk, instead of an ESP drive and a scratch disk: every
-    /// machine with a TPM does.
+    /// Whether the machine boots one installed disk, attached where other
+    /// machines have the scratch disk, instead of an ESP drive and a scratch
+    /// disk: every machine with a TPM does.
     pub const fn installed(&self) -> bool {
         self.tpm.is_some()
     }
@@ -297,6 +295,18 @@ impl Machine {
         options
     }
 
+    /// The scratch disk to attach: the one a previous boot left, an
+    /// installed one first refreshed from the ESP directory, or a new one.
+    fn scratch_drive(&self) -> Result<PathBuf> {
+        if !self.kept {
+            return scratch_disk(&self.esp, self.installed());
+        }
+        if self.installed() {
+            crate::slots::refresh_installed_disk(&self.disk(), &self.esp)?;
+        }
+        Ok(self.disk())
+    }
+
     /// The drives the firmware boots from, unless the installed disk holds
     /// them: the ESP image, and the slot disk when the machine has one.
     fn boot_drives(&self) -> Result<Vec<String>> {
@@ -307,6 +317,9 @@ impl Machine {
                 "-drive".to_owned(),
                 format!("if=virtio,format=raw,readonly=on,file={esp}"),
             ]);
+        }
+        if self.slots && self.installed() {
+            return Err("an installed machine boots the slots of its own disk".into());
         }
         if self.slots {
             let slots = escape(&self.slot_disk());
@@ -391,20 +404,10 @@ impl Machine {
                 Vec::new()
             })
             .args([
-                "-drive",
-                &format!(
-                    "if=none,id=scratch,format=raw,file={}",
-                    escape(&if self.kept {
-                        if self.installed() {
-                            crate::slots::refresh_installed_disk(&self.disk(), &self.esp)?;
-                        }
-                        self.disk()
-                    } else {
-                        scratch_disk(&self.esp, self.installed())?
-                    })
-                ),
-                "-device",
-                self.scratch,
+                "-drive".to_owned(),
+                format!("if=none,id=scratch,format=raw,file={}", escape(&self.scratch_drive()?)),
+                "-device".to_owned(),
+                self.scratch.to_owned(),
             ]);
         Ok((command, [echo_port, stream_port]))
     }
@@ -499,14 +502,7 @@ fn window() -> &'static str {
 /// image takes little room on the host.
 fn esp_image(esp: &Path) -> Result<PathBuf> {
     let path = sibling(esp, "esp.img");
-    let image = crate::fat::image(esp, 0)?;
-    let file = fs::File::create(&path)?;
-    file.set_len(u64::try_from(image.len())?)?;
-    for (index, chunk) in image.chunks(PAGE).enumerate() {
-        if chunk.iter().any(|&byte| byte != 0) {
-            file.write_all_at(chunk, u64::try_from(index * PAGE)?)?;
-        }
-    }
+    crate::slots::write_sparse(&path, &crate::fat::image(esp, 0)?)?;
     Ok(path)
 }
 
