@@ -2358,7 +2358,7 @@ fn certify(
     (blob, key_auth): (&[u8], &[u8]),
     modulus: [u8; MODULUS],
 ) -> Result<(), Failure> {
-    let key = adkos_pe::SecureBootKey::new(modulus);
+    let key = adkos_secure_boot::SecureBootKey::new(modulus);
     let kept = files.read(SIGNING_CERTIFICATE).unwrap_or_default();
     if key.certificate_signature(&kept).is_some() {
         return Ok(());

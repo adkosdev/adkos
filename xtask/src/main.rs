@@ -398,7 +398,7 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-pe",
+    "adkos-secure-boot",
     "adkos-proto",
     "adkos-ring",
     "adkos-serve",
