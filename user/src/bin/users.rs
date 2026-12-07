@@ -556,10 +556,26 @@ impl Tpm {
         let _ = self.call(&adkos_tpm::undefine_release());
         let defined = self.call(&adkos_tpm::define_release(&key.name))?;
         adkos_tpm::done(&defined).map_err(|_| "release index")?;
+        self.raise_release(blob, key_auth, values, false)?;
+        Ok(key.name)
+    }
+
+    /// Writes `values` to the release index with the Secure Boot key `blob`
+    /// used with `key_auth`; `written` tells whether the index was written
+    /// before, which changes its name.
+    fn raise_release(
+        &mut self,
+        blob: &[u8],
+        key_auth: &[u8],
+        values: (u64, u64),
+        written: bool,
+    ) -> Result<(), Failure> {
+        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
+        let index = adkos_tpm::release_name(&key.name, written);
         let primary = self.primary(key.profile)?;
-        let written = self.write_release(&primary, &key, key_auth, values);
+        let written = self.write_release(&primary, &key, key_auth, (&index, values));
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        written.map(|()| key.name)
+        written
     }
 
     fn write_release(
@@ -567,7 +583,7 @@ impl Tpm {
         primary: &adkos_tpm::Primary,
         key: &adkos_tpm::Sealed<'_>,
         key_auth: &[u8],
-        values: (u64, u64),
+        (index, values): (&[u8], (u64, u64)),
     ) -> Result<(), Failure> {
         if key.pinned != primary.name {
             return Err("tpm key changed");
@@ -579,7 +595,7 @@ impl Tpm {
             .and_then(|policy| {
                 let written = self
                     .prove_key(primary, (loaded, &key.name), key_auth, &policy)
-                    .and_then(|()| self.write_values(&policy, &key.name, values));
+                    .and_then(|()| self.write_values(&policy, index, values));
                 if written.is_err() {
                     let _ = self.call(&adkos_tpm::flush(policy.handle));
                 }
@@ -618,15 +634,16 @@ impl Tpm {
         proved
     }
 
+    /// Writes `values` to the release index, named `index`, through the
+    /// session `policy`, which has proved the writer key.
     fn write_values(
         &mut self,
         policy: &adkos_tpm::Session,
-        writer: &[u8],
+        index: &[u8],
         values: (u64, u64),
     ) -> Result<(), Failure> {
         let fresh = Self::nonce(policy.hash)?;
-        let name = adkos_tpm::release_name(writer, false);
-        let answer = self.call(&adkos_tpm::write_release(policy, &fresh, &name, values))?;
+        let answer = self.call(&adkos_tpm::write_release(policy, &fresh, index, values))?;
         adkos_tpm::release_written(&answer, policy, &fresh).map_err(|_| "release index")
     }
 
@@ -1038,6 +1055,12 @@ struct Resealed {
     adopt: bool,
 }
 
+/// The release index's writer, and the values to raise the index to.
+struct Raise {
+    writer: Vec<u8>,
+    values: (u64, u64),
+}
+
 struct Service {
     files: Files,
     tpm: Option<Tpm>,
@@ -1048,6 +1071,9 @@ struct Service {
     /// The Secure Boot key made with a new seal, kept once the volume is
     /// mounted.
     signing_key: Option<Vec<u8>>,
+    /// The release index's writer and the values to raise it to once the
+    /// volume is mounted, after the header sealed to them was answered.
+    raise: Option<Raise>,
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: (u32, u64),
@@ -1183,13 +1209,24 @@ impl Service {
             Some(blob) => self.files.write(SIGNING_KEY, &blob),
             None => Ok(()),
         };
-        let prepared = kept
-            .and_then(|()| self.files.read(SIGNING_KEY))
-            .and_then(|blob| {
-                let modulus = tpm.load_signing_key(&blob)?;
-                certify(&self.files, tpm, (&blob, &signing_auth(machine)), modulus)?;
-                Ok(modulus)
-            });
+        let blob = kept.and_then(|()| self.files.read(SIGNING_KEY));
+        if let Some(Raise { writer, values }) = self.raise.take() {
+            let raised = match &blob {
+                Ok(blob) => match adkos_tpm::unpin(blob) {
+                    Some(key) if key.name == writer => {
+                        tpm.raise_release(blob, &signing_auth(machine), values, true)
+                    }
+                    _ => Err("not the release writer"),
+                },
+                Err(failure) => Err(*failure),
+            };
+            report_raise(raised, values);
+        }
+        let prepared = blob.and_then(|blob| {
+            let modulus = tpm.load_signing_key(&blob)?;
+            certify(&self.files, tpm, (&blob, &signing_auth(machine)), modulus)?;
+            Ok(modulus)
+        });
         let mut line = Text::<96>::new();
         let _ = match prepared {
             Ok(modulus) => {
@@ -1351,7 +1388,9 @@ impl Service {
 
     /// The header of the volume with `key`: the `sealed` machine secret, a
     /// slot for `pin` with `machine` (with the TPM when there is one), one
-    /// for the recovery `code` and, with a TPM, the record of this boot.
+    /// for the recovery `code` and, with a TPM, the record of this boot and
+    /// the name of the Secure Boot key [`Self::fresh`] made, which writes
+    /// the release index.
     fn volume_header(
         &mut self,
         key: &Key,
@@ -1375,6 +1414,9 @@ impl Service {
         let mut slot_list = alloc::vec![pin_slot, code_slot];
         if let Some(boot) = boot {
             slot_list.push(slots::boot_slot(&boot).ok_or("no memory")?);
+        }
+        if let Some(key) = self.signing_key.as_deref().and_then(adkos_tpm::unpin) {
+            slot_list.push(slots::writer_slot(&key.name).ok_or("no memory")?);
         }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
         slots::pack(sealed, &slot_header).ok_or("too large")
@@ -1596,16 +1638,20 @@ impl Service {
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
     fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
-        let header = &locked.header;
+        let raised = self.raised_header(locked, key, auth);
+        let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
             (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
             (Some(_), Ok(_), None) => Err("counter unreadable"),
             _ => Ok(0),
         };
         let answered = epoch.and_then(|epoch| {
-            let response = volume::OpenResponse::default()
+            let mut response = volume::OpenResponse::default()
                 .with_key(wire::Bytes(key))
                 .with_epoch(epoch);
+            if raised.is_some() {
+                response = response.with_header(wire::Bytes(header));
+            }
             answer_files(&locked.request, &response)?;
             if epoch == 0 {
                 Ok(())
@@ -1621,8 +1667,58 @@ impl Service {
         }
         let sealed = slots::unpack(header).map_or(&[][..], |(sealed, _)| sealed);
         let machine = self.mounted(sealed, auth, locked.machine);
-        self.finish(Disk::Open(header.clone()), machine);
+        let header = header.clone();
+        self.raise = raised.map(|(_, raise)| raise);
+        self.finish(Disk::Open(header), machine);
         Ok(Answer::Done)
+    }
+
+    /// The header of the volume `locked`, opened with `key`, sealed again to
+    /// raised release values, when the loader enforced values above those
+    /// in the TPM's release index (an update raised them) and `files` can
+    /// store it, with the writer and values to raise the index to once the
+    /// volume is mounted (see
+    /// [TPM hardening](../../../docs/tpm.md#rollback)).
+    fn raised_header(
+        &mut self,
+        locked: &Locked,
+        key: &Key,
+        auth: &[u8],
+    ) -> Option<(Vec<u8>, Raise)> {
+        let machine = locked
+            .machine
+            .as_ref()
+            .ok()
+            .filter(|_| locked.replaceable && self.pinned.is_some())?;
+        let (sealed, slot_header) = slots::unpack(&locked.header)?;
+        let writer = slots::authentic_writer(slot_header, key)?;
+        let tpm = self.tpm.as_mut()?;
+        if adkos_tpm::unpin(sealed)?.format != Format::Release {
+            return None;
+        }
+        let index = tpm.release_values().ok()?;
+        let loader = loader_release()?;
+        let values = (index.0.max(loader.0), index.1.max(loader.1));
+        if values == index {
+            return None;
+        }
+        let release = adkos_tpm::Requirement { writer, values };
+        let raised = tpm
+            .sealable()
+            .and_then(|boot| tpm.seal(machine, auth, &boot, release));
+        let raised = match raised {
+            Ok(raised) => raised,
+            Err(failure) => {
+                report_raise(Err(failure), values);
+                return None;
+            }
+        };
+        let header = slots::pack(&raised, slot_header)?;
+        let raise = Raise {
+            writer: Vec::from(writer),
+            values,
+        };
+        Some((header, raise))
     }
 
     /// Leaves the disk closed for good after `failure`.
@@ -2271,6 +2367,16 @@ fn certify(
     files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
 }
 
+/// Tells the console whether the release index was raised to `values`.
+fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
+    let mut line = Text::<96>::new();
+    let _ = match raised {
+        Ok(()) => write!(line, "users release raised keys={keys} floor={floor}"),
+        Err(failure) => write!(line, "users release kept reason={failure}"),
+    };
+    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+}
+
 /// The Secure Boot key's auth value, derived from the `machine` secret.
 fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
     let mut auth = [0; 32];
@@ -2350,6 +2456,7 @@ fn main(tpm: u64) -> u64 {
         machine: Err("starting"),
         pinned: None,
         signing_key: None,
+        raise: None,
         disk: Disk::None,
         disk_attempts: (0, 0),
         unlocked: Vec::new(),

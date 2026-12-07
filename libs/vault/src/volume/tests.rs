@@ -251,3 +251,30 @@ fn the_boot_record_is_authenticated_with_the_header() {
     assert_eq!(authentic_boot(&without, &KEY), None);
     assert_eq!(boot_slot(&[0; MAX_BOOT + 1]), None);
 }
+
+#[test]
+fn the_release_writer_is_read_only_from_an_authentic_header() {
+    let random = [7; super::WRAP_RANDOM];
+    let code = slot(
+        Factor::Recovery,
+        &[3; super::CODE],
+        &[],
+        &random,
+        &KEY,
+        CHEAP,
+    )
+    .unwrap();
+    let boot = boot_slot(b"\x00\x0bdigest").unwrap();
+    let writer = writer_slot(b"\x00\x0bwriter").unwrap();
+    let header = encode(&KEY, &[code.clone(), boot, writer]).unwrap();
+    assert_eq!(
+        authentic_writer(&header, &KEY),
+        Some(&b"\x00\x0bwriter"[..])
+    );
+    assert_eq!(authentic_boot(&header, &KEY), Some(&b"\x00\x0bdigest"[..]));
+    assert_eq!(authentic_writer(&header, &[9; crate::KEY]), None);
+    assert_eq!(factors(&header), [Factor::Recovery]);
+    let without = encode(&KEY, &[code]).unwrap();
+    assert_eq!(authentic_writer(&without, &KEY), None);
+    assert_eq!(writer_slot(&[0; MAX_WRITER + 1]), None);
+}
