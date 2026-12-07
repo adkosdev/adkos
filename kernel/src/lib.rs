@@ -1601,12 +1601,40 @@ mod tests {
         assert_eq!(files_argument(1000, u64::MAX), u64::MAX);
     }
 
+    /// The console with the numbers of its `adkos: time` lines left out,
+    /// since how long a stage takes depends on how fast the test runs.
+    fn without_timings(console: &str) -> String {
+        console
+            .lines()
+            .map(|line| match line.split_once(" ms=") {
+                Some((stage, _)) if line.starts_with("adkos: time ") => format!("{stage} ms=\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stage_times_are_in_milliseconds() {
+        let mut platform = FakePlatform::new();
+        let mut stage = Stage::start(&platform, 4);
+        platform.ticks += 3;
+        stage.done(&mut platform, "one").unwrap();
+        stage.done(&mut platform, "two").unwrap();
+        let mut unknown_rate = Stage::start(&platform, 0);
+        platform.ticks += 1;
+        unknown_rate.done(&mut platform, "three").unwrap();
+        assert_eq!(
+            platform.console,
+            "adkos: time one ms=750\nadkos: time two ms=0\nadkos: time three ms=0\n"
+        );
+    }
+
     #[test]
     fn start_reports_memory_and_checks_frames() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();
         assert_eq!(
-            platform.console,
+            without_timings(&platform.console),
             "adkos: hello from the kernel\n\
              adkos: machine Test Box 1.0\n\
              adkos: firmware clock 2026-12-06 09:05:07\n\
@@ -1619,7 +1647,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: check threads ok count=16 cpus=3\n\
-             adkos: time threads ms=250\n\
+             adkos: time threads ms=\n\
              adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
@@ -1628,7 +1656,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: check user-mode ok processes=6 aslr=yes\n\
-             adkos: time user-mode ms=0\n\
+             adkos: time user-mode ms=\n\
              adkos: process 20 code=0x800000000 stack=0x80000000000 exited code=0\n\
              adkos: process 21 code=0x900000000 stack=0x90000000000 exited code=0\n\
              adkos: process 22 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
@@ -1636,9 +1664,9 @@ mod tests {
              adkos: process 24 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
              adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
-             adkos: time stress ms=0\n\
+             adkos: time stress ms=\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
-             adkos: time drivers ms=0\n\
+             adkos: time drivers ms=\n\
              adkos: idle\n"
         );
     }
