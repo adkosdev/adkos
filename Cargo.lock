@@ -110,6 +110,13 @@ name = "adkos-net"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-pe"
+version = "0.1.0"
+dependencies = [
+ "adkos-crypto",
+]
+
+[[package]]
 name = "adkos-proto"
 version = "0.5.0"
 dependencies = [
