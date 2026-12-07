@@ -150,6 +150,7 @@ dependencies = [
 name = "adkos-tpm"
 version = "0.1.0"
 dependencies = [
+ "adkos-bootinfo",
  "adkos-crypto",
 ]
 

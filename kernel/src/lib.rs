@@ -767,6 +767,7 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Obj
             size: TPM_SIZE,
         };
         system.grant(USERS, registers, Rights::MAP);
+        system.grant(USERS, Object::Namespace, Rights::READ);
     }
     storage
 }

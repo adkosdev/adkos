@@ -8,5 +8,8 @@ publish.workspace = true
 [dependencies]
 adkos-crypto.workspace = true
 
+[dev-dependencies]
+adkos-bootinfo.workspace = true
+
 [lints]
 workspace = true

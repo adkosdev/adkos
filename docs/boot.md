@@ -1089,8 +1089,9 @@ TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
 and, during development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
-`PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed and PCRs 13 and
-15 at their reset value. The firmware measures every UEFI application it
+`PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
+loader will measure the release index and PCRs 13 and 15 at their reset
+value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
 starts into PCR 4 before running it, so the seal holds only for the loader
 that made it: any other system, booted from the ESP or a USB stick, has its
 own loader in PCR 4 before it can run a single instruction, and extending
@@ -1103,8 +1104,11 @@ even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
 The loader also extends PCR 14 with the TPM's release index (see
-[signed images](#signed-images)), which the seal does not bind yet; adkos
-boots without shim, which uses PCR 14 for its own keys.
+[signed images](#signed-images)). The seal binds PCR 14 as the loader will
+extend it with the values `users` writes to the index when it seals, and
+requires the index to hold exactly those values (`PolicyNV`), so `users`
+reads the index before it unseals; adkos boots without shim, which uses PCR
+14 for its own keys.
 `users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
 that measured nothing: another system could reach the same values. A new
 loader, or firmware that starts other applications before it, changes PCR
@@ -1122,23 +1126,27 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-Once the machine secret is released, `users` makes sure the TPM holds the
-machine's [Secure Boot](secure-boot.md) key: an RSA-2048 key that signs with
-RSASSA and SHA-256, created under the storage primary of the seal's profile
-on the first such boot, whose only authorization is a value derived from the
-machine secret and which does not count towards the TPM's lockout. Its blob,
-pinned to that primary as a sealed blob is, is kept in `/users/.secure-boot`
-(no account name has a dot). A new TPM, whose primary has another name, gets
-a new key. `users` prints a fingerprint of it, the first eight bytes of the
+Each time `users` seals a new machine secret, when the disk is set up or
+sealed again to a new TPM, it creates the machine's
+[Secure Boot](secure-boot.md) key: an RSA-2048 key that signs with RSASSA and
+SHA-256, under the storage primary of the seal's profile, whose only
+authorization is a value derived from the new machine secret and which does
+not count towards the TPM's lockout. With it, `users` defines the TPM's
+release index again, written only with this key, writes the key list version
+and floor the loader enforced (read from `/sys/release`), and then seals.
+Once the volume is mounted it keeps the key's blob, pinned to that primary
+as a sealed blob is, in `/users/.secure-boot` (no account name has a dot),
+and on every boot checks that the TPM loads it. `users` prints a fingerprint of it, the first eight bytes of the
 SHA-256 of its modulus (`users secure boot key 0123456789abcdef`), and the
 TPM scenarios check that it stays the same on the same TPM and changes with a
 new one. Nothing signs with it yet. A TPM may take many seconds to make an
-RSA key; it happens once.
+RSA key; it happens on every new seal, at setup and when the disk is sealed
+to a new TPM.
 
 Each sealed blob records a profile: the hash of its PCR bank, policy, session
 and names, and the AES key size of the storage primary that wraps it. When
 sealing, `users` asks the TPM for its allocated banks (`GetCapability`) and
-takes SHA-384 when a SHA-384 bank holds PCRs 4, 7, 12, 13 and 15 and the loader's
+takes SHA-384 when a SHA-384 bank holds PCRs 4, 7, 12, 13, 14 and 15 and the loader's
 measurement reached it (PCR 12 is not zero there), otherwise SHA-256, which
 is all many PC TPMs allocate. The loader needs no choice of its own: it
 measures through the firmware's `HashLogExtendEvent`, which extends every
@@ -1205,12 +1213,14 @@ leaves room for. `users` sends a command again when the TPM answers
 `TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
 at the disk prompt opens its slot without the TPM, so on that boot the
 machine secret stays sealed and the accounts unavailable (`users
-unavailable reason=opened by recovery code`). A disk sealed before seals had
-an auth value (the previous format of the seal) is released as before, with
-none, and is not converted in place, as [names](naming.md) asks of every
-format: a copy of its old header would still unseal the same machine secret,
-and a previous release could no longer read it. It gets the auth value only
-when it is made again. User files
+unavailable reason=opened by recovery code`). A seal made before seals
+required the release index (its blob lacks the final format byte), and one
+made before seals had an auth value, are released as before, without the
+index and, for the older, with no auth value, and are not converted in
+place, as [names](naming.md) asks of every format: a copy of the old header
+would still unseal the same machine secret, and a previous release could no
+longer read it. They get the release index and the auth value only when
+they are made again. User files
 stay behind their passwords. Blobs sealed before pinning, or before the
 profile was recorded, are refused as a corrupt seal and left on disk: only an
 earlier release opens them. An encrypted disk with such a blob still opens
