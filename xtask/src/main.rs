@@ -415,11 +415,11 @@ const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 /// that names a test filter is paired with one that skips it, so no test is
 /// lost.
 ///
-/// The order sets the shards: job `i` runs on shard `i % count`. With the six
-/// shards of `ci-full`, each of the six longest jobs (the fast one, then the
-/// first five here) leads its own shard, and the short ones that follow join
-/// them, so no runner interprets three long jobs at once on its two physical
-/// cores.
+/// The order sets the shards: the fast job is job 0, entry `n` here is job
+/// `n + 1`, and a job runs on shard `job % count`. With the six shards of
+/// `ci-full`, the fast job and the first five entries each lead a shard, and
+/// the shorter entries after them join one each, so no runner interprets
+/// three long jobs at once. Keep that when adding a job.
 const MIRI_SLOW: [&[&str]; 13] = [
     &["--package", "adkos-crypto"],
     &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
