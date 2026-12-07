@@ -418,7 +418,7 @@ const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 /// The order sets the shards: the fast job is job 0, entry `n` here is job
 /// `n + 1`, and a job runs on shard `job % count`. With the six shards of
 /// `ci-full`, the fast job and the first five entries each lead a shard, and
-/// the shorter entries after them join one each, so no runner interprets
+/// the shorter entries after them join those shards, so no runner interprets
 /// three long jobs at once. Keep that when adding a job.
 const MIRI_SLOW: [&[&str]; 14] = [
     &["--package", "adkos-crypto"],
