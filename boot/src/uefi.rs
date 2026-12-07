@@ -108,6 +108,7 @@ struct Tcg2 {
     get_capability: usize,
     get_event_log: usize,
     hash_log_extend_event: unsafe extern "efiapi" fn(*mut Self, u64, u64, u64, *mut u8) -> Status,
+    submit_command: unsafe extern "efiapi" fn(*mut Self, u32, *const u8, u32, *mut u8) -> Status,
 }
 
 const ACPI_20_TABLE: Guid = Guid(
@@ -790,6 +791,31 @@ impl Firmware {
             Status::VOLUME_FULL => Ok(true),
             status => status.result().map(|()| true),
         }
+    }
+
+    /// Sends `command` to the TPM through the firmware's TCG2 protocol and
+    /// answers its response, written into `response`; `None` without the
+    /// protocol or when the firmware refuses.
+    pub fn tpm<'r>(&self, command: &[u8], response: &'r mut [u8]) -> Option<&'r [u8]> {
+        let tcg2 = self.locate::<Tcg2>(&TCG2)?;
+        let command_len = u32::try_from(command.len()).ok()?;
+        let response_len = u32::try_from(response.len()).ok()?;
+        // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and both buffers live across the call with the sizes given.
+        let status = unsafe {
+            ((*tcg2).submit_command)(
+                tcg2,
+                command_len,
+                command.as_ptr(),
+                response_len,
+                response.as_mut_ptr(),
+            )
+        };
+        status.result().ok()?;
+        let size = response
+            .get(2..6)?
+            .first_chunk::<4>()
+            .map(|size| u32::from_be_bytes(*size))?;
+        response.get(..usize::try_from(size).ok()?)
     }
 
     pub fn acpi_rsdp(&self) -> u64 {

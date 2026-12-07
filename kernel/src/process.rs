@@ -384,6 +384,7 @@ pub struct System {
     doomed: BTreeSet<u32>,
     serial: u64,
     expiry: u64,
+    release: Option<adkos_bootinfo::Release>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -419,6 +420,7 @@ impl System {
             doomed: BTreeSet::new(),
             serial: 0,
             expiry: FOREVER,
+            release: None,
         }
     }
 
@@ -559,6 +561,12 @@ impl System {
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
         self.programs = initrd;
         self.program_keys = keys;
+    }
+
+    /// Keeps the key list version and security floor the loader enforced,
+    /// which `sys/release` shows.
+    pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
+        self.release = release;
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {

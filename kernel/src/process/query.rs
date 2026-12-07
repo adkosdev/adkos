@@ -179,6 +179,10 @@ impl System {
                     out,
                     "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
                 );
+                if let Some(release) = self.release {
+                    let (keys, floor) = (release.keys, release.floor);
+                    let _ = writeln!(out, "name=release keys={keys} floor={floor}");
+                }
             }
             Some("dev") => {
                 for (name, object) in &self.devices {

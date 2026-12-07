@@ -476,6 +476,7 @@ fn boot<'a>(
         command_line,
         machine,
         clock: info.clock(),
+        release: info.release(),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,

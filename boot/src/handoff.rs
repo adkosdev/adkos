@@ -2,12 +2,12 @@ use core::fmt::Write;
 
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Span, covers, normalize, slide,
+    PHYSICAL_WINDOW_AREA, Release, Span, covers, normalize, slide,
 };
 
 use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
-use crate::{BootError, Console, Kernel};
+use crate::{BootError, Console, Kernel, Verified};
 
 const GIB: u64 = 1 << 30;
 const GIB_STEP: usize = 1 << 30;
@@ -37,15 +37,14 @@ pub struct Handoff {
     base_slot: u64,
     smbios: u64,
     clock: Clock,
+    release: Release,
 }
 
 pub fn prepare(
     firmware: &Firmware,
     kernel: &Kernel,
     command_line: &'static [u8],
-    initrd: &'static [u8],
-    keys: &'static [u8],
-    base_slot: u64,
+    verified: &Verified,
 ) -> Result<Handoff, BootError> {
     if !x86_64::enable_no_execute() {
         return Err(BootError::NoExecuteMissing);
@@ -115,13 +114,14 @@ pub fn prepare(
         entry: kernel.executable.entry().saturating_add(kernel.slide),
         offset,
         command_line: span(offset, command_line),
-        initrd: span(offset, initrd),
-        keys: span(offset, keys),
+        initrd: span(offset, verified.initrd),
+        keys: span(offset, verified.keys),
         display: firmware.display(),
         acpi_rsdp: firmware.acpi_rsdp(),
-        base_slot,
+        base_slot: verified.base_slot,
         smbios: firmware.smbios_entry(),
         clock: firmware.clock(),
+        release: verified.release,
     })
 }
 
@@ -220,6 +220,7 @@ impl Handoff {
             base_slot,
             smbios,
             clock,
+            release,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
@@ -244,6 +245,7 @@ impl Handoff {
         };
         info.smbios = smbios;
         info.clock = clock;
+        info.release = release;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
