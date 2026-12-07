@@ -17,6 +17,12 @@ const MACHINE_VERSION: u32 = 7;
 const RELEASE_VERSION: u32 = 8;
 /// The first version with the Secure Boot state and the TPM event log.
 const SECURE_BOOT_VERSION: u32 = 9;
+/// The largest TPM event log the loader copies and the kernel accepts:
+/// firmware usually reserves 64 KiB for it.
+pub const MAX_EVENT_LOG: usize = 1 << 20;
+/// The most digests one event log entry carries: one for each algorithm
+/// [`digest_size`] knows.
+const MAX_DIGESTS: usize = 5;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
@@ -115,7 +121,9 @@ impl BootInfo {
     /// The copy of the TPM event log, if the loader made one.
     #[must_use]
     pub fn event_log(&self) -> Option<Span> {
-        (self.version >= SECURE_BOOT_VERSION && self.event_log.len != 0).then_some(self.event_log)
+        let len = self.event_log.len;
+        (self.version >= SECURE_BOOT_VERSION && len != 0 && len <= MAX_EVENT_LOG as u64)
+            .then_some(self.event_log)
     }
 
     #[must_use]
@@ -128,7 +136,8 @@ impl BootInfo {
 /// length from the entry's start: a `TCG_PCR_EVENT2` of the crypto-agile
 /// format, or, when `first`, the `TCG_PCClientPCREvent` that starts the log
 /// (TCG PC Client Platform Firmware Profile, 10.2). `None` for a digest
-/// algorithm it does not know or an entry `read` cannot give.
+/// algorithm it does not know, more than five digests, an entry
+/// larger than [`MAX_EVENT_LOG`] or one `read` cannot give.
 #[must_use]
 pub fn event_size<'a>(
     read: impl Fn(usize, usize) -> Option<&'a [u8]>,
@@ -143,7 +152,7 @@ pub fn event_size<'a>(
     let digests_end = if first {
         8 + 20
     } else {
-        let count = le(8, 4)?;
+        let count = le(8, 4).filter(|count| *count <= MAX_DIGESTS)?;
         (0..count).try_fold(12usize, |at, _| {
             let size = digest_size(u16::try_from(le(at, 2)?).ok()?)?;
             at.checked_add(2)?.checked_add(size)
@@ -151,6 +160,9 @@ pub fn event_size<'a>(
     };
     let data = le(digests_end, 4)?;
     let size = digests_end.checked_add(4)?.checked_add(data)?;
+    if size > MAX_EVENT_LOG {
+        return None;
+    }
     read(0, size).map(|_| size)
 }
 
@@ -648,18 +660,79 @@ mod tests {
         ];
         assert_eq!(event_size(read(header), true), Some(34));
         assert_eq!(event_size(read(&header[..33]), true), None);
-        let entry: &'static [u8] = &[
-            4, 0, 0, 0, 13, 0, 0, 128, 2, 0, 0, 0, 0x0b, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
-            13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 0x04,
-            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 1, 0, 0, 0,
-            9,
-        ];
-        assert_eq!(event_size(read(entry), false), Some(73));
-        let mut unknown = [0u8; 73];
-        unknown.copy_from_slice(entry);
-        unknown[12] = 0x99;
-        let unknown: &'static [u8] = std::vec::Vec::from(unknown).leak();
-        assert_eq!(event_size(read(unknown), false), None);
+        let both = entry(2, &[(0x000b, 32), (0x0004, 20)], 1);
+        assert_eq!(size_of_entry(&both), Some(73));
+        let unknown = entry(2, &[(0x0099, 32), (0x0004, 20)], 1);
+        assert_eq!(size_of_entry(&unknown), None);
+    }
+
+    /// A `TCG_PCR_EVENT2` that says it has `count` digests and `data` bytes
+    /// of event data, with the `(algorithm, size)` digests given and at most
+    /// 64 bytes of that data.
+    fn entry(count: u32, algorithms: &[(u16, usize)], data: u32) -> std::vec::Vec<u8> {
+        let mut entry = std::vec![0, 0, 0, 0, 1, 0, 0, 0];
+        entry.extend_from_slice(&count.to_le_bytes());
+        for (id, digest) in algorithms {
+            entry.extend_from_slice(&id.to_le_bytes());
+            entry.extend(core::iter::repeat_n(0xaa, *digest));
+        }
+        entry.extend_from_slice(&data.to_le_bytes());
+        entry.extend(core::iter::repeat_n(0x55, data.min(64) as usize));
+        entry
+    }
+
+    fn size_of_entry(entry: &[u8]) -> Option<usize> {
+        event_size(|at, len| entry.get(at..at.checked_add(len)?), false)
+    }
+
+    #[test]
+    fn event_log_entries_without_digests_or_data_are_sized() {
+        assert_eq!(size_of_entry(&entry(0, &[], 0)), Some(16));
+        assert_eq!(size_of_entry(&entry(1, &[(0x000c, 48)], 3)), Some(69));
+        assert_eq!(size_of_entry(&entry(1, &[(0x000d, 64)], 0)), Some(82));
+    }
+
+    #[test]
+    fn short_event_log_entries_are_refused() {
+        let whole = entry(2, &[(0x000b, 32), (0x0004, 20)], 9);
+        assert_eq!(size_of_entry(&whole), Some(whole.len()));
+        for len in 0..whole.len() {
+            assert_eq!(size_of_entry(&whole[..len]), None, "cut at {len}");
+        }
+    }
+
+    #[test]
+    fn event_log_entries_with_too_many_digests_or_too_much_data_are_refused() {
+        let digests = [(0x000b, 32); MAX_DIGESTS + 1];
+        assert_eq!(size_of_entry(&entry(6, &digests, 0)), None);
+        assert_eq!(size_of_entry(&entry(u32::MAX, &digests, 0)), None);
+        assert_eq!(size_of_entry(&entry(0, &[], u32::MAX)), None);
+        let mut largest = std::vec![0u8; MAX_EVENT_LOG + 1];
+        let data = u32::try_from(MAX_EVENT_LOG - 16).unwrap();
+        largest[12..16].copy_from_slice(&data.to_le_bytes());
+        assert_eq!(size_of_entry(&largest), Some(MAX_EVENT_LOG));
+        largest[12..16].copy_from_slice(&(data + 1).to_le_bytes());
+        assert_eq!(size_of_entry(&largest), None);
+    }
+
+    #[test]
+    fn event_logs_beyond_the_largest_are_not_handed_over() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        info.event_log = Span {
+            address: 0x1000,
+            len: MAX_EVENT_LOG as u64,
+        };
+        assert_eq!(info.event_log(), Some(info.event_log));
+        info.event_log.len = u64::MAX;
+        assert_eq!(info.event_log(), None);
     }
 
     #[test]

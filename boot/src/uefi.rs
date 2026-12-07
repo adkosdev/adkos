@@ -788,9 +788,31 @@ impl Firmware {
 
     /// The TPM event log in the crypto-agile format, as the firmware keeps
     /// it now: events measured later go to its final events table instead.
-    /// `None` without TCG2, a log, or one whose last entry this loader can
-    /// size.
+    /// `None` without TCG2, a log, or one that is truncated, larger than
+    /// [`adkos_bootinfo::MAX_EVENT_LOG`] or whose last entry this loader
+    /// cannot size.
     pub fn event_log(&self) -> Option<&'static [u8]> {
+        let (start, last) = self.event_log_bounds()?;
+        let last_entry = |offset: usize, len: usize| {
+            let at = last.checked_add(offset)?;
+            at.checked_add(len)?;
+            let pointer = ptr::with_exposed_provenance::<u8>(at);
+            // SAFETY: the firmware keeps the log entry that starts at `last`; `event_size` reads within the sizes it gives, bounded in count and length.
+            Some(unsafe { core::slice::from_raw_parts(pointer, len) })
+        };
+        let size = adkos_bootinfo::event_size(last_entry, last == start)?;
+        let len = last.checked_sub(start)?.checked_add(size)?;
+        if len > adkos_bootinfo::MAX_EVENT_LOG {
+            return None;
+        }
+        let pointer = ptr::with_exposed_provenance::<u8>(start);
+        // SAFETY: the log runs from `start` to the end of its last entry, in memory the firmware keeps until boot services exit.
+        Some(unsafe { core::slice::from_raw_parts(pointer, len) })
+    }
+
+    /// The addresses of the crypto-agile log and of its last entry, or `None`
+    /// without TCG2 or a whole log.
+    fn event_log_bounds(&self) -> Option<(usize, usize)> {
         let tcg2 = self.locate::<Tcg2>(&TCG2)?;
         let (mut start, mut last, mut truncated) = (0u64, 0u64, 0u8);
         // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and the outputs are valid locations.
@@ -803,19 +825,10 @@ impl Firmware {
                 &raw mut truncated,
             )
         };
-        if status.result().is_err() || start == 0 || last < start {
+        if status.result().is_err() || truncated != 0 || start == 0 || last < start {
             return None;
         }
-        let last_offset = usize::try_from(last.checked_sub(start)?).ok()?;
-        let read = |offset: usize, len: usize| {
-            let at = usize::try_from(last).ok()?.checked_add(offset)?;
-            // SAFETY: the firmware keeps the whole log entry that starts at `last` in boot services memory, and `event_size` reads only within the sizes the entry gives.
-            Some(unsafe { core::slice::from_raw_parts(at as *const u8, len) })
-        };
-        let size = adkos_bootinfo::event_size(read, last == start)?;
-        let len = last_offset.checked_add(size)?;
-        // SAFETY: the log runs from `start` to the end of its last entry, in memory the firmware keeps until boot services exit.
-        Some(unsafe { core::slice::from_raw_parts(start as *const u8, len) })
+        Some((usize::try_from(start).ok()?, usize::try_from(last).ok()?))
     }
 
     /// Random bytes from the firmware's `EFI_RNG_PROTOCOL` and its default

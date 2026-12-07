@@ -119,7 +119,10 @@ state and the TPM event log. The loader reads the `SecureBoot` and
 measurements, copies the crypto-agile event log out of boot services memory
 into loader data the kernel keeps. The log is the one TCG2 returns: events
 the firmware measures after that call go to its final events table, which the
-loader does not copy yet. The kernel shows both as `/sys/secureboot`
+loader does not copy yet. A log the firmware reports as truncated, one over
+1 MiB, or one whose last entry uses a digest algorithm other than SHA-1,
+SHA-256, SHA-384, SHA-512 or SM3-256 is left out (`log=0`), and the kernel
+ignores a span over 1 MiB. The kernel shows both as `/sys/secureboot`
 (`name=secureboot enabled=0 setup=1 log=<bytes>`); a loader that read
 neither leaves the record out. Nothing reads the log yet: it is there so the
 system can predict PCR 7 and check option ROMs before enrolling its key
