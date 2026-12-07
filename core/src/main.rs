@@ -433,12 +433,13 @@ fn discover(
     }
     let remapped =
         iommu::start_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
     let answer = |yes: bool| if yes { "yes" } else { "no" };
     let _ = writeln!(
         machine,
-        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={}",
+        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={} translating={translating}",
         answer(started > 0),
         answer(pre_boot)
     );
