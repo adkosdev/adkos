@@ -412,7 +412,7 @@ const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 /// Slower tests (minutes each under Miri, even where tests shrink their sizes
 /// with `cfg(miri)`), each job its own process so they run side by side. A job that names a test filter is paired with one that skips it, so
 /// no test is lost.
-const MIRI_SLOW: [&[&str]; 11] = [
+const MIRI_SLOW: [&[&str]; 13] = [
     &["--package", "adkos-crypto"],
     &["--package", "adkos-tpm"],
     &["--package", "adkos-kernel", "--", "random_system_calls"],
@@ -424,7 +424,21 @@ const MIRI_SLOW: [&[&str]; 11] = [
         "random_system_calls",
     ],
     &["--package", "adkos-fs", "--", "crash"],
-    &["--package", "adkos-fs", "--", "--skip", "crash"],
+    &[
+        "--package",
+        "adkos-fs",
+        "--",
+        "--skip",
+        "crash",
+        "--skip",
+        "sealed",
+        "--skip",
+        "journal",
+        "--skip",
+        "replay",
+        "--skip",
+        "fails_to_read",
+    ],
     &["--package", "adkos-vault"],
     &["--package", "adkos-keys"],
     &["--package", "adkos-sign", "--", "either_broken_half"],
@@ -437,6 +451,19 @@ const MIRI_SLOW: [&[&str]; 11] = [
         "either_broken_half",
         "--skip",
         "hybrid_keys",
+    ],
+    &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
+    &[
+        "--package",
+        "adkos-fs",
+        "--",
+        "sealed",
+        "replay",
+        "fails_to_read",
+        "--skip",
+        "crash",
+        "--skip",
+        "journal",
     ],
 ];
 

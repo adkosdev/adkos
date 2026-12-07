@@ -29,7 +29,11 @@ const XOR: u16 = 0x000a;
 const CFB: u16 = 0x0043;
 const P256: u16 = 0x0003;
 const STORAGE: u32 = 0x0003_0472;
-const SEALED: u32 = 0x0000_0412;
+/// `fixedTPM` and `fixedParent`: a sealed object released only through its
+/// policy, whose wrong auth values count towards the TPM's lockout.
+const SEALED: u32 = 0x0000_0012;
+/// The same with `noDA`, as objects were sealed before they had an auth value.
+const SEALED_WITHOUT_AUTH: u32 = 0x0000_0412;
 const RSA: u16 = 0x0001;
 const RSASSA: u16 = 0x0014;
 /// `fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, `userWithAuth`, `noDA`
@@ -40,6 +44,8 @@ const SIGNING: u32 = 0x0004_0472;
 /// UEFI firmware verifies.
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
+const HIERARCHY_CHANGE_AUTH: u32 = 0x129;
+const DICTIONARY_ATTACK_PARAMETERS: u32 = 0x13a;
 const NV_READ: u32 = 0x14e;
 const NV_WRITE: u32 = 0x137;
 const NV_DEFINE_SPACE: u32 = 0x12a;
@@ -57,6 +63,9 @@ const UNSEAL: u32 = 0x15e;
 const GET_CAPABILITY: u32 = 0x17a;
 const TEST_PARMS: u32 = 0x18a;
 const CAP_PCRS: u32 = 5;
+const CAP_PROPERTIES: u32 = 6;
+const PERMANENT: u32 = 0x200;
+const LOCKOUT_AUTH_SET: u32 = 1 << 2;
 pub const PCR: u32 = 15;
 pub const MEASURED: u32 = 12;
 /// The PCR where the firmware measures each UEFI application it starts, the
@@ -345,10 +354,11 @@ pub fn primary(profile: Profile) -> Vec<u8> {
         .finish()
 }
 
-/// The parent a new object is created under, with its name, and the salted
-/// HMAC session that hides the object's sensitive area on the bus.
+/// The entity a command acts on, such as the parent a new object is
+/// created under, with its name, and the salted HMAC session that hides the
+/// command's first parameter on the bus.
 #[derive(Debug)]
-pub struct Parent<'a> {
+pub struct Authorized<'a> {
     pub handle: u32,
     pub name: &'a [u8],
     pub session: &'a Session,
@@ -359,37 +369,107 @@ pub struct Parent<'a> {
 /// sensitive area, the first parameter, crosses the bus masked with a `KDFa`
 /// stream over the session key and both nonces (the decrypt attribute), and
 /// the HMAC authorizes the parent's empty auth value.
-fn create(parent: &Parent<'_>, sensitive: &[u8], public: &[u8]) -> Vec<u8> {
-    let session = parent.session;
+fn create(parent: &Authorized<'_>, sensitive: &[u8], public: &[u8]) -> Vec<u8> {
+    let rest = Command(Vec::new()).sized(public).u16(0).u32(0).0;
+    hidden_first(CREATE, parent, sensitive, &rest)
+}
+
+/// Command `code` on the entity `on`, authorized with its empty auth value
+/// through `on.session`, whose first parameter, the sized `first`, crosses
+/// the bus masked with a `KDFa` stream over the session key and both nonces
+/// (the decrypt attribute), followed by the parameters `rest`.
+fn hidden_first(code: u32, on: &Authorized<'_>, first: &[u8], rest: &[u8]) -> Vec<u8> {
+    let session = on.session;
     let mask = kdfa(
         session.hash,
         &session.key,
         b"XOR",
-        parent.nonce,
+        on.nonce,
         &session.nonce,
-        sensitive.len(),
+        first.len(),
     );
-    let masked: Vec<u8> = sensitive.iter().zip(mask).map(|(a, b)| a ^ b).collect();
-    let parameters = Command(Vec::new())
-        .sized(&masked)
-        .sized(public)
-        .u16(0)
-        .u32(0)
-        .0;
+    let masked: Vec<u8> = first.iter().zip(mask).map(|(a, b)| a ^ b).collect();
+    let parameters = Command(Vec::new()).sized(&masked).bytes(rest).0;
     let cp_hash = session
         .hash
-        .digest(&[&CREATE.to_be_bytes()[..], parent.name, &parameters].concat());
-    Command::new(true, CREATE)
-        .u32(parent.handle)
-        .session_auth(session, parent.nonce, DECRYPT, &cp_hash)
+        .digest(&[&code.to_be_bytes()[..], on.name, &parameters].concat());
+    Command::new(true, code)
+        .u32(on.handle)
+        .session_auth(session, on.nonce, DECRYPT, &cp_hash)
         .bytes(&parameters)
         .finish()
 }
 
-/// Seals `secret` under `parent` with `policy`, named with `hash`.
+/// The lockout hierarchy, which sets how the TPM counts wrong auth values.
+const LOCKOUT_HIERARCHY: u32 = 0x4000_000a;
+
+/// Sets the TPM's dictionary-attack limits with the lockout hierarchy's
+/// empty auth value: `tries` wrong auth values before it refuses, one
+/// forgiven every `recovery` seconds, and `lockout_recovery` seconds after a
+/// wrong lockout auth value.
 #[must_use]
-pub fn create_sealed(parent: &Parent<'_>, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> {
-    let sensitive = Command(Vec::new()).u16(0).sized(secret).0;
+pub fn lockout_parameters(tries: u32, recovery: u32, lockout_recovery: u32) -> Vec<u8> {
+    Command::new(true, DICTIONARY_ATTACK_PARAMETERS)
+        .u32(LOCKOUT_HIERARCHY)
+        .authorized(PASSWORD)
+        .u32(tries)
+        .u32(recovery)
+        .u32(lockout_recovery)
+        .finish()
+}
+
+/// Gives the lockout hierarchy the auth value `auth` through `session`, a
+/// salted HMAC session that hides it on the bus, so no one without it can
+/// reset the dictionary-attack counter or change its limits.
+#[must_use]
+pub fn change_lockout_auth(session: &Session, nonce: &[u8], auth: &[u8]) -> Vec<u8> {
+    let name = LOCKOUT_HIERARCHY.to_be_bytes();
+    let on = Authorized {
+        handle: LOCKOUT_HIERARCHY,
+        name: &name,
+        session,
+        nonce,
+    };
+    hidden_first(HIERARCHY_CHANGE_AUTH, &on, auth, &[])
+}
+
+/// Asks for the TPM's permanent attributes, among them whether the lockout
+/// hierarchy has an auth value.
+#[must_use]
+pub fn permanent() -> Vec<u8> {
+    Command::new(false, GET_CAPABILITY)
+        .u32(CAP_PROPERTIES)
+        .u32(PERMANENT)
+        .u32(1)
+        .finish()
+}
+
+/// Whether the lockout hierarchy has an auth value (`lockoutAuthSet`), from
+/// the answer to [`permanent`].
+pub fn lockout_owned(response: &[u8]) -> Result<bool, u32> {
+    let mut reader = body(response)?;
+    reader.u8().ok_or(MALFORMED)?;
+    if reader.u32() != Some(CAP_PROPERTIES)
+        || reader.u32() != Some(1)
+        || reader.u32() != Some(PERMANENT)
+    {
+        return Err(MALFORMED);
+    }
+    let attributes = reader.u32().ok_or(MALFORMED)?;
+    Ok(attributes & LOCKOUT_AUTH_SET != 0)
+}
+
+/// Seals `secret` under `parent` with `policy`, which ends in
+/// `PolicyAuthValue`, and the auth value `auth`, named with `hash`.
+#[must_use]
+pub fn create_sealed(
+    parent: &Authorized<'_>,
+    secret: &[u8],
+    auth: &[u8],
+    policy: &[u8],
+    hash: Hash,
+) -> Vec<u8> {
+    let sensitive = Command(Vec::new()).sized(auth).sized(secret).0;
     let public = Command(Vec::new())
         .u16(KEYED_HASH)
         .u16(hash.id())
@@ -420,7 +500,7 @@ fn signing_template(hash: Hash) -> Vec<u8> {
 /// Creates a Secure Boot key under `parent`, used with the auth value `auth`
 /// and named with `hash`.
 #[must_use]
-pub fn create_signing_key(parent: &Parent<'_>, auth: &[u8], hash: Hash) -> Vec<u8> {
+pub fn create_signing_key(parent: &Authorized<'_>, auth: &[u8], hash: Hash) -> Vec<u8> {
     let sensitive = Command(Vec::new()).sized(auth).u16(0).0;
     let public = Command(signing_template(hash)).u16(0).0;
     create(parent, &sensitive, &public)
@@ -506,6 +586,23 @@ pub struct Session {
     pub hash: Hash,
     pub key: Vec<u8>,
     pub nonce: Vec<u8>,
+}
+
+/// `session` keyed for an entity whose auth value is `auth`: the HMAC and
+/// the parameter masks use the session key followed by the auth value, with
+/// its trailing zero bytes removed as the TPM removes them.
+#[must_use]
+pub fn with_auth(session: &Session, auth: &[u8]) -> Session {
+    let mut used = auth;
+    while let [rest @ .., 0] = used {
+        used = rest;
+    }
+    Session {
+        handle: session.handle,
+        hash: session.hash,
+        key: [&session.key[..], used].concat(),
+        nonce: session.nonce.clone(),
+    }
 }
 
 /// Unseals `item`, named `name`, through `session`, asking for the answer
@@ -869,6 +966,19 @@ pub const fn policy_failed(code: u32) -> bool {
     code & 0xbf == 0x9d
 }
 
+/// Whether `code` is `TPM_RC_AUTH_FAIL`, for any session: the auth value was
+/// wrong, which counts towards the TPM's lockout.
+#[must_use]
+pub const fn wrong_auth(code: u32) -> bool {
+    code & 0xbf == 0x8e
+}
+
+/// `TPM_RC_LOCKOUT`: too many wrong auth values, so the TPM refuses every
+/// object whose failures it counts until its lockout recovery time passes.
+pub const LOCKOUT: u32 = 0x921;
+/// `TPM_RC_RETRY`: the TPM did not run the command and asks for it again.
+pub const RETRY: u32 = 0x922;
+
 pub fn done(response: &[u8]) -> Result<(), u32> {
     body(response).map(drop)
 }
@@ -916,9 +1026,14 @@ pub fn created<'r>(response: &'r [u8], session: &Session, nonce: &[u8]) -> Resul
     Ok(object)
 }
 
+/// Checks the answer to [`change_lockout_auth`] by its HMAC, keyed with
+/// `session` as [`with_auth`] makes it for the new auth value.
+pub fn lockout_changed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(), u32> {
+    authenticated(response, HIERARCHY_CHANGE_AUTH, session, nonce).map(drop)
+}
+
 /// The response parameters of `code`, the TPM's new nonce and the session
-/// attributes, once the response HMAC, keyed with the session key and an
-/// empty auth value, proves they came from the TPM.
+/// attributes, once the response HMAC, keyed with `session`'s key, proves they came from the TPM.
 fn authenticated<'r>(
     response: &'r [u8],
     code: u32,
@@ -1064,14 +1179,17 @@ pub fn pin(profile: Profile, object: &[u8], name: &[u8]) -> Vec<u8> {
         .0
 }
 
-/// A sealed blob read back: its profile, the sealed object with its own
-/// name, and the pinned name of its primary.
+/// A sealed blob, or a Secure Boot key's, read back: its profile, the object
+/// with its own name, and the pinned name of its primary.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Sealed<'a> {
     pub profile: Profile,
     pub object: &'a [u8],
     pub name: Vec<u8>,
     pub pinned: &'a [u8],
+    /// Whether the object was sealed with no auth value, before seals had
+    /// one, so it is released with an empty one.
+    pub without_auth: bool,
 }
 
 #[must_use]
@@ -1080,6 +1198,12 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
     let hash = Hash::from_id(reader.u16()?)?;
     let aes = reader.u16().filter(|bits| matches!(bits, 128 | 256))?;
     let (object, public) = reader.object()?;
+    let attributes = Reader(public.get(4..)?).u32()?;
+    let without_auth = match attributes {
+        SEALED | SIGNING => false,
+        SEALED_WITHOUT_AUTH => true,
+        _ => return None,
+    };
     let pinned = reader.sized().filter(|pinned| {
         pinned.split_first_chunk().is_some_and(|(id, digest)| {
             *id == hash.id().to_be_bytes() && digest.len() == hash.size()
@@ -1090,6 +1214,7 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
         object,
         name: name(hash, public),
         pinned,
+        without_auth,
     })
 }
 

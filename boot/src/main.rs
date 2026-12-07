@@ -1,7 +1,11 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod arena;
 mod handoff;
+mod iommu;
 mod release;
 mod slots;
 mod uefi;

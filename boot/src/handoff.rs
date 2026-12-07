@@ -5,6 +5,7 @@ use adkos_bootinfo::{
     PHYSICAL_WINDOW_AREA, Release, Span, covers, normalize, slide,
 };
 
+use crate::iommu::Takeover;
 use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel, Verified};
@@ -38,6 +39,7 @@ pub struct Handoff {
     smbios: u64,
     clock: Clock,
     release: Release,
+    takeover: Takeover,
 }
 
 pub fn prepare(
@@ -62,6 +64,13 @@ pub fn prepare(
             0,
         ),
     )?[0];
+    let display = firmware.display();
+    let takeover = Takeover::prepare(firmware, firmware.acpi_rsdp(), display.is_usable());
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: iommu units={} ready to block",
+        takeover.units()
+    );
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
@@ -116,12 +125,13 @@ pub fn prepare(
         command_line: span(offset, command_line),
         initrd: span(offset, verified.initrd),
         keys: span(offset, verified.keys),
-        display: firmware.display(),
+        display,
         acpi_rsdp: firmware.acpi_rsdp(),
         base_slot: verified.base_slot,
         smbios: firmware.smbios_entry(),
         clock: firmware.clock(),
         release: verified.release,
+        takeover,
     })
 }
 
@@ -221,11 +231,13 @@ impl Handoff {
             smbios,
             clock,
             release,
+            takeover,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,
         };
+        takeover.block();
         let len = translate(&map, regions);
         let memory_map = Span {
             address: virtual_of(offset, regions.as_ptr()),

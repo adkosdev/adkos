@@ -26,8 +26,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
-   the boot information, exits boot services and translates the firmware
-   memory map into adkos memory kinds, sorted and merged.
+   the boot information and builds blocking tables for each VT-d unit (see
+   "DMA at the handover" below). It exits boot services, turns those units
+   on and translates the firmware memory map into adkos memory kinds, sorted
+   and merged.
 5. It enables write protection, loads the new page tables and jumps to the
    kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the
@@ -44,9 +46,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 ## Signed images
 
-`libs/sign` holds SHA-512 and SLH-DSA-SHAKE-192s (FIPS 205) of our own,
-Ed25519 (RFC 8032) from the audited `ed25519-dalek`, and ML-DSA-65 (FIPS 204)
-and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`
+`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
+and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
+and SHA-384 from the proved `libcrux-sha2`
 ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
@@ -714,9 +717,40 @@ Not done yet: there is one keyboard layout.
 
 ## DMA at the handover
 
-Until ExitBootServices the firmware alone guards memory from DMA. After it,
-devices keep the bus mastering and IOMMU state the firmware left, and the
-kernel closes that window in two steps. Before either, it stops the boot when
+Until ExitBootServices the firmware alone guards memory from DMA. The loader
+then keeps every IOMMU unit blocking until the kernel takes it over:
+
+- **Before ExitBootServices**, with the kernel and initrd already read, it
+  builds tables for each VT-d unit of segment 0 in pages of the kernel's own
+  memory type, which the kernel never reuses: a root table that lists no
+  device, so every device faults, except each device a reserved memory region
+  (RMRR) of the DMAR table lists, which is mapped to that region at the
+  region's own address, as the firmware needs for an integrated GPU's stolen
+  memory or its USB keyboard emulation. A region is mapped only when it
+  covers whole pages that the UEFI memory map reports as kept by the
+  firmware, so no device reaches memory the loader or the kernel uses. It
+  prints `iommu units=N ready to block`. While the boot framebuffer is shown, a unit whose whole scope is
+  display controllers is left as the firmware set it, as the kernel leaves it.
+  For each AMD-Vi unit of segment 0 it builds a device table whose entries
+  are all valid with reads and writes refused, with its command buffer and
+  event log; the unity ranges of the IVRS table (IVMD) are not mapped.
+- **Right after ExitBootServices**, before it enters the kernel, it points
+  each unit at those tables and turns translation on, or swaps them in under
+  translation the firmware left on; an AMD-Vi unit is turned off, given its
+  tables and turned on again, since its base registers may not change while
+  it runs, and then told to drop every device table entry it cached (one
+  `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
+  device ID), since an entry the firmware left could otherwise keep translating into memory
+  the kernel reuses; the kernel does the same when it swaps in its own
+  table. An invalidation queue the firmware left
+  on is first emptied and turned off, since the driver invalidates through
+  registers until the kernel starts its own queue. Doing it after the call
+  means no firmware code can turn the unit off again on its way out, and
+  between the call and this step only the loader's own code runs.
+
+The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
+(`libs/iommu`). The
+kernel then closes the rest of the window in two steps. Before either, it stops the boot when
 the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
 table), or cannot be read to tell: it reaches only segment 0, so a device on
 another segment would keep its DMA. It prints `stopped: devices on a PCI segment other
@@ -740,12 +774,14 @@ without ACPI tables has segment 0 alone.
    own tables, which hold no device yet, so every device faults until it is
    isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
    whose entries are valid with reads and writes refused. It prints
-   `iommu units=N active=yes blocking=N pre-boot=yes|no`. A VT-d unit whose
-   whole scope resolves to display controllers is left as the firmware set it while
-   the boot framebuffer is shown, since the kernel does not yet map the
-   reserved memory regions (RMRR) an integrated GPU scans out of. For the
-   same reason a USB controller behind a blocking unit no longer serves the
-   firmware's keyboard emulation.
+   `iommu units=N active=yes blocking=N pre-boot=yes|no translating=N`,
+   where `translating` counts the VT-d units that already translated when the
+   kernel took them (through the loader's tables, or the firmware's). A VT-d
+   unit whose whole scope resolves to display controllers is left as the
+   loader or firmware set it while the boot framebuffer is shown, since the
+   kernel's own tables do not map the reserved memory regions an integrated
+   GPU scans out of. For the same reason a USB controller behind a blocking
+   unit no longer serves the firmware's keyboard emulation.
 
 The kernel never turns firmware protection off before its own blocking tables
 are in place. On VT-d, translation the firmware left on stays on: the kernel's
@@ -755,8 +791,12 @@ block the DMA the kernel maps into them. `pre-boot` reports whether the
 firmware announced DMA protection before the handover (the DMAR flag
 `DMA_CTRL_PLATFORM_OPT_IN`, or the IVRS `IVinfo` bit for DMA remapping); the
 order above already keeps it, so nothing else depends on it. An AMD-Vi unit
-the firmware left on is turned off for a moment while its tables are
-installed, with bus mastering already off. What stays open is in
+that runs the loader's tables is adopted as it is: the kernel checks that its
+device table, command buffer and event log have the driver's sizes and lie in
+kernel memory, takes them as its own and never turns the unit off. Any other
+AMD-Vi unit the firmware left on is turned off for a moment while new tables
+are installed, with bus mastering already off; `translating` counts adopted
+AMD-Vi units too. What stays open is in
 [Known debt](debt.md#known-debt).
 
 ## PCI and disks
@@ -955,7 +995,7 @@ state, or the new one if the journal's flush had returned.
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
 a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
-tags of 32 blocks, keyed BLAKE2b over the block number and the content, each
+tags of 32 blocks, BLAKE2b over a key prefix, the block number and the content, each
 node above holds the tags of 32 nodes below, and the superblock holds the tag
 of the top node, a generation, a boot epoch, a digest of the transaction that
 wrote it and a tag of its own. A block that is changed, moved or put back to
@@ -1022,12 +1062,12 @@ request answers `Denied`.
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), SHA-256, SHA-384 (SHA-512 from
-`libs/sign` with its own initial values, checked against the FIPS 180-4
-examples), BLAKE2b, Argon2id (one
-lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
+`libs/crypto` is our own AES-256 (and XTS), Argon2id (one
+lane), P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
-cut to 32 bytes, compared in constant time). Its tests check the published
+cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
+BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
+built on them ([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its
@@ -1140,11 +1180,37 @@ command under the session key, which covers the request to encrypt, and
 `users` appends the primary's name to the blob; before every unseal it refuses
 a blob without one or a primary whose name differs, so a device on the bus
 cannot stand in for the TPM's key. This closes passive sniffing of the bus and
-a device that answers for the TPM. It does not stop an active attacker on the
-bus of a discrete TPM who sends commands of their own: the policy needs no
-secret, only the right PCRs, so they can unseal through their own session
-before PCR 15 is capped, or after a TPM reset with PCRs 4, 7 and 12
-replayed. User files
+a device that answers for the TPM.
+
+The sealed object also has an auth value: a key derived from the disk
+secret (the password, or a server's secret), which `PolicyAuthValue`
+requires. `users` proves it by the HMAC of the unseal command, keyed with
+the session key and the auth value, so it never crosses the bus, and asks
+the TPM for the machine secret only once the secret is typed at the disk
+prompt; until then it checks only what it can without it (the boot has no
+options, and the TPM's primary is the pinned one). An active attacker on the
+bus of a discrete TPM, who can send commands of their own, therefore needs
+the disk secret too, and each wrong guess counts towards the TPM's
+dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
+wrong password). Each time it seals or releases, `users` checks that lockout:
+while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
+values, one forgiven every ten minutes of TPM uptime, then gives the
+hierarchy a random auth value and forgets it, taking the change as done only
+with the TPM's HMAC over its answer, so no one can reset the count or raise
+the limits (`users lockout open reason=...` when that fails); a TPM whose
+lockout hierarchy already has an auth value keeps its own limits. The auth
+value keys the HMAC without its trailing zero bytes, as the TPM uses it. A TPM that was not
+shut down in order counts its next boot as one wrong value, which the limit
+leaves room for. `users` sends a command again when the TPM answers
+`TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
+at the disk prompt opens its slot without the TPM, so on that boot the
+machine secret stays sealed and the accounts unavailable (`users
+unavailable reason=opened by recovery code`). A disk sealed before seals had
+an auth value (the previous format of the seal) is released as before, with
+none, and is not converted in place, as [names](naming.md) asks of every
+format: a copy of its old header would still unseal the same machine secret,
+and a previous release could no longer read it. It gets the auth value only
+when it is made again. User files
 stay behind their passwords. Blobs sealed before pinning, or before the
 profile was recorded, are refused as a corrupt seal and left on disk: only an
 earlier release opens them. An encrypted disk with such a blob still opens

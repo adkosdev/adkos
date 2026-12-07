@@ -14,9 +14,11 @@ version = "0.1.0"
 name = "adkos-boot"
 version = "0.1.0"
 dependencies = [
+ "adkos-acpi",
  "adkos-bootinfo",
  "adkos-elf",
  "adkos-gpt",
+ "adkos-iommu",
  "adkos-keys",
  "adkos-sign",
 ]
@@ -46,6 +48,8 @@ name = "adkos-crypto"
 version = "0.1.0"
 dependencies = [
  "adkos-sign",
+ "libcrux-blake2",
+ "libcrux-sha2",
 ]
 
 [[package]]
@@ -137,6 +141,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "libcrux-ml-dsa",
+ "libcrux-sha2",
  "libcrux-sha3",
  "sha2",
 ]
@@ -557,6 +562,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libcrux-blake2"
+version = "0.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5e30a28eddc9558dccbb36ed350af646472107bd720bdf15adb812d6e972afd"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-traits",
+]
+
+[[package]]
+name = "libcrux-hacl-rs"
+version = "0.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "762189c1588b1b79ebd035cb7685d9c4eb5ecf4a8cd39806e33f3850ac25bc8c"
+dependencies = [
+ "libcrux-macros",
+]
+
+[[package]]
 name = "libcrux-intrinsics"
 version = "0.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -608,6 +633,17 @@ checksum = "38ae376c1514520cad255b2b199f9163c1825822df7d42efb9c835b0332af546"
 dependencies = [
  "crabgrind",
  "hax-lib 0.4.2",
+]
+
+[[package]]
+name = "libcrux-sha2"
+version = "0.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "265e84d299a82d5c1ad8dbabff693dbd667ae71bbbeb1af45b1447d95acc2428"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-traits",
 ]
 
 [[package]]

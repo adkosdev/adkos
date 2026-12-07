@@ -121,7 +121,13 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
         hex("4496a2dba416f3057c691cec74a4e9ed8f3f71a724a627d4c8bd4e702fd9e19b")
     );
     let session = test_session(Hash::Sha256);
-    let command = create_sealed(&parent(&session), &[7; 32], &policy, Hash::Sha256);
+    let command = create_sealed(&parent(&session), &[7; 32], &[8; 32], &policy, Hash::Sha256);
+    let (sensitive, public) = created_areas(&session, &command);
+    assert_eq!(
+        sensitive,
+        [&[0, 32][..], &[8; 32], &[0, 32], &[7; 32]].concat()
+    );
+    assert_eq!(public[4..8], hex("00000012"));
     assert!(command.windows(32).any(|window| window == policy));
     assert!(command.windows(4).any(|window| window == hex("0008000b")));
     assert_eq!(
@@ -138,7 +144,7 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
         )
     );
     let session = test_session(Hash::Sha384);
-    let command = create_sealed(&parent(&session), &[7; 32], &strong, Hash::Sha384);
+    let command = create_sealed(&parent(&session), &[7; 32], &[8; 32], &strong, Hash::Sha384);
     assert!(command.windows(48).any(|window| window == strong));
     assert!(command.windows(4).any(|window| window == hex("0008000c")));
     assert_eq!(
@@ -548,10 +554,10 @@ fn the_session_is_salted_and_encrypts_with_xor() {
 
 #[test]
 fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
-    let object = [0, 2, 1, 2, 0, 1, 3];
-    let old_own = hex("000b084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5");
+    let object = hex("0002010200080008000b00000012");
+    let old_own = hex("000b43fd6a80b22e340749b42765931a75a819eeabf030c854773f6f5d4d44d1f832");
     let strong_own = hex(
-        "000c8a6c69af6fb6247635f837958446fb8f10e39bd5fbc244f7e635176339a3be614f6394247f01dbe1126c178c7bd48cb5",
+        "000c02c2cb2b93e9892357c4815d06ab4cebe0bb642b4bf0ce70a07e6a9a95b32821e4f466bd3471d3aa096f0a7041af63f0",
     );
     for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
         let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
@@ -563,12 +569,21 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
                 object: &object,
                 name: own,
                 pinned: &name,
+                without_auth: false,
             })
         );
         assert_eq!(unpin(&blob[..blob.len() - 1]), None);
         assert_eq!(unpin(&[&blob[..], &[0]].concat()), None);
         assert_eq!(unpin(&blob[4..]), None);
     }
+    let name = [&[0, 0x0b][..], &[9; 32]].concat();
+    let before_auth = hex("0002010200080008000b00000412");
+    assert_eq!(
+        unpin(&pin(OLD, &before_auth, &name)).map(|sealed| sealed.without_auth),
+        Some(true)
+    );
+    let other_attributes = hex("0002010200080008000b00000052");
+    assert_eq!(unpin(&pin(OLD, &other_attributes, &name)), None);
     let pinned_before = [&object[..], &[0, 34, 0, 0x0b], &[9; 32]].concat();
     assert_eq!(unpin(&pinned_before), None);
     let mismatched = pin(STRONG, &object, &[&[0, 0x0b][..], &[9; 48]].concat());
@@ -674,8 +689,8 @@ fn test_session(hash: Hash) -> Session {
 const PARENT_NAME: [u8; 6] = [0, 0x0b, 1, 2, 3, 4];
 const CALLER_NONCE: [u8; 4] = [0x33; 4];
 
-fn parent(session: &Session) -> Parent<'_> {
-    Parent {
+fn parent(session: &Session) -> Authorized<'_> {
+    Authorized {
         handle: 0x8000_0000,
         name: &PARENT_NAME,
         session,
@@ -915,4 +930,74 @@ fn release_values_are_taken_only_with_the_tpm_hmac() {
         secret_proved(&empty, &session, &CALLER_NONCE),
         Err(MALFORMED)
     );
+}
+
+#[test]
+fn the_lockout_limits_match_the_specification_encoding() {
+    let expected = hex(concat!(
+        "8002000000270000013a4000000a",
+        "00000009400000090000000000",
+        "000000200000025800015180"
+    ));
+    assert_eq!(lockout_parameters(32, 600, 86_400), expected);
+}
+
+#[test]
+fn an_auth_value_keys_the_session_without_its_trailing_zeros() {
+    let session = test_session(Hash::Sha256);
+    let key = |auth: &[u8]| with_auth(&session, auth).key;
+    assert_eq!(
+        key(&[1, 0, 2, 0, 0]),
+        [&session.key[..], &[1, 0, 2]].concat()
+    );
+    assert_eq!(key(&[0, 0]), session.key);
+    assert_eq!(key(&[]), session.key);
+}
+
+#[test]
+fn a_lockout_auth_change_is_taken_only_with_the_hmac_of_the_new_auth() {
+    let session = test_session(Hash::Sha256);
+    let auth = [0x55; 32];
+    let fresh = [0x44; 4];
+    let rp_hash =
+        Hash::Sha256.digest(&[&[0; 4][..], &HIERARCHY_CHANGE_AUTH.to_be_bytes()].concat());
+    let answer = |key: &[u8]| {
+        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+        let body = [&[0, 0, 0, 0, 0, 4][..], &fresh, &[0, 0, 0x20], &proof].concat();
+        let mut bytes = response(0, &body);
+        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+        bytes
+    };
+    let proved = with_auth(&session, &auth);
+    assert_eq!(
+        lockout_changed(&answer(&proved.key), &proved, &CALLER_NONCE),
+        Ok(())
+    );
+    assert_eq!(
+        lockout_changed(&answer(&session.key), &proved, &CALLER_NONCE),
+        Err(MALFORMED)
+    );
+    assert!(lockout_changed(&response(0, &[]), &proved, &CALLER_NONCE).is_err());
+}
+
+#[test]
+fn the_lockout_owner_bit_and_wrong_auth_codes_are_read() {
+    let properties = |property: u32, value: u32| {
+        let body = [
+            &[0][..],
+            &CAP_PROPERTIES.to_be_bytes(),
+            &1u32.to_be_bytes(),
+            &property.to_be_bytes(),
+            &value.to_be_bytes(),
+        ]
+        .concat();
+        response(0, &body)
+    };
+    assert_eq!(lockout_owned(&properties(PERMANENT, 1 << 2)), Ok(true));
+    assert_eq!(lockout_owned(&properties(PERMANENT, !(1 << 2))), Ok(false));
+    assert_eq!(lockout_owned(&properties(0x201, 1 << 2)), Err(MALFORMED));
+    assert!(wrong_auth(0x98e));
+    assert!(wrong_auth(0x8e));
+    assert!(!wrong_auth(0x9a2));
+    assert!(!wrong_auth(LOCKOUT));
 }
