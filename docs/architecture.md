@@ -168,34 +168,44 @@ binary modules. Each would bring millions of unaudited lines of C, a hypervisor
 or emulation layer on hot paths, and a dependency on another project's
 internals. Fewer machines are supported, but each one fully under our control.
 
-We write drivers for open hardware standards first, because one driver then
-covers every compliant device from every vendor:
+The base has a driver for every open, documented hardware standard, because
+one driver then covers every compliant device from every vendor. A standard
+here is an interface published for any vendor to implement, by a standards
+body (USB-IF, NVM Express, JEDEC, the UEFI Forum, PCI-SIG) or by one company
+for everyone (RNDIS, HID over SPI, the paravirtual devices of each
+hypervisor), and documented for every vendor, free or for a fee. A
+standard found missing is added to this table and to the
+[roadmap](roadmap.md#roadmap):
 
 | Area | Standard | Covers |
 |---|---|---|
-| Virtual machines | virtio (block, net, console, rng, gpu, input) | QEMU, KVM, most clouds |
+| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Firecracker, Hyper-V, AWS, VMware and most clouds |
 | Storage | NVMe, AHCI (SATA), SD host controller (SDHCI, also eMMC), UFS host controller | Practically every SSD and disk sold in the last 15 years, SD card readers, eMMC and UFS in laptops and ARM boards |
 | USB | xHCI host (also DWC3 and other SoC controllers in host mode) plus USB classes: HID, mass storage (bulk-only and UAS), CDC (ACM, ECM, NCM, MBIM), RNDIS (Microsoft, documented), audio, video (UVC), CCID, Bluetooth HCI | Keyboards, mice, pen drives and USB 3 disks, serial consoles, network adapters and phone tethering, LTE and 5G modems, headsets, webcams, smart cards, Bluetooth adapters (many load vendor firmware) |
 | Security devices | FIDO2 (CTAP over USB HID), CCID smart cards, TPM through TIS (LPC, SPI) and CRB | Security keys, smart cards, discrete and firmware TPMs |
 | Input and sensors | USB HID, I2C-HID on the platform I2C controllers, HID over SPI, HID sensor usages | Keyboards, mice, laptop touchpads and touchscreens, accelerometers and light sensors |
 | Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree; EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
-| Network | virtio-net, CDC-ECM/NCM, Intel e1000e and igc families, Realtek RTL8111/8168 | Servers, VMs, USB adapters, most wired desktops and laptops |
+| Network | virtio-net, ENA, netvsc, vmxnet3, USB CDC-ECM/NCM/MBIM and RNDIS | Servers, VMs, USB network adapters and phone tethering |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter and the embedded controller interface (power off, sleep, lid, buttons, fans, thermal, battery), ACPI CPPC and idle states, UEFI runtime services (reset, variables, clock, signed firmware updates through capsules), PSCI on ARM | Shutdown, reboot, firmware settings and updates, time, CPU frequency and power management on laptops and desktops |
 | Docks | USB4 host interface, only behind the IOMMU | USB4 and Thunderbolt docks |
 | Other architectures | `aarch64`: GICv3, generic timer, PSCI, PL011, SMMUv3, PCIe ECAM, SBSA watchdog; `riscv64`: SBI, PLIC and AIA, the RISC-V IOMMU, 16550 | Interrupts, timers, serial, power and the IOMMU on SystemReady boards and on Devicetree boards that use these blocks; the class drivers above then work unchanged |
 
-The base ships only the drivers needed to boot, store, connect and test it on
-most PCs and VMs, all of them open standards: virtio, NVMe, AHCI, xHCI with
-HID and mass storage, the GOP framebuffer, the documented Ethernet families
-above, ACPI, the IOMMU and the TPM. The rest of the table, chip-specific
-drivers (accelerated GPUs, Wi-Fi, other wired Ethernet chips, MIPI cameras, and the
-display, clock and audio blocks of each ARM SoC, none of which has a standard)
-and any closed or undocumented device are
-built on top, as isolated driver processes behind the same class protocols, so
-nothing in the base or above them changes. "Foreign drivers are never run"
+When the roadmap is done, the base has a driver for every row
+of the table. Today it has those needed to boot, store, connect and test it:
+virtio, NVMe, AHCI, xHCI with HID and mass storage, the GOP framebuffer, ACPI,
+the IOMMU and the TPM. Drivers for one vendor's chips (the wired Ethernet
+families such as Intel e1000e and igc or Realtek RTL8111/8168, Wi-Fi,
+accelerated GPUs, MIPI cameras, and the display, clock and audio blocks of each
+ARM SoC, none of which has a standard) and any closed or undocumented device
+are never part of the base: they are driver capsules, isolated processes
+behind the same class protocols, so nothing in the base or above them changes.
+Base drivers are written from published specifications under the MIT licence,
+never ported from other systems' drivers
+([principle](FOUNDATIONS.md#principles)). "Foreign drivers are never run"
 means code from other systems in any form (a driver VM, a compatibility layer
-or a binary module). A native adkos driver from a third party may run as a
+or a binary module). A native adkos driver from a third party, under any
+licence (GPL included), may run as a
 capsule, under strict conditions: never in the kernel or the base, only on
 machines with an IOMMU, only through IDL device classes with quotas and
 restarts, signed, in the transparency log and rolled out in waves, and
@@ -214,7 +224,7 @@ complete as possible, with our own drivers under the same rules:
 | Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
 | AWS Nitro | ENA for the network; NVMe for storage, already supported |
 | Hyper-V, Azure | VMBus with netvsc and storvsc |
-| VMware ESXi | vmxnet3 and PVSCSI; its emulated e1000e and AHCI work with the drivers above |
+| VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above |
 | All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
 ## Honest limits

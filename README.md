@@ -13,10 +13,10 @@ programs. A process can only touch what it was explicitly handed, and a crash
 in a driver takes down that driver, not the system.
 
 adkos is a base to build on. It provides the kernel, stable versioned
-interfaces for every class of device and service, and the drivers for open
-standards needed to boot it on PCs and virtual machines. Apps, services, a
-desktop and drivers for other hardware are built on top as ordinary isolated
-programs, without changing the kernel.
+interfaces for every class of device and service, and a driver for every open,
+documented hardware standard. Apps, services, a desktop and the drivers for one
+vendor's chips are built on top as ordinary isolated programs, without changing
+the kernel.
 
 adkos has three aims of the same weight: to be secure by itself, so that nobody
 has to know how it works to stay safe; to make building on it easy for any
