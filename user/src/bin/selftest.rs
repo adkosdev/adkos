@@ -2,7 +2,8 @@
 //! boot log, shows each check it reports as `ok` or `FAIL`, on the screen and
 //! the console, then each expected check that is missing as a failure, and a
 //! summary. Its argument is the shell's process id. Once the log has gone
-//! quiet it adds the log, without the shell's lines, as a report to
+//! quiet it adds the log, without the shell's lines and with network
+//! addresses scrubbed, as a report to
 //! the reports zone of the USB stick, if there is one, and says whether it
 //! did.
 #![no_std]
@@ -81,10 +82,11 @@ enum Saving {
 }
 
 /// Adds the boot log to the stick's reports zone once it stops growing.
-/// The shell's lines are left out: they can hold what its user was shown,
-/// such as a recovery key.
+/// The shell's lines are left out, since they can hold what its user was
+/// shown, such as a recovery key, and network addresses are scrubbed.
 fn save(shell: u64) -> Result<(), Saving> {
     let log = report::leave_out(&quiet_log().map_err(|_| Saving::Log)?, shell);
+    let log = report::scrub(&log);
     let client = Client::open(REPORTS).map_err(|_| Saving::NoStick)?;
     let sectors = client.sectors().ok_or(Saving::NoStick)?;
     report::append(&mut Stick { client, sectors }, &log).map_err(Saving::Report)
