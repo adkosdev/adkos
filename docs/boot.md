@@ -62,15 +62,17 @@ and SHA-384 from the proved `libcrux-sha2`
 ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
-of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
-boot key from the key list below. The signed message is
+of Ed25519 and 1952 of ML-DSA-65), and the kernel, initrd and loader are
+signed by a boot key from the key list below. The signed message is
 `adkos-boot-3`, a zero byte, the release record, and the SHA-512 of the
 kernel, of the initrd and of the loader the release was built with; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd, the loader or the signature stops the boot with `release
 signature is invalid`. Booting from the ESP files, the loader hashes its own
-file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`); from a slot, the
+file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`, or `BOOTAA64.EFI`
+on AArch64), so a loader started from another path, or changed, does not
+boot them; from a slot, the
 copy of the loader the slot holds, which `users` will sign for Secure Boot
 ([installer](installer.md#a-loader-in-every-base-slot)).
 

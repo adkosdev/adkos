@@ -1749,7 +1749,9 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     build::sign_release(esp, &seed, (2, 2))?;
     let new = slots::image(esp)?;
     let mut broken = new.clone();
-    *broken.last_mut().ok_or("empty image")? ^= 1;
+    *broken
+        .get_mut(slots::loader_offset(&new)?)
+        .ok_or("no loader in the slot image")? ^= 1;
     slots::write_slots(
         &disk,
         &[(&old, slot(1, 0, true)), (&broken, slot(2, 2, false))],

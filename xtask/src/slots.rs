@@ -30,7 +30,7 @@ const STAGING_BLOCKS: u64 = 8192;
 pub fn image(esp: &Path) -> Result<Vec<u8>> {
     let kernel = fs::read(esp.join(KERNEL_PATH))?;
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
-    let loader = fs::read(esp.join(LOADER_PATH)).unwrap_or_default();
+    let loader = fs::read(esp.join(LOADER_PATH))?;
     let mut image = vec![0; KERNEL_AT];
     image[..16].copy_from_slice(MAGIC);
     image[16..24].copy_from_slice(&u64::try_from(kernel.len())?.to_le_bytes());
@@ -44,6 +44,16 @@ pub fn image(esp: &Path) -> Result<Vec<u8>> {
         image.resize(image.len().next_multiple_of(BLOCK), 0);
     }
     Ok(image)
+}
+
+/// Where the loader starts in a slot `image`.
+pub fn loader_offset(image: &[u8]) -> Result<usize> {
+    let length = |at: usize| -> Result<usize> {
+        let bytes = image.get(at..at + 8).ok_or("short slot image")?;
+        Ok(usize::try_from(u64::from_le_bytes(bytes.try_into()?))?)
+    };
+    let initrd_at = KERNEL_AT + length(16)?.next_multiple_of(BLOCK);
+    Ok(initrd_at + length(24)?.next_multiple_of(BLOCK))
 }
 
 pub struct File(Vec<[u8; BLOCK]>);
@@ -364,6 +374,8 @@ mod tests {
             fs::write(esp.join(INITRD_PATH), b"initrd")?;
             fs::write(esp.join(RELEASE_PATH), [1; 16])?;
             fs::write(esp.join(SIGNATURE_PATH), b"signature")?;
+            fs::create_dir_all(esp.join("EFI/BOOT"))?;
+            fs::write(esp.join(LOADER_PATH), b"loader")?;
             Ok(())
         }
 
@@ -390,6 +402,25 @@ mod tests {
 
     fn start(partition: &Partition) -> usize {
         usize::try_from(partition.first).unwrap_or(usize::MAX) * BLOCK
+    }
+
+    #[test]
+    fn a_slot_image_lays_out_its_parts_from_blocks() -> Result {
+        let scratch = Scratch::new("image")?;
+        scratch.base(&[9; BLOCK + 1])?;
+        let image = image(&scratch.esp())?;
+        let length =
+            |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap_or_default());
+        assert_eq!(&image[..16], MAGIC);
+        assert_eq!((length(16), length(24), length(48)), (513, 6, 6));
+        assert_eq!(&image[32..48], &[1; 16]);
+        assert_eq!(&image[BLOCK..BLOCK + 9], b"signature");
+        let initrd = KERNEL_AT + 2 * BLOCK;
+        assert_eq!(&image[initrd..initrd + 6], b"initrd");
+        assert_eq!(&image[initrd + BLOCK..initrd + BLOCK + 6], b"loader");
+        assert_eq!(loader_offset(&image)?, initrd + BLOCK);
+        assert_eq!(image.len(), initrd + 2 * BLOCK);
+        Ok(())
     }
 
     #[test]

@@ -11,6 +11,11 @@ mod slots;
 mod uefi;
 mod x86_64;
 
+/// The architecture's own layer: page tables, randomness and the loader's
+/// path, for the architecture the loader is built for.
+#[cfg(target_arch = "x86_64")]
+use x86_64 as arch;
+
 use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
@@ -30,6 +35,10 @@ const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const RELEASE: usize = 16;
+/// The parts of a release whose SHA-512 the signature covers: the kernel,
+/// the initrd and the loader.
+const SIGNED_PARTS: usize = 3;
+const HASH: usize = 64;
 const MEASURED_PCR: u32 = 12;
 const OPTIONS_PCR: u32 = 13;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
@@ -71,7 +80,7 @@ impl fmt::Display for BootError {
                 write!(formatter, "cannot read {KERNEL_PATH} ({status})")
             }
             Self::LoaderUnreadable(status) => {
-                write!(formatter, "cannot read {} ({status})", x86_64::LOADER_PATH)
+                write!(formatter, "cannot read {} ({status})", arch::LOADER_PATH)
             }
             Self::KernelInvalid(error) => write!(formatter, "invalid kernel image ({error:?})"),
             Self::CommandLineUnreadable(status) => {
@@ -309,7 +318,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         .map_err(BootError::KernelUnreadable)?;
     let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
     let loader = firmware
-        .read_file(x86_64::LOADER_PATH)
+        .read_file(arch::LOADER_PATH)
         .map_err(BootError::LoaderUnreadable)?;
     let signature = firmware
         .read_file(SIGNATURE_PATH)
@@ -337,14 +346,15 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
 /// answers the floor in force, raised to the image's own when it is
 /// confirmed.
 fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Result<u64, BootError> {
-    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 3 * 64];
+    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + SIGNED_PARTS * HASH];
     let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
     let (record, hashes) = rest.split_at_mut(RELEASE);
     domain.copy_from_slice(BOOT_DOMAIN);
     record.copy_from_slice(image.release);
-    for (hash, part) in hashes
-        .chunks_exact_mut(64)
-        .zip([image.kernel, image.initrd, image.loader])
+    for (hash, part) in
+        hashes
+            .chunks_exact_mut(HASH)
+            .zip([image.kernel, image.initrd, image.loader])
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));
     }

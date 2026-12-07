@@ -258,8 +258,10 @@ pub fn sign_release(
     fs::write(esp.join(RELEASE_PATH), &release)?;
     let mut message = Vec::from(BOOT_DOMAIN);
     message.extend_from_slice(&release);
-    for path in [KERNEL_PATH, INITRD_PATH, LOADER_PATH] {
-        let bytes = fs::read(esp.join(path)).unwrap_or_default();
+    let kernel = fs::read(esp.join(KERNEL_PATH)).unwrap_or_default();
+    let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
+    let loader = fs::read(esp.join(LOADER_PATH))?;
+    for bytes in [kernel, initrd, loader] {
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
     let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;

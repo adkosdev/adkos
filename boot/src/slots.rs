@@ -147,6 +147,9 @@ fn read(
     };
     let initrd_at = after(KERNEL_AT, kernel)?;
     let loader_at = after(initrd_at, initrd)?;
+    if loader == 0 {
+        return Err(BootError::SlotImage);
+    }
     let total = loader_at.checked_add(loader).ok_or(BootError::SlotImage)?;
     let capacity = partition
         .last
