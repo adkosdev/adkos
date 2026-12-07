@@ -385,6 +385,8 @@ pub struct System {
     serial: u64,
     expiry: u64,
     release: Option<adkos_bootinfo::Release>,
+    secure_boot: Option<adkos_bootinfo::SecureBoot>,
+    event_log: &'static [u8],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -421,6 +423,8 @@ impl System {
             serial: 0,
             expiry: FOREVER,
             release: None,
+            secure_boot: None,
+            event_log: &[],
         }
     }
 
@@ -567,6 +571,17 @@ impl System {
     /// which `sys/release` shows.
     pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
         self.release = release;
+    }
+
+    /// Keeps the firmware's Secure Boot state and the TPM event log, which
+    /// `sys/secureboot` shows.
+    pub const fn keep_secure_boot(
+        &mut self,
+        state: Option<adkos_bootinfo::SecureBoot>,
+        event_log: &'static [u8],
+    ) {
+        self.secure_boot = state;
+        self.event_log = event_log;
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
