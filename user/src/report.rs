@@ -80,16 +80,35 @@ pub fn scrub(log: &[u8]) -> Vec<u8> {
         let (word, after) = rest.split_at(run.max(1));
         if run == 0 {
             kept.push(first);
-        } else if is_mac(word) {
-            kept.extend_from_slice(b"<mac>");
-        } else if is_ipv4(word) {
-            kept.extend_from_slice(b"<ip>");
         } else {
-            kept.extend_from_slice(word);
+            scrub_word(word, &mut kept);
         }
         rest = after;
     }
     kept
+}
+
+/// Adds `word` to `kept` with its addresses replaced. A sentence's final
+/// `.` is not part of an address, and an IPv4 address can be followed by
+/// `:port`.
+fn scrub_word(word: &[u8], kept: &mut Vec<u8>) {
+    let mut body = word;
+    while let Some(shorter) = body.strip_suffix(b".") {
+        body = shorter;
+    }
+    if is_mac(body) {
+        kept.extend_from_slice(b"<mac>");
+    } else {
+        for piece in body.split_inclusive(|&byte| byte == b':' || byte == b'-') {
+            let (address, separator) = match piece.split_last() {
+                Some((&separator @ (b':' | b'-'), address)) => (address, Some(separator)),
+                _ => (piece, None),
+            };
+            kept.extend_from_slice(if is_ipv4(address) { b"<ip>" } else { address });
+            kept.extend(separator);
+        }
+    }
+    kept.extend_from_slice(word.get(body.len()..).unwrap_or_default());
 }
 
 const fn address_byte(byte: u8) -> bool {
@@ -352,10 +371,10 @@ mod tests {
 
     #[test]
     fn scrubs_network_addresses_and_keeps_the_rest() {
-        let log = b"net ok mac=52:54:00:12:34:56 ip=10.0.2.15 mask=255.255.255.0\nnet neighbor 10.0.2.2 mac=52-55-0A-00-02-02\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1";
+        let log = b"net ok mac=52:54:00:12:34:56 ip=10.0.2.15 mask=255.255.255.0\nnet neighbor 10.0.2.2 mac=52-55-0A-00-02-02.\nnet tcp 10.0.2.2:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1";
         assert_eq!(
             scrub(log),
-            b"net ok mac=<mac> ip=<ip> mask=<ip>\nnet neighbor <ip> mac=<mac>\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1".to_vec()
+            b"net ok mac=<mac> ip=<ip> mask=<ip>\nnet neighbor <ip> mac=<mac>.\nnet tcp <ip>:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1".to_vec()
         );
     }
 }

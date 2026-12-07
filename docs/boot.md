@@ -308,8 +308,8 @@ most), adds it to the zone without the shell's lines, which can hold what
 its user was shown, such as a recovery key (the kernel passes the shell's
 process id as `selftest`'s argument) and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
-report can be shared without naming the machine's network, and shows `report saved` or `report not saved:`
-and why. Nothing else of the stick or of the machine's disks is written.
+report can be shared without naming the machine's network, and shows
+`report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
 
 The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
 records from the zone's first sector. A record is a header sector, the magic
