@@ -318,8 +318,10 @@ gets the object.
 `selftest` starts after every check has run. It reads the log and shows each
 check on the screen, `ok` in green or `FAIL` in red, and on the console; each
 check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
-cannot read, counts as a failure. It ends with `selftest done checks=<n>
-failed=<n>`.
+cannot read, counts as a failure. It ends with `selftest time ms=<n>`, the
+milliseconds since the timer started, and `selftest done checks=<n>
+failed=<n>`. Before it, the kernel logs how long each stage after the timer
+sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
 
 It then saves the whole log as a report on the USB stick. The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
