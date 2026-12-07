@@ -439,3 +439,30 @@ fn the_data_partition_must_be_unique_and_apart() {
         );
     }
 }
+
+#[test]
+fn device_path_nodes_end_or_move_on() {
+    use super::device_path::{Node, node};
+    assert_eq!(node([0x7f, 0xff, 4, 0]), Some(Node::End));
+    assert_eq!(node([0x7f, 0x01, 4, 0]), Some(Node::Next(4)));
+    assert_eq!(node([0x04, 0x01, 0x2a, 0]), Some(Node::Next(42)));
+    for short in 0..4 {
+        assert_eq!(node([0x01, 0x01, short, 0]), None);
+    }
+}
+
+#[test]
+fn the_whole_disk_is_the_longest_strict_prefix() {
+    use super::device_path::whole_disk;
+    let partition: &[u8] = b"pci/nvme1/hd2";
+    let disks: [(u8, &[u8]); 5] = [
+        (1, b"pci"),
+        (2, b"pci/nvme1"),
+        (3, b"pci/nvme10"),
+        (4, b"pci/nvme1/hd2"),
+        (5, b"usb/disk"),
+    ];
+    assert_eq!(whole_disk(partition, disks), Some(2));
+    assert_eq!(whole_disk(partition, [(4, partition)]), None);
+    assert_eq!(whole_disk::<u8>(partition, []), None);
+}

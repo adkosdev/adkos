@@ -62,14 +62,19 @@ and SHA-384 from the proved `libcrux-sha2`
 ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
-of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
-boot key from the key list below. The signed message is
-`adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
-the SHA-512 of the initrd; `\adkos\signature` holds the Ed25519 signature followed by the
+of Ed25519 and 1952 of ML-DSA-65), and the kernel, initrd and loader are
+signed by a boot key from the key list below. The signed message is
+`adkos-boot-3`, a zero byte, the release record, and the SHA-512 of the
+kernel, of the initrd and of the loader the release was built with; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
-kernel, the initrd or the signature stops the boot with `kernel or initrd
-signature is invalid`.
+kernel, the initrd, the loader or the signature stops the boot with `release
+signature is invalid`. Booting from the ESP files, the loader hashes its own
+file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`, or `BOOTAA64.EFI`
+on AArch64), so a loader started from another path, or changed, does not
+boot them; from a slot, the
+copy of the loader the slot holds, which `users` will sign for Secure Boot
+([installer](installer.md#a-loader-in-every-base-slot)).
 
 The loader embeds one root public key, which signs nothing but the key list
 `\adkos\keys`. The root adds SLH-DSA-SHAKE-192s, whose security rests on
@@ -173,10 +178,11 @@ pointing to block 1) with its entries inside its own metadata area (before the u
 backup whose layout differs from the primary is ignored, so a write never lands
 outside the table. The usable blocks must also leave room for the protective
 MBR and both copies' tables, so a partition never covers a table even when
-only one copy was read. A slot holds `adkos-slot-1` padded to 16 bytes,
-the kernel and initrd lengths, the release record, the boot signature at byte
-512, the kernel at byte 4096 and the initrd after it; lengths beyond the
-partition are refused.
+only one copy was read. A slot holds `adkos-slot-2` padded to 16 bytes,
+the kernel and initrd lengths, the release record, the loader length (byte
+48), the boot signature at byte 512, the kernel at byte 4096, then the initrd
+and the loader, each from a block; lengths beyond the partition are
+refused.
 
 Each slot keeps its boot state in the type-specific attribute bits of its
 entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),
@@ -200,26 +206,33 @@ when it starts and marks successful only the trying slot whose token matches,
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
-choose among signed releases at or above the floor. With no disk holding
-slots the loader boots the files on the ESP as before; more than one such disk
-stops the boot.
+choose among signed releases at or above the floor. The loader looks for
+slots only on the disk it was started from: the whole disk whose UEFI device
+path begins the path of the partition holding the loader, so another disk
+with slots, such as an install stick or a second system, never changes what
+boots. Without slots on that disk (no whole disk of 512-byte blocks found,
+no valid table, or no slot partitions) the loader says why (`adkos-boot: no
+base slots on the boot disk (...)`) and boots the files on the ESP, which
+meet the same signature and floor checks. The device path rules live in
+`libs/gpt` (`device_path`), where host tests reach them.
 
 QEMU boots from a 64 MiB FAT32 image of the ESP directory, which `cargo
 xtask` writes itself (`xtask/src/fat.rs`: 8.3 names where they fit, long
 names on every entry and fixed timestamps, so the same tree gives the same
 image), as the installer will copy it to a disk's EFI system partition.
-`cargo xtask` also builds a slot image from the ESP and a GPT disk with a
-protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
-release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
-and disabled, slot 0 boots), then a valid new release with one try (it boots
-on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
+`cargo xtask` also builds slot images from the ESP and writes them into the
+slots of an installed disk. The `boots_the_base_from_ab_slots` scenario boots
+an installed disk with an old release in slot A (GPT entry 1) and a new one
+with a flipped byte in slot B (entry 2): slot B is refused and disabled, and
+slot A boots. It then gives slot B a valid new release with one try (it boots
+on trial, `files` confirms it, the floor stays at 0), boots again (slot B
 confirmed, floor raised to 2), and finally gives the old release the highest
-priority (refused below the floor, slot 1 boots).
+priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
+a newer valid release at a higher priority, and expects it to be ignored.
 
 Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
 the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
-from the valid one; the slot disk is not tied to the disk the loader came
-from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs

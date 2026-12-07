@@ -2,12 +2,14 @@ use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use adkos_gpt::{BLOCK, DATA, Disk, ESP, Layout, SLOT, STAGING, Slot, TABLE_BUFFER, Table};
+use adkos_gpt::{
+    BLOCK, DATA, Disk, ESP, Layout, Partition, SLOT, STAGING, Slot, TABLE_BUFFER, Table,
+};
 
 use crate::Result;
-use crate::build::{INITRD_PATH, KERNEL_PATH, RELEASE_PATH, SIGNATURE_PATH};
+use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
-const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
+const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const KERNEL_AT: usize = 4096;
 const ENTRIES: usize = 128;
 const ALIGN: u64 = 2048;
@@ -22,21 +24,36 @@ const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
 /// The staging partition's size: 4 MiB.
 const STAGING_BLOCKS: u64 = 8192;
 
+/// The image of a base slot (`adkos-slot-2`): a header with the lengths and
+/// the release record, the signature at byte 512, then the kernel, the
+/// initrd and the loader, each from a block.
 pub fn image(esp: &Path) -> Result<Vec<u8>> {
     let kernel = fs::read(esp.join(KERNEL_PATH))?;
     let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
+    let loader = fs::read(esp.join(LOADER_PATH))?;
     let mut image = vec![0; KERNEL_AT];
     image[..16].copy_from_slice(MAGIC);
     image[16..24].copy_from_slice(&u64::try_from(kernel.len())?.to_le_bytes());
     image[24..32].copy_from_slice(&u64::try_from(initrd.len())?.to_le_bytes());
     image[32..48].copy_from_slice(&fs::read(esp.join(RELEASE_PATH))?);
+    image[48..56].copy_from_slice(&u64::try_from(loader.len())?.to_le_bytes());
     let signature = fs::read(esp.join(SIGNATURE_PATH))?;
     image[BLOCK..BLOCK + signature.len()].copy_from_slice(&signature);
-    image.extend_from_slice(&kernel);
-    image.resize(image.len().next_multiple_of(BLOCK), 0);
-    image.extend_from_slice(&initrd);
-    image.resize(image.len().next_multiple_of(BLOCK), 0);
+    for part in [&kernel, &initrd, &loader] {
+        image.extend_from_slice(part);
+        image.resize(image.len().next_multiple_of(BLOCK), 0);
+    }
     Ok(image)
+}
+
+/// Where the loader starts in a slot `image`.
+pub fn loader_offset(image: &[u8]) -> Result<usize> {
+    let length = |at: usize| -> Result<usize> {
+        let bytes = image.get(at..at + 8).ok_or("short slot image")?;
+        Ok(usize::try_from(u64::from_le_bytes(bytes.try_into()?))?)
+    };
+    let initrd_at = KERNEL_AT + length(16)?.next_multiple_of(BLOCK);
+    Ok(initrd_at + length(24)?.next_multiple_of(BLOCK))
 }
 
 pub struct File(Vec<[u8; BLOCK]>);
@@ -71,40 +88,6 @@ impl Disk for File {
     fn last_block(&self) -> u64 {
         self.0.len() as u64 - 1
     }
-}
-
-pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
-    let size = slots
-        .iter()
-        .map(|(image, _)| image.len())
-        .max()
-        .unwrap_or(0)
-        .div_ceil(BLOCK) as u64;
-    let span = (size + ALIGN).next_multiple_of(ALIGN);
-    let blocks = ALIGN + span * slots.len() as u64 + 64;
-    let mut disk = File(vec![[0; BLOCK]; usize::try_from(blocks)?]);
-    let mut entries = vec![0; ENTRIES * 128];
-    for (index, (image, slot)) in slots.iter().enumerate() {
-        let first = ALIGN + span * index as u64;
-        let mut unique = [0; 16];
-        unique[0] = u8::try_from(index)? + 1;
-        unique[1..6].copy_from_slice(b"adkos");
-        adkos_gpt::entry(
-            &mut entries,
-            index,
-            SLOT,
-            unique,
-            (first, first + span - 1),
-            slot.attributes(0),
-        )
-        .ok_or("too many slots")?;
-        if !disk.write(first, image) {
-            return Err("slot image does not fit".into());
-        }
-    }
-    seal_disk(&mut disk, &entries, *b"adkos-slot-disk\0")?;
-    fs::write(path, disk.0.concat())?;
-    Ok(())
 }
 
 /// Writes an installed disk ([installer](../../docs/installer.md)): the EFI
@@ -156,25 +139,54 @@ pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
     seal_disk(&mut disk, &entries, *b"adkos-installed\0")
 }
 
-/// Writes the ESP image and the base built in `esp` again into the
-/// installed disk at `path`, keeping its slot states, staging and data, so
-/// that a kept disk boots what `esp` holds now, as a machine with the ESP
-/// drive did.
-pub fn refresh_installed_disk(path: &Path, esp: &Path) -> Result {
+/// Writes the ESP image of `esp` again into the installed disk at `path`,
+/// keeping everything else, so that a kept disk boots the loader and options
+/// `esp` holds now, as a machine with the ESP drive did.
+pub fn refresh_esp(path: &Path, esp: &Path) -> Result {
     let mut disk = Sparse::open(path)?;
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
-    let esp_partition = table.sole(ESP).ok_or("no ESP")?;
-    let (_, slot) = table.slots().next().ok_or("no base slot")?;
-    let base = image(esp)?;
-    let esp_image = crate::fat::image(esp, u32::try_from(esp_partition.first)?)?;
-    if blocks(&base) > slot.last - slot.first + 1
-        || blocks(&esp_image) > esp_partition.last - esp_partition.first + 1
+    let partition = table.sole(ESP).ok_or("no ESP")?;
+    let image = crate::fat::image(esp, u32::try_from(partition.first)?)?;
+    if blocks(&image) > partition.last - partition.first + 1 || !disk.write(partition.first, &image)
     {
-        return Err("the ESP or the base outgrew its partition".into());
+        return Err("cannot write the ESP image".into());
     }
-    if !(disk.write(esp_partition.first, &esp_image) && disk.write(slot.first, &base)) {
-        return Err("cannot write the installed disk".into());
+    Ok(())
+}
+
+/// Clears the start of the ESP of the installed disk at `path`, so the
+/// firmware cannot boot it, as a disk holding slots but no loader.
+pub fn clear_esp(path: &Path) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let partition = table.sole(ESP).ok_or("no ESP")?;
+    if !disk.write(partition.first, &[0; 8 * BLOCK]) {
+        return Err("cannot clear the ESP".into());
+    }
+    Ok(())
+}
+
+/// Writes each image into the next base slot of the installed disk at
+/// `path`, with its state, as an update or a test of the slots would.
+pub fn write_slots(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let mut table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let partitions: Vec<(usize, Partition)> = table.slots().collect();
+    if slots.len() > partitions.len() {
+        return Err("more images than base slots".into());
+    }
+    for ((index, partition), (image, slot)) in partitions.into_iter().zip(slots) {
+        if blocks(image) > partition.last - partition.first + 1
+            || !disk.write(partition.first, image)
+        {
+            return Err("a base does not fit its slot".into());
+        }
+        if !table.set(&mut disk, index, slot.attributes(partition.attributes)) {
+            return Err("cannot record the slot".into());
+        }
     }
     Ok(())
 }
@@ -334,7 +346,6 @@ pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adkos_gpt::Partition;
 
     /// A temporary directory holding an ESP with a base, removed on drop.
     struct Scratch(std::path::PathBuf);
@@ -363,6 +374,8 @@ mod tests {
             fs::write(esp.join(INITRD_PATH), b"initrd")?;
             fs::write(esp.join(RELEASE_PATH), [1; 16])?;
             fs::write(esp.join(SIGNATURE_PATH), b"signature")?;
+            fs::create_dir_all(esp.join("EFI/BOOT"))?;
+            fs::write(esp.join(LOADER_PATH), b"loader")?;
             Ok(())
         }
 
@@ -389,6 +402,25 @@ mod tests {
 
     fn start(partition: &Partition) -> usize {
         usize::try_from(partition.first).unwrap_or(usize::MAX) * BLOCK
+    }
+
+    #[test]
+    fn a_slot_image_lays_out_its_parts_from_blocks() -> Result {
+        let scratch = Scratch::new("image")?;
+        scratch.base(&[9; BLOCK + 1])?;
+        let image = image(&scratch.esp())?;
+        let length =
+            |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap_or_default());
+        assert_eq!(&image[..16], MAGIC);
+        assert_eq!((length(16), length(24), length(48)), (513, 6, 6));
+        assert_eq!(&image[32..48], &[1; 16]);
+        assert_eq!(&image[BLOCK..BLOCK + 9], b"signature");
+        let initrd = KERNEL_AT + 2 * BLOCK;
+        assert_eq!(&image[initrd..initrd + 6], b"initrd");
+        assert_eq!(&image[initrd + BLOCK..initrd + BLOCK + 6], b"loader");
+        assert_eq!(loader_offset(&image)?, initrd + BLOCK);
+        assert_eq!(image.len(), initrd + 2 * BLOCK);
+        Ok(())
     }
 
     #[test]
@@ -421,31 +453,46 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_keeps_all_but_the_esp_and_base() -> Result {
+    fn a_refresh_writes_only_the_esp() -> Result {
         let scratch = Scratch::new("refresh")?;
         write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
         let (before, partitions) = scratch.table()?;
-        let staging = start(&partitions[3]);
-        let mut changed = fs::read(scratch.disk())?;
-        changed[staging] = 9;
-        fs::write(scratch.disk(), &changed)?;
-        scratch.base(b"kernel 2")?;
-        refresh_installed_disk(&scratch.disk(), &scratch.esp())?;
+        fs::write(scratch.esp().join("adkos/cmdline"), b"options")?;
+        refresh_esp(&scratch.disk(), &scratch.esp())?;
         let (after, _) = scratch.table()?;
-        let kernel = start(&partitions[1]) + KERNEL_AT;
-        assert_eq!(&after[kernel..kernel + 8], b"kernel 2");
-        assert_eq!(after[staging], 9);
-        assert_eq!(
-            after[start(&partitions[4])..],
-            before[start(&partitions[4])..]
+        let slot_a = start(&partitions[1]);
+        assert_eq!(after[slot_a..], before[slot_a..]);
+        assert!(
+            after[..slot_a]
+                .windows(7)
+                .any(|window| window == b"options")
         );
-        scratch.base(&vec![
-            1;
-            usize::try_from(
-                partitions[1].last - partitions[1].first + 1
-            )? * BLOCK
-        ])?;
-        assert!(refresh_installed_disk(&scratch.disk(), &scratch.esp()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn slots_take_their_images_and_states() -> Result {
+        let scratch = Scratch::new("slots")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (_, partitions) = scratch.table()?;
+        let trial = Slot {
+            priority: 2,
+            tries: 1,
+            successful: false,
+            trying: false,
+        };
+        let size = usize::try_from(partitions[1].last - partitions[1].first + 1)? * BLOCK;
+        write_slots(
+            &scratch.disk(),
+            &[(b"old", Slot::from_attributes(0)), (b"new", trial)],
+        )?;
+        let (bytes, _) = scratch.table()?;
+        assert_eq!(
+            &bytes[start(&partitions[2])..start(&partitions[2]) + 3],
+            b"new"
+        );
+        assert_eq!(states(&scratch.disk())?, [Slot::from_attributes(0), trial]);
+        assert!(write_slots(&scratch.disk(), &[(&vec![1; size + 1], trial)]).is_err());
         Ok(())
     }
 

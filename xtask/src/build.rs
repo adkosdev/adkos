@@ -59,7 +59,7 @@ const LOADER: Artifact = Artifact {
     package: "adkos-boot",
     target: "x86_64-unknown-uefi",
     file: "adkos-boot.efi",
-    destination: "EFI/BOOT/BOOTX64.EFI",
+    destination: LOADER_PATH,
 };
 
 const KERNEL: Artifact = Artifact {
@@ -69,6 +69,8 @@ const KERNEL: Artifact = Artifact {
     destination: KERNEL_PATH,
 };
 
+/// Where the firmware finds the loader on x86-64: the removable-media path.
+pub const LOADER_PATH: &str = "EFI/BOOT/BOOTX64.EFI";
 pub const KERNEL_PATH: &str = "adkos/kernel";
 pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 pub const INITRD_PATH: &str = "adkos/initrd";
@@ -77,7 +79,7 @@ const SEED_VARIABLE: &str = "ADKOS_SIGNING_SEED";
 const ROOT_VARIABLE: &str = "ADKOS_ROOT_SEED";
 pub const KEYS_PATH: &str = "adkos/keys";
 pub const RELEASE_PATH: &str = "adkos/release";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const BASE_RELEASE: (u64, u64) = (1, 0);
 const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 /// Signing fails only when ML-DSA's rejection sampling gives up, which FIPS
@@ -256,8 +258,10 @@ pub fn sign_release(
     fs::write(esp.join(RELEASE_PATH), &release)?;
     let mut message = Vec::from(BOOT_DOMAIN);
     message.extend_from_slice(&release);
-    for path in [KERNEL_PATH, INITRD_PATH] {
-        let bytes = fs::read(esp.join(path)).unwrap_or_default();
+    let kernel = fs::read(esp.join(KERNEL_PATH)).unwrap_or_default();
+    let initrd = fs::read(esp.join(INITRD_PATH)).unwrap_or_default();
+    let loader = fs::read(esp.join(LOADER_PATH))?;
+    for bytes in [kernel, initrd, loader] {
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
     let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;

@@ -1159,6 +1159,8 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
 /// once the disk opens, and the disk then opens with the TPM again.
 fn raises_the_release_index(esp: &Path) -> Result {
     build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    let disk = Machine::new(esp.to_path_buf()).disk();
+    slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
     for expected in ["users release raised keys=1 floor=1", "users ok tpm=yes"] {
         let mut session = Machine::new(esp.to_path_buf())
             .crb_tpm()
@@ -1657,7 +1659,7 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
             2,
             old,
             &[old],
-            "adkos-boot: error: kernel or initrd signature is invalid",
+            "adkos-boot: error: release signature is invalid",
         ),
         (
             1,
@@ -1715,7 +1717,7 @@ fn enforces_the_base_security_floor(esp: &Path) -> Result {
     release[0] = 9;
     fs::write(esp.join(build::RELEASE_PATH), release)?;
     let mut session = boot(esp, 128)?;
-    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: error: release signature is invalid")?;
     session.reject("adkos: hello")
 }
 
@@ -1730,51 +1732,67 @@ const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
 
 fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let seed = build::signing_seed()?;
-    let machine = || Machine::new(esp.to_path_buf()).memory(128).slots();
-    let disk = machine().slot_disk();
+    let other = Machine::new(esp.to_path_buf())
+        .disk()
+        .with_extension("other");
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .memory(128)
+            .installed()
+            .kept_disk()
+    };
+    let disk = machine().disk();
+    qemu::plain_installed_disk(esp)?;
+    fs::copy(&disk, &other)?;
     build::sign_release(esp, &seed, (1, 0))?;
     let old = slots::image(esp)?;
     build::sign_release(esp, &seed, (2, 2))?;
     let new = slots::image(esp)?;
     let mut broken = new.clone();
-    *broken.last_mut().ok_or("empty image")? ^= 1;
-    slots::write_disk(
+    *broken
+        .get_mut(slots::loader_offset(&new)?)
+        .ok_or("no loader in the slot image")? ^= 1;
+    slots::write_slots(
         &disk,
         &[(&old, slot(1, 0, true)), (&broken, slot(2, 2, false))],
     )?;
-    let mut session = machine().boot()?;
-    session.expect("adkos-boot: slot 1 refused: kernel or initrd signature is invalid")?;
+    slots::write_slots(&other, &[(&new, slot(9, 0, true))])?;
+    slots::clear_esp(&other)?;
+    let mut session = machine().other_disk(other.clone()).boot()?;
+    session.expect("adkos-boot: slot 2 refused: release signature is invalid")?;
     session.expect("adkos-boot: base version=1 floor=0")?;
-    session.expect("adkos-boot: slot 0 confirmed")?;
+    session.reject("adkos-boot: base version=2")?;
+    session.expect("adkos-boot: slot 1 confirmed")?;
     session.expect("adkos: drivers started")?;
     drop(session);
+    fs::remove_file(&other)?;
     let states = slots::states(&disk)?;
     if states[1].priority != 0 || states.iter().any(|slot| slot.trying) {
         return Err(format!("a refused slot stays bootable: {states:?}").into());
     }
-    slots::write_disk(
+    slots::write_slots(
         &disk,
         &[(&old, slot(1, 0, true)), (&new, slot(2, 1, false))],
     )?;
     let mut session = machine().boot()?;
     session.expect("adkos-boot: base version=2 floor=0")?;
-    session.expect("adkos-boot: slot 1 on trial")?;
+    session.expect("adkos-boot: slot 2 on trial")?;
     session.expect("adkos-boot: tries left=0")?;
-    session.expect("files confirmed base slot 1")?;
+    session.expect("files confirmed base slot 2")?;
     drop(session);
     if slots::states(&disk)?[1] != slot(2, 0, true) {
         return Err("the new slot was not confirmed".into());
     }
     let mut session = machine().boot()?;
     session.expect("adkos-boot: base version=2 floor=2")?;
-    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("adkos-boot: slot 2 confirmed")?;
     session.expect("files ok")?;
     session.reject("files confirmed")?;
     drop(session);
-    slots::set(&disk, 0, slot(3, 1, false))?;
+    slots::set(&disk, 1, slot(3, 1, false))?;
     let mut session = machine().boot()?;
-    session.expect("adkos-boot: slot 0 refused: base version 1 is below the security floor 2")?;
-    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("adkos-boot: slot 1 refused: base version 1 is below the security floor 2")?;
+    session.expect("adkos-boot: slot 2 confirmed")?;
     session.expect("adkos: drivers started").map(drop)
 }
 
@@ -1813,7 +1831,7 @@ fn rejects_tampered_initrd(esp: &Path) -> Result {
     bytes[middle] ^= 1;
     fs::write(&initrd, bytes)?;
     let mut session = boot(esp, 128)?;
-    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: error: release signature is invalid")?;
     session.reject("adkos-boot: kernel at")?;
     session.reject("adkos: hello")
 }
