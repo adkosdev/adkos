@@ -57,6 +57,7 @@ fn main(shell: u64) -> u64 {
     for missing in EXPECTED.iter().filter(|name| !seen.contains(name)) {
         tally.add(&format!("{missing} missing"), false);
     }
+    show(&format!("selftest time ms={}", clock()));
     show(&format!(
         "selftest done checks={} failed={}",
         tally.checks, tally.failed
