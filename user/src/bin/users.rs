@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_proto::account::Request;
-use adkos_tpm::{Hash, MODULUS, Profile};
+use adkos_tpm::{Format, Hash, MODULUS, Profile};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Registers, Text, account, channel, clock, close, entropy, file, protocol,
     sleep, volume, wait_any, write,
@@ -27,6 +27,9 @@ const CONSOLE: u64 = 0;
 const SHELL: u64 = 1;
 const FILES: u64 = 2;
 const TPM: u64 = 3;
+/// The kernel's records, granted with the TPM, for the release values the
+/// loader enforced.
+const NAMESPACE: u64 = 4;
 const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
@@ -314,7 +317,11 @@ impl Tpm {
     fn release(&mut self, blob: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
         let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
         self.no_options(sealed.profile.hash)?;
-        let auth = if sealed.without_auth { &[][..] } else { auth };
+        let auth = if sealed.format == Format::WithoutAuth {
+            &[][..]
+        } else {
+            auth
+        };
         let primary = self.primary(sealed.profile)?;
         let secret = if sealed.pinned == primary.name {
             self.release_object(&primary, &sealed, auth)
@@ -344,7 +351,7 @@ impl Tpm {
     }
 
     fn no_options(&mut self, hash: Hash) -> Result<(), Failure> {
-        let [.., options, _] = self.pcrs(hash)?;
+        let [.., options, _, _] = self.pcrs(hash)?;
         if options.iter().any(|&byte| byte != 0) {
             return Err("boot options");
         }
@@ -365,31 +372,26 @@ impl Tpm {
     }
 
     /// Seals `secret` to the loader the firmware ran (PCR 4), the Secure Boot
-    /// state (PCR 7), the root key the loader measured (PCR 12), and PCRs 13
-    /// and 15 at their reset value, in the bank [`Self::bank`] picks, under a
-    /// primary with AES-256 when the TPM has it, and tells the console which.
-    /// A boot that left PCR 4 or 12 unmeasured is refused, since another
-    /// system could reach the same values, and so is a boot with options.
-    /// The object's auth value is `auth`, derived from the disk secret, so
-    /// the TPM releases it only to someone who typed that secret.
-    fn seal(&mut self, secret: &[u8; SECRET], auth: &[u8]) -> Result<Vec<u8>, Failure> {
-        let (hash, [manager, secure, measured, options, cap]) = self.bank()?;
-        if cap.iter().any(|&byte| byte != 0) {
-            return Err("pcr 15 in use");
-        }
-        if options.iter().any(|&byte| byte != 0) {
-            return Err("boot options");
-        }
-        if [&manager, &measured]
-            .iter()
-            .any(|value| value.iter().all(|&byte| byte == 0))
-        {
-            return Err("boot not measured");
-        }
-        let boot = [manager, secure, measured];
+    /// state (PCR 7), the root key the loader measured (PCR 12), the
+    /// `release` index (PCR 14 as the loader will measure it, and the index
+    /// itself), and PCRs 13 and 15 at their reset value, in the bank
+    /// [`Self::bank`] picks, under a primary with AES-256 when the TPM has
+    /// it, and tells the console which. A boot that left PCR 4 or 12
+    /// unmeasured is refused, since another system could reach the same
+    /// values, and so is a boot with options. The object's auth value is
+    /// `auth`, derived from the disk secret, so the TPM releases it only to
+    /// someone who typed that secret.
+    fn seal(
+        &mut self,
+        secret: &[u8; SECRET],
+        auth: &[u8],
+        (hash, boot): &(Hash, [Vec<u8>; 3]),
+        release: adkos_tpm::Requirement<'_>,
+    ) -> Result<Vec<u8>, Failure> {
+        let hash = *hash;
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let policy = adkos_tpm::policy(hash, &boot);
+        let policy = adkos_tpm::policy(hash, boot, release);
         let object = self.create(&primary, hash, PATIENCE, |parent| {
             adkos_tpm::create_sealed(parent, secret, auth, &policy, hash)
         });
@@ -406,7 +408,28 @@ impl Tpm {
             profile.aes
         );
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        Ok(adkos_tpm::pin(profile, &object, &primary.name))
+        Ok(adkos_tpm::pin(profile, &object, &primary.name, true))
+    }
+
+    /// The bank [`Self::bank`] picks and PCRs 4, 7 and 12 there, when this
+    /// boot may seal: PCR 15 is not extended yet, there are no boot options,
+    /// and PCRs 4 and 12 were measured, since another system could reach
+    /// unmeasured values.
+    fn sealable(&mut self) -> Result<(Hash, [Vec<u8>; 3]), Failure> {
+        let (hash, [manager, secure, measured, options, _, cap]) = self.bank()?;
+        if cap.iter().any(|&byte| byte != 0) {
+            return Err("pcr 15 in use");
+        }
+        if options.iter().any(|&byte| byte != 0) {
+            return Err("boot options");
+        }
+        if [&manager, &measured]
+            .iter()
+            .any(|value| value.iter().all(|&byte| byte == 0))
+        {
+            return Err("boot not measured");
+        }
+        Ok((hash, [manager, secure, measured]))
     }
 
     /// Creates a Secure Boot key used with `auth`, under a primary of the
@@ -420,7 +443,7 @@ impl Tpm {
             adkos_tpm::create_signing_key(parent, auth, hash)
         });
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        Ok(adkos_tpm::pin(profile, &object?, &primary.name))
+        Ok(adkos_tpm::pin(profile, &object?, &primary.name, false))
     }
 
     /// The modulus of the Secure Boot key `blob`, once this TPM has loaded
@@ -439,6 +462,112 @@ impl Tpm {
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         let _ = self.call(&adkos_tpm::flush(loaded?));
         Ok(modulus)
+    }
+
+    fn policy_command(&mut self, command: &[u8]) -> Result<(), Failure> {
+        let answer = self.call(command)?;
+        adkos_tpm::done(&answer).map_err(|_| "policy")
+    }
+
+    /// The values the release index holds, read as the loader reads them;
+    /// without the index, or before it is first written, the seal is
+    /// locked.
+    fn release_values(&mut self) -> Result<(u64, u64), Failure> {
+        let answer = self.call(&adkos_tpm::read_release_plainly())?;
+        adkos_tpm::plain_release(&answer).map_err(|code| {
+            if adkos_tpm::index_missing(code) {
+                "locked"
+            } else {
+                "refused"
+            }
+        })
+    }
+
+    /// Defines the release index again, written only with the Secure Boot
+    /// key `blob` used with `key_auth`, and writes `values` to it; answers
+    /// the key's name, which a seal to the index requires.
+    fn define_release(
+        &mut self,
+        blob: &[u8],
+        key_auth: &[u8],
+        values: (u64, u64),
+    ) -> Result<Vec<u8>, Failure> {
+        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
+        let _ = self.call(&adkos_tpm::undefine_release());
+        let defined = self.call(&adkos_tpm::define_release(&key.name))?;
+        adkos_tpm::done(&defined).map_err(|_| "release index")?;
+        let primary = self.primary(key.profile)?;
+        let written = self.write_release(&primary, &key, key_auth, values);
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        written.map(|()| key.name)
+    }
+
+    fn write_release(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: &adkos_tpm::Sealed<'_>,
+        key_auth: &[u8],
+        values: (u64, u64),
+    ) -> Result<(), Failure> {
+        if key.pinned != primary.name {
+            return Err("tpm key changed");
+        }
+        let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key")?;
+        let loaded = self.handle(&load)?;
+        let written = self
+            .start_session(primary, adkos_tpm::RELEASE_HASH, SessionKind::Policy)
+            .and_then(|policy| {
+                let written = self
+                    .prove_key(primary, (loaded, &key.name), key_auth, &policy)
+                    .and_then(|()| self.write_values(&policy, &key.name, values));
+                if written.is_err() {
+                    let _ = self.call(&adkos_tpm::flush(policy.handle));
+                }
+                written
+            });
+        let _ = self.call(&adkos_tpm::flush(loaded));
+        written
+    }
+
+    /// Runs `PolicySecret` with the loaded `key` in the session `policy`,
+    /// proving `key_auth` through a salted HMAC session.
+    fn prove_key(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: (u32, &[u8]),
+        key_auth: &[u8],
+        policy: &adkos_tpm::Session,
+    ) -> Result<(), Failure> {
+        let hash = policy.hash;
+        let fresh = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let keyed = adkos_tpm::with_auth(&session, key_auth);
+        let proved = self
+            .call(&adkos_tpm::policy_secret(
+                key,
+                policy.handle,
+                &keyed,
+                &fresh,
+            ))
+            .and_then(|answer| {
+                adkos_tpm::secret_proved(&answer, &keyed, &fresh).map_err(|_| "release index")
+            });
+        if proved.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
+        proved
+    }
+
+    fn write_values(
+        &mut self,
+        policy: &adkos_tpm::Session,
+        writer: &[u8],
+        values: (u64, u64),
+    ) -> Result<(), Failure> {
+        let fresh = Self::nonce(policy.hash)?;
+        let name = adkos_tpm::release_name(writer, false);
+        let answer = self.call(&adkos_tpm::write_release(policy, &fresh, &name, values))?;
+        adkos_tpm::release_written(&answer, policy, &fresh).map_err(|_| "release index")
     }
 
     /// Limits wrong auth values with [`Self::limit_attempts`] on every seal
@@ -489,14 +618,14 @@ impl Tpm {
         adkos_tpm::banks(&self.call(&adkos_tpm::pcr_banks())?).map_err(|_| "pcr banks")
     }
 
-    fn pcrs(&mut self, hash: Hash) -> Result<[Vec<u8>; 5], Failure> {
+    fn pcrs(&mut self, hash: Hash) -> Result<[Vec<u8>; 6], Failure> {
         adkos_tpm::pcr_values(&self.call(&adkos_tpm::read_pcrs(hash))?, hash)
             .map_err(|_| "pcr read")
     }
 
     /// The SHA-384 bank when the TPM has it and the loader's measurement
     /// reached it, otherwise the SHA-256 bank, with the sealed PCRs there.
-    fn bank(&mut self) -> Result<(Hash, [Vec<u8>; 5]), Failure> {
+    fn bank(&mut self) -> Result<(Hash, [Vec<u8>; 6]), Failure> {
         if self.banks()?.contains(&Hash::Sha384) {
             let values = self.pcrs(Hash::Sha384)?;
             if values[2].iter().any(|&byte| byte != 0) {
@@ -541,12 +670,20 @@ impl Tpm {
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
         let fresh = &Self::nonce(hash)?;
+        let release = match sealed.format {
+            Format::Release => Some(self.release_values()?),
+            Format::WithoutAuth | Format::WithAuth => None,
+        };
         let session = self.start_session(primary, hash, SessionKind::Policy)?;
         let handle = session.handle;
         let session = adkos_tpm::with_auth(&session, auth);
         let answer = self
-            .call(&adkos_tpm::policy_pcr(handle, hash))
+            .call(&adkos_tpm::policy_pcr(handle, hash, sealed.format))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
+            .and_then(|()| match release {
+                Some(values) => self.policy_command(&adkos_tpm::policy_release(handle, values)),
+                None => Ok(()),
+            })
             .and_then(|()| self.call(&adkos_tpm::policy_auth_value(handle)))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
             .and_then(|()| self.call(&adkos_tpm::unseal(object, &sealed.name, &session, fresh)));
@@ -576,7 +713,7 @@ impl Tpm {
         kind: SessionKind,
     ) -> Result<adkos_tpm::Session, Failure> {
         let nonce = Self::nonce(hash)?;
-        let (share, salt) = Self::share(hash, &primary.point)?;
+        let (share, salt) = Self::share(primary.hash, &primary.point)?;
         let start = match kind {
             SessionKind::Policy => adkos_tpm::session(primary.handle, &nonce, &share, hash),
             SessionKind::Hmac => adkos_tpm::hmac_session(primary.handle, &nonce, &share, hash),
@@ -848,6 +985,9 @@ struct Service {
     /// The primary of the seal the TPM released or made this boot, which
     /// authenticates the boot counter.
     pinned: Option<Pinned>,
+    /// The Secure Boot key made with a new seal, kept once the volume is
+    /// mounted.
+    signing_key: Option<Vec<u8>>,
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: (u32, u64),
@@ -970,22 +1110,21 @@ impl Service {
         self.prepare_signing_key();
     }
 
-    /// Makes sure this TPM holds the machine's Secure Boot key, creating it
-    /// on the first boot with the machine secret or a new TPM, and tells the
-    /// console a fingerprint of it. Its auth value is derived from the
-    /// machine secret, so only a boot that released the secret can sign.
+    /// Keeps the Secure Boot key made when the disk was sealed, checks that
+    /// this TPM loads it, and tells the console a fingerprint of it. Its auth
+    /// value is derived from the machine secret, so only a boot that
+    /// released the secret can sign.
     fn prepare_signing_key(&mut self) {
-        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+        let (Ok(_), Some(tpm)) = (&self.machine, &mut self.tpm) else {
             return;
         };
-        let modulus = match self.files.read(SIGNING_KEY) {
-            Ok(blob) => match tpm.load_signing_key(&blob) {
-                Err("tpm key changed") => make_signing_key(tpm, &self.files, machine),
-                loaded => loaded,
-            },
-            Err("not found") => make_signing_key(tpm, &self.files, machine),
-            Err(failure) => Err(failure),
+        let kept = match self.signing_key.take() {
+            Some(blob) => self.files.write(SIGNING_KEY, &blob),
+            None => Ok(()),
         };
+        let modulus = kept
+            .and_then(|()| self.files.read(SIGNING_KEY))
+            .and_then(|blob| tpm.load_signing_key(&blob));
         let mut line = Text::<96>::new();
         let _ = match modulus {
             Ok(modulus) => {
@@ -1006,7 +1145,8 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
-        let needs_secret = adkos_tpm::unpin(sealed).is_some_and(|blob| !blob.without_auth);
+        let needs_secret =
+            adkos_tpm::unpin(sealed).is_some_and(|blob| blob.format != Format::WithoutAuth);
         let machine = if needs_secret {
             self.ready(sealed).and(Err(PENDING))
         } else {
@@ -1454,13 +1594,28 @@ impl Service {
         epoch.map(drop)
     }
 
+    /// A new machine secret sealed with `auth`: a new Secure Boot key, kept
+    /// until the volume is mounted, writes the release index the values the
+    /// loader enforced, and the seal requires them (see
+    /// [TPM hardening](../../../docs/tpm.md#rollback)).
     fn fresh(&mut self, auth: &[u8]) -> Result<([u8; SECRET], Vec<u8>), Failure> {
         if self.tpm.is_none() {
             return Ok(([0; SECRET], Vec::new()));
         }
+        let values = loader_release().ok_or("release unknown")?;
         let secret = self.random::<SECRET>()?;
-        let sealed = self.tpm.as_mut().ok_or("gone")?.seal(&secret, auth)?;
+        let tpm = self.tpm.as_mut().ok_or("gone")?;
+        let boot = tpm.sealable()?;
+        let key_auth = signing_auth(&secret);
+        let key = tpm.create_signing_key(&key_auth)?;
+        let writer = tpm.define_release(&key, &key_auth, values)?;
+        let release = adkos_tpm::Requirement {
+            writer: &writer,
+            values,
+        };
+        let sealed = tpm.seal(&secret, auth, &boot, release)?;
         self.pinned = Pinned::of(&sealed);
+        self.signing_key = Some(key);
         Ok((secret, sealed))
     }
 
@@ -2033,18 +2188,27 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
     tag
 }
 
-/// Creates the Secure Boot key with an auth value derived from `machine`,
-/// and keeps its blob once the TPM has loaded it.
-fn make_signing_key(
-    tpm: &mut Tpm,
-    files: &Files,
-    machine: &[u8; SECRET],
-) -> Result<[u8; MODULUS], Failure> {
-    let auth = adkos_crypto::derive(machine, SIGNING_AUTH, b"");
-    let blob = tpm.create_signing_key(auth.first_chunk::<32>().ok_or("derive")?)?;
-    let modulus = tpm.load_signing_key(&blob)?;
-    files.write(SIGNING_KEY, &blob)?;
-    Ok(modulus)
+/// The Secure Boot key's auth value, derived from the `machine` secret.
+fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
+    let mut auth = [0; 32];
+    auth.copy_from_slice(&adkos_crypto::derive(machine, SIGNING_AUTH, b"")[..32]);
+    auth
+}
+
+/// The key list version and security floor the loader enforced, from the
+/// kernel's `sys/release` record.
+fn loader_release() -> Option<(u64, u64)> {
+    let mut reply = [0; adkos_user::MAX_MESSAGE];
+    let record = adkos_user::query(NAMESPACE, "sys/release", &mut reply).ok()?;
+    let record = core::str::from_utf8(record).ok()?;
+    let value = |field: &str| {
+        record
+            .split_ascii_whitespace()
+            .find_map(|pair| pair.strip_prefix(field)?.strip_prefix('='))?
+            .parse()
+            .ok()
+    };
+    Some((value("keys")?, value("floor")?))
 }
 
 /// The first eight bytes of the SHA-256 of `modulus`, in hex: enough for a
@@ -2102,6 +2266,7 @@ fn main(tpm: u64) -> u64 {
         tpm: None,
         machine: Err("starting"),
         pinned: None,
+        signing_key: None,
         disk: Disk::None,
         disk_attempts: (0, 0),
         unlocked: Vec::new(),

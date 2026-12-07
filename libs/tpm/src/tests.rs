@@ -37,12 +37,16 @@ fn commands_match_the_specification_encoding() {
     assert_eq!(startup(), hex("80010000000c000001440000"));
     assert_eq!(flush(0x8000_0001), hex("80010000000e0000016580000001"));
     assert_eq!(
-        policy_pcr(0x0300_0000, Hash::Sha256),
+        policy_pcr(0x0300_0000, Hash::Sha256, Format::Release),
+        hex("80010000001a0000017f03000000000000000001000b0390f000")
+    );
+    assert_eq!(
+        policy_pcr(0x0300_0000, Hash::Sha256, Format::WithAuth),
         hex("80010000001a0000017f03000000000000000001000b0390b000")
     );
     assert_eq!(
-        policy_pcr(0x0300_0000, Hash::Sha384),
-        hex("80010000001a0000017f03000000000000000001000c0390b000")
+        policy_pcr(0x0300_0000, Hash::Sha384, Format::Release),
+        hex("80010000001a0000017f03000000000000000001000c0390f000")
     );
     let extended = extend(&[Hash::Sha256], b"event");
     assert_eq!(
@@ -98,13 +102,13 @@ fn banks_holding_every_sealed_pcr_are_listed() {
         let body = [&[0][..], &5u32.to_be_bytes(), &count.to_be_bytes(), entries].concat();
         response(0, &body)
     };
-    let all = hex("000403ffffff000b0390b000000c0390b010000d03ffffff");
+    let all = hex("000403ffffff000b0390f000000c0390f010000d03ffffff");
     assert_eq!(
         banks(&answer(&all, 4)),
         Ok(vec![Hash::Sha256, Hash::Sha384])
     );
-    let without_13 = hex("000b0390b000000c03909000");
-    assert_eq!(banks(&answer(&without_13, 2)), Ok(vec![Hash::Sha256]));
+    let without_14 = hex("000b0390f000000c0390b000");
+    assert_eq!(banks(&answer(&without_14, 2)), Ok(vec![Hash::Sha256]));
     let short_select = hex("000c01ff");
     assert_eq!(banks(&answer(&short_select, 1)), Ok(vec![]));
     assert_eq!(banks(&answer(&all, 5)), Err(MALFORMED));
@@ -114,11 +118,19 @@ fn banks_holding_every_sealed_pcr_are_listed() {
 }
 
 #[test]
-fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_pcr_15_reset() {
-    let policy = policy(Hash::Sha256, &[vec![3; 32], vec![4; 32], vec![5; 32]]);
+fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_15_reset() {
+    let policy = policy(
+        Hash::Sha256,
+        &[vec![3; 32], vec![4; 32], vec![5; 32]],
+        RELEASED,
+    );
     assert_eq!(
         policy,
-        hex("4496a2dba416f3057c691cec74a4e9ed8f3f71a724a627d4c8bd4e702fd9e19b")
+        hex("784b7f7b96238ca3bcb46fda088b4f3dd29c7775beeacaa775e17002b8168ddb")
+    );
+    assert_eq!(
+        release_pcr(Hash::Sha256, (3, 5)),
+        hex("4989f316cf9537516b9e738e4f1ff18b8d5365415f89880a85e69a9fa47b596f")
     );
     let session = test_session(Hash::Sha256);
     let command = create_sealed(&parent(&session), &[7; 32], &[8; 32], &policy, Hash::Sha256);
@@ -132,7 +144,7 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
     assert!(command.windows(4).any(|window| window == hex("0008000b")));
     assert_eq!(
         read_pcrs(Hash::Sha256),
-        hex("8001000000140000017e00000001000b0390b000")
+        hex("8001000000140000017e00000001000b0390f000")
     );
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(expected_len(&primary(OLD)), Some(primary(OLD).len()));
@@ -140,7 +152,7 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
     assert_eq!(
         strong,
         hex(
-            "f8a24eb66990fa6f264118fec786ff37cb1102b2f41b7b1bf91a4fe6e9a703b2f96e9838c51d16832ce74f8a6451e6a0"
+            "511ce885babd9c2f360447d2b4a5c70bea3629d0bf9310c286dcb54061b9c0018dfc85ae49d730da366ea9404a1a97db"
         )
     );
     let session = test_session(Hash::Sha384);
@@ -149,7 +161,7 @@ fn the_seal_policy_binds_the_loader_secure_boot_and_the_key_with_no_options_and_
     assert!(command.windows(4).any(|window| window == hex("0008000c")));
     assert_eq!(
         read_pcrs(Hash::Sha384),
-        hex("8001000000140000017e00000001000c0390b000")
+        hex("8001000000140000017e00000001000c0390f000")
     );
     let created = primary(STRONG);
     assert!(created.windows(4).any(|window| window == hex("00060100")));
@@ -176,7 +188,7 @@ fn responses_are_checked_and_parsed() {
     let values = [
         &[0, 0, 0, 7][..],
         &selection(Hash::Sha256),
-        &[0, 0, 0, 5, 0, 32],
+        &[0, 0, 0, 6, 0, 32],
         &[1; 32],
         &[0, 32],
         &[2; 32],
@@ -186,6 +198,8 @@ fn responses_are_checked_and_parsed() {
         &[4; 32],
         &[0, 32],
         &[5; 32],
+        &[0, 32],
+        &[6; 32],
     ]
     .concat();
     let read = |values: &[u8], hash| pcr_values(&response(0, values), hash);
@@ -196,7 +210,8 @@ fn responses_are_checked_and_parsed() {
             vec![2; 32],
             vec![3; 32],
             vec![4; 32],
-            vec![5; 32]
+            vec![5; 32],
+            vec![6; 32]
         ])
     );
     assert_eq!(
@@ -207,7 +222,7 @@ fn responses_are_checked_and_parsed() {
     let strong = [
         &[0, 0, 0, 7][..],
         &selection(Hash::Sha384),
-        &[0, 0, 0, 5, 0, 48],
+        &[0, 0, 0, 6, 0, 48],
         &[1; 48],
         &[0, 48],
         &[2; 48],
@@ -217,6 +232,8 @@ fn responses_are_checked_and_parsed() {
         &[4; 48],
         &[0, 48],
         &[5; 48],
+        &[0, 48],
+        &[6; 48],
     ]
     .concat();
     assert_eq!(
@@ -226,7 +243,8 @@ fn responses_are_checked_and_parsed() {
             vec![2; 48],
             vec![3; 48],
             vec![4; 48],
-            vec![5; 48]
+            vec![5; 48],
+            vec![6; 48]
         ])
     );
     let mut narrow = strong.clone();
@@ -235,8 +253,17 @@ fn responses_are_checked_and_parsed() {
 }
 
 fn policy_of_sha384() -> Vec<u8> {
-    policy(Hash::Sha384, &[vec![3; 48], vec![4; 48], vec![5; 48]])
+    policy(
+        Hash::Sha384,
+        &[vec![3; 48], vec![4; 48], vec![5; 48]],
+        RELEASED,
+    )
 }
+
+const RELEASED: Requirement<'static> = Requirement {
+    writer: &WRITER,
+    values: (3, 5),
+};
 
 #[test]
 fn counter_commands_match_the_specification_encoding() {
@@ -561,17 +588,26 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     );
     for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
         let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
-        let blob = pin(profile, &object, &name);
+        let blob = pin(profile, &object, &name, false);
+        let sealed = Sealed {
+            profile,
+            object: &object,
+            name: own,
+            pinned: &name,
+            format: Format::WithAuth,
+        };
+        let released = pin(profile, &object, &name, true);
+        assert_eq!(released, [&blob[..], &[1]].concat());
         assert_eq!(
-            unpin(&blob),
+            unpin(&released),
             Some(Sealed {
-                profile,
-                object: &object,
-                name: own,
-                pinned: &name,
-                without_auth: false,
+                format: Format::Release,
+                name: sealed.name.clone(),
+                ..sealed
             })
         );
+        assert_eq!(unpin(&blob), Some(sealed));
+        assert_eq!(unpin(&[&blob[..], &[2]].concat()), None);
         assert_eq!(unpin(&blob[..blob.len() - 1]), None);
         assert_eq!(unpin(&[&blob[..], &[0]].concat()), None);
         assert_eq!(unpin(&blob[4..]), None);
@@ -579,16 +615,17 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     let name = [&[0, 0x0b][..], &[9; 32]].concat();
     let before_auth = hex("0002010200080008000b00000412");
     assert_eq!(
-        unpin(&pin(OLD, &before_auth, &name)).map(|sealed| sealed.without_auth),
-        Some(true)
+        unpin(&pin(OLD, &before_auth, &name, false)).map(|sealed| sealed.format),
+        Some(Format::WithoutAuth)
     );
+    assert_eq!(unpin(&pin(OLD, &before_auth, &name, true)), None);
     let other_attributes = hex("0002010200080008000b00000052");
-    assert_eq!(unpin(&pin(OLD, &other_attributes, &name)), None);
+    assert_eq!(unpin(&pin(OLD, &other_attributes, &name, false)), None);
     let pinned_before = [&object[..], &[0, 34, 0, 0x0b], &[9; 32]].concat();
     assert_eq!(unpin(&pinned_before), None);
-    let mismatched = pin(STRONG, &object, &[&[0, 0x0b][..], &[9; 48]].concat());
+    let mismatched = pin(STRONG, &object, &[&[0, 0x0b][..], &[9; 48]].concat(), false);
     assert_eq!(unpin(&mismatched), None);
-    let short_name = pin(STRONG, &object, &[&[0, 0x0c][..], &[9; 32]].concat());
+    let short_name = pin(STRONG, &object, &[&[0, 0x0c][..], &[9; 32]].concat(), false);
     assert_eq!(unpin(&short_name), None);
     let odd_key = pin(
         Profile {
@@ -597,6 +634,7 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
         },
         &object,
         &[&[0, 0x0c][..], &[9; 48]].concat(),
+        false,
     );
     assert_eq!(unpin(&odd_key), None);
     let unknown = [&[0, 0x0d, 1, 0][..], &object, &[0, 0]].concat();
@@ -804,26 +842,26 @@ const WRITER: [u8; 34] = {
     name
 };
 const RELEASE_PUBLIC: &str = concat!(
-    "0180ad01000b02820008",
+    "0180ad01000b02021008",
     "00200c57b87fcd0b0088668f508b5bdc6a72ed52496e197fcacb058ed5db9c686a57",
     "0010"
 );
-const FRESH_RELEASE: &str = "000b1d6daa74212581dadfd5756cc219bc8e425d8bdb48c01bd5fa4366f6b7eb4281";
+const FRESH_RELEASE: &str = "000bbf690192546e8a7efd5d8d93922aed777291dd2abc9e606c7ba4d43787eb5673";
 const WRITTEN_RELEASE: &str =
-    "000ba19b7206f947f5e62c3961e44dc44dcdf909a74724123cd3098a04f3655adcff";
+    "000b04a88e6c33429696393a990bbf8d577c77bc1be15c5d4be844bba998dcad8aaa";
 const FIRST_WRITE: &str = concat!(
     "800200000057000001370180ad010180ad010000002d02000000000433333333000020",
-    "cccf20ad23dbf478ed7ba8e6a74122cf84b99ce664f9e0c5c5fd253b8fdeef58",
+    "7f333cd9d5b5b9f43bfcdd121a2aabc08fa6485cf4abf51213ad5db71e5c28be",
     "0010000000000000000300000000000000050000"
 );
 const LATER_WRITE: &str = concat!(
     "800200000057000001370180ad010180ad010000002d02000000000433333333000020",
-    "3a6ed7f6f8303e759b6c18323c4109ae1d5260fbc53085b3b0457ea5ac979672",
+    "b19cde172aa041c748bdeda84a954860aa727d6345c8e9b6dba86061a163e4e0",
     "0010000000000000000300000000000000050000"
 );
 const READ_RELEASE: &str = concat!(
     "8002000000470000014e400000010180ad010000002d02000000000433333333000020",
-    "ff049c27b3cc5d73bb8d7a566110bfa26e00788bce410572d4656b69c7ffa141",
+    "0e0fa62028630fb49620911f16a9e3699ec2aa6f9557f76acf7c9813d533075b",
     "00100000"
 );
 const POLICY_SECRET_COMMAND: &str = concat!(
@@ -846,6 +884,10 @@ fn the_release_index_is_written_only_with_the_writer_key() {
     ]
     .concat();
     assert_eq!(define_release(&WRITER), define);
+    assert_eq!(
+        undefine_release(),
+        hex("80020000001f00000122400000010180ad0100000009400000090000000000")
+    );
     assert_eq!(release_name(&WRITER, false), hex(FRESH_RELEASE));
     assert_eq!(release_name(&WRITER, true), hex(WRITTEN_RELEASE));
     let mut other = WRITER;
@@ -880,13 +922,13 @@ fn the_seal_policy_requires_exactly_the_release_values() {
     let expected = [
         (
             Hash::Sha256,
-            "debc467f51fed700fe4ea88e07b54c477e7b1aff28b26ab0b38f8bea1101e883",
+            "03c7220f327b84214919ad0384edb174741c3a0ee6e1d2df5ff2c79075d392e4",
         ),
         (
             Hash::Sha384,
             concat!(
-                "06c24a8b6af49f9f2979cf3b156cf01dad692b7c19dd885d",
-                "1746ebcfd87148336579e123d1436bd7b9119e8992cee714"
+                "69c8f1751d2cb34505374784e0d678b10eae3b853c1243a6",
+                "70f5170cf6d7ec7af1c88e382e3b1d7b8b25e632f01b81f7"
             ),
         ),
     ];
@@ -1000,4 +1042,43 @@ fn the_lockout_owner_bit_and_wrong_auth_codes_are_read() {
     assert!(wrong_auth(0x8e));
     assert!(!wrong_auth(0x9a2));
     assert!(!wrong_auth(LOCKOUT));
+}
+
+#[test]
+fn the_release_index_is_read_plainly_as_the_loader_reads_it() {
+    assert_eq!(
+        read_release_plainly(),
+        hex(concat!(
+            "8002000000230000014e400000010180ad01",
+            "00000009400000090000000000",
+            "00100000"
+        ))
+    );
+    let values = hex("00000000000000030000000000000005");
+    let parameters = [&[0, 16][..], &values].concat();
+    let answer = |parameters: &[u8]| {
+        let size = u32::try_from(parameters.len()).unwrap().to_be_bytes();
+        response(0, &[&size[..], parameters, &[0, 0, 1, 0, 0]].concat())
+    };
+    assert_eq!(plain_release(&answer(&parameters)), Ok((3, 5)));
+    assert_eq!(plain_release(&answer(&parameters[..17])), Err(MALFORMED));
+    assert_eq!(
+        plain_release(&answer(&[&parameters[..], &[0]].concat())),
+        Err(MALFORMED)
+    );
+    assert_eq!(plain_release(&response(0x28b, &[])), Err(0x28b));
+    assert!(index_missing(0x28b) && index_missing(0x14a));
+    assert!(!index_missing(0x18b) && !index_missing(0x9a2));
+}
+
+#[test]
+fn the_release_index_is_read_and_measured_as_the_loader_does() {
+    use adkos_bootinfo::Release;
+    assert_eq!(read_release_plainly(), Release::TPM_READ);
+    let release = Release { keys: 3, floor: 5 };
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let event = hash.digest(&release.to_bytes());
+        let extended = hash.digest(&[&vec![0; hash.size()][..], &event].concat());
+        assert_eq!(release_pcr(hash, (3, 5)), extended);
+    }
 }

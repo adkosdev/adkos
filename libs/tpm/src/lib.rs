@@ -49,6 +49,7 @@ const DICTIONARY_ATTACK_PARAMETERS: u32 = 0x13a;
 const NV_READ: u32 = 0x14e;
 const NV_WRITE: u32 = 0x137;
 const NV_DEFINE_SPACE: u32 = 0x12a;
+const NV_UNDEFINE_SPACE: u32 = 0x122;
 const NV_INCREMENT: u32 = 0x134;
 const POLICY_NV: u32 = 0x149;
 const POLICY_SECRET: u32 = 0x151;
@@ -76,11 +77,23 @@ pub const BOOT_MANAGER: u32 = 4;
 pub const SECURE_BOOT: u32 = 7;
 /// The PCR where the loader measures the boot options, when there are any.
 pub const OPTIONS: u32 = 13;
+/// The PCR where the loader measures the [`RELEASE`] index it read.
+pub const RELEASE_PCR: u32 = 14;
 /// The PCRs a secret is sealed to, in the order the TPM reports them: the
 /// loader the firmware ran, the Secure Boot state, the root key the loader
-/// measured, the boot options and PCR 15, which `users` caps after
-/// unsealing. The last two are sealed at their reset value.
-pub const SEALED_PCRS: [u32; 5] = [BOOT_MANAGER, SECURE_BOOT, MEASURED, OPTIONS, PCR];
+/// measured, the boot options, the release index the loader read and PCR
+/// 15, which `users` caps after unsealing. PCRs 13 and 15 are sealed at
+/// their reset value.
+pub const SEALED_PCRS: [u32; 6] = [
+    BOOT_MANAGER,
+    SECURE_BOOT,
+    MEASURED,
+    OPTIONS,
+    RELEASE_PCR,
+    PCR,
+];
+/// The PCRs of a seal made before seals required the release index.
+const PREVIOUS_PCRS: [u32; 5] = [BOOT_MANAGER, SECURE_BOOT, MEASURED, OPTIONS, PCR];
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 /// The NV index of the boot counter that sealed volumes record as their epoch.
@@ -92,7 +105,7 @@ pub const NO_INDEX: u32 = 0x18b;
 const AUTH_WRITE: u32 = 1 << 2;
 const NV_COUNTER: u32 = 1 << 4;
 const POLICY_WRITE: u32 = 1 << 3;
-const WRITE_ALL: u32 = 1 << 23;
+const WRITE_ALL: u32 = 1 << 12;
 const OWNER_READ: u32 = 1 << 17;
 const AUTH_READ: u32 = 1 << 18;
 const NO_DA: u32 = 1 << 25;
@@ -103,6 +116,9 @@ const COUNTER_ATTRIBUTES: u32 = AUTH_WRITE | NV_COUNTER | AUTH_READ | NO_DA;
 pub const RELEASE: u32 = 0x0180_ad01;
 /// The size of the [`RELEASE`] index: the key list version, then the floor.
 pub const RELEASE_SIZE: u16 = 16;
+/// The hash of the [`RELEASE`] index's name and write policy, which the
+/// policy session that writes it must use.
+pub const RELEASE_HASH: Hash = Hash::Sha256;
 const RELEASE_ATTRIBUTES: u32 = POLICY_WRITE | WRITE_ALL | OWNER_READ | NO_DA;
 /// `TPM_EO_EQ`: the index's bytes equal the operand.
 const EQUAL: u16 = 0;
@@ -240,7 +256,11 @@ impl Command {
 }
 
 fn selection(hash: Hash) -> [u8; 10] {
-    let bitmap = SEALED_PCRS
+    selection_of(hash, &SEALED_PCRS)
+}
+
+fn selection_of(hash: Hash, pcrs: &[u32]) -> [u8; 10] {
+    let bitmap = pcrs
         .iter()
         .fold(0u32, |bits, pcr| bits | 1 << pcr)
         .to_le_bytes();
@@ -252,13 +272,23 @@ fn selection(hash: Hash) -> [u8; 10] {
     bytes
 }
 
+/// What a seal requires of the [`RELEASE`] index: the name of the key that
+/// writes it, and the version and floor it holds.
+#[derive(Debug, Clone, Copy)]
+pub struct Requirement<'a> {
+    pub writer: &'a [u8],
+    pub values: (u64, u64),
+}
+
 /// The policy digest of `PolicyPCR` on PCRs 4, 7 and 12 at `measured`, in
-/// that order, and PCRs 13 and 15 at their reset value in the `hash` bank,
-/// then `PolicyAuthValue`.
+/// that order, PCR 14 as the loader extends it with the release `values`,
+/// and PCRs 13 and 15 at their reset value in the `hash` bank, then
+/// [`policy_release`] and `PolicyAuthValue`.
 #[must_use]
-pub fn policy(hash: Hash, measured: &[Vec<u8>; 3]) -> Vec<u8> {
+pub fn policy(hash: Hash, measured: &[Vec<u8>; 3], release: Requirement<'_>) -> Vec<u8> {
     let zeros = vec![0; hash.size()];
-    let values = hash.digest(&[&measured.concat()[..], &zeros, &zeros].concat());
+    let loaded = release_pcr(hash, release.values);
+    let values = hash.digest(&[&measured.concat()[..], &zeros, &loaded, &zeros].concat());
     let pcrs = hash.digest(
         &[
             &zeros[..],
@@ -268,7 +298,16 @@ pub fn policy(hash: Hash, measured: &[Vec<u8>; 3]) -> Vec<u8> {
         ]
         .concat(),
     );
-    hash.digest(&[&pcrs[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+    let nv = release_policy(hash, &pcrs, release.writer, release.values);
+    hash.digest(&[&nv[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+}
+
+/// PCR 14 in the `hash` bank once the loader has extended it, from its
+/// reset value, with the release index holding `values`.
+#[must_use]
+pub fn release_pcr(hash: Hash, (version, floor): (u64, u64)) -> Vec<u8> {
+    let event = hash.digest(&release_bytes(version, floor));
+    hash.digest(&[&vec![0; hash.size()][..], &event].concat())
 }
 
 /// A record of a measured boot: the identifier of the `hash` bank and a
@@ -563,12 +602,17 @@ fn start_session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash, kind: u8)
         .finish()
 }
 
+/// `PolicyPCR` on the PCRs a seal of `format` is bound to.
 #[must_use]
-pub fn policy_pcr(session: u32, hash: Hash) -> Vec<u8> {
+pub fn policy_pcr(session: u32, hash: Hash, format: Format) -> Vec<u8> {
+    let pcrs: &[u32] = match format {
+        Format::Release => &SEALED_PCRS,
+        Format::WithoutAuth | Format::WithAuth => &PREVIOUS_PCRS,
+    };
     Command::new(false, POLICY_PCR)
         .u32(session)
         .u16(0)
-        .bytes(&selection(hash))
+        .bytes(&selection_of(hash, pcrs))
         .finish()
 }
 
@@ -731,8 +775,8 @@ fn counter_name() -> Vec<u8> {
 #[must_use]
 pub fn writer_policy(writer: &[u8]) -> Vec<u8> {
     let zeros = [0; 32];
-    let secret = Hash::Sha256.digest(&[&zeros[..], &POLICY_SECRET.to_be_bytes(), writer].concat());
-    Hash::Sha256.digest(&secret)
+    let secret = RELEASE_HASH.digest(&[&zeros[..], &POLICY_SECRET.to_be_bytes(), writer].concat());
+    RELEASE_HASH.digest(&secret)
 }
 
 /// The public area of the [`RELEASE`] index written with `writer`'s
@@ -740,7 +784,7 @@ pub fn writer_policy(writer: &[u8]) -> Vec<u8> {
 fn release_public(writer: &[u8]) -> Vec<u8> {
     Command(Vec::new())
         .u32(RELEASE)
-        .u16(SHA256)
+        .u16(RELEASE_HASH.id())
         .u32(RELEASE_ATTRIBUTES)
         .sized(&writer_policy(writer))
         .u16(RELEASE_SIZE)
@@ -772,6 +816,17 @@ fn written_name(mut public: Vec<u8>) -> Vec<u8> {
 #[must_use]
 pub fn define_release(writer: &[u8]) -> Vec<u8> {
     define_space(&release_public(writer))
+}
+
+/// Deletes the [`RELEASE`] index with the owner's empty password, so it can
+/// be defined again for a new writer.
+#[must_use]
+pub fn undefine_release() -> Vec<u8> {
+    Command::new(true, NV_UNDEFINE_SPACE)
+        .u32(OWNER)
+        .u32(RELEASE)
+        .authorized(PASSWORD)
+        .finish()
 }
 
 /// `PolicySecret` with the key `key`, named `name`, in the policy session
@@ -959,6 +1014,14 @@ fn body(response: &[u8]) -> Result<Reader<'_>, u32> {
     if code == 0 { Ok(reader) } else { Err(code) }
 }
 
+/// Whether `code` answers an `NV_Read` of an index that does not exist
+/// (`TPM_RC_HANDLE` on the index) or was never written
+/// (`TPM_RC_NV_UNINITIALIZED`).
+#[must_use]
+pub fn index_missing(code: u32) -> bool {
+    matches!(code, 0x28b | 0x14a)
+}
+
 /// Whether `code` is `TPM_RC_POLICY_FAIL`, for any session: the policy no
 /// longer holds, as after PCR 15 has been extended.
 #[must_use]
@@ -1068,10 +1131,10 @@ fn authenticated<'r>(
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
-pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 5], u32> {
+pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 6], u32> {
     let mut reader = body(response)?;
     reader.u32().ok_or(MALFORMED)?;
-    if reader.take(selection(hash).len()) != Some(&selection(hash)[..]) || reader.u32() != Some(5) {
+    if reader.take(selection(hash).len()) != Some(&selection(hash)[..]) || reader.u32() != Some(6) {
         return Err(MALFORMED);
     }
     let mut value = || {
@@ -1081,7 +1144,7 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 5], u32> {
             .map(Vec::from)
             .ok_or(MALFORMED)
     };
-    Ok([value()?, value()?, value()?, value()?, value()?])
+    Ok([value()?, value()?, value()?, value()?, value()?, value()?])
 }
 
 /// The unsealed data, once the response HMAC proves it came encrypted from the
@@ -1102,10 +1165,14 @@ pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<
         .collect())
 }
 
-/// The storage primary key as created: its handle, name and public point.
+/// The storage primary key as created: its handle, name algorithm, name and
+/// public point.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Primary {
     pub handle: u32,
+    /// The primary's name algorithm, which a session salted to it derives
+    /// its salt with.
+    pub hash: Hash,
     pub name: Vec<u8>,
     pub point: [u8; 64],
 }
@@ -1129,6 +1196,7 @@ pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
     }
     Ok(Primary {
         handle,
+        hash: profile.hash,
         name: name(profile.hash, area),
         point,
     })
@@ -1168,15 +1236,35 @@ pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Vec<u8
 }
 
 /// The sealed blob: the profile, the sealed object and the name of its
-/// primary, checked on release.
+/// primary, checked on release, then a format byte for a seal that
+/// requires the release index.
 #[must_use]
-pub fn pin(profile: Profile, object: &[u8], name: &[u8]) -> Vec<u8> {
-    Command(Vec::new())
+pub fn pin(profile: Profile, object: &[u8], name: &[u8], release: bool) -> Vec<u8> {
+    let blob = Command(Vec::new())
         .u16(profile.hash.id())
         .u16(profile.aes)
         .bytes(object)
-        .sized(name)
-        .0
+        .sized(name);
+    if release {
+        blob.u8(RELEASE_FORMAT).0
+    } else {
+        blob.0
+    }
+}
+
+/// The byte that ends the blob of a seal to the release index.
+const RELEASE_FORMAT: u8 = 1;
+
+/// What a sealed blob's policy holds besides its PCRs, by the format it was
+/// sealed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Before seals had an auth value: released with an empty one.
+    WithoutAuth,
+    /// The auth value, before seals required the release index.
+    WithAuth,
+    /// The auth value and the release index (see [`policy`]).
+    Release,
 }
 
 /// A sealed blob, or a Secure Boot key's, read back: its profile, the object
@@ -1187,9 +1275,7 @@ pub struct Sealed<'a> {
     pub object: &'a [u8],
     pub name: Vec<u8>,
     pub pinned: &'a [u8],
-    /// Whether the object was sealed with no auth value, before seals had
-    /// one, so it is released with an empty one.
-    pub without_auth: bool,
+    pub format: Format,
 }
 
 #[must_use]
@@ -1199,9 +1285,9 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
     let aes = reader.u16().filter(|bits| matches!(bits, 128 | 256))?;
     let (object, public) = reader.object()?;
     let attributes = Reader(public.get(4..)?).u32()?;
-    let without_auth = match attributes {
-        SEALED | SIGNING => false,
-        SEALED_WITHOUT_AUTH => true,
+    let with_auth = match attributes {
+        SEALED | SIGNING => true,
+        SEALED_WITHOUT_AUTH => false,
         _ => return None,
     };
     let pinned = reader.sized().filter(|pinned| {
@@ -1209,12 +1295,18 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
             *id == hash.id().to_be_bytes() && digest.len() == hash.size()
         })
     })?;
-    reader.0.is_empty().then(|| Sealed {
+    let format = match (reader.0, with_auth) {
+        ([], false) => Format::WithoutAuth,
+        ([], true) => Format::WithAuth,
+        ([RELEASE_FORMAT], true) if attributes == SEALED => Format::Release,
+        _ => return None,
+    };
+    Some(Sealed {
         profile: Profile { hash, aes },
         object,
         name: name(hash, public),
         pinned,
-        without_auth,
+        format,
     })
 }
 
@@ -1316,7 +1408,43 @@ pub fn release_written(response: &[u8], session: &Session, nonce: &[u8]) -> Resu
 /// The key list version and the floor in the [`RELEASE`] index, once the
 /// response HMAC of `session` proves they came from the TPM.
 pub fn release_values(response: &[u8], session: &Session, nonce: &[u8]) -> Result<(u64, u64), u32> {
-    let values = nv_bytes::<16>(response, session, nonce)?;
+    nv_bytes::<16>(response, session, nonce).and_then(split_release)
+}
+
+/// `TPM2_NV_Read` of the [`RELEASE`] index with the owner's empty password
+/// and no session, as the loader reads it. A device on the bus can change
+/// the answer, so it only names the values that [`policy_release`] then
+/// checks inside the TPM.
+#[must_use]
+pub fn read_release_plainly() -> Vec<u8> {
+    Command::new(true, NV_READ)
+        .u32(OWNER)
+        .u32(RELEASE)
+        .authorized(PASSWORD)
+        .u16(RELEASE_SIZE)
+        .u16(0)
+        .finish()
+}
+
+/// The key list version and the floor in an answer to
+/// [`read_release_plainly`].
+pub fn plain_release(response: &[u8]) -> Result<(u64, u64), u32> {
+    let mut reader = body(response)?;
+    let size = reader.u32().ok_or(MALFORMED)?;
+    let parameters = usize::try_from(size)
+        .ok()
+        .and_then(|size| reader.take(size))
+        .ok_or(MALFORMED)?;
+    let mut fields = Reader(parameters);
+    let values = fields
+        .sized()
+        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+        .filter(|_| fields.0.is_empty())
+        .ok_or(MALFORMED)?;
+    split_release(values)
+}
+
+fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     let ([version, floor], []) = values.as_chunks::<8>() else {
         return Err(MALFORMED);
     };
