@@ -1,10 +1,19 @@
-//! The Authenticode hash of a PE32+ image, as UEFI Secure Boot checks it
-//! against `db` and `dbx` and as a signature over the image covers it
-//! (Microsoft's "Windows Authenticode Portable Executable Signature
-//! Format", "Calculating the PE Image Hash"): the headers without the
-//! checksum and the certificate table entry, each section's raw data in
-//! file order, then any data after the sections, up to the certificate
-//! table. It also builds the signature itself ([`SecureBootKey`]).
+//! What a machine needs to sign its own loader for UEFI Secure Boot and
+//! enroll its own key, with the private key kept in the TPM: the
+//! Authenticode hash of a PE32+ image ([`authenticode_sha256`]), the key's
+//! self-signed certificate and the signature appended to an image
+//! ([`SecureBootKey`], [`image_digest`]), and the authenticated writes of
+//! `PK`, `KEK` and `db` ([`Update`], holding the signature lists that
+//! [`certificate_list`] and [`hash_list`] make). The crate holds no private
+//! key: it hands out each SHA-256 digest for the TPM to sign and builds the
+//! result around the signature.
+//!
+//! The Authenticode hash is the one UEFI checks against `db` and `dbx` and
+//! a signature covers (Microsoft's "Windows Authenticode Portable
+//! Executable Signature Format", "Calculating the PE Image Hash"): the
+//! headers without the checksum and the certificate table entry, each
+//! section's raw data in file order, then any data after the sections, up
+//! to the certificate table.
 #![no_std]
 #![forbid(unsafe_code)]
 
