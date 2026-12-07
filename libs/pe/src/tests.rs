@@ -4,7 +4,10 @@ use std::vec::Vec;
 
 use adkos_crypto::sha256;
 
-use super::{RSA_SIZE, SecureBootKey, authenticode_sha256, der, image_digest, sign};
+use super::{
+    RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
+    hash_list, image_digest, sign,
+};
 
 const OPTIONAL: usize = 0x58;
 const CERTIFICATES: usize = 0x18;
@@ -240,4 +243,61 @@ fn only_the_keys_own_certificate_gives_its_signature() {
     assert_eq!(key.certificate_signature(&other), None);
     assert_eq!(key.certificate_signature(&certificate[1..]), None);
     assert_eq!(key.certificate_signature(&[]), None);
+}
+
+const TIME: Time = Time {
+    year: 2026,
+    month: 12,
+    day: 7,
+    hour: 16,
+    minute: 5,
+    second: 9,
+};
+
+#[test]
+fn an_update_signs_name_vendor_attributes_time_and_value() {
+    let update = Update {
+        variable: Variable::Database,
+        time: TIME,
+        value: std::vec![1, 2, 3],
+    };
+    assert_eq!(
+        update.digest().to_vec(),
+        hex("005851e816577a17c2b38565266d723ee0d1fd3653d781b3f90f19c9653667ac")
+    );
+}
+
+#[test]
+fn signature_lists_hold_entries_of_one_size_owned_by_adkos() {
+    let owner = hex("b706b605ddb6074e897ab63aac8d3635");
+    let list = certificate_list(b"cert").unwrap();
+    assert_eq!(list[..16], hex("a159c0a5e494a74a87b5ab155c2bf072"));
+    assert_eq!(list[16..28], [48, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0]);
+    assert_eq!(list[28..44], owner);
+    assert_eq!(&list[44..], b"cert");
+    let hashes = hash_list(&[[1; 32], [2; 32]]).unwrap();
+    assert_eq!(hashes[..16], hex("2616c4c14c509240aca941f936934328"));
+    assert_eq!(hashes[16..28], [124, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0]);
+    assert_eq!(hashes[76..92], owner);
+    assert_eq!(hashes[92..], [2; 32]);
+    assert_eq!(hash_list(&[]), None);
+}
+
+#[test]
+fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
+    let update = Update {
+        variable: Variable::PlatformKey,
+        time: TIME,
+        value: certificate_list(b"cert").unwrap(),
+    };
+    let bytes = key()
+        .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(bytes[..16], hex("ea070c07100509000000000000000000"));
+    let size = usize::try_from(u32::from_le_bytes(bytes[16..20].try_into().unwrap())).unwrap();
+    assert_eq!(bytes[20..24], [0, 2, 0xf1, 0x0e]);
+    assert_eq!(bytes[24..40], hex("9dd2af4adf68ee498aa9347d375665a7"));
+    assert_eq!(bytes[40], 0x30);
+    assert_eq!(bytes[16 + size..], update.value);
+    assert!(bytes[40..16 + size].ends_with(&[0xa5; RSA_SIZE]));
 }
