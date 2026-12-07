@@ -175,7 +175,7 @@ boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
 user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, fs, net, crypto, wire, proto, serve, ...)
+libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, proto, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides

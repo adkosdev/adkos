@@ -16,6 +16,7 @@ adkos-acpi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-console.workspace = true
 adkos-elf.workspace = true
+adkos-iommu.workspace = true
 adkos-kernel.workspace = true
 
 [lints]

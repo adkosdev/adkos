@@ -3,10 +3,10 @@ use core::ptr::with_exposed_provenance_mut;
 use alloc::vec::Vec;
 
 use adkos_acpi::{AmdUnit, RemappingUnit, ScopeKind};
-use adkos_kernel::amd_iommu::AmdIommu;
-use adkos_kernel::iommu::topology::{self, Bridge, Lost, Scope};
-use adkos_kernel::iommu::{Error, Hardware, Iommu};
+use adkos_iommu::amd::AmdIommu;
+use adkos_iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
+use adkos_kernel::topology::{self, Bridge, Lost, Scope};
 
 use crate::arch;
 use crate::sync::SpinLock;

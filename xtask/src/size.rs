@@ -7,10 +7,10 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 11_128;
+const KERNEL_LINES: usize = 11_132;
 const UNSAFE_SITES: usize = 269;
 
-const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
+const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
