@@ -27,7 +27,9 @@ no company in the chain. A machine without a TPM has no such key and no
 Secure Boot; the TPM is a [hardware minimum](FOUNDATIONS.md#hardware-target).
 
 - **Where it lives.** `users` creates an RSA-2048 signing key inside the
-  TPM, under the storage primary it already uses for the seal. The private
+  TPM, under the storage primary it already uses for the seal, whenever it
+  seals a new machine secret; the key also writes the TPM's release index
+  ([TPM hardening](tpm.md#rollback)). The private
   half never leaves the TPM. Its blob, which only this TPM can load, is kept
   in the encrypted volume.
 - **Who can use it.** Its only authorization is a value derived from the
@@ -88,7 +90,10 @@ refuses a new seal ([boot](boot.md#encrypted-users-and-the-tpm)); this boot
 is the one exception, and only when PCR 4 matches the recorded boot and the
 boot information shows Secure Boot on with our certificate as `PK`. A boot
 with Secure Boot off, or with someone else's keys, never gets a new seal.
-Predicting PCR 7 from the event log, so no code is needed, comes later.
+Predicting PCR 7 from the event log, so no code is needed, comes later. Today
+every new seal also makes a new Secure Boot key, whose auth value comes from
+the new machine secret, so this reseal must keep the enrolled key instead
+before enrolment is built.
 
 ## Updates
 

@@ -59,8 +59,11 @@ the key list version, then the floor, each a big-endian `u64`.
   with the owner hierarchy (whose auth is empty) can define it again, but
   never write it: an index that was never written fails `PolicyNV`, so the
   TPM refuses the secret, as it does when the index is deleted and not
-  defined again. A new Secure Boot key, made only for a new TPM, means a
-  new index, defined when the disk is sealed again.
+  defined again. Today every new seal, at setup or after a new TPM, makes
+  a new Secure Boot key and defines the index again for it; whoever holds
+  the owner hierarchy's empty auth can delete the index, and the next boot
+  then needs the recovery code, which seals the disk again and leaves the
+  accounts bound to the old machine secret unavailable.
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.
@@ -117,5 +120,7 @@ sealed from now on, as far as the TPM allows:
    it through salted sessions, and the `PolicyNV` term of the seal policy.
    The loader reads, enforces and measures it (PCR 14) and passes the
    values in force in the boot information, which the kernel shows as
-   `/sys/release`. Left: `users` defining and raising the index and
-   sealing to it.
+   `/sys/release`. `users` defines the index with a new Secure Boot key
+   whenever it seals a new machine secret, writes the values in force and
+   seals to them. Left: `users` raising the index when an update raises
+   the values.
