@@ -1009,9 +1009,7 @@ impl Firmware {
     /// The whole disk the loader was started from: the one whose device path
     /// begins the path of the partition holding the loader's image.
     pub fn boot_disk(&self) -> Option<BlockDisk> {
-        let image: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE).ok()?;
-        // SAFETY: `image` is the loaded image protocol returned by the firmware.
-        let partition = self.device_path(unsafe { (*image).device_handle })?;
+        let partition = self.device_path(self.image_device().ok()?)?;
         let disks = self.handles(&BLOCK_IO).iter().filter_map(|&handle| {
             self.whole_disk_media(handle)?;
             Some((handle, self.device_path(handle)?))
@@ -1083,10 +1081,15 @@ impl Firmware {
         contents
     }
 
-    fn open(&self, name: &[u16]) -> Result<*mut File, Status> {
+    /// The device holding the loader's image: the partition it was read from.
+    fn image_device(&self) -> Result<Handle, Status> {
         let image: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE)?;
         // SAFETY: `image` is the loaded image protocol returned by the firmware.
-        let device = unsafe { (*image).device_handle };
+        Ok(unsafe { (*image).device_handle })
+    }
+
+    fn open(&self, name: &[u16]) -> Result<*mut File, Status> {
+        let device = self.image_device()?;
         let file_system: *mut SimpleFileSystem = self.protocol(device, &SIMPLE_FILE_SYSTEM)?;
         let mut root = ptr::null_mut();
         // SAFETY: `file_system` is a protocol interface returned by the firmware for this device.
