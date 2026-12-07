@@ -218,9 +218,15 @@ fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
         _ => writeln!(platform, "adkos: machine unknown")?,
     }
     match boot.clock {
-        Some(clock) => writeln!(platform, "adkos: firmware clock {clock}"),
-        None => writeln!(platform, "adkos: firmware clock unknown"),
+        Some(clock) => writeln!(platform, "adkos: firmware clock {clock}")?,
+        None => writeln!(platform, "adkos: firmware clock unknown")?,
     }
+    let secure_boot = match boot.secure_boot.map(|state| state.enabled) {
+        Some(1) => "on",
+        Some(0) => "off",
+        _ => "unknown",
+    };
+    writeln!(platform, "adkos: secure-boot {secure_boot}")
 }
 
 /// Whether the boot options in `command_line` ask for the self-test.
@@ -1523,7 +1529,10 @@ mod tests {
                     second: 7,
                 }),
                 release: Some(adkos_bootinfo::Release { keys: 3, floor: 5 }),
-                secure_boot: None,
+                secure_boot: Some(adkos_bootinfo::SecureBoot {
+                    enabled: 0,
+                    setup_mode: 0,
+                }),
                 event_log: &[],
             },
         )
@@ -1550,7 +1559,7 @@ mod tests {
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
                 platform.console,
-                "adkos: machine unknown\nadkos: firmware clock unknown\n"
+                "adkos: machine unknown\nadkos: firmware clock unknown\nadkos: secure-boot unknown\n"
             );
         }
     }
@@ -1571,6 +1580,7 @@ mod tests {
             "adkos: hello from the kernel\n\
              adkos: machine Test Box 1.0\n\
              adkos: firmware clock 2026-12-06 09:05:07\n\
+             adkos: secure-boot off\n\
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: check memory ok frames=8\n\

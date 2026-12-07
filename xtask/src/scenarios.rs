@@ -1027,6 +1027,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: firmware clock 20")?;
     session.sees("adkos: board ")?;
     session.sees("adkos: cpu ")?;
+    session.sees("adkos: tpm none")?;
+    session.sees("adkos: pci groups=")?;
+    session.expect("adkos: secure-boot off")?;
     session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
     let checks = [
         "page-tables",
