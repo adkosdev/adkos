@@ -11,6 +11,7 @@ name = "adkos-crypto"
 version = "0.1.0"
 dependencies = [
  "adkos-sign",
+ "libcrux-blake2",
  "libcrux-sha2",
 ]
 
@@ -463,6 +464,17 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libcrux-blake2"
+version = "0.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5e30a28eddc9558dccbb36ed350af646472107bd720bdf15adb812d6e972afd"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-traits",
+]
 
 [[package]]
 name = "libcrux-hacl-rs"

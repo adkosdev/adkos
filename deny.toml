@@ -32,6 +32,7 @@ exceptions = [
     { crate = "ed25519-dalek", allow = ["BSD-3-Clause"] },
     { crate = "subtle", allow = ["BSD-3-Clause"] },
     { crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] },
+    { crate = "libcrux-blake2", allow = ["Apache-2.0"] },
     { crate = "libcrux-hacl-rs", allow = ["Apache-2.0"] },
     { crate = "libcrux-intrinsics", allow = ["Apache-2.0"] },
     { crate = "libcrux-macros", allow = ["Apache-2.0"] },

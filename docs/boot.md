@@ -983,7 +983,7 @@ state, or the new one if the journal's flush had returned.
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
 a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
-tags of 32 blocks, keyed BLAKE2b over the block number and the content, each
+tags of 32 blocks, BLAKE2b over a key prefix, the block number and the content, each
 node above holds the tags of 32 nodes below, and the superblock holds the tag
 of the top node, a generation, a boot epoch, a digest of the transaction that
 wrote it and a tag of its own. A block that is changed, moved or put back to
@@ -1050,12 +1050,12 @@ request answers `Denied`.
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), BLAKE2b, Argon2id (one
+`libs/crypto` is our own AES-256 (and XTS), Argon2id (one
 lane), P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
-SHA-384 from `libs/sign` and HMAC (RFC 2104) built on them
-([audited code](dependencies.md)). Its tests check the published
+BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
+built on them ([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its
