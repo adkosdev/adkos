@@ -34,10 +34,26 @@ const MACHINE_TAG: &[u8] = b"adkos machine tag";
 /// The Secure Boot key's blob; a dot keeps it apart from every account name.
 const SIGNING_KEY: &str = "/users/.secure-boot";
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
+const SEAL_AUTH: &[u8] = b"adkos seal auth";
+/// Why a locked disk's machine secret is not released yet: its seal needs the
+/// disk secret, which is not typed yet.
+const PENDING: Failure = "pending";
 const SECRET: usize = 32;
 const PATIENCE: u64 = 10_000;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;
+/// Wrong auth values the TPM takes before it refuses: enough for typing
+/// mistakes and for the boots after a power loss, which the TPM counts as
+/// one each.
+const MAX_TRIES: u32 = 32;
+/// Seconds of TPM uptime after which one wrong auth value is forgiven.
+const FORGIVE_AFTER: u32 = 600;
+/// Seconds the lockout hierarchy waits after a wrong auth value of its own.
+const LOCKOUT_RECOVERY: u32 = 86_400;
+/// How many times a command the TPM asks to retry is sent, [`RETRY_PAUSE`]
+/// milliseconds apart: a second in all, while it records a failure.
+const RETRIES: usize = 100;
+const RETRY_PAUSE: u64 = 10;
 const MAX_UNLOCKED: usize = 8;
 const MAX_NAME: usize = 32;
 const LARGEST: usize = 1 << 16;
@@ -189,11 +205,20 @@ impl Tpm {
     }
 
     /// Sends `command` and waits up to `patience` for the TPM to finish it.
+    /// A TPM that answers `TPM_RC_RETRY`, as it may while it records a
+    /// lockout failure, did not run the command, so it is sent again.
     fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
-        match self.1 {
-            Some(buffers) => self.call_crb(buffers, command, patience),
-            None => self.call_fifo(command, patience),
+        for _ in 0..RETRIES {
+            let answer = match self.1 {
+                Some(buffers) => self.call_crb(buffers, command, patience),
+                None => self.call_fifo(command, patience),
+            }?;
+            if adkos_tpm::done(&answer) != Err(adkos_tpm::RETRY) {
+                return Ok(answer);
+            }
+            sleep(RETRY_PAUSE);
         }
+        Err("tpm busy")
     }
 
     fn call_crb(
@@ -286,30 +311,55 @@ impl Tpm {
     /// weaker bank or key. A boot with options is refused before asking: the
     /// TPM would refuse it too, and the refusal must not read as a changed
     /// TPM, which the recovery code seals the disk to again.
-    fn release(&mut self, blob: &[u8]) -> Result<[u8; SECRET], Failure> {
+    fn release(&mut self, blob: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
         let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
-        let [.., options, _] = self.pcrs(sealed.profile.hash)?;
-        if options.iter().any(|&byte| byte != 0) {
-            return Err("boot options");
-        }
+        self.no_options(sealed.profile.hash)?;
+        let auth = if sealed.without_auth { &[][..] } else { auth };
         let primary = self.primary(sealed.profile)?;
         let secret = if sealed.pinned == primary.name {
-            self.release_object(&primary, &sealed)
+            self.release_object(&primary, &sealed, auth)
         } else {
             Err("tpm key changed")
         };
+        if secret.is_ok() {
+            self.keep_attempts_limited(&primary, sealed.profile.hash);
+        }
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         secret
+    }
+
+    /// Whether `blob` can be released on this boot, as far as can be told
+    /// without its auth value: it parses, the boot has no options and the
+    /// TPM's primary is the one it pins.
+    fn ready(&mut self, blob: &[u8]) -> Result<(), Failure> {
+        let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
+        self.no_options(sealed.profile.hash)?;
+        let primary = self.primary(sealed.profile)?;
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        if sealed.pinned == primary.name {
+            Ok(())
+        } else {
+            Err("tpm key changed")
+        }
+    }
+
+    fn no_options(&mut self, hash: Hash) -> Result<(), Failure> {
+        let [.., options, _] = self.pcrs(hash)?;
+        if options.iter().any(|&byte| byte != 0) {
+            return Err("boot options");
+        }
+        Ok(())
     }
 
     fn release_object(
         &mut self,
         primary: &adkos_tpm::Primary,
         sealed: &adkos_tpm::Sealed,
+        auth: &[u8],
     ) -> Result<[u8; SECRET], Failure> {
         let load = adkos_tpm::load(primary.handle, sealed.object).ok_or("corrupt seal")?;
         let item = self.handle(&load)?;
-        let secret = self.unseal(primary, item, sealed);
+        let secret = self.unseal(primary, item, sealed, auth);
         let _ = self.call(&adkos_tpm::flush(item));
         secret
     }
@@ -320,7 +370,9 @@ impl Tpm {
     /// primary with AES-256 when the TPM has it, and tells the console which.
     /// A boot that left PCR 4 or 12 unmeasured is refused, since another
     /// system could reach the same values, and so is a boot with options.
-    fn seal(&mut self, secret: &[u8; SECRET]) -> Result<Vec<u8>, Failure> {
+    /// The object's auth value is `auth`, derived from the disk secret, so
+    /// the TPM releases it only to someone who typed that secret.
+    fn seal(&mut self, secret: &[u8; SECRET], auth: &[u8]) -> Result<Vec<u8>, Failure> {
         let (hash, [manager, secure, measured, options, cap]) = self.bank()?;
         if cap.iter().any(|&byte| byte != 0) {
             return Err("pcr 15 in use");
@@ -339,8 +391,11 @@ impl Tpm {
         let primary = self.primary(profile)?;
         let policy = adkos_tpm::policy(hash, &boot);
         let object = self.create(&primary, hash, PATIENCE, |parent| {
-            adkos_tpm::create_sealed(parent, secret, &policy, hash)
+            adkos_tpm::create_sealed(parent, secret, auth, &policy, hash)
         });
+        if object.is_ok() {
+            self.keep_attempts_limited(&primary, hash);
+        }
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         let object = object.map_err(|_| "seal")?;
         let mut line = Text::<64>::new();
@@ -386,6 +441,44 @@ impl Tpm {
         Ok(modulus)
     }
 
+    /// Limits wrong auth values with [`Self::limit_attempts`] on every seal
+    /// and every release, so a lockout hierarchy left without an auth value
+    /// is taken on the next boot, and tells the console when that fails.
+    fn keep_attempts_limited(&mut self, primary: &adkos_tpm::Primary, hash: Hash) {
+        if let Err(failure) = self.limit_attempts(primary, hash) {
+            let mut line = Text::<64>::new();
+            let _ = write!(line, "users lockout open reason={failure}");
+            report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        }
+    }
+
+    /// Makes the TPM count wrong auth values: [`MAX_TRIES`] before it
+    /// refuses, one forgiven every [`FORGIVE_AFTER`] seconds, then gives the
+    /// lockout hierarchy a random auth value that is forgotten at once, so
+    /// no one can reset the count or raise the limits. A TPM whose lockout
+    /// hierarchy already has an auth value is left as it is. The change is
+    /// taken as done only with the TPM's HMAC over its answer.
+    fn limit_attempts(&mut self, primary: &adkos_tpm::Primary, hash: Hash) -> Result<(), Failure> {
+        let owned = adkos_tpm::lockout_owned(&self.call(&adkos_tpm::permanent())?);
+        if owned.map_err(|_| "unreadable")? {
+            return Ok(());
+        }
+        let limits = adkos_tpm::lockout_parameters(MAX_TRIES, FORGIVE_AFTER, LOCKOUT_RECOVERY);
+        adkos_tpm::done(&self.call(&limits)?).map_err(|_| "refused")?;
+        let auth = Self::fresh::<SECRET>()?;
+        let nonce = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let answer = self.call(&adkos_tpm::change_lockout_auth(&session, &nonce, &auth));
+        let proved = adkos_tpm::with_auth(&session, &auth);
+        let changed = answer.and_then(|answer| {
+            adkos_tpm::lockout_changed(&answer, &proved, &nonce).map_err(|_| "refused")
+        });
+        if changed.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
+        changed
+    }
+
     /// The hash of `hash`'s bank and a digest of PCRs 4 and 7 there.
     fn boot_record(&mut self, hash: Hash) -> Result<Vec<u8>, Failure> {
         let [manager, secure, ..] = self.pcrs(hash)?;
@@ -425,11 +518,11 @@ impl Tpm {
 
     /// Extends PCR 15 in every bank that holds it, then checks that `sealed`
     /// no longer opens.
-    fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
+    fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure> {
         let banks = self.banks()?;
         let answer = self.call(&adkos_tpm::extend(&banks, RELEASED))?;
         adkos_tpm::done(&answer).map_err(|_| "extend")?;
-        match self.release(sealed) {
+        match self.release(sealed, auth) {
             Err("locked") => Ok(()),
             Ok(_) => Err("not capped"),
             Err(failure) => Err(failure),
@@ -437,17 +530,20 @@ impl Tpm {
     }
 
     /// Unseals `object` through a policy session salted to the primary key, so
-    /// the secret crosses the bus encrypted with the session key.
+    /// the secret crosses the bus encrypted with the session key, proving the
+    /// object's auth value `auth` by an HMAC keyed with it, never sending it.
     fn unseal(
         &mut self,
         primary: &adkos_tpm::Primary,
         object: u32,
         sealed: &adkos_tpm::Sealed,
+        auth: &[u8],
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
         let fresh = &Self::nonce(hash)?;
         let session = self.start_session(primary, hash, SessionKind::Policy)?;
         let handle = session.handle;
+        let session = adkos_tpm::with_auth(&session, auth);
         let answer = self
             .call(&adkos_tpm::policy_pcr(handle, hash))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
@@ -460,6 +556,8 @@ impl Tpm {
                     Ok(secret) => secret.try_into().map_err(|_| "corrupt seal"),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
+                    Err(code) if adkos_tpm::wrong_auth(code) => Err("wrong password"),
+                    Err(adkos_tpm::LOCKOUT) => Err("too many attempts, wait"),
                     Err(_) => Err("refused"),
                 },
             );
@@ -505,11 +603,11 @@ impl Tpm {
         primary: &adkos_tpm::Primary,
         hash: Hash,
         patience: u64,
-        command: impl Fn(&adkos_tpm::Parent<'_>) -> Vec<u8>,
+        command: impl Fn(&adkos_tpm::Authorized<'_>) -> Vec<u8>,
     ) -> Result<Vec<u8>, Failure> {
         let nonce = Self::nonce(hash)?;
         let session = self.start_session(primary, hash, SessionKind::Hmac)?;
-        let parent = adkos_tpm::Parent {
+        let parent = adkos_tpm::Authorized {
             handle: primary.handle,
             name: &primary.name,
             session: &session,
@@ -711,6 +809,10 @@ struct Locked {
     /// the secret as changed, `files` can store a new header, and this boot
     /// is the one the header records (see [`Service::reseal`]).
     resealable: bool,
+    /// Whether `files` can store a new header.
+    replaceable: bool,
+    /// The machine secret, or why the TPM did not release it; [`PENDING`]
+    /// until the disk secret is typed, which the seal's auth value needs.
     machine: Result<[u8; SECRET], Failure>,
 }
 
@@ -722,6 +824,8 @@ struct Built {
     epoch: u64,
     machine: [u8; SECRET],
     sealed: Vec<u8>,
+    /// The seal's auth value, derived from the disk secret.
+    auth: [u8; SECRET],
 }
 
 /// A volume sealed again to a changed TPM: the server's new secret, if any,
@@ -729,6 +833,7 @@ struct Built {
 /// counter with whether the volume adopts it.
 struct Resealed {
     secret: Option<String>,
+    auth: [u8; SECRET],
     machine: [u8; SECRET],
     sealed: Vec<u8>,
     header: Vec<u8>,
@@ -829,20 +934,20 @@ impl Service {
         let sealed = match self.files.read(MACHINE) {
             Ok(sealed) => sealed,
             Err("not found") => {
-                let (_, fresh) = self.fresh()?;
+                let (_, fresh) = self.fresh(&[])?;
                 self.files.write(MACHINE, &fresh)?;
                 fresh
             }
             Err(failure) => return Err(failure),
         };
-        let secret = self.release(&sealed)?;
-        self.cap(&sealed)?;
+        let secret = self.release(&sealed, &[])?;
+        self.cap(&sealed, &[])?;
         Ok(secret)
     }
 
-    fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
+    fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure> {
         match (&mut self.tpm, sealed.is_empty()) {
-            (Some(tpm), false) => tpm.cap(sealed),
+            (Some(tpm), false) => tpm.cap(sealed, auth),
             _ => Ok(()),
         }
     }
@@ -901,7 +1006,12 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
-        let machine = self.release(sealed);
+        let needs_secret = adkos_tpm::unpin(sealed).is_some_and(|blob| !blob.without_auth);
+        let machine = if needs_secret {
+            self.ready(sealed).and(Err(PENDING))
+        } else {
+            self.release(sealed, &[])
+        };
         let resealable = replaceable
             && matches!(machine, Err("locked" | "tpm key changed"))
             && self.same_boot(slots::recorded_boot(slot_header));
@@ -909,6 +1019,7 @@ impl Service {
             request,
             header: Vec::from(header),
             resealable,
+            replaceable,
             machine,
         });
     }
@@ -978,7 +1089,7 @@ impl Service {
         if let Err(failure) = answer_files(&request, &response) {
             return self.fail(failure);
         }
-        let machine = self.mounted(&built.sealed, Ok(built.machine));
+        let machine = self.mounted(&built.sealed, &built.auth, Ok(built.machine));
         self.finish(Disk::Open(built.header), machine);
         let account = match (server, machine) {
             (false, Ok(machine)) => match self.create(name, password, &machine) {
@@ -1014,7 +1125,8 @@ impl Service {
     /// A new volume key, sealed machine secret and header with one slot for
     /// `pin` (with the TPM when there is one) and one for the recovery `code`.
     fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
-        let (machine, sealed) = self.fresh()?;
+        let auth = seal_auth(pin);
+        let (machine, sealed) = self.fresh(&auth)?;
         let key = self.random::<KEY>()?;
         let header = self.volume_header(&key, pin, code, &machine, &sealed)?;
         let epoch = match (&mut self.tpm, &self.pinned) {
@@ -1028,6 +1140,7 @@ impl Service {
             epoch,
             machine,
             sealed,
+            auth,
         })
     }
 
@@ -1121,7 +1234,7 @@ impl Service {
         if let Err(failure) = answered {
             return self.fail(failure);
         }
-        let machine = self.mounted(&resealed.sealed, Ok(resealed.machine));
+        let machine = self.mounted(&resealed.sealed, &resealed.auth, Ok(resealed.machine));
         self.finish(Disk::Open(resealed.header), machine);
         Ok(Answer::Resealed(resealed.secret.unwrap_or_default()))
     }
@@ -1139,7 +1252,8 @@ impl Service {
     ) -> Result<Resealed, Failure> {
         let secret = self.server_secret(server)?;
         let pin = secret.as_deref().unwrap_or(password);
-        let (machine, sealed) = self.fresh()?;
+        let auth = seal_auth(pin.as_bytes());
+        let (machine, sealed) = self.fresh(&auth)?;
         let header = self.volume_header(key, pin.as_bytes(), code, &machine, &sealed)?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
@@ -1149,6 +1263,7 @@ impl Service {
         };
         Ok(Resealed {
             secret,
+            auth,
             machine,
             sealed,
             header,
@@ -1184,11 +1299,12 @@ impl Service {
     fn mounted(
         &mut self,
         sealed: &[u8],
+        auth: &[u8],
         machine: Result<[u8; SECRET], Failure>,
     ) -> Result<[u8; SECRET], Failure> {
         let machine = machine?;
         self.files.directory(ROOT)?;
-        self.cap(sealed)?;
+        self.cap(sealed, auth)?;
         Ok(machine)
     }
 
@@ -1196,7 +1312,7 @@ impl Service {
     /// server's secret or the recovery code. Wrong attempts are delayed as
     /// account passwords are, and the disk stays locked after them.
     fn start(&mut self, typed: &str) -> Result<Answer, Failure> {
-        let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
+        let mut locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) => locked,
             other => {
                 self.disk = other;
@@ -1212,10 +1328,21 @@ impl Service {
             self.disk = Disk::Locked(locked);
             return Err("too many attempts, wait");
         }
+        let auth = seal_auth(&typed_pin(typed));
+        if let Err(failure) = self.release_typed(&mut locked, typed, &auth) {
+            if failure == "wrong password" {
+                self.disk_attempts = (failures.saturating_add(1), clock());
+            }
+            self.disk = Disk::Locked(locked);
+            return Err(failure);
+        }
         match unlock_volume(&locked, typed) {
             Ok(key) => {
                 self.disk_attempts = (0, 0);
-                self.open_volume(&locked, &key)
+                if locked.machine == Err(PENDING) {
+                    locked.machine = Err("opened by recovery code");
+                }
+                self.open_volume(&locked, &key, &auth)
             }
             Err(failure) => {
                 if failure == "wrong password" {
@@ -1227,12 +1354,44 @@ impl Service {
         }
     }
 
+    /// Asks the TPM for the machine secret with the auth value of what was
+    /// typed, unless that is a recovery code, which opens its slot without
+    /// the TPM. A wrong secret fails here, counted by the TPM's lockout; a
+    /// changed boot leaves the secret unreleased, or answers `reseal` when the
+    /// recovery code may seal the disk again (see [`Locked::resealable`]).
+    /// Any other failure, such as a busy TPM, is answered and leaves the
+    /// secret pending, so the next attempt asks the TPM again.
+    fn release_typed(
+        &mut self,
+        locked: &mut Locked,
+        typed: &str,
+        auth: &[u8],
+    ) -> Result<(), Failure> {
+        if locked.machine != Err(PENDING) || slots::parse_code(typed.as_bytes()).is_some() {
+            return Ok(());
+        }
+        let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+        match self.release(sealed, auth) {
+            Ok(machine) => locked.machine = Ok(machine),
+            Err("locked") if locked.replaceable && self.same_boot(slots::recorded_boot(header)) => {
+                locked.resealable = true;
+                return Err("reseal");
+            }
+            Err(failure @ ("locked" | "tpm key changed" | "corrupt seal" | "boot options")) => {
+                locked.machine = Err(failure);
+            }
+            Err(failure) => return Err(failure),
+        }
+        Ok(())
+    }
+
     /// Answers `files` with the key and the boot counter, then its request
     /// to move the counter on. A disk opened by the recovery code while the
     /// TPM does not release the secret, but cannot be sealed again (see
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
-    fn open_volume(&mut self, locked: &Locked, key: &Key) -> Result<Answer, Failure> {
+    fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
+        let header = &locked.header;
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
             (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
             (Some(_), Ok(_), None) => Err("counter unreadable"),
@@ -1255,9 +1414,9 @@ impl Service {
             }
             return self.fail(failure);
         }
-        let sealed = slots::unpack(&locked.header).map_or(&[][..], |(sealed, _)| sealed);
-        let machine = self.mounted(sealed, locked.machine);
-        self.finish(Disk::Open(locked.header.clone()), machine);
+        let sealed = slots::unpack(header).map_or(&[][..], |(sealed, _)| sealed);
+        let machine = self.mounted(sealed, auth, locked.machine);
+        self.finish(Disk::Open(header.clone()), machine);
         Ok(Answer::Done)
     }
 
@@ -1295,21 +1454,34 @@ impl Service {
         epoch.map(drop)
     }
 
-    fn fresh(&mut self) -> Result<([u8; SECRET], Vec<u8>), Failure> {
+    fn fresh(&mut self, auth: &[u8]) -> Result<([u8; SECRET], Vec<u8>), Failure> {
         if self.tpm.is_none() {
             return Ok(([0; SECRET], Vec::new()));
         }
         let secret = self.random::<SECRET>()?;
-        let sealed = self.tpm.as_mut().ok_or("gone")?.seal(&secret)?;
+        let sealed = self.tpm.as_mut().ok_or("gone")?.seal(&secret, auth)?;
         self.pinned = Pinned::of(&sealed);
         Ok((secret, sealed))
     }
 
-    fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
+    /// Whether the TPM can release `sealed` once its auth value is known; a
+    /// machine without a TPM always can.
+    fn ready(&mut self, sealed: &[u8]) -> Result<(), Failure> {
+        match &mut self.tpm {
+            Some(tpm) if !sealed.is_empty() => tpm.ready(sealed),
+            _ => Ok(()),
+        }
+    }
+
+    fn release(&mut self, sealed: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
         if sealed.is_empty() {
             return Ok([0; SECRET]);
         }
-        let secret = self.tpm.as_mut().ok_or("tpm missing")?.release(sealed)?;
+        let secret = self
+            .tpm
+            .as_mut()
+            .ok_or("tpm missing")?
+            .release(sealed, auth)?;
         self.pinned = Pinned::of(sealed);
         Ok(secret)
     }
@@ -1772,6 +1944,23 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
         None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
         None => Err("wrong password"),
     }
+}
+
+/// What was typed at the disk prompt as the volume's slots take it: a
+/// recovery code in its shown form, anything else as typed.
+fn typed_pin(typed: &str) -> Vec<u8> {
+    slots::parse_code(typed.as_bytes()).map_or_else(
+        || Vec::from(typed.as_bytes()),
+        |code| Vec::from(&slots::code_text(&code)[..]),
+    )
+}
+
+/// The auth value of the seal: a key derived from the disk secret, which the
+/// TPM checks by an HMAC and counts the wrong ones of.
+fn seal_auth(pin: &[u8]) -> [u8; SECRET] {
+    let mut auth = [0; SECRET];
+    auth.copy_from_slice(&adkos_crypto::derive(pin, SEAL_AUTH, b"")[..SECRET]);
+    auth
 }
 
 fn code_string(code: &[u8; slots::CODE]) -> String {

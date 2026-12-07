@@ -63,8 +63,8 @@ the key list version, then the floor, each a big-endian `u64`.
 ## The TPM bus
 
 On a machine with a discrete TPM, a device on the bus between the board and
-the TPM can watch and send commands. Of three gaps, the first and the third
-are closed:
+the TPM can watch and send commands. All three are closed for disks
+sealed from now on, as far as the TPM allows:
 
 1. **Sealing sent the machine secret in clear,** once, when the disk was set
    up or sealed again. *Done:* `TPM2_Create` goes through a salted session
@@ -72,19 +72,21 @@ are closed:
    the bus masked with a `KDFa` stream over the session key, as the unsealed
    answer already is. The Secure Boot key's auth value is created the same
    way.
-2. **The seal policy needs no secret,** so an active attacker sends commands
-   of their own and unseals. *Design:* the sealed object gets an auth value
-   derived from the disk secret (the password, or a server's secret), which
-   the existing `PolicyAuthValue` then requires. The secret is therefore
-   released only after the person types the disk password, through the
-   salted session, which proves the auth value by an HMAC and never sends
-   it. An attacker on the bus gets nothing without the password, and each
-   wrong guess counts towards the TPM's dictionary-attack lockout, so the
-   password cannot be guessed offline. `users` sets the lockout hierarchy's
-   auth to a value derived from the machine secret when it seals, so that no
-   one else can reset the lockout counter. The recovery slot does not use the
-   machine secret, so the recovery code still opens the disk; changing the
-   disk password changes the sealed object's auth value.
+2. **The seal policy needed no secret,** so an active attacker could send
+   commands of their own and unseal. *Done:* the sealed object has an auth
+   value derived from the disk secret (the password, or a server's secret),
+   which `PolicyAuthValue` requires. The secret is released only after the
+   person types the disk secret, through the salted session, which proves
+   the auth value by an HMAC and never sends it. An attacker on the bus gets
+   nothing without the disk secret, and each wrong guess counts towards the
+   TPM's dictionary-attack lockout, so it cannot be guessed offline. When it
+   seals, `users` sets the lockout limits and gives the lockout hierarchy a
+   random auth value that it forgets, so that no one can reset the count.
+   The recovery slot does not use the machine secret, so the recovery code
+   still opens the disk, without releasing the secret that boot. A disk
+   sealed before keeps its seal without an auth value, since a format is
+   not converted in place, so it stays open to this attack until it is made
+   again ([Known debt](debt.md)).
 3. **The boot counter was read without a session,** so a device answering for
    the TPM could give an older value. *Done:* it is read through a salted
    HMAC session to the primary the seal pins, and `users` checks the response
@@ -102,7 +104,7 @@ are closed:
 2. The boot counter read through an authenticated session (gap 3). (done)
 3. The seal's auth value from the disk secret, released after the password,
    and the lockout auth (gap 2). This changes the seal and when the secret
-   is released.
+   is released. (done)
 4. The NV index of version and floor, the loader reading it, `users`
    raising it, and `PolicyNV` in the seal (rollback). This changes the seal
    and the boot information. Started: `libs/tpm` builds the commands that
