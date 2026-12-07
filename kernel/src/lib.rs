@@ -179,21 +179,26 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             let elapsed = sleep(platform, ticks);
             writeln!(platform, "adkos: woke after {elapsed} ticks")?;
             let deadline = ticks * THREAD_CHECK_SECONDS;
+            let mut stage = Stage::start(platform, hardware.timer_hz);
             let threads = check_threads(platform, hardware.online, deadline)
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
             report(platform, "threads", threads)?;
+            stage.done(platform, "threads")?;
             let user = check_user(platform, boot.initrd, deadline)
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
+            stage.done(platform, "user-mode")?;
             if selftest || options.clone().any(|option| option == STRESS_OPTION) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
+                stage.done(platform, "stress")?;
             }
             match start_drivers(platform, &boot, selftest) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
+            stage.done(platform, "drivers")?;
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
@@ -247,6 +252,31 @@ pub fn window(log: &[u8], offset: u64, len: usize) -> &[u8] {
         .and_then(|offset| log.get(offset..))
         .unwrap_or_default();
     rest.get(..len).unwrap_or(rest)
+}
+
+/// Times the boot stages that run once the timer ticks.
+struct Stage {
+    started: u64,
+    timer_hz: u64,
+}
+
+impl Stage {
+    fn start(platform: &impl Platform, timer_hz: u32) -> Self {
+        Self {
+            started: platform.ticks(),
+            timer_hz: u64::from(timer_hz),
+        }
+    }
+
+    /// Logs `adkos: time <name> ms=<n>`, how long the stage since the last
+    /// one took, and starts the next.
+    fn done(&mut self, platform: &mut impl Platform, name: &str) -> fmt::Result {
+        let now = platform.ticks();
+        let thousandths = now.saturating_sub(self.started).saturating_mul(1000);
+        let ms = thousandths.checked_div(self.timer_hz).unwrap_or(0);
+        self.started = now;
+        writeln!(platform, "adkos: time {name} ms={ms}")
+    }
 }
 
 /// Writes the outcome of the check `name` in the line that `selftest` shows:
@@ -1589,6 +1619,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: check threads ok count=16 cpus=3\n\
+             adkos: time threads ms=250\n\
              adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
@@ -1597,6 +1628,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: check user-mode ok processes=6 aslr=yes\n\
+             adkos: time user-mode ms=0\n\
              adkos: process 20 code=0x800000000 stack=0x80000000000 exited code=0\n\
              adkos: process 21 code=0x900000000 stack=0x90000000000 exited code=0\n\
              adkos: process 22 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
@@ -1604,7 +1636,9 @@ mod tests {
              adkos: process 24 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
              adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
+             adkos: time stress ms=0\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
+             adkos: time drivers ms=0\n\
              adkos: idle\n"
         );
     }
