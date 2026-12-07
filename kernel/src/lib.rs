@@ -135,6 +135,8 @@ pub struct Boot<'a> {
     pub machine: &'a [u8],
     /// The firmware clock when the loader ran, if it gave one.
     pub clock: Option<adkos_bootinfo::Clock>,
+    /// The key list version and security floor the loader enforced.
+    pub release: Option<adkos_bootinfo::Release>,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -607,6 +609,7 @@ fn start_drivers(
         terminal(system, keys, reader);
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
+        system.keep_release(boot.release);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -1500,6 +1503,7 @@ mod tests {
                     minute: 5,
                     second: 7,
                 }),
+                release: Some(adkos_bootinfo::Release { keys: 3, floor: 5 }),
             },
         )
     }
@@ -1518,6 +1522,7 @@ mod tests {
                 hardware: None,
                 machine: name,
                 clock: None,
+                release: None,
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(

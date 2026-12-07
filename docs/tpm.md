@@ -38,6 +38,11 @@ the key list version, then the floor, each a big-endian `u64`.
   PCR 14 with the version and floor it read from the index. That read is
   not authenticated, so a device on the bus can make the loader start an
   older release, but it then measures values other than the index holds.
+  The loader cannot tell who wrote the index, so whoever holds the owner
+  hierarchy's empty auth, such as another system booted on the machine,
+  can define it with values no release reaches and stop every boot; the
+  index is then deleted from that other system, or the TPM cleared from the
+  firmware setup.
 - **The seal depends on them.** The seal binds PCR 14 to the values when
   sealing, and adds `PolicyNV` on the index, requiring exactly those values
   (`TPM_EO_EQ` over all 16 bytes). Together they mean that the values the
@@ -110,6 +115,7 @@ sealed from now on, as far as the TPM allows:
    and the boot information. Started: `libs/tpm` builds the commands that
    define the index, write it through `PolicySecret` with the key and read
    it through salted sessions, and the `PolicyNV` term of the seal policy.
-   Left: the loader reading and measuring it (PCR 14), the boot
-   information carrying the values it accepted, and `users` raising the
-   index and sealing to it.
+   The loader reads, enforces and measures it (PCR 14) and passes the
+   values in force in the boot information, which the kernel shows as
+   `/sys/release`. Left: `users` defining and raising the index and
+   sealing to it.

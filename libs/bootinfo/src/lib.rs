@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -13,6 +13,8 @@ pub const MINIMUM_VERSION: u32 = 6;
 pub const PAGE_SIZE: u64 = 4096;
 /// The first version with the SMBIOS entry point and the firmware clock.
 const MACHINE_VERSION: u32 = 7;
+/// The first version with the key list version and security floor in force.
+const RELEASE_VERSION: u32 = 8;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
@@ -35,6 +37,9 @@ pub struct BootInfo {
     pub smbios: u64,
     /// The firmware clock when the loader ran; see [`Self::clock`].
     pub clock: Clock,
+    /// The key list version and security floor the loader enforced; see
+    /// [`Self::release`].
+    pub release: Release,
 }
 
 impl BootInfo {
@@ -61,6 +66,7 @@ impl BootInfo {
             base_slot,
             smbios: 0,
             clock: Clock::UNKNOWN,
+            release: Release::UNKNOWN,
         }
     }
 
@@ -81,9 +87,72 @@ impl BootInfo {
         (self.version >= MACHINE_VERSION && self.clock != Clock::UNKNOWN).then_some(self.clock)
     }
 
+    /// The key list version and security floor the loader enforced, if it
+    /// gave them.
+    #[must_use]
+    pub fn release(&self) -> Option<Release> {
+        (self.version >= RELEASE_VERSION && self.release != Release::UNKNOWN)
+            .then_some(self.release)
+    }
+
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
         self.magic == MAGIC && self.version >= MINIMUM_VERSION
+    }
+}
+
+/// The key list version and the security floor in force on this boot: the
+/// lowest the loader would have accepted, which `users` keeps in the TPM.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Release {
+    pub keys: u64,
+    pub floor: u64,
+}
+
+impl Release {
+    pub const UNKNOWN: Self = Self {
+        keys: u64::MAX,
+        floor: u64::MAX,
+    };
+
+    /// `TPM2_NV_Read` of the 16 bytes of the TPM's release index,
+    /// `0x0180ad01`, with the owner hierarchy's empty password: the read the
+    /// loader sends through TCG2.
+    pub const TPM_READ: [u8; 35] = [
+        0x80, 0x02, 0, 0, 0, 35, 0, 0, 0x01, 0x4e, 0x40, 0, 0, 0x01, 0x01, 0x80, 0xad, 0x01, 0, 0,
+        0, 9, 0x40, 0, 0, 0x09, 0, 0, 0, 0, 0, 0, 16, 0, 0,
+    ];
+
+    /// The values in the TPM's answer to [`Self::TPM_READ`]: `None` unless
+    /// it is a successful read of 16 bytes.
+    #[must_use]
+    pub fn from_tpm(answer: &[u8]) -> Option<Self> {
+        let (header, rest) = answer.split_first_chunk::<10>()?;
+        let (_, rest) = rest.split_first_chunk::<4>()?;
+        let (size, values) = rest.split_first_chunk::<2>()?;
+        let tag = header.first_chunk::<2>();
+        let code = header.last_chunk::<4>();
+        if tag != Some(&[0x80, 0x02]) || code != Some(&[0; 4]) || *size != 16u16.to_be_bytes() {
+            return None;
+        }
+        let (keys, rest) = values.split_first_chunk::<8>()?;
+        let floor = rest.first_chunk::<8>()?;
+        Some(Self {
+            keys: u64::from_be_bytes(*keys),
+            floor: u64::from_be_bytes(*floor),
+        })
+    }
+
+    /// The index's contents for these values: the key list version, then
+    /// the floor, each big-endian.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        let (keys, floor) = bytes.split_at_mut(8);
+        keys.copy_from_slice(&self.keys.to_be_bytes());
+        floor.copy_from_slice(&self.floor.to_be_bytes());
+        bytes
     }
 }
 
@@ -439,6 +508,42 @@ mod tests {
         );
         info.version = MACHINE_VERSION - 1;
         assert_eq!((info.smbios(), info.clock()), (0, None));
+    }
+
+    #[test]
+    fn the_release_is_read_only_from_a_loader_that_writes_it() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.release(), None);
+        let release = Release { keys: 3, floor: 5 };
+        info.release = release;
+        assert_eq!(info.release(), Some(release));
+        info.version = RELEASE_VERSION - 1;
+        assert_eq!(info.release(), None);
+    }
+
+    #[test]
+    fn the_release_is_read_only_from_a_successful_tpm_answer() {
+        let release = Release { keys: 3, floor: 5 };
+        let header = [0x80, 0x02, 0, 0, 0, 37, 0, 0, 0, 0, 0, 0, 0, 18, 0, 16];
+        let answer = [&header[..], &release.to_bytes(), &[0, 0, 1, 0, 0]].concat();
+        assert_eq!(Release::from_tpm(&answer), Some(release));
+        let mut failed = answer.clone();
+        failed[9] = 0x8b;
+        let mut other_tag = answer.clone();
+        other_tag[1] = 0x01;
+        let mut eight = answer.clone();
+        eight[15] = 8;
+        for refused in [failed, other_tag, eight, answer[..20].to_vec()] {
+            assert_eq!(Release::from_tpm(&refused), None);
+        }
     }
 
     #[test]

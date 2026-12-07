@@ -96,7 +96,19 @@ the real value. When the firmware refuses to raise either variable the loader
 stops with `cannot record the key list version` or `cannot record the
 security floor` rather than boot with the old value in force. A variable store
 that is cleared still reads as a first boot; binding both values to the TPM
-closes that. `cargo xtask` writes version 1 with floor 0, and the
+closes that, as [TPM hardening](tpm.md#rollback) designs. The first part is
+built: before it reads the key list, the loader reads the TPM's release
+index (`0x0180ad01`, the key list version and floor as two big-endian
+`u64`) through TCG2 with the owner hierarchy's empty password, and enforces
+the higher of each value and its UEFI variable. It extends PCR 14 with the
+16 bytes it read, or with `none` when it finds no index (no TPM, no index,
+or an answer that is not a successful read), and stops with `cannot measure
+the release index` when the firmware refuses. That read is not
+authenticated; the seal will check the index inside the TPM. The key list
+version and the floor in force go to the kernel in the boot information
+(version 8), which shows them as `/sys/release` (`name=release keys=1
+floor=0`). Nothing defines the index yet, so today every boot measures
+`none`. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).
@@ -1090,6 +1102,9 @@ than ASCII whitespace, and stops if the firmware refuses the measurement (`boot 
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
+The loader also extends PCR 14 with the TPM's release index (see
+[signed images](#signed-images)), which the seal does not bind yet; adkos
+boots without shim, which uses PCR 14 for its own keys.
 `users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
 that measured nothing: another system could reach the same values. A new
 loader, or firmware that starts other applications before it, changes PCR
@@ -1557,7 +1572,7 @@ namespace handle with the read right. It reads a line, sends the path to the ker
 prints the records that come back, following [shell.md](shell.md).
 
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
-  below them (`/proc/9`, `/sys/mem`, `/dev/display`). The answer is text, one
+  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/dev/display`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".

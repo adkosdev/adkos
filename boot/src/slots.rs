@@ -11,7 +11,13 @@ const SIGNATURE_AT: usize = BLOCK;
 const KERNEL_AT: usize = PAGE_SIZE;
 const MAX_SLOTS: usize = 4;
 
-pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootError> {
+/// The image of the base slot to boot, checked against `list` and the
+/// floor `kept` in the TPM, and the floor in force; `None` without slots.
+pub fn boot(
+    firmware: &Firmware,
+    list: &List<'_>,
+    kept: u64,
+) -> Result<Option<(Image, u64)>, BootError> {
     let buffer = firmware.allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)?;
     let mut found = None;
     for mut disk in firmware.disks() {
@@ -66,9 +72,9 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
         let (index, chosen) = (indices[chosen], &mut slots[chosen]);
         let slot = *chosen;
         let result = read(firmware, &mut disk, &table, index, slot.successful)
-            .and_then(|image| check(firmware, list, &image).map(|()| image));
+            .and_then(|image| check(firmware, list, &image, kept).map(|floor| (image, floor)));
         match result {
-            Ok(image) => {
+            Ok(chosen) => {
                 let _ = writeln!(
                     Console(firmware),
                     "adkos-boot: slot {} {}",
@@ -80,7 +86,7 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
                     }
                 );
                 let _ = writeln!(Console(firmware), "adkos-boot: tries left={}", slot.tries);
-                return Ok(Some(image));
+                return Ok(Some(chosen));
             }
             Err(BootError::FloorUnrecorded) => return Err(BootError::FloorUnrecorded),
             Err(error) => {

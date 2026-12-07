@@ -6,12 +6,14 @@ extern crate alloc;
 mod arena;
 mod handoff;
 mod iommu;
+mod release;
 mod slots;
 mod uefi;
 mod x86_64;
 
 use core::fmt::{self, Write};
 
+use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
 use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
@@ -41,12 +43,13 @@ enum BootError {
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
     OptionsUnmeasured(Status),
+    ReleaseUnmeasured(Status),
     InitrdUnreadable(Status),
     SignatureUnreadable(Status),
     SignatureInvalid,
     KeysUnreadable(Status),
     KeysInvalid,
-    KeysRolledBack(u32, u32),
+    KeysRolledBack(u32, u64),
     KeysUnrecorded,
     ReleaseUnreadable(Status),
     ReleaseInvalid,
@@ -73,6 +76,9 @@ impl fmt::Display for BootError {
             }
             Self::OptionsUnmeasured(status) => {
                 write!(formatter, "cannot measure {COMMAND_LINE_PATH} ({status})")
+            }
+            Self::ReleaseUnmeasured(status) => {
+                write!(formatter, "cannot measure the release index ({status})")
             }
             Self::InitrdUnreadable(status) => {
                 write!(formatter, "cannot read {INITRD_PATH} ({status})")
@@ -117,6 +123,7 @@ impl BootError {
             Self::KernelUnreadable(status)
             | Self::CommandLineUnreadable(status)
             | Self::OptionsUnmeasured(status)
+            | Self::ReleaseUnmeasured(status)
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
             | Self::KeysUnreadable(status)
@@ -171,12 +178,12 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     };
     firmware.use_native_mode();
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = verified(&firmware).and_then(|(file, initrd, keys, base_slot)| {
-        let kernel = load_kernel(&firmware, file)?;
+    let prepared = verified(&firmware).and_then(|verified| {
+        let kernel = load_kernel(&firmware, verified.kernel)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
         measure_options(&firmware, command_line)?;
-        handoff::prepare(&firmware, &kernel, command_line, initrd, keys, base_slot)
+        handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
@@ -192,18 +199,36 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-type Verified = (&'static [u8], &'static [u8], &'static [u8], u64);
+/// The kernel, initrd and key list once verified, the base slot's token,
+/// and the key list version and security floor in force.
+struct Verified {
+    kernel: &'static [u8],
+    initrd: &'static [u8],
+    keys: &'static [u8],
+    base_slot: u64,
+    release: Release,
+}
 
 fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
+    let index = release::read(firmware);
+    if release::measure(firmware, index).map_err(BootError::ReleaseUnmeasured)? {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: release index measured into pcr {}",
+            release::PCR
+        );
+    }
+    let index = index.unwrap_or(Release { keys: 0, floor: 0 });
     let keys = firmware
         .read_file(KEYS_PATH)
         .map_err(BootError::KeysUnreadable)?;
     let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
-    let seen = firmware.key_version().unwrap_or(0);
-    if list.version < seen {
-        return Err(BootError::KeysRolledBack(list.version, seen));
+    let recorded = firmware.key_version().unwrap_or(0);
+    let lowest = u64::from(recorded).max(index.keys);
+    if u64::from(list.version) < lowest {
+        return Err(BootError::KeysRolledBack(list.version, lowest));
     }
-    adkos_keys::raise(seen.into(), list.version.into(), || {
+    adkos_keys::raise(recorded.into(), list.version.into(), || {
         firmware.set_key_version(list.version)
     })
     .map_err(|_| BootError::KeysUnrecorded)?;
@@ -214,12 +239,12 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         list.keys(adkos_keys::BOOT).count(),
         list.keys(adkos_keys::PROGRAMS).count()
     );
-    let image = if let Some(image) = slots::boot(firmware, &list)? {
-        image
+    let (image, floor) = if let Some(chosen) = slots::boot(firmware, &list, index.floor)? {
+        chosen
     } else {
         let image = esp_image(firmware)?;
-        check(firmware, &list, &image)?;
-        image
+        let floor = check(firmware, &list, &image, index.floor)?;
+        (image, floor)
     };
     let _ = writeln!(
         Console(firmware),
@@ -231,7 +256,17 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
-    Ok((image.kernel, image.initrd, keys, image.token))
+    let release = Release {
+        keys: list.version.into(),
+        floor,
+    };
+    Ok(Verified {
+        kernel: image.kernel,
+        initrd: image.initrd,
+        keys,
+        base_slot: image.token,
+        release,
+    })
 }
 
 /// Extends PCR 13 with the boot options, when there are any besides ASCII
@@ -288,7 +323,11 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
     })
 }
 
-fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), BootError> {
+/// Checks `image`'s signature and release record against `list`, the
+/// floor recorded in UEFI variables and `kept`, the floor the TPM keeps;
+/// answers the floor in force, raised to the image's own when it is
+/// confirmed.
+fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Result<u64, BootError> {
     let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 128];
     let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
     let (record, hashes) = rest.split_at_mut(RELEASE);
@@ -306,19 +345,21 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
     if floor > version {
         return Err(BootError::ReleaseInvalid);
     }
-    let seen = firmware.base_floor().unwrap_or(0);
-    if version < seen {
-        return Err(BootError::BelowFloor(version, seen));
+    let recorded = firmware.base_floor().unwrap_or(0);
+    let lowest = recorded.max(kept);
+    if version < lowest {
+        return Err(BootError::BelowFloor(version, lowest));
     }
     layout(image.kernel)?;
-    let wanted = if image.confirmed { floor } else { seen };
-    let in_force = adkos_keys::raise(seen, wanted, || firmware.set_base_floor(wanted))
-        .map_err(|_| BootError::FloorUnrecorded)?;
+    let wanted = if image.confirmed { floor } else { recorded };
+    let in_force = adkos_keys::raise(recorded, wanted, || firmware.set_base_floor(wanted))
+        .map_err(|_| BootError::FloorUnrecorded)?
+        .max(kept);
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: base version={version} floor={in_force}"
     );
-    Ok(())
+    Ok(in_force)
 }
 
 struct Layout {

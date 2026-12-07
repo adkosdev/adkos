@@ -783,6 +783,8 @@ fn no_echo(session: &Session) -> Result {
 }
 
 fn stays_idle(session: &mut Session) -> Result {
+    session.type_serial("get /sys/release\r")?;
+    session.expect("says name=release keys=1 floor=0")?;
     let mut usage = || -> Result<(u64, u64)> {
         session.type_serial("get /sys/cpu\r")?;
         let line = session.expect("says name=cpu busy=")?;
@@ -1194,6 +1196,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
     let mut session = machine.boot()?;
+    session.sees("adkos-boot: release index measured into pcr 14")?;
     session.sees("adkos-boot: signing key measured into pcr 12")?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
