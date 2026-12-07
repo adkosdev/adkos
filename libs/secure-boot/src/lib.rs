@@ -1,9 +1,12 @@
-//! What a machine needs to sign its own loader for UEFI Secure Boot, with
-//! the private key kept in the TPM: the Authenticode hash of a PE32+ image,
-//! the key's self-signed certificate and the signature appended to an
-//! image ([`SecureBootKey`]), and the authenticated writes of `PK`, `KEK`
-//! and `db` ([`Update`]). The TPM signs each SHA-256 digest this crate
-//! hands out.
+//! What a machine needs to sign its own loader for UEFI Secure Boot and
+//! enroll its own key, with the private key kept in the TPM: the
+//! Authenticode hash of a PE32+ image ([`authenticode_sha256`]), the key's
+//! self-signed certificate and the signature appended to an image
+//! ([`SecureBootKey`], [`image_digest`]), and the authenticated writes of
+//! `PK`, `KEK` and `db` ([`Update`], holding the signature lists that
+//! [`certificate_list`] and [`hash_list`] make). The crate holds no private
+//! key: it hands out each SHA-256 digest for the TPM to sign and builds the
+//! result around the signature.
 //!
 //! The Authenticode hash is the one UEFI checks against `db` and `dbx` and
 //! a signature covers (Microsoft's "Windows Authenticode Portable
