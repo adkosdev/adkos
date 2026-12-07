@@ -782,7 +782,14 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   For each AMD-Vi unit of segment 0 it builds a device table whose entries
   are all valid with reads and writes refused, with its command buffer and
   event log; the unity ranges of the IVRS table (IVMD) are not mapped.
-- **Right after ExitBootServices**, before it enters the kernel, it points
+- **Right after ExitBootServices**, it first takes every xHCI and EHCI
+  controller from the firmware's USB legacy support (the `USBLEGSUP`
+  handover Linux and Windows make at boot), waiting about a second for the
+  firmware to let go and then clearing its ownership regardless, and turns
+  the firmware's USB SMIs off: firmware code in system management mode that
+  still drives a USB keyboard would otherwise wait forever for DMA the
+  blocked unit refuses, and the machine would stop.
+- **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
   tables and turned on again, since its base registers may not change while
@@ -811,8 +818,9 @@ without ACPI tables has segment 0 alone.
    `bus mastering stopped functions=N`. Bridges keep forwarding for the
    endpoints below them. Three kinds keep it: the AMD-Vi function (class
    `0x0806`), which reads its own tables; USB controllers (class `0x0c03`),
-   through which the firmware may still emulate the PS/2 keyboard that
-   `input` reads, on a controller no driver takes; and, while the boot
+   for the `xhci` driver and because the firmware may still emulate the PS/2
+   keyboard that `input` reads through an OHCI or UHCI controller, which the
+   loader does not take; and, while the boot
    framebuffer is shown, display controllers, which may scan it out of
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and

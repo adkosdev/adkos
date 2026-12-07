@@ -227,6 +227,26 @@ pub fn pci_config(source: u16, offset: u8) -> u32 {
     value
 }
 
+/// Writes the configuration dword at `offset` of PCI function `source` on segment 0 through the
+/// legacy ports.
+pub fn write_pci_config(source: u16, offset: u8, value: u32) {
+    let address = 0x8000_0000 | u32::from(source) << 8 | u32::from(offset & 0xfc);
+    // SAFETY: the configuration ports only select and write a register; the loader runs on one CPU.
+    unsafe {
+        core::arch::asm!(
+            "mov dx, 0xcf8",
+            "out dx, eax",
+            "mov dx, 0xcfc",
+            "mov eax, {value:e}",
+            "out dx, eax",
+            value = in(reg) value,
+            inout("eax") address => _,
+            out("dx") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
 /// Writes the cache line at `address` back to memory, for an IOMMU whose table walks do not
 /// snoop the CPU's caches.
 pub fn flush_line(address: usize) {

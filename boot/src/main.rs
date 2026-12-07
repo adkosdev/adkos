@@ -9,6 +9,7 @@ mod iommu;
 mod release;
 mod slots;
 mod uefi;
+mod usb;
 mod x86_64;
 
 /// The architecture's own layer: page tables, randomness and the loader's
