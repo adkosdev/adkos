@@ -91,6 +91,7 @@ dependencies = [
  "adkos-proto",
  "adkos-sign",
  "adkos-wire",
+ "chacha20",
 ]
 
 [[package]]
