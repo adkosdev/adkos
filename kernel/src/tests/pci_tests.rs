@@ -597,3 +597,18 @@ fn a_bridge_forwards_only_the_ports_it_decodes() {
         "ISA enable drops a range that runs past the first 256"
     );
 }
+
+#[test]
+fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
+    let base = 0xb000_0000;
+    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0000, 0), Some(base));
+    assert_eq!(
+        pci::ecam_address(base, 0..=0xff, 0x0219, 0x104),
+        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
+    );
+    assert_eq!(pci::ecam_address(base, 0..=0x3f, 0x4000, 0), None);
+    assert_eq!(pci::ecam_address(base, 1..=0x3f, 0x00f8, 0), None);
+    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0100, 0x1000), None);
+    assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0100, 0x102), None);
+    assert_eq!(pci::ecam_address(u64::MAX, 0..=0xff, 0x0100, 0), None);
+}
