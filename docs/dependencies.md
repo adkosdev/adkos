@@ -5,8 +5,9 @@ Part of the [foundations](FOUNDATIONS.md).
 The base prefers audited or widely used code to its own. Where a `no_std`
 crate that meets the rules below does what a part of the base does, the crate
 replaces our code; our code stays only where no such crate exists, where the
-part defines one of our own formats, or where it is the trusted core that the
-kernel's proofs will cover. Code written and checked by one author is the
+part defines one of our own formats, where it is the trusted core that the
+kernel's proofs will cover, or where it is safe Rust and the crate would only
+add `unsafe` to the trusted code. Code written and checked by one author is the
 riskiest code in a system, above all in cryptography and in parsers of
 untrusted input.
 
@@ -56,7 +57,6 @@ that guards the most, or faces the most hostile input, first.
 | ChaCha20 (kernel random pool), switched | every key drawn | `chacha20` 0.10.2, its generator (`rng` feature) without `cipher` | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's ChaCha20-Poly1305; 0.10.0 audited by ISRG and the changes to 0.10.2 by Mozilla, both `safe-to-deploy` and imported by `cargo vet`, as are `rand_core` 0.10.1 and `cpufeatures` 0.3.1; built on its portable backend through `--cfg chacha20_backend="soft"`, which the kernel refuses to build without, so it adds no `unsafe` site (its `unsafe` is all in the SSE2 and AVX2 backends); the `cipher` feature would bring `cipher`, `inout`, `block-buffer` and `hybrid-array`, which have no such audit |
 | SHA-256, SHA-384, SHA-512 (`libs/crypto`, `libs/sign`), switched | measured boot, TPM, tags | `libcrux-sha2` 0.0.10, `libcrux-hacl-rs` 0.0.7 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our modules call the generated streaming functions rather than the hand-written wrappers around them; portable code only, as these crates have no vector backend; adds no `unsafe` (the `unsafe` of `memzero0` in `libcrux-hacl-rs` is commented out, so it wipes nothing); `sha2` stays inside `ed25519-dalek` only, so the images hold two SHA-512s, as a proof outranks wide use |
 | BLAKE2b (`libs/crypto`), switched | sealed `adkfs` tags, Argon2id | `libcrux-blake2` 0.0.10, on the same `libcrux-hacl-rs` 0.0.7 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; the crate keeps the generated code private, so our module goes through its thin wrapper, whose errors (a digest length outside 1 to 64, an output shorter than the digest, a piece of 4 GiB or more, 2^64 bytes in all) our calls cannot reach, and stops rather than return a wrong tag if one ever came; portable code only, with no vector backend and no build script; adds no `unsafe` site; `blake2` has neither a proof nor an audit |
-| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/tpm`, `libs/wire`) | disks, firmware, the TPM, other processes | `zerocopy`, one library per pull request | built by Google, checked with Kani and Miri; 0.7.32 and the changes to 0.8.27 audited by Mozilla, imported by `cargo vet`; used in [the Linux kernel](https://rust.docs.kernel.org/src/zerocopy/lib.rs.html) and Fuchsia |
 | Argon2id (`libs/crypto`) | passwords | `argon2`, if an audit or an imported review is found | otherwise kept |
 
 ### Kept as ours
@@ -71,11 +71,12 @@ that guards the most, or faces the most hostile input, first.
 | AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
 | VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
 | UEFI calls (`boot`) | `uefi` has only `safe-to-run` audits, by Google, not `safe-to-deploy` |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/tpm`, `libs/wire`) | each is safe Rust under `#![forbid(unsafe_code)]` and reads with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
 | Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`, `libs/iommu`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
-| GPT (`libs/gpt`) | no `no_std` crate; gets `zerocopy` for its layouts |
-| TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std`; gets `zerocopy` |
+| GPT (`libs/gpt`) | no `no_std` crate |
+| TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
 | Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
