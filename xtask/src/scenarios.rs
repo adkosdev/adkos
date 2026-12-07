@@ -1124,6 +1124,23 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
+    drop(session);
+    raises_the_release_index(esp)
+}
+
+/// A release that raises the security floor raises the TPM's release index
+/// once the disk opens, and the disk then opens with the TPM again.
+fn raises_the_release_index(esp: &Path) -> Result {
+    build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    for expected in ["users release raised keys=1 floor=1", "users ok tpm=yes"] {
+        let mut session = Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .kept_disk()
+            .boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        session.expect("adkos: process 9 says disk open")?;
+        session.sees(&format!("adkos: process 18 says {expected}"))?;
+    }
     Ok(())
 }
 

@@ -122,5 +122,10 @@ sealed from now on, as far as the TPM allows:
    values in force in the boot information, which the kernel shows as
    `/sys/release`. `users` defines the index with a new Secure Boot key
    whenever it seals a new machine secret, writes the values in force and
-   seals to them. Left: `users` raising the index when an update raises
-   the values.
+   seals to them. When the loader enforces higher values than the index
+   holds (an update raised them), `users` seals the same machine secret to
+   them as the disk opens, `files` stores that header, and once the volume
+   is mounted `users` writes the index with the key whose name the header's
+   MAC covers (`users release raised keys=K floor=F`). Done for encrypted
+   disks sealed from now on; the rest is the release index row of
+   [Known debt](debt.md#known-debt).
