@@ -593,6 +593,7 @@ fn start_drivers(
     } = *boot;
     let tpm = boot.hardware.and_then(|hardware| hardware.tpm);
     let functions = pci::enumerate(platform, false);
+    log_functions(platform, &functions);
     let claims = &mut claims(platform, memory, display, tpm);
     let (hardware, blocks, net) = hardware(platform, &functions, claims);
     let echo = net && has_option(boot.command_line, ECHO_OPTION);
@@ -682,6 +683,18 @@ fn start_drivers(
         net,
         [functions.len(), isolated, interrupts.len()],
     ))
+}
+
+/// One line per PCI function: its address, vendor and device ids and class,
+/// so a boot log says which devices the machine has.
+fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
+    for pci in functions {
+        let _ = writeln!(
+            platform,
+            "adkos: pci {:02x}:{:02x}.{} {:04x}:{:04x} class={:04x}",
+            pci.bus, pci.device, pci.function, pci.vendor, pci.id, pci.class
+        );
+    }
 }
 
 /// The services to start, with their process ids.

@@ -20,9 +20,14 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    entry point. The kernel names the machine from the manufacturer, product
    and version of the SMBIOS System Information structure
    (`adkos_acpi::smbios`, which checks the entry point's checksum and never
-   reads serial numbers or UUIDs), and writes the name and the clock at the
+   logs serial numbers, asset tags or UUIDs, even through a name field that
+   shares their string), and writes the name and the clock at the
    top of its log (`adkos: machine ...`, `adkos: firmware clock ...`), so a
-   log says where and when it was taken.
+   log says where and when it was taken. It also names the main board, from
+   the Baseboard Information structure, and the processor, from its CPUID
+   brand string (`adkos: board ...`, `adkos: cpu ...`), and lists every PCI
+   function it finds with its vendor and device ids and class (`adkos: pci
+   <bus>:<device>.<function> <vendor>:<device> class=<class>`).
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
