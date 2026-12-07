@@ -131,7 +131,8 @@ authority for both loaders.
    with a detached PKCS #7 `SignedData` and no signed attributes, as
    `sign-efi-sig-list` makes them): an X.509 signature list for the
    certificate and a SHA-256 list for option ROM hashes, each entry owned
-   by adkos's GUID, with `Update::digest` for the TPM to sign. All of it
+   by adkos's GUID, with `Update::digest` for the TPM to sign; a time
+   stamp outside `EFI_TIME`'s ranges or an empty list is refused. All of it
    is the same for x86-64 and AArch64.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,

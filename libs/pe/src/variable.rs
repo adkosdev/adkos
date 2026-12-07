@@ -68,7 +68,8 @@ const EFI_GUID: u16 = 0x0ef1;
 const LIST_HEADER_SIZE: usize = 28;
 const OWNER_SIZE: usize = 16;
 
-/// A Secure Boot variable that holds signature lists.
+/// A Secure Boot variable that holds signature lists. In setup mode, write
+/// `db` and `KEK` before `PK`: setting `PK` ends setup mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variable {
     /// `PK`, the platform key: who may change `KEK`.
@@ -93,15 +94,34 @@ impl Variable {
 /// An `EFI_TIME` in UTC, the only fields an authenticated write may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Time {
-    pub year: u16,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
 }
 
 impl Time {
+    /// A time stamp, or `None` outside the ranges `EFI_TIME` allows: years
+    /// 1900 to 9999 and a real date and time of day.
+    #[must_use]
+    pub fn new(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<Self> {
+        let valid = (1900..=9999).contains(&year)
+            && (1..=days_in_month(year, month)).contains(&day)
+            && hour < 24
+            && minute < 60
+            && second < 60;
+        valid.then_some(Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        })
+    }
+
     /// The 16 bytes of the `EFI_TIME`: nanoseconds, time zone, daylight
     /// and padding are zero.
     fn to_bytes(self) -> [u8; 16] {
@@ -112,6 +132,18 @@ impl Time {
     }
 }
 
+/// The days in `month` of `year`, or 0 for a month that does not exist.
+fn days_in_month(year: u16, month: u8) -> u8 {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
 /// A new value for `variable`, stamped with `time`, which the firmware
 /// requires to be later than the stamp of the value it replaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +151,8 @@ pub struct Update {
     pub variable: Variable,
     pub time: Time,
     /// The new value: signature lists, as [`certificate_list`] and
-    /// [`hash_list`] make them.
+    /// [`hash_list`] make them, one after another. An empty value deletes
+    /// the variable.
     pub value: Vec<u8>,
 }
 
@@ -194,7 +227,7 @@ impl SecureBootKey {
 }
 
 /// A signature list holding one X.509 `certificate`, as `PK`, `KEK` and
-/// `db` take a key.
+/// `db` take a key. `None` for an empty certificate.
 #[must_use]
 pub fn certificate_list(certificate: &[u8]) -> Option<Vec<u8>> {
     signature_list(CERT_X509, &[certificate])
@@ -209,10 +242,10 @@ pub fn hash_list(hashes: &[[u8; 32]]) -> Option<Vec<u8>> {
 }
 
 /// An `EFI_SIGNATURE_LIST` of `kind` holding `entries` of one size, each
-/// owned by adkos.
+/// owned by adkos. `None` without entries or with an empty one.
 fn signature_list(kind: [u8; 16], entries: &[&[u8]]) -> Option<Vec<u8>> {
     let entry_len = entries.first()?.len();
-    if entries.iter().any(|entry| entry.len() != entry_len) {
+    if entry_len == 0 || entries.iter().any(|entry| entry.len() != entry_len) {
         return None;
     }
     let entry_size = OWNER_SIZE.checked_add(entry_len)?;

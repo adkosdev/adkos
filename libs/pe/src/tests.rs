@@ -245,26 +245,66 @@ fn only_the_keys_own_certificate_gives_its_signature() {
     assert_eq!(key.certificate_signature(&[]), None);
 }
 
-const TIME: Time = Time {
-    year: 2026,
-    month: 12,
-    day: 7,
-    hour: 16,
-    minute: 5,
-    second: 9,
-};
+fn time() -> Time {
+    Time::new(2026, 12, 7, 16, 5, 9).unwrap()
+}
+
+/// `EFI_TIME` for [`time`]: padding, nanoseconds, time zone and daylight
+/// are zero.
+const TIME_BYTES: &str = "ea070c07100509000000000000000000";
+
+#[test]
+fn a_time_stamp_is_a_real_date() {
+    assert!(Time::new(2024, 2, 29, 23, 59, 59).is_some());
+    assert!(Time::new(2000, 2, 29, 0, 0, 0).is_some());
+    assert_eq!(Time::new(1900, 2, 29, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 2, 29, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 4, 31, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 13, 1, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 0, 1, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 0, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 24, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 0, 60, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 0, 0, 60), None);
+    assert_eq!(Time::new(1899, 12, 31, 0, 0, 0), None);
+    assert_eq!(Time::new(10000, 1, 1, 0, 0, 0), None);
+}
 
 #[test]
 fn an_update_signs_name_vendor_attributes_time_and_value() {
-    let update = Update {
-        variable: Variable::Database,
-        time: TIME,
-        value: std::vec![1, 2, 3],
-    };
-    assert_eq!(
-        update.digest().to_vec(),
-        hex("005851e816577a17c2b38565266d723ee0d1fd3653d781b3f90f19c9653667ac")
-    );
+    let cases = [
+        (
+            Variable::PlatformKey,
+            "50004b00",
+            "61dfe48bca93d211aa0d00e098032b8c",
+        ),
+        (
+            Variable::KeyExchangeKey,
+            "4b0045004b00",
+            "61dfe48bca93d211aa0d00e098032b8c",
+        ),
+        (
+            Variable::Database,
+            "64006200",
+            "cbb219d73a3d9645a3bcdad00e67656f",
+        ),
+    ];
+    for (variable, name, vendor) in cases {
+        let update = Update {
+            variable,
+            time: time(),
+            value: std::vec![1, 2, 3],
+        };
+        let signed = [
+            hex(name),
+            hex(vendor),
+            std::vec![0x27, 0, 0, 0],
+            hex(TIME_BYTES),
+            std::vec![1, 2, 3],
+        ]
+        .concat();
+        assert_eq!(update.digest(), sha256(&signed));
+    }
 }
 
 #[test]
@@ -276,28 +316,50 @@ fn signature_lists_hold_entries_of_one_size_owned_by_adkos() {
     assert_eq!(list[28..44], owner);
     assert_eq!(&list[44..], b"cert");
     let hashes = hash_list(&[[1; 32], [2; 32]]).unwrap();
+    assert_eq!(hashes.len(), 124);
     assert_eq!(hashes[..16], hex("2616c4c14c509240aca941f936934328"));
     assert_eq!(hashes[16..28], [124, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0]);
+    assert_eq!(hashes[28..44], owner);
+    assert_eq!(hashes[44..76], [1; 32]);
     assert_eq!(hashes[76..92], owner);
     assert_eq!(hashes[92..], [2; 32]);
     assert_eq!(hash_list(&[]), None);
+    assert_eq!(certificate_list(&[]), None);
 }
 
 #[test]
 fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
     let update = Update {
         variable: Variable::PlatformKey,
-        time: TIME,
+        time: time(),
         value: certificate_list(b"cert").unwrap(),
     };
     let bytes = key()
         .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
         .unwrap();
-    assert_eq!(bytes[..16], hex("ea070c07100509000000000000000000"));
+    assert_eq!(bytes[..16], hex(TIME_BYTES));
     let size = usize::try_from(u32::from_le_bytes(bytes[16..20].try_into().unwrap())).unwrap();
     assert_eq!(bytes[20..24], [0, 2, 0xf1, 0x0e]);
     assert_eq!(bytes[24..40], hex("9dd2af4adf68ee498aa9347d375665a7"));
-    assert_eq!(bytes[40], 0x30);
     assert_eq!(bytes[16 + size..], update.value);
-    assert!(bytes[40..16 + size].ends_with(&[0xa5; RSA_SIZE]));
+    let signed_data = &bytes[40..16 + size];
+    assert!(signed_data.ends_with(&[0xa5; RSA_SIZE]));
+    // EDK2's AuthVariableLib takes a SignedData with a two-byte length,
+    // version 1 and SHA-256 as its only digest algorithm, at fixed offsets.
+    assert_eq!(signed_data[..2], [0x30, 0x82]);
+    let length = usize::from(u16::from_be_bytes([signed_data[2], signed_data[3]]));
+    assert_eq!(length + 4, signed_data.len());
+    assert_eq!(
+        signed_data[4..24],
+        hex("020101310f300d06096086480165030402010500")
+    );
+    assert_eq!(signed_data[13..22], hex("608648016503040201"));
+    // No signed attributes: the signer's digest algorithm is followed
+    // directly by rsaEncryption.
+    let signer_tail = hex("300d06096086480165030402010500300d06092a864886f70d010101050004820100");
+    assert!(
+        signed_data
+            .windows(signer_tail.len())
+            .any(|window| window == signer_tail)
+    );
 }
