@@ -6,11 +6,11 @@ Status: the reference for every design decision, together with [architecture.md]
 
 adkos is a base, not a finished product. The project builds a minimal
 operating system designed from scratch in Rust: the kernel, its stable
-interfaces, a driver for every documented open hardware standard, and the tools and
-documentation to build on it. It is not designed around any app, desktop or
-device. Apps, services, desktops, systems for phones or devices and the
-drivers for one vendor's chips are what others build on top, as ordinary isolated programs, and the
-base assumes nothing about them. Every subsystem is our own design. Its code is
+interfaces, a driver for every open, documented hardware standard, and the
+tools and documentation to build on it. It is not designed around any app,
+desktop or device. Apps, services, desktops, systems for phones or devices and
+the drivers for one vendor's chips are built on top, as ordinary isolated
+programs, and the base assumes nothing about them. Every subsystem is our own design. Its code is
 ours, or an audited or widely used crate where one does the same work
 ([audited code](dependencies.md)); we do not graft in other systems' kernels
 or drivers. We study the history of operating systems to keep what proved
@@ -73,7 +73,7 @@ what works and where they fall short.
   - *Sweep at each phase end.* Dead and duplicated code is removed when a phase closes.
 - **Efficiency per watt, behind security.** Every profile, from a server to a laptop or a phone, gets the most work out of each joule and each byte: idle hardware sleeps, background work waits or runs on efficient cores, and unused memory is given back. An efficiency measure is accepted only when it weakens no security property and, under the performance policy, leaves no benchmark median worse; otherwise it is left out.
 - **Own design, audited code.** The design is ours; the code is audited or widely used wherever such code exists. An audited or widely used `no_std` crate replaces our code for the same work, above all in cryptography and in parsers of untrusted input, when it meets the rules of [audited code](dependencies.md), which also lists every part and whether it is switched. Our code stays where no such crate exists, for our own formats, and in the small trusted core of the kernel. No third-party drivers in the base. Every external crate is checked (`cargo xtask deny`) and reviewed (`cargo xtask vet`); host tooling may also use crates that do not ship, such as libfuzzer-sys, proptest and Loom.
-- **Every standard in the base, every product outside it.** The base has a driver for every documented, open hardware standard, listed in the [standards table](architecture.md#drivers-by-standard-not-by-product), so one driver serves every compliant device from every vendor, and it has no other driver. A driver for one vendor's chip or family, or for closed or undocumented hardware, is never part of the base: it is a [driver capsule](capsules.md#drivers-as-capsules). Every driver, those of the base included, runs isolated in user space; the kernel holds none. Base drivers are written from published specifications and datasheets under the base's MIT licence, and no code is copied or ported from other systems' drivers, such as Linux's GPL ones. A driver under the GPL or another licence can only be an optional third-party capsule.
+- **Every standard in the base, every product outside it.** The base has a driver for every open, documented hardware standard, listed in the [standards table](architecture.md#drivers-by-standard-not-by-product), so one driver serves every compliant device from every vendor, and it has no other driver. A driver for one vendor's chip or family, or for closed or undocumented hardware, is never part of the base: it is a [driver capsule](capsules.md#drivers-as-capsules). Every driver, those of the base included, runs isolated in user space; the kernel holds none. Base drivers are written under the base's MIT licence from published specifications and datasheets, or, for a platform documented only that way, from its BSD- or MIT-licensed reference drivers and headers; no code is copied or ported from other systems' drivers, such as Linux's GPL ones. A driver under the GPL or another licence can only be an optional third-party capsule.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust. The heap allocator and the user runtime's DMA, shared-memory and allocator code are still exceptions, listed in [Known debt](debt.md#known-debt).
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.

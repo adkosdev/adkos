@@ -14,9 +14,10 @@ Every rule below answers a real failure of another system; the
 
 - **The base**: loader, kernel, system services and the drivers by standard,
   built together as one signed, versioned image. Drivers live in the base
-  because they are few, generic and our own; testing them together removes the
+  because they are generic and our own; testing them together removes the
   combinations that break other systems. Drivers as separate packages wait
-  until there are third-party drivers, which ship as capsules
+  until the first driver for one vendor's chip, ours or a third party's, which
+  ships as a capsule
   ([capsules](capsules.md#drivers-as-capsules)).
 - **Packages**: apps, and later whole environments such as a desktop. A
   package is a signed manifest that lists its blobs by hash, as in Fuchsia.

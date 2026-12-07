@@ -152,7 +152,8 @@ no launcher.
   profile routes it only to who needs it: the card reader only to the cash
   machine capsule. Class protocols follow API levels, so a base update does not
   break a driver built for an earlier level.
-- Third-party drivers are allowed only under these conditions:
+- Drivers outside the base, ours for one vendor's chips or a third party's,
+  are allowed only under these conditions:
   - never in the kernel or the base, which ships only its own drivers by
     standard;
   - only on machines with an IOMMU: without one they are not loaded;
