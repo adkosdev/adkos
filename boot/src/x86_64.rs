@@ -1,5 +1,8 @@
 use crate::uefi::Status;
 
+/// Where the firmware finds the loader on x86-64: the removable-media path.
+pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
 pub type Table = [u64; 512];
 
 pub const PRESENT: u64 = 1;

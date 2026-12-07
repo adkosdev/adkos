@@ -6,10 +6,18 @@ use adkos_keys::List;
 use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
 use crate::{BootError, Console, Image, check};
 
-const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
+const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
 const KERNEL_AT: usize = PAGE_SIZE;
 const MAX_SLOTS: usize = 4;
+
+/// Says why the boot disk gives no base slots, so the ESP files boot.
+fn without_slots(firmware: &Firmware, reason: &str) {
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: no base slots on the boot disk ({reason})"
+    );
+}
 
 /// The image of the base slot to boot, checked against `list` and the
 /// floor `kept` in the TPM, and the floor in force; `None` without slots.
@@ -19,22 +27,18 @@ pub fn boot(
     kept: u64,
 ) -> Result<Option<(Image, u64)>, BootError> {
     let buffer = firmware.allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)?;
-    let mut found = None;
-    for mut disk in firmware.disks() {
-        let Some(table) = Table::load(&mut disk, &mut buffer[..]) else {
-            continue;
-        };
-        if table.slots().next().is_some() {
-            if found.is_some() {
-                return Err(BootError::SlotDisks);
-            }
-            found = Some(disk);
-        }
-    }
-    let Some(mut disk) = found else {
+    let Some(mut disk) = firmware.boot_disk() else {
+        without_slots(firmware, "no whole disk of 512-byte blocks found");
         return Ok(None);
     };
-    let mut table = Table::load(&mut disk, buffer).ok_or(BootError::SlotTable)?;
+    let Some(mut table) = Table::load(&mut disk, buffer) else {
+        without_slots(firmware, "no valid partition table");
+        return Ok(None);
+    };
+    if table.slots().next().is_none() {
+        without_slots(firmware, "no slot partitions");
+        return Ok(None);
+    }
     let mut indices = [0; MAX_SLOTS];
     let mut slots = [Slot::from_attributes(0); MAX_SLOTS];
     let mut count = 0usize;
@@ -131,15 +135,22 @@ fn read(
             .map(|bytes| u64::from_le_bytes(*bytes))
             .and_then(|value| usize::try_from(value).ok())
     };
-    let (kernel, initrd) = (
+    let (kernel, initrd, loader) = (
         length(16).ok_or(BootError::SlotImage)?,
         length(24).ok_or(BootError::SlotImage)?,
+        length(48).ok_or(BootError::SlotImage)?,
     );
-    let initrd_at = kernel
-        .checked_next_multiple_of(BLOCK)
-        .and_then(|kernel| KERNEL_AT.checked_add(kernel))
-        .ok_or(BootError::SlotImage)?;
-    let total = initrd_at.checked_add(initrd).ok_or(BootError::SlotImage)?;
+    let after = |start: usize, len: usize| {
+        len.checked_next_multiple_of(BLOCK)
+            .and_then(|len| start.checked_add(len))
+            .ok_or(BootError::SlotImage)
+    };
+    let initrd_at = after(KERNEL_AT, kernel)?;
+    let loader_at = after(initrd_at, initrd)?;
+    if loader == 0 {
+        return Err(BootError::SlotImage);
+    }
+    let total = loader_at.checked_add(loader).ok_or(BootError::SlotImage)?;
     let capacity = partition
         .last
         .checked_sub(partition.first)
@@ -167,6 +178,7 @@ fn read(
     Ok(Image {
         kernel: part(KERNEL_AT, kernel)?,
         initrd: part(initrd_at, initrd)?,
+        loader: part(loader_at, loader)?,
         release: image
             .get(32..)
             .and_then(<[u8]>::first_chunk)

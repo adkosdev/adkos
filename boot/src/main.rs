@@ -12,6 +12,11 @@ mod uefi;
 mod usb;
 mod x86_64;
 
+/// The architecture's own layer: page tables, randomness and the loader's
+/// path, for the architecture the loader is built for.
+#[cfg(target_arch = "x86_64")]
+use x86_64 as arch;
+
 use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
@@ -29,8 +34,12 @@ const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const RELEASE: usize = 16;
+/// The parts of a release whose SHA-512 the signature covers: the kernel,
+/// the initrd and the loader.
+const SIGNED_PARTS: usize = 3;
+const HASH: usize = 64;
 const MEASURED_PCR: u32 = 12;
 const OPTIONS_PCR: u32 = 13;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
@@ -41,6 +50,7 @@ const KASLR_ALIGN: u64 = PAGE;
 #[derive(Debug)]
 enum BootError {
     KernelUnreadable(Status),
+    LoaderUnreadable(Status),
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
     OptionsUnmeasured(Status),
@@ -56,7 +66,6 @@ enum BootError {
     ReleaseInvalid,
     BelowFloor(u64, u64),
     FloorUnrecorded,
-    SlotDisks,
     SlotTable,
     SlotImage,
     SlotUnrecorded,
@@ -70,6 +79,9 @@ impl fmt::Display for BootError {
         match self {
             Self::KernelUnreadable(status) => {
                 write!(formatter, "cannot read {KERNEL_PATH} ({status})")
+            }
+            Self::LoaderUnreadable(status) => {
+                write!(formatter, "cannot read {} ({status})", arch::LOADER_PATH)
             }
             Self::KernelInvalid(error) => write!(formatter, "invalid kernel image ({error:?})"),
             Self::CommandLineUnreadable(status) => {
@@ -87,7 +99,7 @@ impl fmt::Display for BootError {
             Self::SignatureUnreadable(status) => {
                 write!(formatter, "cannot read {SIGNATURE_PATH} ({status})")
             }
-            Self::SignatureInvalid => write!(formatter, "kernel or initrd signature is invalid"),
+            Self::SignatureInvalid => write!(formatter, "release signature is invalid"),
             Self::KeysUnreadable(status) => write!(formatter, "cannot read {KEYS_PATH} ({status})"),
             Self::KeysInvalid => write!(formatter, "key list is not signed by the root key"),
             Self::KeysRolledBack(version, seen) => write!(
@@ -104,7 +116,6 @@ impl fmt::Display for BootError {
                 "base version {version} is below the security floor {floor}"
             ),
             Self::FloorUnrecorded => write!(formatter, "cannot record the security floor"),
-            Self::SlotDisks => write!(formatter, "more than one disk holds base slots"),
             Self::SlotTable => write!(formatter, "the partition table of the slots is invalid"),
             Self::SlotImage => write!(formatter, "slot image is invalid"),
             Self::SlotUnrecorded => write!(formatter, "cannot record the boot try"),
@@ -122,6 +133,7 @@ impl BootError {
     const fn status(&self) -> Status {
         match self {
             Self::KernelUnreadable(status)
+            | Self::LoaderUnreadable(status)
             | Self::CommandLineUnreadable(status)
             | Self::OptionsUnmeasured(status)
             | Self::ReleaseUnmeasured(status)
@@ -142,8 +154,7 @@ impl BootError {
             | Self::ReleaseInvalid
             | Self::BelowFloor(..)
             | Self::FloorUnrecorded
-            | Self::SlotImage
-            | Self::SlotDisks => Status::SECURITY_VIOLATION,
+            | Self::SlotImage => Status::SECURITY_VIOLATION,
         }
     }
 }
@@ -293,6 +304,9 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
 struct Image {
     kernel: &'static [u8],
     initrd: &'static [u8],
+    /// The loader the release was signed with: in a slot, the copy it holds;
+    /// on the ESP, the file the firmware starts.
+    loader: &'static [u8],
     release: &'static [u8; RELEASE],
     signature: &'static [u8; adkos_sign::SIGNATURE],
     confirmed: bool,
@@ -304,6 +318,9 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
     let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
+    let loader = firmware
+        .read_file(arch::LOADER_PATH)
+        .map_err(BootError::LoaderUnreadable)?;
     let signature = firmware
         .read_file(SIGNATURE_PATH)
         .map_err(BootError::SignatureUnreadable)?
@@ -317,6 +334,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
     Ok(Image {
         kernel,
         initrd,
+        loader,
         release,
         signature,
         confirmed: true,
@@ -329,14 +347,18 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
 /// answers the floor in force, raised to the image's own when it is
 /// confirmed.
 fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Result<u64, BootError> {
-    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 128];
+    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + SIGNED_PARTS * HASH];
     let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
     let (record, hashes) = rest.split_at_mut(RELEASE);
     domain.copy_from_slice(BOOT_DOMAIN);
     record.copy_from_slice(image.release);
-    let (kernel_hash, initrd_hash) = hashes.split_at_mut(64);
-    kernel_hash.copy_from_slice(&adkos_sign::sha512(image.kernel));
-    initrd_hash.copy_from_slice(&adkos_sign::sha512(image.initrd));
+    for (hash, part) in
+        hashes
+            .chunks_exact_mut(HASH)
+            .zip([image.kernel, image.initrd, image.loader])
+    {
+        hash.copy_from_slice(&adkos_sign::sha512(part));
+    }
     if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
         return Err(BootError::SignatureInvalid);
     }
