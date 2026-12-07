@@ -76,6 +76,7 @@ that guards the most, or faces the most hostile input, first.
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
 | GPT (`libs/gpt`) | no `no_std` crate |
+| FAT32 image writer (`xtask/src/fat.rs`) | a host tool that writes the ESP image from our own build tree and parses nothing; `fatfs`, the common crate, would need its own review under `cargo vet` for about 400 lines that only write |
 | TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |

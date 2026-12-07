@@ -6,7 +6,7 @@ use adkos_crypto::sha256;
 
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
-    hash_list, image_digest, sign,
+    hash_list, image_digest, sign, staging,
 };
 
 const OPTIONAL: usize = 0x58;
@@ -362,4 +362,195 @@ fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
             .windows(signer_tail.len())
             .any(|window| window == signer_tail)
     );
+}
+
+const STAGING_LEN: u64 = 64 * 1024;
+/// Where a header's checksum starts: magic, generation, count and four
+/// entries.
+const STAGING_BODY: usize = 14 + 4 + 1 + 4 * 61;
+
+/// A staging partition in memory.
+struct Disk(Vec<u8>);
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "offsets inside a small test disk"
+)]
+impl Disk {
+    fn new() -> Self {
+        Self(std::vec![0; usize::try_from(STAGING_LEN).unwrap()])
+    }
+
+    fn write(&mut self, offset: u64, bytes: &[u8]) {
+        let at = usize::try_from(offset).unwrap();
+        self.0[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn read(&self, offset: u64, len: usize) -> &[u8] {
+        let at = usize::try_from(offset).unwrap();
+        &self.0[at..at + len]
+    }
+
+    fn newest(&self) -> Option<staging::Header> {
+        let copies = staging::COPY_OFFSETS.map(|offset| self.read(offset, staging::SECTOR));
+        staging::newest(copies, STAGING_LEN)
+    }
+
+    /// Writes `staged`'s payloads, then its header when `header` is set.
+    fn apply(&mut self, staged: &staging::Staged, payloads: &[&[u8]], header: bool) {
+        for (entry, payload) in staged.entries.iter().zip(payloads) {
+            self.write(entry.offset, payload);
+        }
+        if header {
+            self.write(staged.header_offset, &staged.header);
+        }
+    }
+
+    /// Whether every payload of the newest header reads back whole.
+    fn whole(&self) -> bool {
+        self.newest()
+            .unwrap()
+            .entries
+            .iter()
+            .all(|entry| entry.holds(self.read(entry.offset, usize::try_from(entry.len).unwrap())))
+    }
+}
+
+/// `header` with its body changed by `change` and its checksum made again,
+/// as someone with the disk would.
+fn forge(header: &[u8; staging::SECTOR], change: impl FnOnce(&mut [u8])) -> [u8; staging::SECTOR] {
+    let mut forged = *header;
+    change(&mut forged[..STAGING_BODY]);
+    let digest = adkos_crypto::sha384(&forged[..STAGING_BODY]);
+    forged[STAGING_BODY..STAGING_BODY + 48].copy_from_slice(&digest);
+    forged
+}
+
+#[test]
+fn staging_alternates_copies_and_halves() {
+    use staging::Kind;
+    let mut disk = Disk::new();
+    assert_eq!(disk.newest(), None);
+    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"loader")]).unwrap();
+    assert_eq!((first.copy, first.header_offset), (0, 0));
+    assert_eq!(first.entries[0].offset, staging::PAYLOADS);
+    disk.apply(&first, &[b"loader"], true);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    assert!(disk.whole());
+    assert!(!newest.entries[0].holds(b"loadex"));
+
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let second = staging::stage(Some(&newest), STAGING_LEN, &payloads).unwrap();
+    let half = staging::PAYLOADS + (STAGING_LEN - staging::PAYLOADS) / 2;
+    assert_eq!((second.copy, second.header_offset), (1, 4096));
+    let offsets: Vec<u64> = second.entries.iter().map(|entry| entry.offset).collect();
+    assert_eq!(offsets, [half, half + 512]);
+
+    disk.apply(&second, &[b"db", b"pk"], false);
+    assert_eq!(disk.newest(), Some(newest), "payloads alone change nothing");
+    assert!(disk.whole());
+    disk.apply(&second, &[], true);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (1, 1));
+    assert_eq!(newest.entries, second.entries);
+    assert!(disk.whole());
+
+    let third = staging::stage(Some(&newest), STAGING_LEN, &[]).unwrap();
+    assert_eq!((third.copy, third.entries.len()), (0, 0));
+}
+
+#[test]
+fn staging_survives_a_torn_header() {
+    use staging::Kind;
+    let mut disk = Disk::new();
+    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"old")]).unwrap();
+    disk.apply(&first, &[b"old"], true);
+    let second = staging::stage(
+        disk.newest().as_ref(),
+        STAGING_LEN,
+        &[(Kind::SignedLoader, b"new")],
+    )
+    .unwrap();
+    disk.apply(&second, &[b"new"], false);
+    disk.write(second.header_offset, &second.header[..100]);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    assert!(disk.whole());
+}
+
+#[test]
+fn staging_refuses_bad_plans() {
+    use staging::Kind;
+    let big = std::vec![0; usize::try_from(STAGING_LEN).unwrap() / 2];
+    assert_eq!(
+        staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, &big)]),
+        None
+    );
+    let huge = std::vec![0; usize::try_from(staging::MAX_PAYLOAD).unwrap() + 1];
+    assert_eq!(
+        staging::stage(None, u64::MAX, &[(Kind::SignedLoader, &huge)]),
+        None
+    );
+    assert_eq!(staging::stage(None, staging::PAYLOADS - 1, &[]), None);
+    let twice: [(Kind, &[u8]); 2] = [(Kind::Database, b"a"), (Kind::Database, b"b")];
+    assert_eq!(staging::stage(None, STAGING_LEN, &twice), None);
+    let five: [(Kind, &[u8]); 5] = [
+        (Kind::SignedLoader, b"a"),
+        (Kind::Database, b"b"),
+        (Kind::KeyExchangeKey, b"c"),
+        (Kind::PlatformKey, b"d"),
+        (Kind::SignedLoader, b"e"),
+    ];
+    assert_eq!(staging::stage(None, STAGING_LEN, &five), None);
+    let last = staging::Header {
+        copy: 0,
+        generation: u32::MAX,
+        entries: Vec::new(),
+    };
+    assert_eq!(staging::stage(Some(&last), STAGING_LEN, &[]), None);
+}
+
+#[test]
+fn staging_refuses_hostile_headers() {
+    use staging::Kind;
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let staged = staging::stage(None, STAGING_LEN, &payloads).unwrap();
+    let mut disk = Disk::new();
+    disk.write(0, &staged.header);
+    assert!(disk.newest().is_some());
+    assert_eq!(
+        staging::newest([&staged.header, &[]], staging::PAYLOADS + 512),
+        None
+    );
+
+    let mut flipped = staged.header;
+    flipped[20] ^= 1;
+    // Entries start after the magic, the generation and the count; an
+    // entry is its kind, its offset (8 bytes), its length (4) and digest.
+    let first = 14 + 4 + 1;
+    let second = first + 61;
+    let hostile: [[u8; staging::SECTOR]; 8] = [
+        flipped,
+        forge(&staged.header, |body| body[0] = b'b'),
+        forge(&staged.header, |body| body[first - 1] = 5),
+        forge(&staged.header, |body| body[first] = 9),
+        forge(&staged.header, |body| body[second] = Kind::Database as u8),
+        forge(&staged.header, |body| body[first + 1] |= 1),
+        forge(&staged.header, |body| body[first + 1..first + 9].fill(0xff)),
+        forge(&staged.header, |body| {
+            body[first + 9..first + 13].fill(0xff);
+        }),
+    ];
+    for header in hostile {
+        assert_eq!(staging::newest([&header, &[0; 512]], STAGING_LEN), None);
+        assert_eq!(staging::newest([&header, &[0; 512]], u64::MAX), None);
+    }
+    let past_half = forge(&staged.header, |body| {
+        let in_the_other_half = (STAGING_LEN - 1024).to_le_bytes();
+        body[first + 1..first + 9].copy_from_slice(&in_the_other_half);
+    });
+    assert_eq!(staging::newest([&past_half, &[]], STAGING_LEN), None);
+    let wrong_half = staging::newest([&[0; 512], &staged.header], STAGING_LEN);
+    assert_eq!(wrong_half, None);
 }

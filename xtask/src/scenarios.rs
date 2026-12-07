@@ -1395,8 +1395,10 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     Ok(())
 }
 
+/// Fails if any of `clear_text` is found on the installed disk at `disk`
+/// outside its ESP and base slot, which hold the system in clear.
 fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
-    let image = fs::read(disk)?;
+    let image = slots::outside_the_system(disk)?;
     for clear in clear_text {
         if image.windows(clear.len()).any(|window| window == *clear) {
             return Err(format!(
@@ -1598,7 +1600,7 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     let plain = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let encrypted = plain.disk().with_extension("encrypted");
     fs::rename(plain.disk(), &encrypted)?;
-    qemu::scratch_disk(esp, false)?;
+    qemu::plain_installed_disk(esp)?;
     let mut session = plain.boot()?;
     session.sees(
         "adkos: process 14 says files refused a volume without encryption on an encrypted machine",

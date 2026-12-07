@@ -28,6 +28,7 @@ pub use variable::{ATTRIBUTES, Time, Update, Variable, certificate_list, hash_li
 
 mod der;
 mod sign;
+pub mod staging;
 mod variable;
 
 const DOS_SIGNATURE: &[u8; 2] = b"MZ";

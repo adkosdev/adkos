@@ -383,3 +383,59 @@ fn finds_partitions_by_kind() {
     assert_eq!(slots, [64, 1024]);
     assert_eq!(table.of_kind(super::REPORTS).count(), 0);
 }
+
+#[test]
+fn a_backup_alone_cannot_open_the_front_tables_to_partitions() {
+    let (_, entries) = table();
+    let last = DISK - 1;
+    for (first_usable, last_usable) in [(0, DISK - 34), (33, DISK - 34), (34, DISK - 33)] {
+        let layout = Layout {
+            current: last,
+            alternate: 1,
+            first_usable,
+            last_usable,
+            entries: last - 32,
+            disk: [9; 16],
+        };
+        let mut block = [0; BLOCK];
+        seal(&layout, &mut block, &entries).unwrap();
+        assert!(
+            Header::parse(&block, last).is_none(),
+            "usable {first_usable}..={last_usable}"
+        );
+    }
+}
+
+fn data_disk(partitions: &[([u8; 16], (u64, u64))]) -> Memory {
+    let mut disk = memory();
+    let mut entries = vec![0; 128 * 128];
+    for (index, (kind, range)) in partitions.iter().enumerate() {
+        entry(&mut entries, index, *kind, [3; 16], *range, 0).unwrap();
+    }
+    for (chunk, block) in entries.chunks(BLOCK).zip(&mut disk.0[2..]) {
+        block.copy_from_slice(chunk);
+    }
+    reseal_primary(&mut disk, DISK - 1, DISK - 34);
+    disk.0[usize::try_from(DISK - 1).unwrap()][0] ^= 1;
+    disk
+}
+
+#[test]
+fn the_data_partition_must_be_unique_and_apart() {
+    let data = super::DATA;
+    for (partitions, expected) in [
+        (&[(SLOT, (64, 1023)), (data, (1024, 2047))][..], Some(1024)),
+        (&[(SLOT, (64, 1023)), (data, (1000, 2047))][..], None),
+        (&[(data, (64, 1023)), (data, (1024, 2047))][..], None),
+        (&[(SLOT, (64, 1023))][..], None),
+    ] {
+        let mut disk = data_disk(partitions);
+        let mut buffer = vec![0; super::TABLE_BUFFER];
+        let table = super::Table::load(&mut disk, &mut buffer).unwrap();
+        assert_eq!(
+            table.sole(data).map(|partition| partition.first),
+            expected,
+            "{partitions:?}"
+        );
+    }
+}

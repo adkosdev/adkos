@@ -3,6 +3,17 @@
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
+/// The partition type of an EFI system partition,
+/// C12A7328-F81F-11D2-BA4B-00A0C93EC93B as GPT stores it.
+pub const ESP: [u8; 16] = [
+    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
+];
+/// The partition type of an installed disk's staging partition; see
+/// `docs/installer.md`.
+pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";
+/// The partition type of an installed disk's data partition; see
+/// `docs/installer.md`.
+pub const DATA: [u8; 16] = *b"adkos-data\0\0\0\0\0\0";
 /// The partition type of the zone a USB stick keeps boot reports in; see
 /// `docs/boot.md`.
 pub const REPORTS: [u8; 16] = *b"adkos-reports\0\0\0";
@@ -63,11 +74,28 @@ impl Header {
             && header
                 .room(at)
                 .is_some_and(|room| len.div_ceil(BLOCK) as u64 <= room)
+            && header.spares_both_copies(at, len)
             && entry_size >= ENTRY
             && entry_size.is_power_of_two()
             && len <= MAX_ENTRIES
             && word(block, 16)? == header_crc(block, size);
         valid.then_some(header)
+    }
+
+    /// Whether the usable blocks leave room, at the start of the disk, for the
+    /// protective MBR, the primary header and its entries, and at the end for
+    /// the backup entries and header, so that writing a partition never
+    /// overwrites a table even when only one copy was read.
+    fn spares_both_copies(&self, at: u64, len: usize) -> bool {
+        let blocks = len.div_ceil(BLOCK) as u64;
+        let backup = at.max(self.alternate);
+        blocks
+            .checked_add(2)
+            .is_some_and(|front| front <= self.first_usable)
+            && self
+                .last_usable
+                .checked_add(blocks)
+                .is_some_and(|end| end < backup)
     }
 
     /// The blocks between the entries and what follows them: the first usable
@@ -342,6 +370,23 @@ impl<'a> Table<'a> {
 
     pub fn slots(&self) -> impl Iterator<Item = (usize, Partition)> + '_ {
         self.of_kind(SLOT)
+    }
+
+    /// The only partition of type `kind`, when there is exactly one and it
+    /// overlaps no other partition.
+    #[must_use]
+    pub fn sole(&self, kind: [u8; 16]) -> Option<Partition> {
+        let mut found = self.of_kind(kind);
+        let (index, partition) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let count = self.first().map_or(0, |(header, _)| header.count as usize);
+        let overlaps = (0..count)
+            .filter(|&other| other != index)
+            .filter_map(|other| self.partition(other))
+            .any(|other| other.first <= partition.last && partition.first <= other.last);
+        (!overlaps).then_some(partition)
     }
 
     /// The partitions of type `kind`, with their indices.

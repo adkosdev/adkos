@@ -10,8 +10,9 @@ come with the rest of item 10.
 
 ## One disk, five partitions
 
-Today a test machine has the loader on an ESP, its base slots on a second
-disk and its volume on a third, whole. An installed machine has one GPT disk
+A test machine without a TPM has the loader on an ESP drive, its base slots
+on a second disk and its volume on a third, whole; one with a TPM boots an
+installed disk. An installed machine has one GPT disk
 with a protective MBR, the same on x86-64 and AArch64:
 
 | Partition | Type | Size | Holds |
@@ -48,8 +49,19 @@ The staging partition is how the running system, which cannot write the ESP
 or set firmware variables, hands work to the loader. It holds two copies of
 a small header, as the volume header area does, so a power loss in a write
 leaves the older copy whole. A header has a magic (`adkos-stage-1`), a
-generation, a list of entries (kind, offset, length, SHA-384) and a SHA-384
-over all that. The kinds:
+generation, a list of up to four entries (kind, offset, length, SHA-384)
+and a SHA-384 over all that. The copies are one sector each, at bytes 0 and
+4096, so writing one never touches the other even on a disk of 4 KiB
+sectors. The rest of the partition, from byte 8192, is split in two halves,
+one for each copy: a writer puts the payloads in the half of the older
+copy, each from a sector, flushes, then writes that copy's header one
+generation on, so the newer copy and its payloads stay whole until the new
+ones are complete. A reader takes the copy with the highest generation
+among those whose checksum holds and whose payloads each lie in its own
+half, on a sector, with a kind of their own and at most 2 MiB long, so a
+partition someone changed can make it read nothing, but never outside the
+partition or into a large buffer (`libs/secure-boot`, `staging`). The
+kinds:
 
 - **signed loader**: the running loader with its Authenticode signature;
 - **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's
@@ -94,9 +106,12 @@ Each step is a small pull request with its own scenario.
 
 1. The disk layout and staging format in a library (`libs/gpt` types and a
    staging reader and writer), and `cargo xtask` building one installed disk
-   for every scenario.
-2. The loader finding its slots, staging and data partition on its own disk,
-   and `files` taking the data partition.
+   (done for the scenarios with a TPM; the others keep an ESP drive and a
+   scratch disk, since they test drivers and the boot of the ESP files that
+   install media use).
+2. `files` taking the data partition (done; the TPM scenarios boot a disk
+   with one), and the loader finding its slots, staging and data partition
+   on its own disk.
 3. `adkos-slot-2` with the loader, and `users` staging the signed loader and
    variable writes.
 4. The loader applying staging in setup mode; a scenario on OVMF's Secure

@@ -202,12 +202,20 @@ impl Machine {
         sibling(&self.esp, "scratch.img")
     }
 
+    /// Whether the machine boots one installed disk, attached where other
+    /// machines have the scratch disk, instead of an ESP drive and a scratch
+    /// disk: every machine with a TPM does.
+    pub const fn installed(&self) -> bool {
+        self.tpm.is_some()
+    }
+
     /// Where swtpm keeps the TPM's state between boots.
     pub fn tpm_state(&self) -> PathBuf {
         sibling(&self.esp, "tpm")
     }
 
-    /// Boots from the scratch disk a previous boot left, instead of a new one.
+    /// Boots from the scratch disk a previous boot left, instead of a new one;
+    /// an installed disk first gets the ESP and base slot of the ESP directory.
     pub fn kept_disk(self) -> Self {
         Self { kept: true, ..self }
     }
@@ -287,6 +295,42 @@ impl Machine {
         options
     }
 
+    /// The scratch disk to attach: the one a previous boot left, an
+    /// installed one first refreshed from the ESP directory, or a new one.
+    fn scratch_drive(&self) -> Result<PathBuf> {
+        if !self.kept {
+            return scratch_disk(&self.esp, self.installed());
+        }
+        if self.installed() {
+            crate::slots::refresh_installed_disk(&self.disk(), &self.esp)?;
+        }
+        Ok(self.disk())
+    }
+
+    /// The drives the firmware boots from, unless the installed disk holds
+    /// them: the ESP image, and the slot disk when the machine has one.
+    fn boot_drives(&self) -> Result<Vec<String>> {
+        let mut drives = Vec::new();
+        if !self.installed() {
+            let esp = escape(&esp_image(&self.esp)?);
+            drives.extend([
+                "-drive".to_owned(),
+                format!("if=virtio,format=raw,readonly=on,file={esp}"),
+            ]);
+        }
+        if self.slots && self.installed() {
+            return Err("an installed machine boots the slots of its own disk".into());
+        }
+        if self.slots {
+            let slots = escape(&self.slot_disk());
+            drives.extend([
+                "-drive".to_owned(),
+                format!("if=virtio,format=raw,file={slots}"),
+            ]);
+        }
+        Ok(drives)
+    }
+
     fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
         let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
@@ -334,13 +378,7 @@ impl Machine {
                 "-drive",
                 &format!("if=pflash,format=raw,file={}", escape(&variables)),
             ])
-            .args([
-                "-drive",
-                &format!(
-                    "if=virtio,format=raw,readonly=on,file=fat:{}",
-                    escape(&self.esp)
-                ),
-            ])
+            .args(self.boot_drives()?)
             .args([
                 "-netdev",
                 &format!(
@@ -349,14 +387,6 @@ impl Machine {
                 "-device",
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
-            .args(if self.slots {
-                vec![
-                    "-drive".to_owned(),
-                    format!("if=virtio,format=raw,file={}", escape(&self.slot_disk())),
-                ]
-            } else {
-                Vec::new()
-            })
             .args(self.iommu.map_or(Vec::new(), |device| {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
@@ -374,17 +404,10 @@ impl Machine {
                 Vec::new()
             })
             .args([
-                "-drive",
-                &format!(
-                    "if=none,id=scratch,format=raw,file={}",
-                    escape(&if self.kept {
-                        self.disk()
-                    } else {
-                        scratch_disk(&self.esp, self.tpm.is_some())?
-                    })
-                ),
-                "-device",
-                self.scratch,
+                "-drive".to_owned(),
+                format!("if=none,id=scratch,format=raw,file={}", escape(&self.scratch_drive()?)),
+                "-device".to_owned(),
+                self.scratch.to_owned(),
             ]);
         Ok((command, [echo_port, stream_port]))
     }
@@ -472,6 +495,15 @@ fn window() -> &'static str {
         || env::var_os("DISPLAY").is_some()
         || env::var_os("WAYLAND_DISPLAY").is_some();
     if desktop { "default" } else { "none" }
+}
+
+/// Writes the FAT32 image of the directory `esp`, which the firmware boots
+/// from, and returns its path. Only blocks holding data are written, so the
+/// image takes little room on the host.
+fn esp_image(esp: &Path) -> Result<PathBuf> {
+    let path = sibling(esp, "esp.img");
+    crate::slots::write_sparse(&path, &crate::fat::image(esp, 0)?)?;
+    Ok(path)
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -743,16 +775,31 @@ impl Drop for Session {
     }
 }
 
-/// Writes the scratch disk: blank, marked for `files` to format encrypted,
-/// or as a plain volume with the signed programs.
-pub fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
+/// Writes the scratch disk: on an installed machine, an installed disk
+/// whose data partition is marked for `files` to format encrypted;
+/// otherwise a whole disk holding a plain volume with the signed programs.
+pub fn scratch_disk(esp: &Path, installed: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
-    if blank {
-        let mut image = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
-        image[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
-        fs::write(&path, image)?;
-        return Ok(path);
+    if installed {
+        let mut volume = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
+        volume[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
+        crate::slots::write_installed_disk(&path, esp, &volume)?;
+    } else {
+        fs::write(&path, plain_volume(esp)?)?;
     }
+    Ok(path)
+}
+
+/// Writes an installed disk whose data partition holds a plain volume, in
+/// place of the scratch disk.
+pub fn plain_installed_disk(esp: &Path) -> Result {
+    let path = sibling(esp, "scratch.img");
+    crate::slots::write_installed_disk(&path, esp, &plain_volume(esp)?)
+}
+
+/// A plain volume holding `/bin/hello` signed, and `/bin/bad` whose
+/// signature does not match.
+fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
     let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;
     let program = adkos_initrd::files(&initrd)
         .find_map(|file| file.ok().filter(|file| file.name == SCRATCH_PROGRAM))
@@ -782,8 +829,7 @@ pub fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
             volume.write_at(inode, offset, chunk).map_err(fs_error)?;
         }
     }
-    fs::write(&path, disk.0.concat())?;
-    Ok(path)
+    Ok(disk.0.concat())
 }
 
 struct Disk(Vec<[u8; adkos_fs::BLOCK]>);
