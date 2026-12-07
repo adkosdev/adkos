@@ -1493,8 +1493,12 @@ or in its place, by mistake is not shown. Creating a user prints its recovery ke
 CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
 `tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
-`swtpm_setup` when the TPM is new) and a blank scratch disk whose only
-partition is a data partition, expects the
+`swtpm_setup` when the TPM is new) and boots one installed disk
+([installer](installer.md)) in place of the ESP drive and scratch disk: the
+ESP image, base slot A holding the base and confirmed, an empty slot B, an
+empty staging partition and a blank data partition. A kept disk gets the ESP
+and base slot of the ESP directory again before each boot, so a scenario
+changes what boots as it did with the ESP drive. The scenario expects the
 measurement and a seal with `bank=sha384 aes=256`,
 answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and

@@ -3,6 +3,11 @@
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
+/// The partition type of an EFI system partition,
+/// C12A7328-F81F-11D2-BA4B-00A0C93EC93B as GPT stores it.
+pub const ESP: [u8; 16] = [
+    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
+];
 /// The partition type of an installed disk's staging partition; see
 /// `docs/installer.md`.
 pub const STAGING: [u8; 16] = *b"adkos-staging\0\0\0";

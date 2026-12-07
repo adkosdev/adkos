@@ -105,7 +105,9 @@ Each step is a small pull request with its own scenario.
 
 1. The disk layout and staging format in a library (`libs/gpt` types and a
    staging reader and writer), and `cargo xtask` building one installed disk
-   for every scenario.
+   (done for the scenarios with a TPM; the others keep an ESP drive and a
+   scratch disk, since they test drivers and the boot of the ESP files that
+   install media use).
 2. `files` taking the data partition (done; the TPM scenarios boot a disk
    with one), and the loader finding its slots, staging and data partition
    on its own disk.

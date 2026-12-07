@@ -13,7 +13,7 @@ use std::path::Path;
 use crate::Result;
 
 /// The size of the image: 64 MiB, enough clusters for FAT32.
-const SECTORS: u32 = 131_072;
+pub const SECTORS: u32 = 131_072;
 const SECTOR: usize = 512;
 const RESERVED: u32 = 32;
 const FATS: u32 = 2;
