@@ -1154,14 +1154,17 @@ release index again, written only with this key, writes the key list version
 and floor the loader enforced (read from `/sys/release`), and then seals.
 Once the volume is mounted it keeps the key's blob, pinned to that primary
 as a sealed blob is, in `/users/.secure-boot` (no account name has a dot),
-and on every boot checks that the TPM loads it. `users` prints a fingerprint of it, the first eight bytes of the
-SHA-256 of its modulus (`users secure boot key 0123456789abcdef certified`), and the
-TPM scenarios check that it stays the same on the same TPM and changes with a
-new one. When `/users/.secure-boot-certificate` does not hold this key's
-self-signed certificate yet ([Secure Boot](secure-boot.md)), the key signs
-one (`TPM2_Sign` through a salted HMAC session, as the release index is
-written) and `users` keeps it there; a new key gets a new certificate.
-Nothing else signs with the key yet. A TPM may take many seconds to make an
+and on every boot checks that the TPM loads it. `users` prints a
+fingerprint of it, the first eight bytes of the SHA-256 of its modulus
+(`users secure boot key 0123456789abcdef certified`), and the TPM scenarios
+check that it stays the same on the same TPM and changes with a new one.
+When `/users/.secure-boot-certificate` does not hold this key's self-signed
+certificate yet ([Secure Boot](secure-boot.md)), the key signs one
+(`TPM2_Sign` through a salted HMAC session, as the release index is
+written; the signature is taken only with the TPM's HMAC over its answer)
+and `users` keeps it there; a new key gets a new certificate. A kept
+certificate is checked to be byte for byte this key's, not its signature,
+since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
 RSA key; it happens on every new seal, at setup and when the disk is sealed
 to a new TPM.
 

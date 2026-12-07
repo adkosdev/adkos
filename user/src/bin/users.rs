@@ -494,22 +494,33 @@ impl Tpm {
         }
         let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key")?;
         let loaded = self.handle(&load)?;
-        let hash = key.profile.hash;
-        let signed = self
-            .start_session(primary, hash, SessionKind::Hmac)
-            .and_then(|session| {
-                let keyed = adkos_tpm::with_auth(&session, key_auth);
-                let fresh = Self::nonce(hash)?;
-                let command = adkos_tpm::sign((loaded, &key.name), digest, &keyed, &fresh);
-                let signed = self.call(&command).and_then(|answer| {
-                    adkos_tpm::signature(&answer, &keyed, &fresh).map_err(|_| "refused")
-                });
-                if signed.is_err() {
-                    let _ = self.call(&adkos_tpm::flush(session.handle));
-                }
-                signed
-            });
+        let signed = self.sign_loaded(primary, (loaded, &key.name), key_auth, digest);
         let _ = self.call(&adkos_tpm::flush(loaded));
+        signed
+    }
+
+    /// Has the loaded `key` sign `digest`, proving `key_auth` through a
+    /// salted HMAC session on the key's name hash; the session is flushed
+    /// unless the TPM closed it by answering.
+    fn sign_loaded(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: (u32, &[u8]),
+        key_auth: &[u8],
+        digest: &[u8; 32],
+    ) -> Result<[u8; MODULUS], Failure> {
+        let hash = primary.hash;
+        let fresh = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let keyed = adkos_tpm::with_auth(&session, key_auth);
+        let signed = self
+            .call(&adkos_tpm::sign(key, digest, &keyed, &fresh))
+            .and_then(|answer| {
+                adkos_tpm::signature(&answer, &keyed, &fresh).map_err(|_| "refused")
+            });
+        if signed.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
         signed
     }
 
@@ -2242,7 +2253,6 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
     tag
 }
 
-/// The Secure Boot key's auth value, derived from the `machine` secret.
 /// Makes the self-signed certificate of the Secure Boot key `blob`, used
 /// with `key_auth`, unless the kept one is already this key's: a new seal
 /// makes a new key.
@@ -2261,6 +2271,7 @@ fn certify(
     files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
 }
 
+/// The Secure Boot key's auth value, derived from the `machine` secret.
 fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
     let mut auth = [0; 32];
     auth.copy_from_slice(&adkos_crypto::derive(machine, SIGNING_AUTH, b"")[..32]);

@@ -1085,44 +1085,66 @@ fn the_release_index_is_read_and_measured_as_the_loader_does() {
 
 #[test]
 fn the_secure_boot_key_signs_a_digest_with_its_own_scheme() {
-    let session = test_session(Hash::Sha256);
-    let digest = [0x5c; 32];
-    let command = sign(
-        (0x8000_0001, &PARENT_NAME),
-        &digest,
-        &session,
-        &CALLER_NONCE,
-    );
-    let parameters = [&[0, 32][..], &digest, &hex("00108024400000070000")].concat();
-    assert_eq!(command[6..10], SIGN.to_be_bytes());
-    assert_eq!(command[10..14], 0x8000_0001u32.to_be_bytes());
-    assert!(command.ends_with(&parameters));
-    let cp_hash =
-        Hash::Sha256.digest(&[&SIGN.to_be_bytes()[..], &PARENT_NAME, &parameters].concat());
-    let proof = hmac(
-        Hash::Sha256,
-        &session.key,
-        &[&cp_hash, &CALLER_NONCE, &session.nonce, &[0]],
-    );
-    assert!(command.windows(proof.len()).any(|part| part == proof));
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let session = test_session(hash);
+        let digest = [0x5c; 32];
+        let command = sign(
+            (0x8000_0001, &PARENT_NAME),
+            &digest,
+            &session,
+            &CALLER_NONCE,
+        );
+        let parameters = [&[0, 32][..], &digest, &hex("00108024400000070000")].concat();
+        assert_eq!(command[..2], SESSIONS.to_be_bytes());
+        assert_eq!(
+            command[2..6],
+            u32::try_from(command.len()).unwrap().to_be_bytes()
+        );
+        assert_eq!(command[6..10], SIGN.to_be_bytes());
+        assert_eq!(command[10..14], 0x8000_0001u32.to_be_bytes());
+        assert!(command.ends_with(&parameters));
+        let cp_hash = hash.digest(&[&SIGN.to_be_bytes()[..], &PARENT_NAME, &parameters].concat());
+        let proof = hmac(
+            hash,
+            &session.key,
+            &[&cp_hash, &CALLER_NONCE, &session.nonce, &[0]],
+        );
+        assert!(command.windows(proof.len()).any(|part| part == proof));
+    }
 }
 
 #[test]
 fn a_signature_is_taken_only_with_the_tpm_hmac() {
-    let session = test_session(Hash::Sha256);
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        a_signature_is_taken_only_with_the_tpm_hmac_on(hash);
+    }
+}
+
+fn a_signature_is_taken_only_with_the_tpm_hmac_on(hash: Hash) {
+    let session = test_session(hash);
     let fresh = [0x44; 4];
     let answer = |code: u32, values: &[u8], key: &[u8]| {
-        let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
-        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+        let rp_hash = hash.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
+        let proof = hmac(hash, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
         let size = u32::try_from(values.len()).unwrap().to_be_bytes();
-        let body = [&size[..], values, &[0, 4], &fresh, &[0, 0, 0x20], &proof].concat();
+        let proof_size = u16::try_from(proof.len()).unwrap().to_be_bytes();
+        let body = [
+            &size[..],
+            values,
+            &[0, 4],
+            &fresh,
+            &[0],
+            &proof_size,
+            &proof,
+        ]
+        .concat();
         let mut bytes = response(0, &body);
         bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
         bytes
     };
-    let rsassa = |hash: &str, len: u16| {
+    let rsassa = |algorithms: &str, len: u16| {
         let signature = vec![0xa7; usize::from(len)];
-        [&hex(hash)[..], &len.to_be_bytes(), &signature].concat()
+        [&hex(algorithms)[..], &len.to_be_bytes(), &signature].concat()
     };
     let read = |answer: Vec<u8>| signature(&answer, &session, &CALLER_NONCE);
     let good = rsassa("0014000b", 256);
@@ -1133,9 +1155,12 @@ fn a_signature_is_taken_only_with_the_tpm_hmac() {
         rsassa("0016000b", 256),
         rsassa("0014000c", 256),
         rsassa("0014000b", 255),
+        rsassa("0014000b", 257),
     ] {
         assert_eq!(read(answer(SIGN, &wrong, &session.key)), Err(MALFORMED));
     }
     let trailing = [&good[..], &[0]].concat();
     assert_eq!(read(answer(SIGN, &trailing, &session.key)), Err(MALFORMED));
+    let refused = response(0x9a2, &[]);
+    assert!(read(refused).is_err());
 }

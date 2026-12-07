@@ -126,7 +126,8 @@ authority for both loaders.
    before the TPM signs, so the signed copy keeps its hash. The PE checksum
    is left as it was, since UEFI does not check it. `users` has the TPM
    sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md));
-   signing the loader comes next. All of it is the same for x86-64 and AArch64 images.
+   signing the loader comes next. All of it is the same for x86-64 and
+   AArch64 images.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and
