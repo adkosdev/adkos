@@ -5,7 +5,9 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, SECTOR},
-    clock, deadline, nvme, pause,
+    clock, deadline,
+    driver::{self, Failure, Step},
+    nvme, pause,
 };
 
 adkos_user::entry!(main);
@@ -91,24 +93,26 @@ struct Controller {
 }
 
 impl Controller {
-    fn open(interrupts: bool) -> Result<Self, Error> {
-        let mut registers = Registers::map(REGISTERS)?;
+    fn open(interrupts: bool) -> Result<Self, Failure> {
+        let mut registers = Registers::map(REGISTERS).step("registers")?;
         let capabilities = u64::from(registers.read(CAPABILITIES))
             | u64::from(registers.read(CAPABILITIES + 4)) << 32;
         if capabilities & NVM_COMMANDS == 0 || (capabilities >> 48) & 0xf != 0 {
-            return Err(Error::WrongObject);
+            return Err(Error::WrongObject).step("capabilities");
         }
-        let depth = nvme::queue_depth(capabilities, DEPTH).ok_or(Error::WrongObject)?;
+        let depth = nvme::queue_depth(capabilities, DEPTH)
+            .ok_or(Error::WrongObject)
+            .step("capabilities")?;
         let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
         let timeout = timeout.max(MIN_TIMEOUT);
         let stride = 4 << (capabilities >> 32 & 0xf);
-        let memory = Dma::allocate(MEMORY, PAGES)?;
+        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
-            memory.bus(ADMIN_SUBMISSION_AT)?,
-            memory.bus(ADMIN_COMPLETION_AT)?,
+            memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
+            memory.bus(ADMIN_COMPLETION_AT).step("memory")?,
         );
         registers.write(CONFIGURATION, 0);
-        settle(&registers, 0, timeout)?;
+        settle(&registers, 0, timeout).step("reset")?;
         let depths = u32::from(depth.saturating_sub(1));
         registers.write(ADMIN_DEPTHS, depths << 16 | depths);
         for (offset, address) in [
@@ -120,7 +124,7 @@ impl Controller {
             registers.write(offset.saturating_add(4), high);
         }
         registers.write(CONFIGURATION, ENTRY_SIZES | ENABLE);
-        settle(&registers, READY, timeout)?;
+        settle(&registers, READY, timeout).step("enable")?;
         let mut controller = Self {
             registers,
             memory,
@@ -133,7 +137,7 @@ impl Controller {
             sectors: 0,
             stuck: false,
         };
-        controller.start()?;
+        controller.start().step("admin commands")?;
         Ok(controller)
     }
 
@@ -314,8 +318,12 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
 }
 
 fn main(argument: u64) -> u64 {
-    let Ok(mut controller) = Controller::open(argument == 1) else {
-        return 1;
+    let mut controller = match Controller::open(argument == 1) {
+        Ok(controller) => controller,
+        Err(failure) => {
+            driver::report(CONSOLE, "nvme", failure);
+            return 1;
+        }
     };
     let code = block::serve(&mut controller, "nvme", CONSOLE, CLIENT);
     controller.reset();

@@ -14,7 +14,9 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MESSAGE, Text, clock, close, deadline, entropy,
+    Dma, Error, MAX_MESSAGE, Text, clock, close, deadline,
+    driver::{self, Step},
+    entropy,
     lane::{self, Bell, Lane},
     pause, port_in, protocol, receive, send,
     virtio::{self, DEVICE_WRITES, Queue},
@@ -81,29 +83,33 @@ struct Card {
 }
 
 impl Card {
-    fn open(interrupts: bool) -> Result<(Self, Mac), Error> {
-        if virtio::begin(DEVICE, MAC_FEATURE)? & MAC_FEATURE == 0 {
-            return Err(Error::NotFound);
+    fn open(interrupts: bool) -> Result<(Self, Mac), driver::Failure> {
+        let features = virtio::begin(DEVICE, MAC_FEATURE).step("features")?;
+        if features & MAC_FEATURE == 0 {
+            return Err(Error::NotFound).step("features");
         }
         let mut mac = [0; 6];
         for (offset, byte) in (virtio::config(interrupts)..).zip(&mut mac) {
-            *byte = port_in(DEVICE, offset)?;
+            *byte = port_in(DEVICE, offset).step("address")?;
         }
-        let mut receive = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
-        let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts)?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES)?;
-        let outgoing = Dma::allocate(MEMORY, 1)?;
+        let mut receive = Queue::open(DEVICE, MEMORY, 0, interrupts).step("queues")?;
+        let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts).step("queues")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
+        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
         let count = u16::try_from(slots.len / SLOT)
-            .map_err(|_| Error::BadAddress)?
+            .map_err(|_| Error::BadAddress)
+            .step("memory")?
             .min(receive.size());
         for slot in 0..count {
-            let physical = slots.bus(usize::from(slot).saturating_mul(SLOT))?;
+            let physical = slots
+                .bus(usize::from(slot).saturating_mul(SLOT))
+                .step("receive buffers")?;
             if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
-                return Err(Error::BadAddress);
+                return Err(Error::BadAddress).step("receive buffers");
             }
-            receive.offer(slot)?;
+            receive.offer(slot).step("receive buffers")?;
         }
-        virtio::ready(DEVICE)?;
+        virtio::ready(DEVICE).step("ready")?;
         Ok((
             Self {
                 receive,
@@ -217,7 +223,13 @@ impl Pool {
 }
 
 fn run(interrupts: bool) -> Result<(), Error> {
-    let (mut card, mac) = Card::open(interrupts)?;
+    let (mut card, mac) = match Card::open(interrupts) {
+        Ok(opened) => opened,
+        Err(failure) => {
+            driver::report(CONSOLE, "net", failure);
+            return Err(failure.error);
+        }
+    };
     let mut pool = Pool {
         bytes: [0; 256],
         used: 256,
