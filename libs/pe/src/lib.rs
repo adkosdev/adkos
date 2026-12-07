@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::Sha256;
 
-pub use sign::{RSA_SIZE, SecureBootKey, attributes_to_sign};
+pub use sign::{RSA_SIZE, SecureBootKey, image_digest};
 
 mod der;
 mod sign;

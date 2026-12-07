@@ -2,7 +2,9 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{RSA_SIZE, SecureBootKey, attributes_to_sign, authenticode_sha256, der};
+use adkos_crypto::sha256;
+
+use super::{RSA_SIZE, SecureBootKey, authenticode_sha256, der, image_digest, sign};
 
 const OPTIONAL: usize = 0x58;
 const CERTIFICATES: usize = 0x18;
@@ -133,65 +135,95 @@ fn key() -> SecureBootKey {
 #[test]
 fn der_lengths_use_the_fewest_bytes() {
     assert_eq!(der::octets(&[7; 3])[..2], [0x04, 3]);
+    assert_eq!(der::octets(&[7; 0x7f])[..2], [0x04, 0x7f]);
     assert_eq!(der::octets(&[7; 0x80])[..3], [0x04, 0x81, 0x80]);
     assert_eq!(der::octets(&[7; 0x100])[..4], [0x04, 0x82, 0x01, 0x00]);
     assert_eq!(der::unsigned(&[0, 0, 0x7f]), [0x02, 1, 0x7f]);
     assert_eq!(der::unsigned(&[0x80]), [0x02, 2, 0, 0x80]);
     assert_eq!(der::unsigned(&[0, 0]), [0x02, 1, 0]);
+    assert_eq!(der::unsigned(&[]), [0x02, 1, 0]);
+}
+
+#[test]
+fn der_sets_sort_their_elements() {
+    let set = der::set_of(&[&der::small(2), &der::null(), &der::small(1)]);
+    assert_eq!(set, [0x31, 8, 0x02, 1, 1, 0x02, 1, 2, 0x05, 0]);
 }
 
 #[test]
 fn the_certificate_and_attributes_match_the_checked_encoding() {
-    let to_sign = key().certificate_to_sign();
     let certificate = key().certificate(&[0x5a; RSA_SIZE]);
-    assert!(
-        certificate
-            .windows(to_sign.len())
-            .any(|part| part == to_sign)
-    );
+    let to_sign_size = usize::from(u16::from_be_bytes([certificate[6], certificate[7]]));
+    let to_sign = &certificate[4..8 + to_sign_size];
+    assert_eq!(sha256(to_sign), key().certificate_digest());
+    let [content_type, message_digest] = sign::attributes(&[0x11; 32]);
+    let attributes = der::set_of(&[&content_type, &message_digest]);
     for (bytes, digest) in [
         (
             to_sign,
-            "50880c946e5bd9f24417882ba6d7a45ac154508c4d739738fbb04f0e864d9d4f",
+            "c6153664dbdde6ec8d37affa56efe4064fee34fa4ff5cdbe269fd26b04df5069",
         ),
         (
-            certificate,
-            "3fb9eaf85e6309774c8dc433f1f3356154a4e1d4bffe27d86b316ced06bfd3e3",
+            &certificate[..],
+            "76ebfb23c1955e79e963a858fd41ed2b8bd1ec562cef02a474dc892221a813d7",
         ),
         (
-            attributes_to_sign(&[0x11; 32]),
+            &attributes[..],
             "3c03a1e1b43f953e10299e958dd2eb33bfcd9a2a58d083b267bb35dcfe542a83",
         ),
     ] {
-        assert_eq!(adkos_crypto::sha256(&bytes).to_vec(), hex(digest));
+        assert_eq!(sha256(bytes).to_vec(), hex(digest));
     }
+}
+
+/// The signature of `image`, with fixed values for the key's signatures.
+fn sign(image: &[u8]) -> Option<Vec<u8>> {
+    key().signed_image(image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
 }
 
 #[test]
 fn signing_appends_a_certificate_table_and_keeps_the_hash() {
+    for machine in [0x8664u16, 0xaa64] {
+        let mut image = unsigned_image();
+        image[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+        let signed = sign(&image).unwrap();
+        assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&image));
+        assert_eq!(signed[..OPTIONAL + 144], image[..OPTIONAL + 144]);
+        assert!(signed.len().is_multiple_of(8));
+        let table = u32::try_from(image.len()).unwrap();
+        let size = u32::try_from(signed.len() - image.len()).unwrap();
+        assert_eq!(signed[OPTIONAL + 144..OPTIONAL + 148], table.to_le_bytes());
+        assert_eq!(signed[OPTIONAL + 148..OPTIONAL + 152], size.to_le_bytes());
+        let header = &signed[image.len()..image.len() + 8];
+        assert_eq!(header, [size.to_le_bytes(), [0, 2, 2, 0]].concat());
+        assert!(image_digest(&image).is_some());
+        assert!(image_digest(&signed).is_none());
+    }
+}
+
+/// EDK2 reads the signature with a fixed layout: a two-byte length at the
+/// start, the `SignedData` type at 4 and the digest algorithm at 32.
+#[test]
+fn the_signature_has_the_layout_edk2_reads() {
     let image = unsigned_image();
-    let signed = key()
-        .signed_image(&image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
-        .unwrap();
-    assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&image));
-    assert_eq!(signed[..OPTIONAL + 144], image[..OPTIONAL + 144]);
-    assert!(signed.len().is_multiple_of(8));
-    let table = u32::try_from(image.len()).unwrap();
-    let size = u32::try_from(signed.len() - image.len()).unwrap();
-    assert_eq!(signed[OPTIONAL + 144..OPTIONAL + 148], table.to_le_bytes());
-    assert_eq!(signed[OPTIONAL + 148..OPTIONAL + 152], size.to_le_bytes());
-    let header = &signed[image.len()..image.len() + 8];
-    assert_eq!(header, [size.to_le_bytes(), [0, 2, 2, 0]].concat());
-    assert_eq!(signed[image.len() + 8], 0x30);
+    let signed = sign(&image).unwrap();
+    let signature = &signed[image.len() + 8..];
+    assert_eq!(signature[..2], [0x30, 0x82]);
+    assert_eq!(signature[4..6], [0x06, 0x09]);
+    let sha256_oid = [
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+    ];
+    assert_eq!(signature[30..41], sha256_oid);
 }
 
 #[test]
 fn signing_refuses_a_signed_or_unaligned_image() {
-    let key = key();
-    let sign = |image: &[u8]| key.signed_image(image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE]);
     assert!(sign(&image()).is_none());
+    assert!(image_digest(&image()).is_none());
     let mut unaligned = unsigned_image();
     unaligned.push(0);
     assert!(sign(&unaligned).is_none());
+    assert!(image_digest(&unaligned).is_none());
     assert!(sign(b"MZ").is_none());
+    assert!(sign(&[]).is_none());
 }
