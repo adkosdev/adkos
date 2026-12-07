@@ -743,14 +743,14 @@ impl Drop for Session {
     }
 }
 
-/// Writes the scratch disk: blank, marked for `files` to format encrypted,
-/// or as a plain volume with the signed programs.
+/// Writes the scratch disk: an installed disk's data partition marked for
+/// `files` to format encrypted, or a whole disk as a plain volume with the signed programs.
 pub fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
     if blank {
-        let mut image = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
-        image[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
-        fs::write(&path, image)?;
+        let mut volume = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
+        volume[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
+        crate::slots::write_data_disk(&path, &volume)?;
         return Ok(path);
     }
     let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;

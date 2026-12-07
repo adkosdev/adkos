@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use adkos_gpt::{BLOCK, Disk, Layout, SLOT, Slot, TABLE_BUFFER, Table};
+use adkos_gpt::{BLOCK, DATA, Disk, Layout, SLOT, Slot, TABLE_BUFFER, Table};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, RELEASE_PATH, SIGNATURE_PATH};
@@ -91,7 +91,32 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
             return Err("slot image does not fit".into());
         }
     }
-    let last = blocks - 1;
+    seal_disk(&mut disk, &entries, *b"adkos-slot-disk\0")?;
+    fs::write(path, disk.0.concat())?;
+    Ok(())
+}
+
+/// Writes a disk laid out as an installed one holds its volume: a GPT
+/// whose only partition is the data partition, holding `volume`.
+pub fn write_data_disk(path: &Path, volume: &[u8]) -> Result {
+    let size = volume.len().div_ceil(BLOCK) as u64;
+    let blocks = ALIGN + size + 64;
+    let mut disk = File(vec![[0; BLOCK]; usize::try_from(blocks)?]);
+    let mut entries = vec![0; ENTRIES * 128];
+    let unique = *b"adkos-data-part\0";
+    adkos_gpt::entry(&mut entries, 0, DATA, unique, (ALIGN, ALIGN + size - 1), 0)
+        .ok_or("cannot add the data partition")?;
+    if !disk.write(ALIGN, volume) {
+        return Err("volume does not fit".into());
+    }
+    seal_disk(&mut disk, &entries, *b"adkos-data-disk\0")?;
+    fs::write(path, disk.0.concat())?;
+    Ok(())
+}
+
+/// Writes both copies of the GPT holding `entries`, and the protective MBR.
+fn seal_disk(disk: &mut File, entries: &[u8], guid: [u8; 16]) -> Result {
+    let last = disk.0.len() as u64 - 1;
     let tables = entries.len().div_ceil(BLOCK) as u64;
     for (current, alternate, at) in [(1, last, 2), (last, 1, last - tables)] {
         let layout = Layout {
@@ -100,11 +125,11 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
             first_usable: 2 + tables,
             last_usable: last - tables - 1,
             entries: at,
-            disk: *b"adkos-slot-disk\0",
+            disk: guid,
         };
         let mut header = [0; BLOCK];
-        adkos_gpt::seal(&layout, &mut header, &entries).ok_or("cannot seal the table")?;
-        if !(disk.write(current, &header) && disk.write(at, &entries)) {
+        adkos_gpt::seal(&layout, &mut header, entries).ok_or("cannot seal the table")?;
+        if !(disk.write(current, &header) && disk.write(at, entries)) {
             return Err("table does not fit".into());
         }
     }
@@ -114,7 +139,6 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
     mbr[446 + 12..446 + 16]
         .copy_from_slice(&u32::try_from(last.min(u64::from(u32::MAX)))?.to_le_bytes());
     mbr[510..].copy_from_slice(&[0x55, 0xaa]);
-    fs::write(path, disk.0.concat())?;
     Ok(())
 }
 
