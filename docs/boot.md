@@ -558,8 +558,8 @@ kernel stack of the next thread on every switch.
   freed. Every program can use `alloc` (`Vec`, `Box`).
 - **Clock and entropy.** Two calls need no handle. `clock` returns the
   milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
-  to 256 bytes from a ChaCha20 generator in the kernel (checked against RFC
-  8439, `kernel/src/random.rs`). No single source is trusted: each call
+  to 256 bytes from ChaCha20 in the kernel (the `chacha20` crate, checked
+  against RFC 8439, `kernel/src/random.rs`). No single source is trusted: each call
   hashes up to four words from `RDSEED` and four from `RDRAND`, stopping at
   the first failure, into one SHA-512 pool and timing jitter into another:
   the time stamp counter ticks taken by a short walk over a stack buffer,

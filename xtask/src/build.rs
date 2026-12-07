@@ -44,7 +44,8 @@ const USER_PROGRAMS: [&str; 19] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest",
 ];
-const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo";
+const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
+    --cfg chacha20_backend=\"soft\"";
 
 struct Artifact {
     package: &'static str,
@@ -116,6 +117,7 @@ impl Profile {
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
 const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg kasan \
+    --cfg chacha20_backend=\"soft\" \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \

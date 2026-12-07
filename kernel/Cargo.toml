@@ -13,6 +13,7 @@ adkos-keys.workspace = true
 adkos-sign.workspace = true
 adkos-proto.workspace = true
 adkos-wire.workspace = true
+chacha20.workspace = true
 
 [lints]
 workspace = true
