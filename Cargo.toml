@@ -36,11 +36,12 @@ libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["m
 ed25519-dalek = { version = "=2.2.0", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
 libcrux-sha3 = { version = "=0.0.12", default-features = false }
+chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
