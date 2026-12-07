@@ -37,6 +37,8 @@ const MACHINE_TAG: &[u8] = b"adkos machine tag";
 /// The Secure Boot key's blob; a dot keeps it apart from every account name.
 const SIGNING_KEY: &str = "/users/.secure-boot";
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
+/// The Secure Boot key's self-signed certificate, in DER.
+const SIGNING_CERTIFICATE: &str = "/users/.secure-boot-certificate";
 const SEAL_AUTH: &[u8] = b"adkos seal auth";
 /// Why a locked disk's machine secret is not released yet: its seal needs the
 /// disk secret, which is not typed yet.
@@ -462,6 +464,53 @@ impl Tpm {
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         let _ = self.call(&adkos_tpm::flush(loaded?));
         Ok(modulus)
+    }
+
+    /// The Secure Boot key `blob`, used with `key_auth`, signs the SHA-256
+    /// `digest` through a salted HMAC session, so the auth value never
+    /// crosses the bus.
+    fn sign(
+        &mut self,
+        blob: &[u8],
+        key_auth: &[u8],
+        digest: &[u8; 32],
+    ) -> Result<[u8; MODULUS], Failure> {
+        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
+        let primary = self.primary(key.profile)?;
+        let signed = self.sign_under(&primary, &key, key_auth, digest);
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        signed
+    }
+
+    fn sign_under(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: &adkos_tpm::Sealed<'_>,
+        key_auth: &[u8],
+        digest: &[u8; 32],
+    ) -> Result<[u8; MODULUS], Failure> {
+        if key.pinned != primary.name {
+            return Err("tpm key changed");
+        }
+        let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key")?;
+        let loaded = self.handle(&load)?;
+        let hash = key.profile.hash;
+        let signed = self
+            .start_session(primary, hash, SessionKind::Hmac)
+            .and_then(|session| {
+                let keyed = adkos_tpm::with_auth(&session, key_auth);
+                let fresh = Self::nonce(hash)?;
+                let command = adkos_tpm::sign((loaded, &key.name), digest, &keyed, &fresh);
+                let signed = self.call(&command).and_then(|answer| {
+                    adkos_tpm::signature(&answer, &keyed, &fresh).map_err(|_| "refused")
+                });
+                if signed.is_err() {
+                    let _ = self.call(&adkos_tpm::flush(session.handle));
+                }
+                signed
+            });
+        let _ = self.call(&adkos_tpm::flush(loaded));
+        signed
     }
 
     fn policy_command(&mut self, command: &[u8]) -> Result<(), Failure> {
@@ -1111,26 +1160,31 @@ impl Service {
     }
 
     /// Keeps the Secure Boot key made when the disk was sealed, checks that
-    /// this TPM loads it, and tells the console a fingerprint of it. Its auth
-    /// value is derived from the machine secret, so only a boot that
-    /// released the secret can sign.
+    /// this TPM loads it, makes its certificate when it has none yet, and
+    /// tells the console a fingerprint of the key. Its auth value is
+    /// derived from the machine secret, so only a boot that released the
+    /// secret can sign.
     fn prepare_signing_key(&mut self) {
-        let (Ok(_), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
             return;
         };
         let kept = match self.signing_key.take() {
             Some(blob) => self.files.write(SIGNING_KEY, &blob),
             None => Ok(()),
         };
-        let modulus = kept
+        let prepared = kept
             .and_then(|()| self.files.read(SIGNING_KEY))
-            .and_then(|blob| tpm.load_signing_key(&blob));
+            .and_then(|blob| {
+                let modulus = tpm.load_signing_key(&blob)?;
+                certify(&self.files, tpm, (&blob, &signing_auth(machine)), modulus)?;
+                Ok(modulus)
+            });
         let mut line = Text::<96>::new();
-        let _ = match modulus {
+        let _ = match prepared {
             Ok(modulus) => {
                 let fingerprint = fingerprint(&modulus);
                 let fingerprint = core::str::from_utf8(fingerprint.as_bytes()).unwrap_or_default();
-                write!(line, "users secure boot key {fingerprint}")
+                write!(line, "users secure boot key {fingerprint} certified")
             }
             Err(failure) => write!(line, "users secure boot key unavailable reason={failure}"),
         };
@@ -2189,6 +2243,24 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
 }
 
 /// The Secure Boot key's auth value, derived from the `machine` secret.
+/// Makes the self-signed certificate of the Secure Boot key `blob`, used
+/// with `key_auth`, unless the kept one is already this key's: a new seal
+/// makes a new key.
+fn certify(
+    files: &Files,
+    tpm: &mut Tpm,
+    (blob, key_auth): (&[u8], &[u8]),
+    modulus: [u8; MODULUS],
+) -> Result<(), Failure> {
+    let key = adkos_pe::SecureBootKey::new(modulus);
+    let kept = files.read(SIGNING_CERTIFICATE).unwrap_or_default();
+    if key.certificate_signature(&kept).is_some() {
+        return Ok(());
+    }
+    let signature = tpm.sign(blob, key_auth, &key.certificate_digest())?;
+    files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
+}
+
 fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
     let mut auth = [0; 32];
     auth.copy_from_slice(&adkos_crypto::derive(machine, SIGNING_AUTH, b"")[..32]);

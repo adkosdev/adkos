@@ -1082,3 +1082,60 @@ fn the_release_index_is_read_and_measured_as_the_loader_does() {
         assert_eq!(release_pcr(hash, (3, 5)), extended);
     }
 }
+
+#[test]
+fn the_secure_boot_key_signs_a_digest_with_its_own_scheme() {
+    let session = test_session(Hash::Sha256);
+    let digest = [0x5c; 32];
+    let command = sign(
+        (0x8000_0001, &PARENT_NAME),
+        &digest,
+        &session,
+        &CALLER_NONCE,
+    );
+    let parameters = [&[0, 32][..], &digest, &hex("00108024400000070000")].concat();
+    assert_eq!(command[6..10], SIGN.to_be_bytes());
+    assert_eq!(command[10..14], 0x8000_0001u32.to_be_bytes());
+    assert!(command.ends_with(&parameters));
+    let cp_hash =
+        Hash::Sha256.digest(&[&SIGN.to_be_bytes()[..], &PARENT_NAME, &parameters].concat());
+    let proof = hmac(
+        Hash::Sha256,
+        &session.key,
+        &[&cp_hash, &CALLER_NONCE, &session.nonce, &[0]],
+    );
+    assert!(command.windows(proof.len()).any(|part| part == proof));
+}
+
+#[test]
+fn a_signature_is_taken_only_with_the_tpm_hmac() {
+    let session = test_session(Hash::Sha256);
+    let fresh = [0x44; 4];
+    let answer = |code: u32, values: &[u8], key: &[u8]| {
+        let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
+        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+        let size = u32::try_from(values.len()).unwrap().to_be_bytes();
+        let body = [&size[..], values, &[0, 4], &fresh, &[0, 0, 0x20], &proof].concat();
+        let mut bytes = response(0, &body);
+        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+        bytes
+    };
+    let rsassa = |hash: &str, len: u16| {
+        let signature = vec![0xa7; usize::from(len)];
+        [&hex(hash)[..], &len.to_be_bytes(), &signature].concat()
+    };
+    let read = |answer: Vec<u8>| signature(&answer, &session, &CALLER_NONCE);
+    let good = rsassa("0014000b", 256);
+    assert_eq!(read(answer(SIGN, &good, &session.key)), Ok([0xa7; MODULUS]));
+    assert_eq!(read(answer(SIGN, &good, &[0x12; 32])), Err(MALFORMED));
+    assert_eq!(read(answer(UNSEAL, &good, &session.key)), Err(MALFORMED));
+    for wrong in [
+        rsassa("0016000b", 256),
+        rsassa("0014000c", 256),
+        rsassa("0014000b", 255),
+    ] {
+        assert_eq!(read(answer(SIGN, &wrong, &session.key)), Err(MALFORMED));
+    }
+    let trailing = [&good[..], &[0]].concat();
+    assert_eq!(read(answer(SIGN, &trailing, &session.key)), Err(MALFORMED));
+}
