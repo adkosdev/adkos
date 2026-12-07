@@ -12,6 +12,12 @@ rustflags = [
     "--cfg", 'chacha20_backend="soft"',
 ]
 
+# No aarch64 image is built yet: `cargo xtask lint` checks the kernel logic
+# and the libraries for this target, so code that only x86_64 can build stays
+# in its own layer.
+[target.aarch64-unknown-none]
+rustflags = ["--cfg", 'chacha20_backend="soft"']
+
 # libcrux and curve25519-dalek turn on their AVX2 code on every x86_64
 # build; the images are built without SSE, so only their portable code is
 # compiled.
