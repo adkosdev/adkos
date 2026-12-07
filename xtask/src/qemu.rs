@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, UdpSocket};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -22,6 +22,8 @@ const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 const FILE_CHUNK: usize = 32 * 1024;
+/// The unit in which the ESP image is written, skipping units of zeros.
+const PAGE: usize = 4096;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -337,8 +339,8 @@ impl Machine {
             .args([
                 "-drive",
                 &format!(
-                    "if=virtio,format=raw,readonly=on,file=fat:{}",
-                    escape(&self.esp)
+                    "if=virtio,format=raw,readonly=on,file={}",
+                    escape(&esp_image(&self.esp)?)
                 ),
             ])
             .args([
@@ -472,6 +474,22 @@ fn window() -> &'static str {
         || env::var_os("DISPLAY").is_some()
         || env::var_os("WAYLAND_DISPLAY").is_some();
     if desktop { "default" } else { "none" }
+}
+
+/// Writes the FAT32 image of the directory `esp`, which the firmware boots
+/// from, and returns its path. Only blocks holding data are written, so the
+/// image takes little room on the host.
+fn esp_image(esp: &Path) -> Result<PathBuf> {
+    let path = sibling(esp, "esp.img");
+    let image = crate::fat::image(esp, 0)?;
+    let file = fs::File::create(&path)?;
+    file.set_len(u64::try_from(image.len())?)?;
+    for (index, chunk) in image.chunks(PAGE).enumerate() {
+        if chunk.iter().any(|&byte| byte != 0) {
+            file.write_all_at(chunk, u64::try_from(index * PAGE)?)?;
+        }
+    }
+    Ok(path)
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
