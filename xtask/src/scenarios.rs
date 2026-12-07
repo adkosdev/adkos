@@ -123,7 +123,7 @@ const SCENARIOS: [(&str, Check); 33] = [
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-device", "edu")
-                .nvme(),
+                .nvme_behind_a_root_port(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -452,6 +452,21 @@ fn loader_blocked_every_unit(session: &Session) -> Result {
     }
 }
 
+/// A root port that offers ACS must have it turned on.
+fn root_port_isolates(session: &Session, root_port: bool) -> Result {
+    let acs = session.saw("adkos: pci acs=");
+    if !root_port || acs.is_some_and(|line| !line.ends_with("acs=0")) {
+        Ok(())
+    } else {
+        Err(format!("the root port's ACS is not on: {acs:?}").into())
+    }
+}
+
+fn isolation_holds(session: &Session, root_port: bool) -> Result {
+    loader_blocked_every_unit(session)?;
+    root_port_isolates(session, root_port)
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
@@ -467,6 +482,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .into_iter()
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
+    let root_port = machine.uses(qemu::ROOT_PORT);
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress echo\n")?;
     let mut session = machine.boot()?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
@@ -474,7 +490,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: hello from the kernel")?;
-    loader_blocked_every_unit(&session)?;
+    isolation_holds(&session, root_port)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
     }

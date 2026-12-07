@@ -444,6 +444,7 @@ fn discover(
         answer(pre_boot)
     );
     let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
+    let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");

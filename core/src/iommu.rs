@@ -7,7 +7,7 @@ use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
 use adkos_iommu::amd::AmdIommu;
 use adkos_iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
-use adkos_kernel::topology::{self, Bridge, Lost, Scope};
+use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
 use crate::arch;
 use crate::sync::SpinLock;
@@ -145,7 +145,7 @@ struct State {
     units: Vec<Remapper>,
     registers: Vec<(u64, u64)>,
     lost: Lost,
-    bridges: Option<Vec<Bridge>>,
+    topology: Option<Topology>,
     present: bool,
     remapping: bool,
     isolated: Vec<u16>,
@@ -157,7 +157,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     units: Vec::new(),
     registers: Vec::new(),
     lost: Lost::new(),
-    bridges: None,
+    topology: None,
     present: false,
     remapping: false,
     isolated: Vec::new(),
@@ -172,8 +172,9 @@ fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
 }
 
-fn bridges() -> Vec<Bridge> {
-    let mut found = Vec::new();
+/// Reads every bridge and function of segment 0, turning on the ACS isolation each offers.
+fn topology() -> Topology {
+    let mut found = Topology::default();
     for bus in 0..=u16::from(u8::MAX) {
         for device in 0..32 {
             let first = bus << 8 | device << 3;
@@ -185,7 +186,17 @@ fn bridges() -> Vec<Bridge> {
             } else {
                 first | 7
             };
-            found.extend((first..=last).filter_map(bridge));
+            for source in first..=last {
+                if config(source, 0) & 0xffff == 0xffff {
+                    continue;
+                }
+                found.bridges.extend(bridge(source));
+                let acs = topology::enable_acs(
+                    |offset| crate::pci::read(source, offset),
+                    |offset, value| crate::pci::write(source, offset, value),
+                );
+                found.functions.push(Function { source, acs });
+            }
         }
     }
     found
@@ -483,7 +494,7 @@ pub fn isolate(pci: &Pci) -> bool {
     let State {
         units,
         lost,
-        bridges,
+        topology,
         isolated,
         ..
     } = &mut *IOMMU.lock();
@@ -491,12 +502,12 @@ pub fn isolate(pci: &Pci) -> bool {
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
-    let bridges = bridges.get_or_insert_with(self::bridges);
-    if !topology::alone(source, isolated, bridges) {
+    let topology = topology.get_or_insert_with(self::topology);
+    if !topology.alone(source, isolated) {
         return false;
     }
     let aliases = match engine {
-        Engine::Intel(_) => topology::aliases(source, bridges),
+        Engine::Intel(_) => topology::aliases(source, &topology.bridges),
         Engine::Amd(_) => Some(Vec::new()),
     };
     let done = aliases.is_some_and(|aliases| {
@@ -510,6 +521,18 @@ pub fn isolate(pci: &Pci) -> bool {
         isolated.push(source);
     }
     done
+}
+
+/// Reads the bridges and functions of segment 0, turning on ACS where they offer it, and returns
+/// how many functions isolate with it.
+pub fn read_topology() -> usize {
+    let mut state = IOMMU.lock();
+    let topology = state.topology.get_or_insert_with(topology);
+    topology
+        .functions
+        .iter()
+        .filter(|function| function.acs)
+        .count()
 }
 
 /// The register ranges of every IOMMU unit the firmware lists, started or not.
