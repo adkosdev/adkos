@@ -251,18 +251,18 @@ fn prove(crate_path: &str) -> Result {
 }
 
 /// A second architecture, so code that only `x86_64` can build stays in the
-/// crates of `ARCHITECTURE_PACKAGES`. No image is built for it yet.
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
 const PORTABLE_TARGET: &str = "aarch64-unknown-none";
 
 /// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
-const ARCHITECTURE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
 
 /// `--package` arguments for the kernel logic and the libraries.
 fn portable_packages() -> Vec<&'static str> {
     build::HOST_PACKAGES
         .iter()
-        .filter(|package| !ARCHITECTURE_PACKAGES.contains(package))
+        .filter(|package| !NON_PORTABLE_PACKAGES.contains(package))
         .flat_map(|package| ["--package", package])
         .collect()
 }
