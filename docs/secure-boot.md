@@ -112,6 +112,8 @@ authority for both loaders.
 2. The TPM event log and the Secure Boot state in the boot information.
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
+   Started: `libs/pe` computes the SHA-256 Authenticode hash of a PE32+
+   image whose certificate table, if any, ends the file.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and
