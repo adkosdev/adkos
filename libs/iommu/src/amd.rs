@@ -10,16 +10,21 @@ const DEVICE_TABLE: u32 = 0x00;
 const COMMAND_BUFFER: u32 = 0x08;
 const EVENT_LOG: u32 = 0x10;
 const CONTROL: u32 = 0x18;
+const EXTENDED_FEATURES: u32 = 0x30;
 const COMMAND_HEAD: u32 = 0x2000;
 const COMMAND_TAIL: u32 = 0x2008;
 const EVENT_HEAD: u32 = 0x2010;
 const EVENT_TAIL: u32 = 0x2018;
 const ENABLE: u64 = 1;
+/// `IASup`: the unit takes `INVALIDATE_IOMMU_ALL`.
+const INVALIDATE_ALL: u64 = 1 << 6;
 const EVENT_LOG_ON: u64 = 1 << 2;
 const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
 const ENTRIES_256: u64 = 8 << 56;
 const RING: u64 = 256 * 16;
+/// Device table entries invalidated in one submission, which leaves room in the ring for its wait.
+const INVALIDATIONS: usize = 128;
 const DEVICE_PAGES: u32 = 512;
 const PAGE: u64 = 4096;
 const PAGE_BYTES: usize = 4096;
@@ -99,20 +104,25 @@ impl AmdIommu {
             true,
         );
         self.enabled = true;
-        let attached: Vec<(u16, u16)> = self
-            .domains
-            .iter()
-            .map(|domain| (domain.source, domain.id))
-            .collect();
-        self.submit(hardware, &[])?;
-        attached.into_iter().try_for_each(|(source, id)| {
-            self.submit(
-                hardware,
-                &[
-                    command::invalidate_device(source),
-                    command::invalidate_pages(id),
-                ],
-            )
+        self.invalidate_every_device(hardware)?;
+        let ids: Vec<u16> = self.domains.iter().map(|domain| domain.id).collect();
+        ids.into_iter()
+            .try_for_each(|id| self.submit(hardware, &[command::invalidate_pages(id)]))
+    }
+
+    /// Drops every device table entry the unit cached, since turning it off and giving it a new
+    /// table does not: an entry the firmware left could otherwise keep translating into memory the
+    /// kernel reuses.
+    fn invalidate_every_device(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if hardware.read(EXTENDED_FEATURES, true) & INVALIDATE_ALL != 0 {
+            return self.submit(hardware, &[command::invalidate_all()]);
+        }
+        (0..=u16::MAX).step_by(INVALIDATIONS).try_for_each(|first| {
+            let commands: [[u64; 2]; INVALIDATIONS] = core::array::from_fn(|index| {
+                let offset = u16::try_from(index).unwrap_or(0);
+                command::invalidate_device(first.saturating_add(offset))
+            });
+            self.submit(hardware, &commands)
         })
     }
 

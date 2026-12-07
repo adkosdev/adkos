@@ -706,7 +706,7 @@ Not done yet: there is one keyboard layout.
 ## DMA at the handover
 
 Until ExitBootServices the firmware alone guards memory from DMA. The loader
-then keeps every VT-d unit blocking until the kernel takes it over:
+then keeps every IOMMU unit blocking until the kernel takes it over:
 
 - **Before ExitBootServices**, with the kernel and initrd already read, it
   builds tables for each VT-d unit of segment 0 in pages of the kernel's own
@@ -719,15 +719,25 @@ then keeps every VT-d unit blocking until the kernel takes it over:
   firmware, so no device reaches memory the loader or the kernel uses. It
   prints `iommu units=N ready to block`. While the boot framebuffer is shown, a unit whose whole scope is
   display controllers is left as the firmware set it, as the kernel leaves it.
+  For each AMD-Vi unit of segment 0 it builds a device table whose entries
+  are all valid with reads and writes refused, with its command buffer and
+  event log; the unity ranges of the IVRS table (IVMD) are not mapped.
 - **Right after ExitBootServices**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
-  translation the firmware left on. An invalidation queue the firmware left
+  translation the firmware left on; an AMD-Vi unit is turned off, given its
+  tables and turned on again, since its base registers may not change while
+  it runs, and then told to drop every device table entry it cached (one
+  `INVALIDATE_IOMMU_ALL` where the unit offers it, else one command per
+  device ID), since an entry the firmware left could otherwise keep translating into memory
+  the kernel reuses; the kernel does the same when it swaps in its own
+  table. An invalidation queue the firmware left
   on is first emptied and turned off, since the driver invalidates through
   registers until the kernel starts its own queue. Doing it after the call
   means no firmware code can turn the unit off again on its way out, and
   between the call and this step only the loader's own code runs.
 
-The kernel's VT-d driver is the one the loader uses (`libs/iommu`). The
+The kernel's VT-d and AMD-Vi drivers are the ones the loader uses
+(`libs/iommu`). The
 kernel then closes the rest of the window in two steps. Before either, it stops the boot when
 the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
 table), or cannot be read to tell: it reaches only segment 0, so a device on
@@ -769,7 +779,7 @@ block the DMA the kernel maps into them. `pre-boot` reports whether the
 firmware announced DMA protection before the handover (the DMAR flag
 `DMA_CTRL_PLATFORM_OPT_IN`, or the IVRS `IVinfo` bit for DMA remapping); the
 order above already keeps it, so nothing else depends on it. An AMD-Vi unit
-the firmware left on is turned off for a moment while its tables are
+the loader or the firmware left on is turned off for a moment while its tables are
 installed, with bus mastering already off. What stays open is in
 [Known debt](debt.md#known-debt).
 

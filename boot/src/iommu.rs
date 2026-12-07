@@ -1,7 +1,8 @@
 //! The loader's part of DMA protection at the handover. Before `ExitBootServices` it builds, for
 //! each VT-d unit, tables that block every device except in the reserved memory regions (RMRR)
-//! the firmware lists for its own devices; right after `ExitBootServices`, once no firmware code
-//! can turn them off again, it turns them on. Devices then stay blocked until the kernel swaps in
+//! the firmware lists for its own devices, and for each AMD-Vi unit a device table that blocks
+//! every device; right after `ExitBootServices`, once no firmware code can turn them off again, it
+//! turns them on. Devices then stay blocked until the kernel swaps in
 //! its own tables. While the boot framebuffer is shown, a unit that serves only display
 //! controllers is left as the firmware set it, as the kernel leaves it.
 
@@ -15,6 +16,7 @@ use core::ops::Range;
 
 use adkos_acpi::{PhysicalMemory, ReservedRegion, ScopeKind, Scopes};
 use adkos_bootinfo::covers;
+use adkos_iommu::amd::AmdIommu;
 use adkos_iommu::{Hardware, Iommu};
 
 use crate::uefi::{Firmware, MemoryType, PAGE, PAGE_SIZE};
@@ -27,14 +29,20 @@ const BRIDGE_HEADER: u32 = 1;
 const BUSES: u8 = 0x18;
 const CACHE_LINE: usize = 64;
 
-/// The VT-d units the loader has tables ready for.
+/// The IOMMU units the loader has tables ready for, by the address of their registers.
 #[derive(Debug, Default)]
 pub struct Takeover {
-    units: Vec<(u64, Iommu)>,
+    units: Vec<(u64, Engine)>,
+}
+
+#[derive(Debug)]
+enum Engine {
+    Intel(Iommu),
+    Amd(AmdIommu),
 }
 
 impl Takeover {
-    /// Builds the tables of every VT-d unit on segment 0, in pages the kernel never reuses.
+    /// Builds the tables of every IOMMU unit on segment 0, in pages the kernel never reuses.
     pub fn prepare(firmware: &Firmware, rsdp: u64, framebuffer: bool) -> Self {
         let Some(map) = firmware.memory_map_buffer().ok().and_then(|mut map| {
             firmware.read_memory_map(&mut map).ok()?;
@@ -63,6 +71,11 @@ impl Takeover {
                 units.extend(build(firmware, unit.base, &regions));
             }
         });
+        let _ = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
+            if unit.segment == 0 {
+                units.extend(build_amd(firmware, unit.base));
+            }
+        });
         Self { units }
     }
 
@@ -74,18 +87,22 @@ impl Takeover {
     /// Turns every prepared unit on. It runs after `ExitBootServices`, so it allocates nothing and
     /// a unit that does not answer is left for the kernel.
     pub fn block(self) {
-        for (base, mut iommu) in self.units {
-            let _ = iommu.enable(&mut Unit {
+        for (base, engine) in self.units {
+            let unit = &mut Unit {
                 base,
                 firmware: None,
-            });
+            };
+            let _ = match engine {
+                Engine::Intel(mut iommu) => iommu.enable(unit),
+                Engine::Amd(mut iommu) => iommu.enable(unit),
+            };
         }
     }
 }
 
 /// A unit's tables: every device blocked, and each device a reserved region lists mapped to that
 /// region at its own address.
-fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<(u64, Iommu)> {
+fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<(u64, Engine)> {
     let mut unit = Unit {
         base,
         firmware: Some(firmware),
@@ -96,7 +113,17 @@ fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<
             .attach(&mut unit, source)
             .and_then(|()| iommu.map(&mut unit, source, start, start, pages));
     }
-    Some((base, iommu))
+    Some((base, Engine::Intel(iommu)))
+}
+
+/// An AMD-Vi unit's device table, with every device blocked. Its unity ranges (IVMD) are not
+/// mapped.
+fn build_amd(firmware: &Firmware, base: u64) -> Option<(u64, Engine)> {
+    let mut unit = Unit {
+        base,
+        firmware: Some(firmware),
+    };
+    Some((base, Engine::Amd(AmdIommu::new(&mut unit).ok()?)))
 }
 
 /// The device, first address and page count of each device a reserved region lists, when the
@@ -196,18 +223,16 @@ impl Unit<'_> {
 
 impl Hardware for Unit<'_> {
     fn read(&mut self, offset: u32, wide: bool) -> u64 {
-        // SAFETY: the firmware maps the unit's registers at their own address, and only the loader drives the unit now.
-        unsafe {
-            if wide {
-                self.register::<u64>(offset).read_volatile()
-            } else {
-                u64::from(self.register::<u32>(offset).read_volatile())
-            }
+        let address = self.base.saturating_add(u64::from(offset));
+        if wide {
+            read_volatile::<u64>(address)
+        } else {
+            u64::from(read_volatile::<u32>(address))
         }
     }
 
     fn write(&mut self, offset: u32, value: u64, wide: bool) {
-        // SAFETY: as in `read`.
+        // SAFETY: the firmware maps the unit's registers at their own address, and only the loader drives the unit now.
         unsafe {
             if wide {
                 self.register::<u64>(offset).write_volatile(value);
@@ -239,6 +264,13 @@ impl Hardware for Unit<'_> {
     }
 
     fn load(&mut self, frame: u64, index: usize) -> u64 {
-        self.table(frame).get(index).copied().unwrap_or(0)
+        let index = index.min(PAGE_SIZE / 8 - 1) as u64;
+        read_volatile::<u64>(frame.saturating_add(index.saturating_mul(8)))
     }
+}
+
+/// Reads a unit's register, or an entry of a table page the unit writes, afresh each time.
+fn read_volatile<T>(address: u64) -> T {
+    // SAFETY: the firmware maps the unit's registers and the loader's table pages at their own address, and only the loader drives the unit now.
+    unsafe { core::ptr::with_exposed_provenance::<T>(address as usize).read_volatile() }
 }
