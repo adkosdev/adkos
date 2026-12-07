@@ -1027,6 +1027,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: firmware clock 20")?;
     session.sees("adkos: board ")?;
     session.sees("adkos: cpu ")?;
+    session.sees("adkos: tpm none")?;
+    session.sees("adkos: pci groups=")?;
+    session.expect("adkos: secure-boot off")?;
     session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
     let checks = [
         "page-tables",
@@ -1039,6 +1042,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     for check in checks {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
+    session.sees("adkos: time drivers ms=")?;
+    session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
     session.sees(&format!(
         "adkos: process 17 says xhci reports zone sectors={}",
@@ -1145,6 +1150,23 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         "unlocked ana",
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    drop(session);
+    raises_the_release_index(esp)
+}
+
+/// A release that raises the security floor raises the TPM's release index
+/// once the disk opens, and the disk then opens with the TPM again.
+fn raises_the_release_index(esp: &Path) -> Result {
+    build::sign_release(esp, &build::signing_seed()?, (1, 1))?;
+    for expected in ["users release raised keys=1 floor=1", "users ok tpm=yes"] {
+        let mut session = Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .kept_disk()
+            .boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        session.expect("adkos: process 9 says disk open")?;
+        session.sees(&format!("adkos: process 18 says {expected}"))?;
     }
     Ok(())
 }
@@ -1373,8 +1395,10 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     Ok(())
 }
 
+/// Fails if any of `clear_text` is found on the installed disk at `disk`
+/// outside its ESP and base slot, which hold the system in clear.
 fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
-    let image = fs::read(disk)?;
+    let image = slots::outside_the_system(disk)?;
     for clear in clear_text {
         if image.windows(clear.len()).any(|window| window == *clear) {
             return Err(format!(
@@ -1447,10 +1471,14 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// The fingerprint of the Secure Boot key `users` reports once the disk is
-/// open.
+/// open, after the TPM signed its certificate.
 fn signing_key(session: &mut Session) -> Result<String> {
     let line = session.sees("adkos: process 18 says users secure boot key ")?;
-    let fingerprint = line.rsplit(' ').next().unwrap_or_default();
+    let fingerprint = line
+        .trim_end()
+        .strip_suffix(" certified")
+        .and_then(|rest| rest.rsplit(' ').next())
+        .unwrap_or_default();
     if fingerprint.len() != 16 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(format!("no secure boot key: {line}").into());
     }
@@ -1572,7 +1600,7 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     let plain = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let encrypted = plain.disk().with_extension("encrypted");
     fs::rename(plain.disk(), &encrypted)?;
-    qemu::scratch_disk(esp, false)?;
+    qemu::plain_installed_disk(esp)?;
     let mut session = plain.boot()?;
     session.sees(
         "adkos: process 14 says files refused a volume without encryption on an encrypted machine",

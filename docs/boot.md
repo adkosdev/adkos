@@ -27,7 +27,11 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    the Baseboard Information structure, and the processor, from its CPUID
    brand string (`adkos: board ...`, `adkos: cpu ...`), and lists every PCI
    function it finds with its vendor and device ids and class (`adkos: pci
-   <bus>:<device>.<function> <vendor>:<device> class=<class>`).
+   <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
+   whether the firmware enforced Secure Boot (`adkos: secure-boot
+   on|off|unknown`, from the state the loader hands over),
+   which TPM interface ACPI lists (`adkos: tpm crb|fifo|none`), and how many
+   groups ACS splits the PCI devices into (`adkos: pci groups=<n>`).
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
@@ -167,7 +171,9 @@ change to every valid copy. A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
 pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
 backup whose layout differs from the primary is ignored, so a write never lands
-outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
+outside the table. The usable blocks must also leave room for the protective
+MBR and both copies' tables, so a partition never covers a table even when
+only one copy was read. A slot holds `adkos-slot-1` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the boot signature at byte
 512, the kernel at byte 4096 and the initrd after it; lengths beyond the
 partition are refused.
@@ -198,7 +204,11 @@ choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
 
-`cargo xtask` builds a slot image from the ESP and a GPT disk with a
+QEMU boots from a 64 MiB FAT32 image of the ESP directory, which `cargo
+xtask` writes itself (`xtask/src/fat.rs`: 8.3 names where they fit, long
+names on every entry and fixed timestamps, so the same tree gives the same
+image), as the installer will copy it to a disk's EFI system partition.
+`cargo xtask` also builds a slot image from the ESP and a GPT disk with a
 protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
 release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
 and disabled, slot 0 boots), then a valid new release with one try (it boots
@@ -314,8 +324,10 @@ gets the object.
 `selftest` starts after every check has run. It reads the log and shows each
 check on the screen, `ok` in green or `FAIL` in red, and on the console; each
 check of `adkos_user::checks::EXPECTED` that the log lacks, or a log it
-cannot read, counts as a failure. It ends with `selftest done checks=<n>
-failed=<n>`.
+cannot read, counts as a failure. It ends with `selftest time ms=<n>`, the
+milliseconds since the timer started, and `selftest done checks=<n>
+failed=<n>`. Before it, the kernel logs how long each stage after the timer
+sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
 
 It then saves the whole log as a report on the USB stick. The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
@@ -856,6 +868,14 @@ claim it as a BAR.
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
+- **Start-up failures.** A device driver that cannot bring its device up
+  says which step failed before it exits, for example `nvme failed at
+  enable: WouldBlock` (the controller never reported ready) or `xhci failed
+  at firmware handoff: TimedOut` (the firmware kept the controller). Each
+  driver tags its calls with `adkos_user::driver::Step` (`registers`,
+  `capabilities`, `memory`, `reset`, `enable`, `firmware handoff`, `queues`
+  and the like), so a boot log from real hardware tells why a device was
+  left unused.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
   four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
   once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the
@@ -1065,9 +1085,11 @@ Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
-shell. It mounts the first disk with a file system, and formats a disk only
-when its first sector starts with `adkos-scratch`, so a real disk is never
-written by accident. It serves the `file` protocol of `idl/file.adl` over the
+shell. On a disk with a GPT that holds exactly one data partition, overlapping no
+other ([installer](installer.md)), `files` serves that partition alone, and
+otherwise the whole disk. It mounts the first disk with a file system, and
+formats one only when the first sector it serves starts with `adkos-scratch`,
+so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
 [wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
 `rename`, `write` and `map`, each with a path relative to `/file`. `list`
 answers a page of at most twelve entries from a given index, and whether more
@@ -1138,7 +1160,13 @@ The loader also extends PCR 14 with the TPM's release index (see
 [signed images](#signed-images)). The seal binds PCR 14 as the loader will
 extend it with the values `users` writes to the index when it seals, and
 requires the index to hold exactly those values (`PolicyNV`), so `users`
-reads the index before it unseals; adkos boots without shim, which uses PCR
+reads the index before it unseals. When the loader enforced higher values
+(an update raised them), `users` seals the machine secret to them as the
+disk opens, has `files` store that header, and raises the index once the
+volume is mounted (`users release raised keys=1 floor=1`); the
+`keeps_users_sealed_with_a_crb_tpm` scenario signs a release with floor 1,
+expects that line, and expects the disk to open with the TPM on the next
+boot; adkos boots without shim, which uses PCR
 14 for its own keys.
 `users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
 that measured nothing: another system could reach the same values. A new
@@ -1167,10 +1195,17 @@ release index again, written only with this key, writes the key list version
 and floor the loader enforced (read from `/sys/release`), and then seals.
 Once the volume is mounted it keeps the key's blob, pinned to that primary
 as a sealed blob is, in `/users/.secure-boot` (no account name has a dot),
-and on every boot checks that the TPM loads it. `users` prints a fingerprint of it, the first eight bytes of the
-SHA-256 of its modulus (`users secure boot key 0123456789abcdef`), and the
-TPM scenarios check that it stays the same on the same TPM and changes with a
-new one. Nothing signs with it yet. A TPM may take many seconds to make an
+and on every boot checks that the TPM loads it. `users` prints a
+fingerprint of it, the first eight bytes of the SHA-256 of its modulus
+(`users secure boot key 0123456789abcdef certified`), and the TPM scenarios
+check that it stays the same on the same TPM and changes with a new one.
+When `/users/.secure-boot-certificate` does not hold this key's self-signed
+certificate yet ([Secure Boot](secure-boot.md)), the key signs one
+(`TPM2_Sign` through a salted HMAC session, as the release index is
+written; the signature is taken only with the TPM's HMAC over its answer)
+and `users` keeps it there; a new key gets a new certificate. A kept
+certificate is checked to be byte for byte this key's, not its signature,
+since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
 RSA key; it happens on every new seal, at setup and when the disk is sealed
 to a new TPM.
 
@@ -1466,7 +1501,12 @@ or in its place, by mistake is not shown. Creating a user prints its recovery ke
 CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
 `tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
-`swtpm_setup` when the TPM is new) and a blank scratch disk, expects the
+`swtpm_setup` when the TPM is new) and boots one installed disk
+([installer](installer.md)) in place of the ESP drive and scratch disk: the
+ESP image, base slot A holding the base and confirmed, an empty slot B, an
+empty staging partition and a blank data partition. A kept disk gets the ESP
+and base slot of the ESP directory again before each boot, so a scenario
+changes what boots as it did with the ESP drive. The scenario expects the
 measurement and a seal with `bank=sha384 aes=256`,
 answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and

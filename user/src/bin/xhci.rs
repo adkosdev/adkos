@@ -19,8 +19,9 @@ use adkos_hid::{
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, clock, close, input, receive,
-    sleep, wait_any, write,
+    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, clock, close,
+    driver::{self, Failure, Step},
+    input, receive, sleep, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -326,24 +327,24 @@ fn deadline(milliseconds: u64) -> u64 {
 }
 
 impl Controller {
-    fn open(interrupts: bool) -> Result<Self, Error> {
-        let mut registers = Registers::map(REGISTERS)?;
+    fn open(interrupts: bool) -> Result<Self, Failure> {
+        let mut registers = Registers::map(REGISTERS).step("registers")?;
         let operational = (registers.read(0) & 0xff) as usize;
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
         let scratch = registers.read(SCRATCHPADS);
         let scratch = ((scratch >> 21 & 0x1f) | (scratch >> 27 & 0x1f) << 5) as usize;
         if scratch > MAX_SCRATCH {
-            return Err(Error::NoMemory);
+            return Err(Error::NoMemory).step("scratchpad");
         }
         let extended = ((features >> 16) as usize).saturating_mul(4);
         if extended != 0 {
-            take_ownership(&mut registers, extended)?;
+            take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
-        let memory = Dma::allocate(MEMORY, BASE_PAGES)?;
+        let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
         let buffers = match scratch {
             0 => None,
-            pages => Some(Dma::allocate(MEMORY, pages as u64)?),
+            pages => Some(Dma::allocate(MEMORY, pages as u64).step("scratchpad")?),
         };
         let mut controller = Self {
             operational,
@@ -365,7 +366,9 @@ impl Controller {
             stashed: Vec::new(),
             tag: 0,
         };
-        controller.start((structure & 0xff).min(MAX_DEVICES), buffers.as_ref())?;
+        controller
+            .start((structure & 0xff).min(MAX_DEVICES), buffers.as_ref())
+            .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)
     }
@@ -1215,9 +1218,12 @@ fn say(line: core::fmt::Arguments<'_>) {
 
 fn main(argument: u64) -> u64 {
     let interrupts = argument & !REPORTS_CLIENT;
-    let Ok(mut controller) = Controller::open(interrupts == 1) else {
-        say(format_args!("xhci failed to start"));
-        return 1;
+    let mut controller = match Controller::open(interrupts == 1) {
+        Ok(controller) => controller,
+        Err(failure) => {
+            driver::report(CONSOLE, "xhci", failure);
+            return 1;
+        }
     };
     say(format_args!("xhci ok ports={}", controller.ports));
     let mut found = Found::default();

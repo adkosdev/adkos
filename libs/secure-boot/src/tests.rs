@@ -1,0 +1,556 @@
+extern crate std;
+
+use std::vec::Vec;
+
+use adkos_crypto::sha256;
+
+use super::{
+    RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
+    hash_list, image_digest, sign, staging,
+};
+
+const OPTIONAL: usize = 0x58;
+const CERTIFICATES: usize = 0x18;
+const CERTIFICATES_U32: u32 = 0x18;
+
+/// A PE32+ image with two sections listed out of file order, data after
+/// them and a certificate table at the end.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "offsets inside a fixed test image"
+)]
+fn image() -> Vec<u8> {
+    let mut image = std::vec![0; 0x200];
+    image[..2].copy_from_slice(b"MZ");
+    put(&mut image, 0x3c, 0x40);
+    image[0x40..0x44].copy_from_slice(b"PE\0\0");
+    image[0x46..0x48].copy_from_slice(&2u16.to_le_bytes());
+    image[0x54..0x56].copy_from_slice(&240u16.to_le_bytes());
+    image[OPTIONAL..OPTIONAL + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    put(&mut image, OPTIONAL + 60, 0x200);
+    put(&mut image, OPTIONAL + 64, 0xdead_beef);
+    put(&mut image, OPTIONAL + 108, 16);
+    let table = OPTIONAL + 240;
+    put(&mut image, table + 16, 0x20);
+    put(&mut image, table + 20, 0x240);
+    put(&mut image, table + 56, 0x40);
+    put(&mut image, table + 60, 0x200);
+    image.extend(0..0x60u8);
+    image.extend([0x55; 0x10]);
+    image.extend([0xcc; CERTIFICATES]);
+    let at = u32::try_from(image.len() - CERTIFICATES).unwrap();
+    put(&mut image, OPTIONAL + 144, at);
+    put(&mut image, OPTIONAL + 148, CERTIFICATES_U32);
+    image
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "offsets inside a fixed test image"
+)]
+fn put(image: &mut [u8], at: usize, value: u32) {
+    image[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[expect(clippy::arithmetic_side_effects, reason = "pairs of a fixed digest")]
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_hash_skips_the_checksum_and_the_certificates_and_orders_sections() {
+    let image = image();
+    let expected = hex("1414db5c9be901635d47024bd0f44d3ded7bce4e447a323e26b7028e0ef40bda");
+    assert_eq!(authenticode_sha256(&image).map(Vec::from), Some(expected));
+    let mut other = image.clone();
+    put(&mut other, OPTIONAL + 64, 1);
+    let last = other.len() - 1;
+    other[last] ^= 1;
+    assert_eq!(authenticode_sha256(&other), authenticode_sha256(&image));
+    other[0x210] ^= 1;
+    assert_ne!(authenticode_sha256(&other), authenticode_sha256(&image));
+}
+
+#[test]
+fn images_that_are_not_whole_pe32_plus_are_refused() {
+    let image = image();
+    let mut pe32 = image.clone();
+    pe32[OPTIONAL] = 0x0b;
+    pe32[OPTIONAL + 1] = 1;
+    assert_eq!(authenticode_sha256(&pe32), None);
+    let mut signature = image.clone();
+    signature[0x40] = b'X';
+    assert_eq!(authenticode_sha256(&signature), None);
+    let mut outside = image.clone();
+    put(&mut outside, OPTIONAL + 240 + 20, 0x1_0000);
+    assert_eq!(authenticode_sha256(&outside), None);
+    let mut too_many = image.clone();
+    put(&mut too_many, OPTIONAL + 148, 0x1_0000);
+    assert_eq!(authenticode_sha256(&too_many), None);
+    assert_eq!(authenticode_sha256(&image[..0x100]), None);
+    let mut dos = image.clone();
+    dos[0] = b'X';
+    assert_eq!(authenticode_sha256(&dos), None);
+    let mut few_directories = image.clone();
+    put(&mut few_directories, OPTIONAL + 108, 4);
+    assert_eq!(authenticode_sha256(&few_directories), None);
+    let mut short_headers = image.clone();
+    put(&mut short_headers, OPTIONAL + 60, 0x80);
+    assert_eq!(authenticode_sha256(&short_headers), None);
+}
+
+#[test]
+fn the_certificate_table_must_end_the_image_after_the_sections() {
+    let image = image();
+    let mut early = image.clone();
+    put(&mut early, OPTIONAL + 144, 0x250);
+    assert_eq!(authenticode_sha256(&early), None);
+    let mut unsigned = image[..0x270].to_vec();
+    put(&mut unsigned, OPTIONAL + 144, 0);
+    put(&mut unsigned, OPTIONAL + 148, 0);
+    assert_eq!(authenticode_sha256(&unsigned), authenticode_sha256(&image));
+    let mut empty_section = image.clone();
+    put(&mut empty_section, OPTIONAL + 240 + 16, 0);
+    assert_ne!(authenticode_sha256(&empty_section), None);
+    assert_ne!(
+        authenticode_sha256(&empty_section),
+        authenticode_sha256(&image)
+    );
+}
+
+/// The test image without its certificate table.
+#[expect(clippy::arithmetic_side_effects, reason = "a fixed test image")]
+fn unsigned_image() -> Vec<u8> {
+    let mut image = image();
+    image.truncate(image.len() - CERTIFICATES);
+    put(&mut image, OPTIONAL + 144, 0);
+    put(&mut image, OPTIONAL + 148, 0);
+    image
+}
+
+fn key() -> SecureBootKey {
+    SecureBootKey::new([0xab; RSA_SIZE])
+}
+
+#[test]
+fn der_lengths_use_the_fewest_bytes() {
+    assert_eq!(der::octets(&[7; 3])[..2], [0x04, 3]);
+    assert_eq!(der::octets(&[7; 0x7f])[..2], [0x04, 0x7f]);
+    assert_eq!(der::octets(&[7; 0x80])[..3], [0x04, 0x81, 0x80]);
+    assert_eq!(der::octets(&[7; 0x100])[..4], [0x04, 0x82, 0x01, 0x00]);
+    assert_eq!(der::unsigned(&[0, 0, 0x7f]), [0x02, 1, 0x7f]);
+    assert_eq!(der::unsigned(&[0x80]), [0x02, 2, 0, 0x80]);
+    assert_eq!(der::unsigned(&[0, 0]), [0x02, 1, 0]);
+    assert_eq!(der::unsigned(&[]), [0x02, 1, 0]);
+}
+
+#[test]
+fn der_sets_sort_their_elements() {
+    let set = der::set_of(&[&der::small(2), &der::null(), &der::small(1)]);
+    assert_eq!(set, [0x31, 8, 0x02, 1, 1, 0x02, 1, 2, 0x05, 0]);
+}
+
+#[test]
+fn the_certificate_and_attributes_match_the_checked_encoding() {
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    let to_sign_size = usize::from(u16::from_be_bytes([certificate[6], certificate[7]]));
+    let to_sign = &certificate[4..8 + to_sign_size];
+    assert_eq!(sha256(to_sign), key().certificate_digest());
+    let [content_type, message_digest] = sign::attributes(&[0x11; 32]);
+    let attributes = der::set_of(&[&content_type, &message_digest]);
+    for (bytes, digest) in [
+        (
+            to_sign,
+            "c6153664dbdde6ec8d37affa56efe4064fee34fa4ff5cdbe269fd26b04df5069",
+        ),
+        (
+            &certificate[..],
+            "76ebfb23c1955e79e963a858fd41ed2b8bd1ec562cef02a474dc892221a813d7",
+        ),
+        (
+            &attributes[..],
+            "3c03a1e1b43f953e10299e958dd2eb33bfcd9a2a58d083b267bb35dcfe542a83",
+        ),
+    ] {
+        assert_eq!(sha256(bytes).to_vec(), hex(digest));
+    }
+}
+
+/// The signature of `image`, with fixed values for the key's signatures.
+fn sign(image: &[u8]) -> Option<Vec<u8>> {
+    key().signed_image(image, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+}
+
+#[test]
+fn signing_appends_a_certificate_table_and_keeps_the_hash() {
+    for machine in [0x8664u16, 0xaa64] {
+        let mut image = unsigned_image();
+        image[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+        let signed = sign(&image).unwrap();
+        assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&image));
+        assert_eq!(signed[..OPTIONAL + 144], image[..OPTIONAL + 144]);
+        assert!(signed.len().is_multiple_of(8));
+        let table = u32::try_from(image.len()).unwrap();
+        let size = u32::try_from(signed.len() - image.len()).unwrap();
+        assert_eq!(signed[OPTIONAL + 144..OPTIONAL + 148], table.to_le_bytes());
+        assert_eq!(signed[OPTIONAL + 148..OPTIONAL + 152], size.to_le_bytes());
+        let header = &signed[image.len()..image.len() + 8];
+        assert_eq!(header, [size.to_le_bytes(), [0, 2, 2, 0]].concat());
+        assert!(image_digest(&image).is_some());
+        assert!(image_digest(&signed).is_none());
+    }
+}
+
+/// EDK2 reads the signature with a fixed layout: a two-byte length at the
+/// start, the `SignedData` type at 4 and the digest algorithm at 32.
+#[test]
+fn the_signature_has_the_layout_edk2_reads() {
+    let image = unsigned_image();
+    let signed = sign(&image).unwrap();
+    let signature = &signed[image.len() + 8..];
+    assert_eq!(signature[..2], [0x30, 0x82]);
+    assert_eq!(signature[4..6], [0x06, 0x09]);
+    let sha256_oid = [
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+    ];
+    assert_eq!(signature[30..41], sha256_oid);
+}
+
+#[test]
+fn signing_refuses_a_signed_or_unaligned_image() {
+    assert!(sign(&image()).is_none());
+    assert!(image_digest(&image()).is_none());
+    let mut unaligned = unsigned_image();
+    unaligned.push(0);
+    assert!(sign(&unaligned).is_none());
+    assert!(image_digest(&unaligned).is_none());
+    assert!(sign(b"MZ").is_none());
+    assert!(sign(&[]).is_none());
+}
+
+#[test]
+fn only_the_keys_own_certificate_gives_its_signature() {
+    let key = key();
+    let certificate = key.certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(
+        key.certificate_signature(&certificate),
+        Some([0x5a; RSA_SIZE])
+    );
+    let other = SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(key.certificate_signature(&other), None);
+    assert_eq!(key.certificate_signature(&certificate[1..]), None);
+    assert_eq!(key.certificate_signature(&[]), None);
+}
+
+fn time() -> Time {
+    Time::new(2026, 12, 7, 16, 5, 9).unwrap()
+}
+
+/// `EFI_TIME` for [`time`]: padding, nanoseconds, time zone and daylight
+/// are zero.
+const TIME_BYTES: &str = "ea070c07100509000000000000000000";
+
+#[test]
+fn a_time_stamp_is_a_real_date() {
+    assert!(Time::new(2024, 2, 29, 23, 59, 59).is_some());
+    assert!(Time::new(2000, 2, 29, 0, 0, 0).is_some());
+    assert_eq!(Time::new(1900, 2, 29, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 2, 29, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 4, 31, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 13, 1, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 0, 1, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 0, 0, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 24, 0, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 0, 60, 0), None);
+    assert_eq!(Time::new(2026, 1, 1, 0, 0, 60), None);
+    assert_eq!(Time::new(1899, 12, 31, 0, 0, 0), None);
+    assert_eq!(Time::new(10000, 1, 1, 0, 0, 0), None);
+}
+
+#[test]
+fn an_update_signs_name_vendor_attributes_time_and_value() {
+    let cases = [
+        (
+            Variable::PlatformKey,
+            "50004b00",
+            "61dfe48bca93d211aa0d00e098032b8c",
+        ),
+        (
+            Variable::KeyExchangeKey,
+            "4b0045004b00",
+            "61dfe48bca93d211aa0d00e098032b8c",
+        ),
+        (
+            Variable::Database,
+            "64006200",
+            "cbb219d73a3d9645a3bcdad00e67656f",
+        ),
+    ];
+    for (variable, name, vendor) in cases {
+        let update = Update {
+            variable,
+            time: time(),
+            value: std::vec![1, 2, 3],
+        };
+        let signed = [
+            hex(name),
+            hex(vendor),
+            std::vec![0x27, 0, 0, 0],
+            hex(TIME_BYTES),
+            std::vec![1, 2, 3],
+        ]
+        .concat();
+        assert_eq!(update.digest(), sha256(&signed));
+    }
+}
+
+#[test]
+fn signature_lists_hold_entries_of_one_size_owned_by_adkos() {
+    let owner = hex("b706b605ddb6074e897ab63aac8d3635");
+    let list = certificate_list(b"cert").unwrap();
+    assert_eq!(list[..16], hex("a159c0a5e494a74a87b5ab155c2bf072"));
+    assert_eq!(list[16..28], [48, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0]);
+    assert_eq!(list[28..44], owner);
+    assert_eq!(&list[44..], b"cert");
+    let hashes = hash_list(&[[1; 32], [2; 32]]).unwrap();
+    assert_eq!(hashes.len(), 124);
+    assert_eq!(hashes[..16], hex("2616c4c14c509240aca941f936934328"));
+    assert_eq!(hashes[16..28], [124, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0]);
+    assert_eq!(hashes[28..44], owner);
+    assert_eq!(hashes[44..76], [1; 32]);
+    assert_eq!(hashes[76..92], owner);
+    assert_eq!(hashes[92..], [2; 32]);
+    assert_eq!(hash_list(&[]), None);
+    assert_eq!(certificate_list(&[]), None);
+}
+
+#[test]
+fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
+    let update = Update {
+        variable: Variable::PlatformKey,
+        time: time(),
+        value: certificate_list(b"cert").unwrap(),
+    };
+    let bytes = key()
+        .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(bytes[..16], hex(TIME_BYTES));
+    let size = usize::try_from(u32::from_le_bytes(bytes[16..20].try_into().unwrap())).unwrap();
+    assert_eq!(bytes[20..24], [0, 2, 0xf1, 0x0e]);
+    assert_eq!(bytes[24..40], hex("9dd2af4adf68ee498aa9347d375665a7"));
+    assert_eq!(bytes[16 + size..], update.value);
+    let signed_data = &bytes[40..16 + size];
+    assert!(signed_data.ends_with(&[0xa5; RSA_SIZE]));
+    // EDK2's AuthVariableLib takes a SignedData with a two-byte length,
+    // version 1 and SHA-256 as its only digest algorithm, at fixed offsets.
+    assert_eq!(signed_data[..2], [0x30, 0x82]);
+    let length = usize::from(u16::from_be_bytes([signed_data[2], signed_data[3]]));
+    assert_eq!(length + 4, signed_data.len());
+    assert_eq!(
+        signed_data[4..24],
+        hex("020101310f300d06096086480165030402010500")
+    );
+    assert_eq!(signed_data[13..22], hex("608648016503040201"));
+    // No signed attributes: the signer's digest algorithm is followed
+    // directly by rsaEncryption.
+    let signer_tail = hex("300d06096086480165030402010500300d06092a864886f70d010101050004820100");
+    assert!(
+        signed_data
+            .windows(signer_tail.len())
+            .any(|window| window == signer_tail)
+    );
+}
+
+const STAGING_LEN: u64 = 64 * 1024;
+/// Where a header's checksum starts: magic, generation, count and four
+/// entries.
+const STAGING_BODY: usize = 14 + 4 + 1 + 4 * 61;
+
+/// A staging partition in memory.
+struct Disk(Vec<u8>);
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "offsets inside a small test disk"
+)]
+impl Disk {
+    fn new() -> Self {
+        Self(std::vec![0; usize::try_from(STAGING_LEN).unwrap()])
+    }
+
+    fn write(&mut self, offset: u64, bytes: &[u8]) {
+        let at = usize::try_from(offset).unwrap();
+        self.0[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn read(&self, offset: u64, len: usize) -> &[u8] {
+        let at = usize::try_from(offset).unwrap();
+        &self.0[at..at + len]
+    }
+
+    fn newest(&self) -> Option<staging::Header> {
+        let copies = staging::COPY_OFFSETS.map(|offset| self.read(offset, staging::SECTOR));
+        staging::newest(copies, STAGING_LEN)
+    }
+
+    /// Writes `staged`'s payloads, then its header when `header` is set.
+    fn apply(&mut self, staged: &staging::Staged, payloads: &[&[u8]], header: bool) {
+        for (entry, payload) in staged.entries.iter().zip(payloads) {
+            self.write(entry.offset, payload);
+        }
+        if header {
+            self.write(staged.header_offset, &staged.header);
+        }
+    }
+
+    /// Whether every payload of the newest header reads back whole.
+    fn whole(&self) -> bool {
+        self.newest()
+            .unwrap()
+            .entries
+            .iter()
+            .all(|entry| entry.holds(self.read(entry.offset, usize::try_from(entry.len).unwrap())))
+    }
+}
+
+/// `header` with its body changed by `change` and its checksum made again,
+/// as someone with the disk would.
+fn forge(header: &[u8; staging::SECTOR], change: impl FnOnce(&mut [u8])) -> [u8; staging::SECTOR] {
+    let mut forged = *header;
+    change(&mut forged[..STAGING_BODY]);
+    let digest = adkos_crypto::sha384(&forged[..STAGING_BODY]);
+    forged[STAGING_BODY..STAGING_BODY + 48].copy_from_slice(&digest);
+    forged
+}
+
+#[test]
+fn staging_alternates_copies_and_halves() {
+    use staging::Kind;
+    let mut disk = Disk::new();
+    assert_eq!(disk.newest(), None);
+    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"loader")]).unwrap();
+    assert_eq!((first.copy, first.header_offset), (0, 0));
+    assert_eq!(first.entries[0].offset, staging::PAYLOADS);
+    disk.apply(&first, &[b"loader"], true);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    assert!(disk.whole());
+    assert!(!newest.entries[0].holds(b"loadex"));
+
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let second = staging::stage(Some(&newest), STAGING_LEN, &payloads).unwrap();
+    let half = staging::PAYLOADS + (STAGING_LEN - staging::PAYLOADS) / 2;
+    assert_eq!((second.copy, second.header_offset), (1, 4096));
+    let offsets: Vec<u64> = second.entries.iter().map(|entry| entry.offset).collect();
+    assert_eq!(offsets, [half, half + 512]);
+
+    disk.apply(&second, &[b"db", b"pk"], false);
+    assert_eq!(disk.newest(), Some(newest), "payloads alone change nothing");
+    assert!(disk.whole());
+    disk.apply(&second, &[], true);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (1, 1));
+    assert_eq!(newest.entries, second.entries);
+    assert!(disk.whole());
+
+    let third = staging::stage(Some(&newest), STAGING_LEN, &[]).unwrap();
+    assert_eq!((third.copy, third.entries.len()), (0, 0));
+}
+
+#[test]
+fn staging_survives_a_torn_header() {
+    use staging::Kind;
+    let mut disk = Disk::new();
+    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"old")]).unwrap();
+    disk.apply(&first, &[b"old"], true);
+    let second = staging::stage(
+        disk.newest().as_ref(),
+        STAGING_LEN,
+        &[(Kind::SignedLoader, b"new")],
+    )
+    .unwrap();
+    disk.apply(&second, &[b"new"], false);
+    disk.write(second.header_offset, &second.header[..100]);
+    let newest = disk.newest().unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    assert!(disk.whole());
+}
+
+#[test]
+fn staging_refuses_bad_plans() {
+    use staging::Kind;
+    let big = std::vec![0; usize::try_from(STAGING_LEN).unwrap() / 2];
+    assert_eq!(
+        staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, &big)]),
+        None
+    );
+    let huge = std::vec![0; usize::try_from(staging::MAX_PAYLOAD).unwrap() + 1];
+    assert_eq!(
+        staging::stage(None, u64::MAX, &[(Kind::SignedLoader, &huge)]),
+        None
+    );
+    assert_eq!(staging::stage(None, staging::PAYLOADS - 1, &[]), None);
+    let twice: [(Kind, &[u8]); 2] = [(Kind::Database, b"a"), (Kind::Database, b"b")];
+    assert_eq!(staging::stage(None, STAGING_LEN, &twice), None);
+    let five: [(Kind, &[u8]); 5] = [
+        (Kind::SignedLoader, b"a"),
+        (Kind::Database, b"b"),
+        (Kind::KeyExchangeKey, b"c"),
+        (Kind::PlatformKey, b"d"),
+        (Kind::SignedLoader, b"e"),
+    ];
+    assert_eq!(staging::stage(None, STAGING_LEN, &five), None);
+    let last = staging::Header {
+        copy: 0,
+        generation: u32::MAX,
+        entries: Vec::new(),
+    };
+    assert_eq!(staging::stage(Some(&last), STAGING_LEN, &[]), None);
+}
+
+#[test]
+fn staging_refuses_hostile_headers() {
+    use staging::Kind;
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let staged = staging::stage(None, STAGING_LEN, &payloads).unwrap();
+    let mut disk = Disk::new();
+    disk.write(0, &staged.header);
+    assert!(disk.newest().is_some());
+    assert_eq!(
+        staging::newest([&staged.header, &[]], staging::PAYLOADS + 512),
+        None
+    );
+
+    let mut flipped = staged.header;
+    flipped[20] ^= 1;
+    // Entries start after the magic, the generation and the count; an
+    // entry is its kind, its offset (8 bytes), its length (4) and digest.
+    let first = 14 + 4 + 1;
+    let second = first + 61;
+    let hostile: [[u8; staging::SECTOR]; 8] = [
+        flipped,
+        forge(&staged.header, |body| body[0] = b'b'),
+        forge(&staged.header, |body| body[first - 1] = 5),
+        forge(&staged.header, |body| body[first] = 9),
+        forge(&staged.header, |body| body[second] = Kind::Database as u8),
+        forge(&staged.header, |body| body[first + 1] |= 1),
+        forge(&staged.header, |body| body[first + 1..first + 9].fill(0xff)),
+        forge(&staged.header, |body| {
+            body[first + 9..first + 13].fill(0xff);
+        }),
+    ];
+    for header in hostile {
+        assert_eq!(staging::newest([&header, &[0; 512]], STAGING_LEN), None);
+        assert_eq!(staging::newest([&header, &[0; 512]], u64::MAX), None);
+    }
+    let past_half = forge(&staged.header, |body| {
+        let in_the_other_half = (STAGING_LEN - 1024).to_le_bytes();
+        body[first + 1..first + 9].copy_from_slice(&in_the_other_half);
+    });
+    assert_eq!(staging::newest([&past_half, &[]], STAGING_LEN), None);
+    let wrong_half = staging::newest([&[0; 512], &staged.header], STAGING_LEN);
+    assert_eq!(wrong_half, None);
+}

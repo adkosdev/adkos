@@ -114,8 +114,26 @@ authority for both loaders.
    ([boot.md](boot.md)).
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
-   Started: `libs/pe` computes the SHA-256 Authenticode hash of a PE32+
-   image whose certificate table, if any, ends the file.
+   Started: `libs/secure-boot` computes the SHA-256 Authenticode hash of a
+   PE32+ image whose certificate table, if any, ends the file, and builds the
+   key's self-signed certificate (`CN=adkos Secure Boot`, a CA that never
+   expires, with critical basic constraints and key usage and a subject
+   key identifier, its serial from the key's modulus) and the Authenticode
+   signature (PKCS #7 `SignedData`) it appends to the image in a new
+   certificate table. The TPM signs a SHA-256 digest for each
+   (`SecureBootKey::certificate_digest`, `image_digest`); an image that
+   already has a certificate table or does not end on 8 bytes is refused
+   before the TPM signs, so the signed copy keeps its hash. The PE checksum
+   is left as it was, since UEFI does not check it. `users` has the TPM
+   sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md));
+   signing the loader comes next. It also builds the authenticated writes
+   of `PK`, `KEK` and `db` (`EFI_VARIABLE_AUTHENTICATION_2`, time-based,
+   with a detached PKCS #7 `SignedData` and no signed attributes, as
+   `sign-efi-sig-list` makes them): an X.509 signature list for the
+   certificate and a SHA-256 list for option ROM hashes, each entry owned
+   by adkos's GUID, with `Update::digest` for the TPM to sign; a time
+   stamp outside `EFI_TIME`'s ranges or an empty list is refused. All of it
+   is the same for x86-64 and AArch64.
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and

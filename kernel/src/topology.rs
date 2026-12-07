@@ -248,6 +248,20 @@ impl Topology {
             .all(|function| function.source == source || function.source & !0x7 != source & !0x7)
     }
 
+    /// How many groups the functions fall into; a function whose bridges are
+    /// inconsistent is in none.
+    #[must_use]
+    pub fn groups(&self) -> usize {
+        let mut groups: Vec<u16> = self
+            .functions
+            .iter()
+            .filter_map(|function| self.group(function.source))
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        groups.len()
+    }
+
     /// Returns the representative of the group of devices that can send `source` DMA that never
     /// reaches the IOMMU, or that it can send such DMA to, at least as coarsely as Linux: walking up
     /// from `source`, a bridge whose whole path to the root bus isolates ends the group, and any

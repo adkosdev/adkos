@@ -6,6 +6,7 @@
 )]
 
 mod build;
+mod fat;
 mod idl;
 mod qemu;
 mod scenarios;
@@ -36,7 +37,8 @@ commands:
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
-             every target, with warnings as errors
+             every target, with warnings as errors; clippy also builds the
+             kernel logic and the libraries for aarch64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
@@ -249,6 +251,23 @@ fn prove(crate_path: &str) -> Result {
     })
 }
 
+/// A second architecture, so code that only `x86_64` can build stays in the
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
+const PORTABLE_TARGET: &str = "aarch64-unknown-none";
+
+/// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
+/// makes system calls in `x86_64` assembly, and xtask runs only on the host.
+const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+
+/// `--package` arguments for the kernel logic and the libraries.
+fn portable_packages() -> Vec<&'static str> {
+    build::HOST_PACKAGES
+        .iter()
+        .filter(|package| !NON_PORTABLE_PACKAGES.contains(package))
+        .flat_map(|package| ["--package", package])
+        .collect()
+}
+
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
@@ -260,6 +279,10 @@ fn lint() -> Result {
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
+    run(build::cargo()
+        .args(["clippy", "--target", PORTABLE_TARGET])
+        .args(portable_packages())
+        .args(["--", "-D", "warnings"]))?;
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
@@ -398,7 +421,7 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-pe",
+    "adkos-secure-boot",
     "adkos-proto",
     "adkos-ring",
     "adkos-serve",
@@ -418,12 +441,12 @@ const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 /// The order sets the shards: the fast job is job 0, entry `n` here is job
 /// `n + 1`, and a job runs on shard `job % count`. With the six shards of
 /// `ci-full`, the fast job and the first five entries each lead a shard, and
-/// the shorter entries after them join one each, so no runner interprets
+/// the shorter entries after them join those shards, so no runner interprets
 /// three long jobs at once. Keep that when adding a job.
-const MIRI_SLOW: [&[&str]; 13] = [
+const MIRI_SLOW: [&[&str]; 14] = [
     &["--package", "adkos-crypto"],
     &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
-    &["--package", "adkos-vault"],
+    &["--package", "adkos-vault", "--", "volume"],
     &[
         "--package",
         "adkos-fs",
@@ -454,7 +477,7 @@ const MIRI_SLOW: [&[&str]; 13] = [
     &["--package", "adkos-keys"],
     &["--package", "adkos-kernel", "--", "random_system_calls"],
     &["--package", "adkos-sign", "--", "either_broken_half"],
-    &["--package", "adkos-tpm"],
+    &["--package", "adkos-sign", "--", "hybrid_keys"],
     &[
         "--package",
         "adkos-kernel",
@@ -462,8 +485,9 @@ const MIRI_SLOW: [&[&str]; 13] = [
         "--skip",
         "random_system_calls",
     ],
-    &["--package", "adkos-sign", "--", "hybrid_keys"],
+    &["--package", "adkos-tpm"],
     &["--package", "adkos-fs", "--", "crash"],
+    &["--package", "adkos-vault", "--", "--skip", "volume"],
     &[
         "--package",
         "adkos-sign",

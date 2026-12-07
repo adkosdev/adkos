@@ -79,6 +79,7 @@ runs:
         key: kani-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-v2
     - if: inputs.kani == 'true' && steps.kani-cache.outputs.cache-hit != 'true'
       shell: bash
+      # --force: the cargo cache can hold Kani's binaries when this cache misses.
       run: |
-        cargo install --locked kani-verifier
+        cargo install --locked --force kani-verifier
         cargo kani setup

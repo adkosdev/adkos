@@ -27,30 +27,55 @@ const _: () = assert!(area::SECTOR == BLOCK);
 const KEY: usize = 64;
 const SEAL: &[u8] = b"adkos volume seal";
 
-struct Disk(block::Client);
+/// The part of a disk `files` serves: the whole disk, or the data
+/// partition of an installed one. Blocks count from `start`, and none at or
+/// past `len` is reached.
+struct Disk {
+    client: block::Client,
+    start: u64,
+    len: u64,
+}
+
+impl Disk {
+    /// The disk block of the `count` blocks from `block`, when they lie
+    /// inside.
+    fn place(&self, block: u64, count: usize) -> Option<u64> {
+        let end = block.checked_add(u64::try_from(count).ok()?)?;
+        if end > self.len {
+            return None;
+        }
+        self.start.checked_add(block)
+    }
+
+    fn transfer(&mut self, write: bool, block: u64, data: &mut [u8]) -> bool {
+        self.place(block, data.len() / BLOCK)
+            .is_some_and(|at| self.client.transfer(write, at, data))
+    }
+}
 
 impl Device for Disk {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        self.0.transfer(false, block, data)
+        self.transfer(false, block, data)
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
         let mut copy = *data;
-        self.0.transfer(true, block, &mut copy)
+        self.transfer(true, block, &mut copy)
     }
 
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
         data.chunks_mut(block::MAX_SECTORS)
             .zip((block..).step_by(block::MAX_SECTORS))
-            .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
+            .all(|(chunk, first)| self.transfer(false, first, chunk.as_flattened_mut()))
     }
 
     fn flush(&mut self) -> bool {
-        self.0.flush()
+        self.client.flush()
     }
 }
 
-struct Whole<'a>(&'a mut Disk, u64);
+/// A disk seen by the GPT reader, before [`prepare`] narrows it.
+struct Whole<'a>(&'a mut Disk);
 
 impl adkos_gpt::Disk for Whole<'_> {
     fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
@@ -77,19 +102,30 @@ impl adkos_gpt::Disk for Whole<'_> {
     }
 
     fn last_block(&self) -> u64 {
-        self.1.saturating_sub(1)
+        self.0.len.saturating_sub(1)
     }
 }
 
-fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
-    if token == 0 {
-        return Ok(());
-    }
-    let mut whole = Whole(disk, sectors);
+/// Confirms a trial base slot and narrows `disk` to its data partition,
+/// when the disk holds a GPT ([installer](../../../docs/installer.md)).
+fn prepare(disk: &mut Disk, token: u64) -> Result<(), ()> {
     let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let mut whole = Whole(disk);
     let Some(mut table) = adkos_gpt::Table::load(&mut whole, &mut buffer) else {
         return Ok(());
     };
+    let confirmed = confirm(&mut table, &mut whole, token);
+    if let Some(data) = table.sole(adkos_gpt::DATA) {
+        disk.start = data.first;
+        disk.len = data.last.saturating_sub(data.first).saturating_add(1);
+    }
+    confirmed
+}
+
+fn confirm(table: &mut adkos_gpt::Table, whole: &mut Whole, token: u64) -> Result<(), ()> {
+    if token == 0 {
+        return Ok(());
+    }
     let trying = table.slots().find_map(|(index, partition)| {
         let slot = adkos_gpt::Slot::from_attributes(partition.attributes);
         (slot.trying && partition.token() == token)
@@ -99,8 +135,8 @@ fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
         return Ok(());
     };
     let mut line = Text::<64>::new();
-    if !table.set(&mut whole, index, attributes)
-        || !whole.0.flush()
+    if !table.set(whole, index, attributes)
+        || !whole.0.client.flush()
         || write!(line, "files confirmed base slot {index}").is_err()
     {
         return Err(());
@@ -449,16 +485,21 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
             continue;
         };
-        let mut disk = Disk(client);
-        let Some(sectors) = disk.0.sectors() else {
+        let Some(sectors) = client.sectors() else {
             continue;
         };
-        if confirm(&mut disk, sectors, token).is_err() {
+        let mut disk = Disk {
+            client,
+            start: 0,
+            len: sectors,
+        };
+        if prepare(&mut disk, token).is_err() {
             let _ = write(CONSOLE, b"files cannot confirm the base slot");
         }
-        found.push((index, disk, sectors));
+        found.push((index, disk));
     }
-    for (index, mut disk, sectors) in found {
+    for (index, mut disk) in found {
+        let sectors = disk.len;
         let Some(start) = read_start(&mut disk) else {
             continue;
         };

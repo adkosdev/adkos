@@ -1,7 +1,8 @@
 use std::fs;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use adkos_gpt::{BLOCK, Disk, Layout, SLOT, Slot, TABLE_BUFFER, Table};
+use adkos_gpt::{BLOCK, DATA, Disk, ESP, Layout, SLOT, STAGING, Slot, TABLE_BUFFER, Table};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, RELEASE_PATH, SIGNATURE_PATH};
@@ -10,6 +11,16 @@ const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
 const KERNEL_AT: usize = 4096;
 const ENTRIES: usize = 128;
 const ALIGN: u64 = 2048;
+/// The unique GUIDs of an installed test disk's partitions, in order.
+const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
+    *b"adkos-part-esp\0\0",
+    *b"adkos-part-slota",
+    *b"adkos-part-slotb",
+    *b"adkos-part-stage",
+    *b"adkos-part-data\0",
+];
+/// The staging partition's size: 4 MiB.
+const STAGING_BLOCKS: u64 = 8192;
 
 pub fn image(esp: &Path) -> Result<Vec<u8>> {
     let kernel = fs::read(esp.join(KERNEL_PATH))?;
@@ -91,7 +102,173 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
             return Err("slot image does not fit".into());
         }
     }
-    let last = blocks - 1;
+    seal_disk(&mut disk, &entries, *b"adkos-slot-disk\0")?;
+    fs::write(path, disk.0.concat())?;
+    Ok(())
+}
+
+/// Writes an installed disk ([installer](../../docs/installer.md)): the EFI
+/// system partition with the FAT32 image of `esp`, base slot A holding the
+/// base built in `esp` and confirmed, an empty slot B, an empty staging
+/// partition, and the data partition holding `volume`. Slots are as large as
+/// the base, not the 256 MiB the installer gives them, to keep test disks
+/// small; the file is sparse.
+pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
+    let base = image(esp)?;
+    let slot_blocks = blocks(&base).next_multiple_of(ALIGN);
+    let confirmed = Slot {
+        priority: 1,
+        tries: 0,
+        successful: true,
+        trying: false,
+    };
+    let partitions = [
+        (ESP, u64::from(crate::fat::SECTORS), 0),
+        (SLOT, slot_blocks, confirmed.attributes(0)),
+        (SLOT, slot_blocks, 0),
+        (STAGING, STAGING_BLOCKS, 0),
+        (DATA, blocks(volume), 0),
+    ];
+    let mut entries = vec![0; ENTRIES * 128];
+    let mut starts = Vec::new();
+    let mut first = ALIGN;
+    for (index, (kind, size, attributes)) in partitions.into_iter().enumerate() {
+        if size == 0 {
+            return Err("an installed disk partition is empty".into());
+        }
+        adkos_gpt::entry(
+            &mut entries,
+            index,
+            kind,
+            INSTALLED_UNIQUE[index],
+            (first, first + size - 1),
+            attributes,
+        )
+        .ok_or("cannot add a partition")?;
+        starts.push(first);
+        first = (first + size).next_multiple_of(ALIGN);
+    }
+    let mut disk = Sparse::create(path, first + 64)?;
+    let esp_image = crate::fat::image(esp, u32::try_from(starts[0])?)?;
+    disk.fill(starts[0], &esp_image)?;
+    disk.fill(starts[1], &base)?;
+    disk.fill(starts[4], volume)?;
+    seal_disk(&mut disk, &entries, *b"adkos-installed\0")
+}
+
+/// Writes the ESP image and the base built in `esp` again into the
+/// installed disk at `path`, keeping its slot states, staging and data, so
+/// that a kept disk boots what `esp` holds now, as a machine with the ESP
+/// drive did.
+pub fn refresh_installed_disk(path: &Path, esp: &Path) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let esp_partition = table.sole(ESP).ok_or("no ESP")?;
+    let (_, slot) = table.slots().next().ok_or("no base slot")?;
+    let base = image(esp)?;
+    let esp_image = crate::fat::image(esp, u32::try_from(esp_partition.first)?)?;
+    if blocks(&base) > slot.last - slot.first + 1
+        || blocks(&esp_image) > esp_partition.last - esp_partition.first + 1
+    {
+        return Err("the ESP or the base outgrew its partition".into());
+    }
+    if !(disk.write(esp_partition.first, &esp_image) && disk.write(slot.first, &base)) {
+        return Err("cannot write the installed disk".into());
+    }
+    Ok(())
+}
+
+/// The installed disk at `path` with its ESP and base slot A zeroed: what
+/// is left holds only what the running system wrote.
+pub fn outside_the_system(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = fs::read(path)?;
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let esp = table.sole(ESP).ok_or("no ESP")?;
+    let (_, slot) = table.slots().next().ok_or("no base slot")?;
+    for partition in [esp, slot] {
+        let start = usize::try_from(partition.first)? * BLOCK;
+        let end = usize::try_from(partition.last + 1)? * BLOCK;
+        bytes
+            .get_mut(start..end)
+            .ok_or("partition outside the disk")?
+            .fill(0);
+    }
+    Ok(bytes)
+}
+
+/// Writes `image` to a new file at `path`, skipping pages of zeros, so they
+/// stay holes.
+pub fn write_sparse(path: &Path, image: &[u8]) -> Result {
+    let mut disk = Sparse::create(path, blocks(image))?;
+    disk.fill(0, image)
+}
+
+fn blocks(data: &[u8]) -> u64 {
+    data.len().div_ceil(BLOCK) as u64
+}
+
+/// A disk image file written in place, so blocks never written stay holes.
+struct Sparse {
+    file: fs::File,
+    blocks: u64,
+}
+
+impl Sparse {
+    fn open(path: &Path) -> Result<Self> {
+        let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+        let blocks = file.metadata()?.len() / BLOCK as u64;
+        Ok(Self { file, blocks })
+    }
+
+    fn create(path: &Path, blocks: u64) -> Result<Self> {
+        let file = fs::File::create(path)?;
+        file.set_len(blocks * BLOCK as u64)?;
+        Ok(Self { file, blocks })
+    }
+
+    /// Writes `data` from `block` on a new disk, skipping pages of zeros.
+    fn fill(&mut self, block: u64, data: &[u8]) -> Result {
+        const PAGE: usize = 4096;
+        if block + blocks(data) > self.blocks {
+            return Err("data does not fit the disk".into());
+        }
+        for (index, page) in data.chunks(PAGE).enumerate() {
+            if page.iter().any(|&byte| byte != 0) {
+                let at = block * BLOCK as u64 + u64::try_from(index * PAGE)?;
+                self.file.write_all_at(page, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn range(&self, block: u64, len: usize) -> Option<u64> {
+        let end = block.checked_add(len.div_ceil(BLOCK) as u64)?;
+        (end <= self.blocks).then_some(block * BLOCK as u64)
+    }
+}
+
+impl Disk for Sparse {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        self.range(block, data.len())
+            .is_some_and(|at| self.file.read_exact_at(data, at).is_ok())
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        self.range(block, data.len())
+            .is_some_and(|at| self.file.write_all_at(data, at).is_ok())
+    }
+
+    fn last_block(&self) -> u64 {
+        self.blocks - 1
+    }
+}
+
+/// Writes both copies of the GPT holding `entries`, and the protective MBR.
+fn seal_disk(disk: &mut impl Disk, entries: &[u8], guid: [u8; 16]) -> Result {
+    let last = disk.last_block();
     let tables = entries.len().div_ceil(BLOCK) as u64;
     for (current, alternate, at) in [(1, last, 2), (last, 1, last - tables)] {
         let layout = Layout {
@@ -100,21 +277,23 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
             first_usable: 2 + tables,
             last_usable: last - tables - 1,
             entries: at,
-            disk: *b"adkos-slot-disk\0",
+            disk: guid,
         };
         let mut header = [0; BLOCK];
-        adkos_gpt::seal(&layout, &mut header, &entries).ok_or("cannot seal the table")?;
-        if !(disk.write(current, &header) && disk.write(at, &entries)) {
+        adkos_gpt::seal(&layout, &mut header, entries).ok_or("cannot seal the table")?;
+        if !(disk.write(current, &header) && disk.write(at, entries)) {
             return Err("table does not fit".into());
         }
     }
-    let mbr = &mut disk.0[0];
+    let mut mbr = [0; BLOCK];
     mbr[446 + 4] = 0xee;
     mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
     mbr[446 + 12..446 + 16]
         .copy_from_slice(&u32::try_from(last.min(u64::from(u32::MAX)))?.to_le_bytes());
     mbr[510..].copy_from_slice(&[0x55, 0xaa]);
-    fs::write(path, disk.0.concat())?;
+    if !disk.write(0, &mbr) {
+        return Err("cannot write the protective MBR".into());
+    }
     Ok(())
 }
 
@@ -150,4 +329,135 @@ pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
     }
     fs::write(path, disk.0.concat())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adkos_gpt::Partition;
+
+    /// A temporary directory holding an ESP with a base, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Result<Self> {
+            let root = std::env::temp_dir().join(format!("adkos-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("esp/adkos"))?;
+            let scratch = Self(root);
+            scratch.base(b"kernel")?;
+            Ok(scratch)
+        }
+
+        fn esp(&self) -> std::path::PathBuf {
+            self.0.join("esp")
+        }
+
+        fn disk(&self) -> std::path::PathBuf {
+            self.0.join("disk.img")
+        }
+
+        fn base(&self, kernel: &[u8]) -> Result {
+            let esp = self.esp();
+            fs::write(esp.join(KERNEL_PATH), kernel)?;
+            fs::write(esp.join(INITRD_PATH), b"initrd")?;
+            fs::write(esp.join(RELEASE_PATH), [1; 16])?;
+            fs::write(esp.join(SIGNATURE_PATH), b"signature")?;
+            Ok(())
+        }
+
+        fn table(&self) -> Result<(Vec<u8>, Vec<Partition>)> {
+            let bytes = fs::read(self.disk())?;
+            let mut disk = File(
+                bytes
+                    .chunks_exact(BLOCK)
+                    .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
+                    .collect(),
+            );
+            let mut buffer = vec![0; TABLE_BUFFER];
+            let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
+            let partitions = (0..5).filter_map(|index| table.partition(index)).collect();
+            Ok((bytes, partitions))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn start(partition: &Partition) -> usize {
+        usize::try_from(partition.first).unwrap_or(usize::MAX) * BLOCK
+    }
+
+    #[test]
+    fn an_installed_disk_holds_each_partition_once() -> Result {
+        let scratch = Scratch::new("installed")?;
+        let volume = vec![7; 3 * BLOCK];
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &volume)?;
+        assert!(write_installed_disk(&scratch.disk(), &scratch.esp(), &[]).is_err());
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &volume)?;
+        let (bytes, partitions) = scratch.table()?;
+        let kinds: Vec<[u8; 16]> = partitions.iter().map(|partition| partition.kind).collect();
+        assert_eq!(kinds, [ESP, SLOT, SLOT, STAGING, DATA]);
+        for pair in partitions.windows(2) {
+            assert!(pair[0].last < pair[1].first);
+        }
+        assert!(
+            partitions
+                .iter()
+                .all(|partition| partition.first % ALIGN == 0)
+        );
+        let [esp, slot_a, slot_b, _, data] = &partitions[..] else {
+            return Err("five partitions".into());
+        };
+        assert_eq!(&bytes[start(esp) + 82..start(esp) + 90], b"FAT32   ");
+        assert!(Slot::from_attributes(slot_a.attributes).successful);
+        assert_eq!(slot_b.attributes, 0);
+        assert_eq!(&bytes[start(slot_a)..start(slot_a) + 16], MAGIC);
+        assert_eq!(bytes[start(data)..start(data) + volume.len()], volume);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_keeps_all_but_the_esp_and_base() -> Result {
+        let scratch = Scratch::new("refresh")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (before, partitions) = scratch.table()?;
+        let staging = start(&partitions[3]);
+        let mut changed = fs::read(scratch.disk())?;
+        changed[staging] = 9;
+        fs::write(scratch.disk(), &changed)?;
+        scratch.base(b"kernel 2")?;
+        refresh_installed_disk(&scratch.disk(), &scratch.esp())?;
+        let (after, _) = scratch.table()?;
+        let kernel = start(&partitions[1]) + KERNEL_AT;
+        assert_eq!(&after[kernel..kernel + 8], b"kernel 2");
+        assert_eq!(after[staging], 9);
+        assert_eq!(
+            after[start(&partitions[4])..],
+            before[start(&partitions[4])..]
+        );
+        scratch.base(&vec![
+            1;
+            usize::try_from(
+                partitions[1].last - partitions[1].first + 1
+            )? * BLOCK
+        ])?;
+        assert!(refresh_installed_disk(&scratch.disk(), &scratch.esp()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_what_the_system_wrote_is_left_outside_it() -> Result {
+        let scratch = Scratch::new("outside")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (_, partitions) = scratch.table()?;
+        let left = outside_the_system(&scratch.disk())?;
+        assert!(!left.windows(6).any(|window| window == b"kernel"));
+        assert!(!left.windows(8).any(|window| window == b"FAT32   "));
+        assert_eq!(left[start(&partitions[4])], 7);
+        Ok(())
+    }
 }
