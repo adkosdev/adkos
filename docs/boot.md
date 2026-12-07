@@ -113,6 +113,22 @@ floor=0`). Nothing defines the index yet, so today every boot measures
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).
 
+The boot information (version 9) also carries the firmware's Secure Boot
+state and the TPM event log. The loader reads the `SecureBoot` and
+`SetupMode` UEFI variables (a missing one reads as off) and, after its own
+measurements, copies the crypto-agile event log out of boot services memory
+into loader data the kernel keeps. The log is the one TCG2 returns: events
+the firmware measures after that call go to its final events table, which the
+loader does not copy yet. A log the firmware reports as truncated, one over
+1 MiB, or one whose last entry uses a digest algorithm other than SHA-1,
+SHA-256, SHA-384, SHA-512 or SM3-256 is left out (`log=0`), and the kernel
+ignores a span over 1 MiB. The kernel shows both as `/sys/secureboot`
+(`name=secureboot enabled=0 setup=1 log=<bytes>`); a loader that read
+neither leaves the record out. Nothing reads the log yet: it is there so the
+system can predict PCR 7 and check option ROMs before enrolling its key
+([secure-boot.md](secure-boot.md)). All of it is plain UEFI, so it works
+the same on x86-64 and AArch64 firmware.
+
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
 `cargo xtask` keeps a development root seed of 136 bytes (the hybrid seed,
@@ -1590,7 +1606,7 @@ namespace handle with the read right. It reads a line, sends the path to the ker
 prints the records that come back, following [shell.md](shell.md).
 
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
-  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/dev/display`). The answer is text, one
+  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/dev/display`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".

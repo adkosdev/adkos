@@ -2,7 +2,7 @@ use core::fmt::Write;
 
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Release, Span, covers, normalize, slide,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, normalize, slide,
 };
 
 use crate::iommu::Takeover;
@@ -39,6 +39,8 @@ pub struct Handoff {
     smbios: u64,
     clock: Clock,
     release: Release,
+    secure_boot: SecureBoot,
+    event_log: Span,
     takeover: Takeover,
 }
 
@@ -115,6 +117,7 @@ pub fn prepare(
     );
     map_kernel(&mut address_space, kernel)?;
     map_trampoline(&mut address_space)?;
+    let event_log = copy_event_log(firmware, offset)?;
     Ok(Handoff {
         map,
         regions,
@@ -131,8 +134,21 @@ pub fn prepare(
         smbios: firmware.smbios_entry(),
         clock: firmware.clock(),
         release: verified.release,
+        secure_boot: firmware.secure_boot(),
+        event_log,
         takeover,
     })
+}
+
+/// Copies the TPM event log out of boot services memory, which the kernel
+/// may reuse, into loader data it keeps; an empty span without a log.
+fn copy_event_log(firmware: &Firmware, offset: u64) -> Result<Span, Status> {
+    let Some(log) = firmware.event_log() else {
+        return Ok(Span::default());
+    };
+    let copy = firmware.allocate_array(log.len(), 0u8)?;
+    copy.copy_from_slice(log);
+    Ok(span(offset, copy))
 }
 
 /// How many page tables the address space needs for a physical window of
@@ -231,6 +247,8 @@ impl Handoff {
             smbios,
             clock,
             release,
+            secure_boot,
+            event_log,
             takeover,
         } = self;
         let map = match firmware.exit_boot_services(map) {
@@ -258,6 +276,8 @@ impl Handoff {
         info.smbios = smbios;
         info.clock = clock;
         info.release = release;
+        info.secure_boot = secure_boot;
+        info.event_log = event_log;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
