@@ -31,8 +31,10 @@ pub use sha256::{Sha256, sha256};
 
 pub const KEY: usize = 32;
 pub const TAG: usize = 32;
+
 const BLOCK: usize = 128;
 
+/// HMAC-SHA512 (RFC 2104) of the joined `parts`.
 #[must_use]
 pub fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
     let mut padded = [0; BLOCK];

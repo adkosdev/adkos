@@ -9,10 +9,6 @@
     clippy::cast_possible_truncation,
     reason = "the algorithms mix 64-bit limbs and byte encodings"
 )]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "the code keeps the variable names of FIPS 205"
-)]
 
 mod ed25519;
 mod mldsa;
