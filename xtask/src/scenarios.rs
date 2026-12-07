@@ -1042,6 +1042,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     for check in checks {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
+    session.sees("adkos: time drivers ms=")?;
+    session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
     session.sees(&format!(
         "adkos: process 17 says xhci reports zone sectors={}",
