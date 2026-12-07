@@ -26,8 +26,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
-   the boot information, exits boot services and translates the firmware
-   memory map into adkos memory kinds, sorted and merged.
+   the boot information and builds blocking tables for each VT-d unit (see
+   "DMA at the handover" below). It exits boot services, turns those units
+   on and translates the firmware memory map into adkos memory kinds, sorted
+   and merged.
 5. It enables write protection, loads the new page tables and jumps to the
    kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the
@@ -44,9 +46,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 ## Signed images
 
-`libs/sign` holds SHA-512 and SLH-DSA-SHAKE-192s (FIPS 205) of our own,
-Ed25519 (RFC 8032) from the audited `ed25519-dalek`, and ML-DSA-65 (FIPS 204)
-and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`
+`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
+and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
+and SHA-384 from the proved `libcrux-sha2`
 ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
@@ -556,8 +559,8 @@ kernel stack of the next thread on every switch.
   freed. Every program can use `alloc` (`Vec`, `Box`).
 - **Clock and entropy.** Two calls need no handle. `clock` returns the
   milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
-  to 256 bytes from a ChaCha20 generator in the kernel (checked against RFC
-  8439, `kernel/src/random.rs`). No single source is trusted: each call
+  to 256 bytes from ChaCha20 in the kernel (the `chacha20` crate, checked
+  against RFC 8439, `kernel/src/random.rs`). No single source is trusted: each call
   hashes up to four words from `RDSEED` and four from `RDRAND`, stopping at
   the first failure, into one SHA-512 pool and timing jitter into another:
   the time stamp counter ticks taken by a short walk over a stack buffer,
@@ -702,9 +705,30 @@ Not done yet: there is one keyboard layout.
 
 ## DMA at the handover
 
-Until ExitBootServices the firmware alone guards memory from DMA. After it,
-devices keep the bus mastering and IOMMU state the firmware left, and the
-kernel closes that window in two steps. Before either, it stops the boot when
+Until ExitBootServices the firmware alone guards memory from DMA. The loader
+then keeps every VT-d unit blocking until the kernel takes it over:
+
+- **Before ExitBootServices**, with the kernel and initrd already read, it
+  builds tables for each VT-d unit of segment 0 in pages of the kernel's own
+  memory type, which the kernel never reuses: a root table that lists no
+  device, so every device faults, except each device a reserved memory region
+  (RMRR) of the DMAR table lists, which is mapped to that region at the
+  region's own address, as the firmware needs for an integrated GPU's stolen
+  memory or its USB keyboard emulation. A region is mapped only when it
+  covers whole pages that the UEFI memory map reports as kept by the
+  firmware, so no device reaches memory the loader or the kernel uses. It
+  prints `iommu units=N ready to block`. While the boot framebuffer is shown, a unit whose whole scope is
+  display controllers is left as the firmware set it, as the kernel leaves it.
+- **Right after ExitBootServices**, before it enters the kernel, it points
+  each unit at those tables and turns translation on, or swaps them in under
+  translation the firmware left on. An invalidation queue the firmware left
+  on is first emptied and turned off, since the driver invalidates through
+  registers until the kernel starts its own queue. Doing it after the call
+  means no firmware code can turn the unit off again on its way out, and
+  between the call and this step only the loader's own code runs.
+
+The kernel's VT-d driver is the one the loader uses (`libs/iommu`). The
+kernel then closes the rest of the window in two steps. Before either, it stops the boot when
 the ACPI tables list a PCI segment other than 0 (in any MCFG, DMAR or IVRS
 table), or cannot be read to tell: it reaches only segment 0, so a device on
 another segment would keep its DMA. It prints `stopped: devices on a PCI segment other
@@ -728,12 +752,14 @@ without ACPI tables has segment 0 alone.
    own tables, which hold no device yet, so every device faults until it is
    isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
    whose entries are valid with reads and writes refused. It prints
-   `iommu units=N active=yes blocking=N pre-boot=yes|no`. A VT-d unit whose
-   whole scope resolves to display controllers is left as the firmware set it while
-   the boot framebuffer is shown, since the kernel does not yet map the
-   reserved memory regions (RMRR) an integrated GPU scans out of. For the
-   same reason a USB controller behind a blocking unit no longer serves the
-   firmware's keyboard emulation.
+   `iommu units=N active=yes blocking=N pre-boot=yes|no translating=N`,
+   where `translating` counts the VT-d units that already translated when the
+   kernel took them (through the loader's tables, or the firmware's). A VT-d
+   unit whose whole scope resolves to display controllers is left as the
+   loader or firmware set it while the boot framebuffer is shown, since the
+   kernel's own tables do not map the reserved memory regions an integrated
+   GPU scans out of. For the same reason a USB controller behind a blocking
+   unit no longer serves the firmware's keyboard emulation.
 
 The kernel never turns firmware protection off before its own blocking tables
 are in place. On VT-d, translation the firmware left on stays on: the kernel's
@@ -749,10 +775,17 @@ installed, with bus mastering already off. What stays open is in
 
 ## PCI and disks
 
-At boot the kernel walks PCI configuration space through the legacy
-`0xcf8`/`0xcfc` ports (every bus, function 0 and the others of
-multi-function devices) and lists each function under `/dev` as
-`pci-BB:DD.F` with its vendor, id and class.
+At boot the kernel walks PCI configuration space (every bus, function 0 and
+the others of multi-function devices) and lists each function under `/dev`
+as `pci-BB:DD.F` with its vendor, id and class. Until it has read the ACPI
+tables it uses the legacy `0xcf8`/`0xcfc` ports, which reach the first 256
+bytes of each function; then, when the MCFG table lists an ECAM region for
+segment 0 inside the first 4 GiB, it reaches each function's whole 4 KiB
+space through that region in the physical window, as it reaches the IOMMU
+registers, and prints `pci config=ecam` (otherwise `pci config=ports`).
+Nothing reads past the first 256 bytes yet. One lock serializes every
+access. The region is one of the kernel's own registers, so no driver can
+claim it as a BAR.
 
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
@@ -846,8 +879,7 @@ Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
 the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
 such a machine gives no driver DMA.
 
-Not done yet: devices that are not legacy virtio and PCIe ECAM for extended
-configuration space.
+Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
@@ -1004,12 +1036,12 @@ request answers `Denied`.
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), SHA-256, SHA-384 (SHA-512 from
-`libs/sign` with its own initial values, checked against the FIPS 180-4
-examples), BLAKE2b, Argon2id (one
-lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
+`libs/crypto` is our own AES-256 (and XTS), BLAKE2b, Argon2id (one
+lane), P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
-cut to 32 bytes, compared in constant time). Its tests check the published
+cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
+SHA-384 from `libs/sign` and HMAC (RFC 2104) built on them
+([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its

@@ -2,8 +2,8 @@
 
 Part of the [foundations](FOUNDATIONS.md).
 
-The base prefers audited or widely used code to its own. Where an audited or
-widely used `no_std` crate does what a part of the base does, the crate
+The base prefers audited or widely used code to its own. Where a `no_std`
+crate that meets the rules below does what a part of the base does, the crate
 replaces our code; our code stays only where no such crate exists, where the
 part defines one of our own formats, or where it is the trusted core that the
 kernel's proofs will cover. Code written and checked by one author is the
@@ -53,13 +53,10 @@ that guards the most, or faces the most hostile input, first.
 |------|-------|-------------|-----------|
 | ML-DSA-65 and SHAKE (`libs/sign`), switched | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)); adds 24 `unsafe` sites (`libcrux-secrets` 22, `libcrux-platform` 2 for CPUID), and verification takes about 68 KiB of stack, so kernel threads have 96 KiB |
 | Ed25519 (`libs/sign`), switched | images and key lists at boot | `ed25519-dalek` 2.2, `curve25519-dalek` 4.1 | an earlier version [audited by Quarkslab](https://blog.quarkslab.com/security-audit-of-dalek-libraries.html), and the 4.1.0 to 4.1.3 changes reviewed by Zcash; widely used; built on its portable `serial` backend, which xtask checks, with strict verification; adds about 5 `unsafe` sites, and `sha2` beside our own SHA-512 until that one switches |
-| ELF (`libs/elf`) | every program image | `object`, read-only ELF | widely used (the Rust standard library's backtraces), fuzzed |
-| AES-256 (`libs/crypto`) | disk sectors, sealing | `aes`, portable bitsliced backend | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's AES-GCM |
-| ChaCha20 (kernel random pool) | every key drawn | `chacha20` | reviewed by NCC Group in 2020 with RustCrypto's ChaCha20-Poly1305, as above |
-| SHA-256, SHA-384, SHA-512, HMAC-SHA512, BLAKE2b (`libs/crypto`, `libs/sign`) | measured boot, TPM, tags | `libcrux-sha2`, `libcrux-hmac`, `libcrux-blake2`, or else `sha2`, `hmac` | the libcrux ones derived from HACL\*, proved; `sha2` and `hmac` widely used, with `safe-to-deploy` audits imported by `cargo vet`; `blake2` has neither, so BLAKE2b switches only to `libcrux-blake2` |
-| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/tpm`, `libs/wire`) | disks, firmware, the TPM, other processes | `zerocopy`, one library per pull request | built by Google, checked with Kani and Miri; used in [the Linux kernel](https://rust.docs.kernel.org/src/zerocopy/lib.rs.html) and Fuchsia |
-| VT escape sequences (`libs/console`) | text from programs | `vte` | widely used (Alacritty) |
-| UEFI calls (`boot`) | the firmware | `uefi` | widely used; moves our `unsafe` at the firmware boundary into it |
+| ChaCha20 (kernel random pool), switched | every key drawn | `chacha20` 0.10.2, its generator (`rng` feature) without `cipher` | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's ChaCha20-Poly1305; 0.10.0 audited by ISRG and the changes to 0.10.2 by Mozilla, both `safe-to-deploy` and imported by `cargo vet`, as are `rand_core` 0.10.1 and `cpufeatures` 0.3.1; built on its portable backend through `--cfg chacha20_backend="soft"`, which the kernel refuses to build without, so it adds no `unsafe` site (its `unsafe` is all in the SSE2 and AVX2 backends); the `cipher` feature would bring `cipher`, `inout`, `block-buffer` and `hybrid-array`, which have no such audit |
+| SHA-256, SHA-384, SHA-512 (`libs/crypto`, `libs/sign`), switched | measured boot, TPM, tags | `libcrux-sha2` 0.0.10, `libcrux-hacl-rs` 0.0.7 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our modules call the generated streaming functions rather than the hand-written wrappers around them; portable code only, as these crates have no vector backend; adds one `unsafe` site (`memzero0` in `libcrux-hacl-rs`, which SHA-2 never calls); `sha2` stays inside `ed25519-dalek` only, so the images hold two SHA-512s, as a proof outranks wide use |
+| BLAKE2b (`libs/crypto`) | sealed `adkfs` tags, Argon2id | `libcrux-blake2` | derived from HACL\*, proved; its wrapper reports lengths we never pass as errors, which our lints would turn into silent fallbacks, so it switches in its own pull request; `blake2` has neither a proof nor an audit |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/tpm`, `libs/wire`) | disks, firmware, the TPM, other processes | `zerocopy`, one library per pull request | built by Google, checked with Kani and Miri; 0.7.32 and the changes to 0.8.27 audited by Mozilla, imported by `cargo vet`; used in [the Linux kernel](https://rust.docs.kernel.org/src/zerocopy/lib.rs.html) and Fuchsia |
 | Argon2id (`libs/crypto`) | passwords | `argon2`, if an audit or an imported review is found | otherwise kept |
 
 ### Kept as ours
@@ -67,10 +64,14 @@ that guards the most, or faces the most hostile input, first.
 | Part | Why |
 |------|-----|
 | SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by a NIST vector and our tests, and gets the NIST ACVP vectors |
-| XTS mode, sealing construction, key derivation (`libs/crypto`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
+| XTS mode, HMAC, sealing construction, key derivation (`libs/crypto`, `libs/tpm`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | `smoltcp` is widely used and fuzzed, but has no public audit and no `safe-to-deploy` audit imported by `cargo vet`, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection); it switches once an audit or an imported `safe-to-deploy` audit covers the version used and the numbers are keyed per connection |
 | P-256 ECDH (`libs/crypto`) | `p256` was [audited by zkSecurity](https://reports.zksecurity.xyz/reports/near-p256/) at 0.14.0-pre.2 for its 32-bit field arithmetic and ECDSA verification, not for ECDH or the 64-bit code we build, and no `safe-to-deploy` audit is imported by `cargo vet`; it switches once an audit of either kind covers the version used |
-| Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
+| ELF (`libs/elf`) | `object` is widely used, but `cargo vet` imports only reviews of changes between its versions, never of a whole version, and the same holds for `memchr`, which it pulls in; it also needs `alloc`, which the loader does not have |
+| AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
+| VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
+| UEFI calls (`boot`) | `uefi` has only `safe-to-run` audits, by Google, not `safe-to-deploy` |
+| Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`, `libs/iommu`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
 | GPT (`libs/gpt`) | no `no_std` crate; gets `zerocopy` for its layouts |

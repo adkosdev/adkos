@@ -3,10 +3,10 @@ use core::ptr::with_exposed_provenance_mut;
 use alloc::vec::Vec;
 
 use adkos_acpi::{AmdUnit, RemappingUnit, ScopeKind};
-use adkos_kernel::amd_iommu::AmdIommu;
-use adkos_kernel::iommu::topology::{self, Bridge, Lost, Scope};
-use adkos_kernel::iommu::{Error, Hardware, Iommu};
+use adkos_iommu::amd::AmdIommu;
+use adkos_iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
+use adkos_kernel::topology::{self, Bridge, Lost, Scope};
 
 use crate::arch;
 use crate::sync::SpinLock;
@@ -31,8 +31,6 @@ const BUS_MASTER: u32 = 1 << 2;
 
 const PAGE: u64 = 0x1000;
 const AMD_REGISTERS: u64 = 0x4000;
-const PCI_ADDRESS: u16 = 0xcf8;
-const PCI_DATA: u16 = 0xcfc;
 const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const MULTIFUNCTION: u32 = 0x80 << 16;
@@ -164,12 +162,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
 });
 
 fn config(source: u16, offset: u8) -> u32 {
-    arch::port_out(
-        PCI_ADDRESS,
-        0x8000_0000 | u32::from(source) << 8 | u32::from(offset),
-        4,
-    );
-    arch::port_in(PCI_DATA, 4)
+    crate::pci::read(source, offset.into())
 }
 
 fn bridge(source: u16) -> Option<Bridge> {
@@ -412,6 +405,14 @@ pub fn block(framebuffer: bool) -> usize {
         .filter(|remapper| !(framebuffer && serves_only_graphics(remapper)))
         .filter_map(|Remapper { engine, unit, .. }| engine.enable(unit).ok())
         .count()
+}
+
+/// How many VT-d units already translated when the kernel took them, through tables the loader
+/// or the firmware set.
+pub fn found_translating() -> usize {
+    let units = &IOMMU.lock().units;
+    let translating = |remapper: &&Remapper| matches!(&remapper.engine, Engine::Intel(iommu) if iommu.found_translating());
+    units.iter().filter(translating).count()
 }
 
 fn serves_only_graphics(remapper: &Remapper) -> bool {

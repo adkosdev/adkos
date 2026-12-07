@@ -1,14 +1,23 @@
+#![no_std]
+#![forbid(unsafe_code)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "register fields are narrower than the registers that hold them"
 )]
 
+//! Drivers for the IOMMU units the kernel programs, Intel VT-d here and AMD-Vi in [`amd`]: the
+//! tables they read and the registers that start them, block every device and map its DMA. They
+//! reach the hardware only through [`Hardware`], which the kernel supplies today and the loader
+//! will supply too, each with its own register access and memory.
+
+extern crate alloc;
+
 use alloc::vec::Vec;
 
 use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 
+pub mod amd;
 mod entry;
-pub mod topology;
 
 const CAPABILITY: u32 = 0x08;
 const EXTENDED: u32 = 0x10;
@@ -42,6 +51,7 @@ const PAGE: u64 = 4096;
 const PAGE_BYTES: usize = 4096;
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
+const QUEUE_HEAD: u32 = 0x80;
 const QUEUE_TAIL: u32 = 0x88;
 const QUEUE_ADDRESS: u32 = 0x90;
 const REMAP_TABLE: u32 = 0xb8;
@@ -108,6 +118,7 @@ pub struct Iommu {
     extended: u64,
     domains: Vec<Domain>,
     enabled: bool,
+    found_translating: bool,
     levels: u32,
     queue: Option<Queue>,
     remapping: Option<Remapping>,
@@ -130,6 +141,7 @@ impl Iommu {
             extended: hardware.read(EXTENDED, true),
             domains: Vec::new(),
             enabled: false,
+            found_translating: hardware.read(STATUS, false) as u32 & TRANSLATE != 0,
             levels,
             queue: None,
             remapping: None,
@@ -139,6 +151,13 @@ impl Iommu {
     #[must_use]
     pub const fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Whether the unit already translated when this driver took it, through tables the loader
+    /// or the firmware set.
+    #[must_use]
+    pub const fn found_translating(&self) -> bool {
+        self.found_translating
     }
 
     /// Writes entry `index` of the table at `frame`.
@@ -319,6 +338,7 @@ impl Iommu {
         if self.enabled {
             return Ok(());
         }
+        self.stop_firmware_queue(hardware)?;
         hardware.write(ROOT, self.root, true);
         Self::command(hardware, SET_ROOT)?;
         self.invalidate(hardware)?;
@@ -378,6 +398,7 @@ impl Iommu {
         if !self.can_remap(x2apic) {
             return Err(Error::Unsupported);
         }
+        self.stop_firmware_queue(hardware)?;
         let [frame, status, table] = allocate_all(hardware)?;
         if self.queue.is_none() {
             hardware.write(QUEUE_TAIL, 0, true);
@@ -447,6 +468,18 @@ impl Iommu {
         wait(|| hardware.load(status, 0) & 0xffff_ffff == 1)
     }
 
+    /// Turns off, once the unit has worked through it, an invalidation queue the firmware left on:
+    /// while it is on, register-based invalidation is not allowed and the queue cannot be moved.
+    fn stop_firmware_queue(&self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
+        if self.queue.is_some() || status & QUEUE_ON == 0 {
+            return Ok(());
+        }
+        wait(|| hardware.read(QUEUE_HEAD, true) == hardware.read(QUEUE_TAIL, true))?;
+        hardware.write(COMMAND, u64::from(status & !QUEUE_ON), false);
+        wait(|| hardware.read(STATUS, false) as u32 & QUEUE_ON == 0)
+    }
+
     fn command(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
         let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
         hardware.write(COMMAND, u64::from(status | bit), false);
@@ -454,9 +487,12 @@ impl Iommu {
     }
 
     /// Makes entries that went from absent to present visible to the unit. Only a unit in caching
-    /// mode may have cached the absent ones, so only it needs a full invalidation.
+    /// mode may have cached the absent ones, so only it needs a full invalidation. Before `enable`
+    /// the unit reads none of these tables, and `enable` invalidates everything.
     fn publish(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
-        if self.capability & CACHING_MODE != 0 {
+        if !self.enabled {
+            Ok(())
+        } else if self.capability & CACHING_MODE != 0 {
             self.invalidate(hardware)
         } else {
             self.flush_writes(hardware)

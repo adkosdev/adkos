@@ -15,6 +15,7 @@ mod iommu;
 #[sanitize(address = "off")]
 mod kasan;
 mod log;
+mod pci;
 mod scheduler;
 mod screen;
 mod sync;
@@ -86,8 +87,6 @@ fn free_frames() -> usize {
 }
 
 const LINE: usize = 256;
-const PCI_ADDRESS: u16 = 0xcf8;
-const PCI_DATA: u16 = 0xcfc;
 
 struct Machine {
     serial: Serial,
@@ -173,13 +172,11 @@ impl Platform for Machine {
     }
 
     fn pci_read(&mut self, address: u32) -> u32 {
-        arch::port_out(PCI_ADDRESS, address, 4);
-        arch::port_in(PCI_DATA, 4)
+        pci::read((address >> 8) as u16, (address & 0xfc) as u16)
     }
 
     fn pci_write(&mut self, address: u32, value: u32) {
-        arch::port_out(PCI_ADDRESS, address, 4);
-        arch::port_out(PCI_DATA, value, 4);
+        pci::write((address >> 8) as u16, (address & 0xfc) as u16, value);
     }
 
     fn isolate(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
@@ -218,6 +215,7 @@ impl Platform for Machine {
             ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));
         }
         ranges.extend(iommu::registers());
+        ranges.extend(pci::region());
         ranges
     }
 
@@ -396,6 +394,13 @@ fn discover(
         );
         halt()
     }
+    let mut ecam = false;
+    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region));
+    let _ = writeln!(
+        machine,
+        "adkos: pci config={}",
+        if ecam { "ecam" } else { "ports" }
+    );
     let mut processors = Vec::new();
     let topology =
         adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {
@@ -428,12 +433,13 @@ fn discover(
     }
     let remapped =
         iommu::start_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
     let answer = |yes: bool| if yes { "yes" } else { "no" };
     let _ = writeln!(
         machine,
-        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={}",
+        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={} translating={translating}",
         answer(started > 0),
         answer(pre_boot)
     );

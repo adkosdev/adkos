@@ -797,6 +797,141 @@ fn a_created_object_is_taken_only_with_the_tpm_hmac() {
     assert_eq!(created(&genuine, &session, &[0x55; 4]), Err(MALFORMED));
 }
 
+const WRITER: [u8; 34] = {
+    let mut name = [0x77; 34];
+    name[0] = 0;
+    name[1] = 0x0b;
+    name
+};
+const RELEASE_PUBLIC: &str = concat!(
+    "0180ad01000b02820008",
+    "00200c57b87fcd0b0088668f508b5bdc6a72ed52496e197fcacb058ed5db9c686a57",
+    "0010"
+);
+const FRESH_RELEASE: &str = "000b1d6daa74212581dadfd5756cc219bc8e425d8bdb48c01bd5fa4366f6b7eb4281";
+const WRITTEN_RELEASE: &str =
+    "000ba19b7206f947f5e62c3961e44dc44dcdf909a74724123cd3098a04f3655adcff";
+const FIRST_WRITE: &str = concat!(
+    "800200000057000001370180ad010180ad010000002d02000000000433333333000020",
+    "cccf20ad23dbf478ed7ba8e6a74122cf84b99ce664f9e0c5c5fd253b8fdeef58",
+    "0010000000000000000300000000000000050000"
+);
+const LATER_WRITE: &str = concat!(
+    "800200000057000001370180ad010180ad010000002d02000000000433333333000020",
+    "3a6ed7f6f8303e759b6c18323c4109ae1d5260fbc53085b3b0457ea5ac979672",
+    "0010000000000000000300000000000000050000"
+);
+const READ_RELEASE: &str = concat!(
+    "8002000000470000014e400000010180ad010000002d02000000000433333333000020",
+    "ff049c27b3cc5d73bb8d7a566110bfa26e00788bce410572d4656b69c7ffa141",
+    "00100000"
+);
+const POLICY_SECRET_COMMAND: &str = concat!(
+    "80020000004d0000015181000001030000000000002d02000000000433333333000020",
+    "d938f0f13d772793de17d15f2f46ba238f326e6301627ea66b1c45046c570d27",
+    "00000000000000000000"
+);
+const POLICY_RELEASE: &str = concat!(
+    "800200000039000001494000000101",
+    "80ad0103000000000000094000000900000000000010",
+    "00000000000000030000000000000005",
+    "00000000"
+);
+
+#[test]
+fn the_release_index_is_written_only_with_the_writer_key() {
+    let define = [
+        &hex("80020000004d0000012a40000001000000094000000900000000000000002e")[..],
+        &hex(RELEASE_PUBLIC),
+    ]
+    .concat();
+    assert_eq!(define_release(&WRITER), define);
+    assert_eq!(release_name(&WRITER, false), hex(FRESH_RELEASE));
+    assert_eq!(release_name(&WRITER, true), hex(WRITTEN_RELEASE));
+    let mut other = WRITER;
+    other[33] = 0x78;
+    assert_ne!(writer_policy(&other), writer_policy(&WRITER));
+    assert_ne!(release_name(&other, true), hex(WRITTEN_RELEASE));
+}
+
+#[test]
+fn the_release_index_commands_match_the_specification_encoding() {
+    let session = test_session(Hash::Sha256);
+    let first = write_release(&session, &CALLER_NONCE, &hex(FRESH_RELEASE), (3, 5));
+    assert_eq!(first, hex(FIRST_WRITE));
+    let later = write_release(&session, &CALLER_NONCE, &hex(WRITTEN_RELEASE), (3, 5));
+    assert_eq!(later, hex(LATER_WRITE));
+    assert_eq!(
+        read_release(&WRITER, &session, &CALLER_NONCE),
+        hex(READ_RELEASE)
+    );
+    let auth = [&[0x99; 31][..], &[1, 0, 0]].concat();
+    let keyed = Session {
+        key: [&session.key[..], &auth[..32]].concat(),
+        ..test_session(Hash::Sha256)
+    };
+    let secret = policy_secret((0x8100_0001, &WRITER), 0x0300_0000, &keyed, &CALLER_NONCE);
+    assert_eq!(secret, hex(POLICY_SECRET_COMMAND));
+    assert_eq!(policy_release(0x0300_0000, (3, 5)), hex(POLICY_RELEASE));
+}
+
+#[test]
+fn the_seal_policy_requires_exactly_the_release_values() {
+    let expected = [
+        (
+            Hash::Sha256,
+            "debc467f51fed700fe4ea88e07b54c477e7b1aff28b26ab0b38f8bea1101e883",
+        ),
+        (
+            Hash::Sha384,
+            concat!(
+                "06c24a8b6af49f9f2979cf3b156cf01dad692b7c19dd885d",
+                "1746ebcfd87148336579e123d1436bd7b9119e8992cee714"
+            ),
+        ),
+    ];
+    for (hash, digest) in expected {
+        let start = vec![0; hash.size()];
+        assert_eq!(release_policy(hash, &start, &WRITER, (3, 5)), hex(digest));
+    }
+}
+
+#[test]
+fn release_values_are_taken_only_with_the_tpm_hmac() {
+    let session = test_session(Hash::Sha256);
+    let fresh = [0x44; 4];
+    let answer = |code: u32, values: &[u8], key: &[u8]| {
+        let rp_hash = Hash::Sha256.digest(&[&[0; 4][..], &code.to_be_bytes(), values].concat());
+        let proof = hmac(Hash::Sha256, key, &[&rp_hash, &fresh, &CALLER_NONCE, &[0]]);
+        let size = u32::try_from(values.len()).unwrap().to_be_bytes();
+        let body = [&size[..], values, &[0, 4], &fresh, &[0, 0, 0x20], &proof].concat();
+        let mut bytes = response(0, &body);
+        bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
+        bytes
+    };
+    let values = hex("001000000000000000030000000000000005");
+    let read = |answer: Vec<u8>| release_values(&answer, &session, &CALLER_NONCE);
+    assert_eq!(read(answer(NV_READ, &values, &session.key)), Ok((3, 5)));
+    assert_eq!(read(answer(NV_READ, &values, &[0x12; 32])), Err(MALFORMED));
+    assert_eq!(
+        read(answer(NV_WRITE, &values, &session.key)),
+        Err(MALFORMED)
+    );
+    let short = hex("00080000000000000003");
+    assert_eq!(read(answer(NV_READ, &short, &session.key)), Err(MALFORMED));
+    let trailing = [&values[..], &[0]].concat();
+    assert_eq!(
+        read(answer(NV_READ, &trailing, &session.key)),
+        Err(MALFORMED)
+    );
+    let empty = answer(NV_WRITE, &[], &session.key);
+    assert_eq!(release_written(&empty, &session, &CALLER_NONCE), Ok(()));
+    assert_eq!(
+        secret_proved(&empty, &session, &CALLER_NONCE),
+        Err(MALFORMED)
+    );
+}
+
 #[test]
 fn the_lockout_limits_match_the_specification_encoding() {
     let expected = hex(concat!(

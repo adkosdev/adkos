@@ -32,11 +32,13 @@ exceptions = [
     { crate = "ed25519-dalek", allow = ["BSD-3-Clause"] },
     { crate = "subtle", allow = ["BSD-3-Clause"] },
     { crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] },
+    { crate = "libcrux-hacl-rs", allow = ["Apache-2.0"] },
     { crate = "libcrux-intrinsics", allow = ["Apache-2.0"] },
     { crate = "libcrux-macros", allow = ["Apache-2.0"] },
     { crate = "libcrux-ml-dsa", allow = ["Apache-2.0"] },
     { crate = "libcrux-platform", allow = ["Apache-2.0"] },
     { crate = "libcrux-secrets", allow = ["Apache-2.0"] },
+    { crate = "libcrux-sha2", allow = ["Apache-2.0"] },
     { crate = "libcrux-sha3", allow = ["Apache-2.0"] },
     { crate = "libcrux-traits", allow = ["Apache-2.0"] },
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
@@ -50,7 +52,10 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 # Two macro crates need different majors of syn; it runs only at build time.
-skip = [{ crate = "syn@2.0.119", reason = "curve25519-dalek-derive needs syn 2, libcrux-macros syn 3" }]
+skip = [
+    { crate = "syn@2.0.119", reason = "curve25519-dalek-derive needs syn 2, libcrux-macros syn 3" },
+    { crate = "cpufeatures@0.2.17", reason = "curve25519-dalek needs 0.2, chacha20 0.3; neither compiles its detection on the portable backends" },
+]
 
 [sources]
 unknown-registry = "deny"

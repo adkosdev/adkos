@@ -2,6 +2,11 @@
 //! that keys `ChaCha20`, and the key is replaced after each use.
 
 use adkos_sign::Sha512;
+use chacha20::ChaCha20Rng;
+use chacha20::rand_core::{Rng, SeedableRng};
+
+#[cfg(all(target_os = "none", not(chacha20_backend = "soft")))]
+compile_error!("the kernel saves no vector state: build with --cfg chacha20_backend=\"soft\"");
 
 pub const MAX_REQUEST: usize = 256;
 /// Jitter samples that pass the stuck test, each credited with 1/16 bit,
@@ -10,53 +15,6 @@ const JITTER_SAMPLES: u32 = if cfg!(miri) { 16 * 16 } else { 256 * 16 };
 const FIRST_SAMPLES: usize = if cfg!(miri) { 64 } else { 1024 };
 const TOPUP_SAMPLES: usize = 64;
 const HARDWARE_WORDS: usize = 4;
-
-const CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "every lane `block` passes holds indices below 16"
-)]
-fn quarter(state: &mut [u32; 16], [a, b, c, d]: [usize; 4]) {
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(12);
-    state[a] = state[a].wrapping_add(state[b]);
-    state[d] = (state[d] ^ state[a]).rotate_left(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_left(7);
-}
-
-fn block(key: &[u32; 8], counter: u32, nonce: [u32; 3]) -> [u8; 64] {
-    let mut input = [0; 16];
-    input[..4].copy_from_slice(&CONSTANTS);
-    input[4..12].copy_from_slice(key);
-    input[12] = counter;
-    input[13..].copy_from_slice(&nonce);
-    let mut state = input;
-    for _ in 0..10 {
-        for lane in [[0, 4, 8, 12], [1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15]] {
-            quarter(&mut state, lane);
-        }
-        for lane in [[0, 5, 10, 15], [1, 6, 11, 12], [2, 7, 8, 13], [3, 4, 9, 14]] {
-            quarter(&mut state, lane);
-        }
-    }
-    let mut out = [0; 64];
-    for ((chunk, word), start) in out.chunks_exact_mut(4).zip(state).zip(input) {
-        chunk.copy_from_slice(&word.wrapping_add(start).to_le_bytes());
-    }
-    out
-}
-
-fn split(value: u64) -> [u32; 2] {
-    let bytes = value.to_le_bytes();
-    [
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
-    ]
-}
 
 /// Where the randomness comes from. The kernel asks for it on every
 /// `entropy` call; the CPU's generators may be missing or fail.
@@ -89,9 +47,8 @@ pub struct Pool {
     credited: u32,
     last_delta: u64,
     last_change: u64,
-    key: [u32; 8],
+    key: [u8; 32],
     seeded: bool,
-    calls: u64,
 }
 
 impl Default for Pool {
@@ -110,9 +67,8 @@ impl Pool {
             credited: 0,
             last_delta: 0,
             last_change: 0,
-            key: [0; 8],
+            key: [0; 32],
             seeded: false,
-            calls: 0,
         }
     }
 
@@ -150,15 +106,10 @@ impl Pool {
         if !self.seeded {
             return false;
         }
-        self.calls = self.calls.wrapping_add(1);
-        let [low, high] = split(self.calls);
-        let nonce = [low, high, 0];
-        let next = block(&self.key, 0, nonce);
-        for (chunk, counter) in out.chunks_mut(64).zip(1..) {
-            for (byte, random) in chunk.iter_mut().zip(block(&self.key, counter, nonce)) {
-                *byte = random;
-            }
-        }
+        let mut generator = ChaCha20Rng::from_seed(self.key);
+        let mut next = [0; 64];
+        generator.fill_bytes(&mut next);
+        generator.fill_bytes(out);
         self.set_key(&next);
         true
     }
@@ -184,16 +135,14 @@ impl Pool {
     /// Replaces the key with the first 256 bits of SHA-512 over `pool` and
     /// the old key.
     fn reseed(&mut self, mut pool: Sha512) {
-        for word in self.key {
-            pool.update(&word.to_le_bytes());
-        }
+        pool.update(&self.key);
         self.set_key(&pool.finish());
         self.seeded = true;
     }
 
     fn set_key(&mut self, bytes: &[u8]) {
-        for (word, bytes) in self.key.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*bytes);
+        for (byte, new) in self.key.iter_mut().zip(bytes) {
+            *byte = *new;
         }
     }
 }
@@ -206,20 +155,20 @@ fn add(pool: &mut Sha512, source: Source, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST_SAMPLES, JITTER_SAMPLES, Pool, Sources, block};
+    use super::{FIRST_SAMPLES, JITTER_SAMPLES, Pool, Sources};
+    use chacha20::ChaCha20Rng;
+    use chacha20::rand_core::{Rng, SeedableRng};
 
     #[test]
-    fn block_matches_rfc_8439() {
-        let key = core::array::from_fn(|index| {
-            let base = u8::try_from(index * 4).unwrap();
-            u32::from_le_bytes([base, base + 1, base + 2, base + 3])
-        });
-        let out = block(&key, 1, [0x0900_0000, 0x4a00_0000, 0]);
+    fn keystream_matches_rfc_8439() {
+        let mut generator = ChaCha20Rng::from_seed([0; 32]);
+        let mut block = [0; 16];
+        generator.fill_bytes(&mut block);
         let expected = [
-            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20,
-            0x71, 0xc4,
+            0x76, 0xb8, 0xe0, 0xad, 0xa0, 0xf1, 0x3d, 0x90, 0x40, 0x5d, 0x6a, 0xe5, 0x53, 0x86,
+            0xbd, 0x28,
         ];
-        assert_eq!(out[..16], expected);
+        assert_eq!(block, expected);
     }
 
     struct Fake {
@@ -276,6 +225,18 @@ mod tests {
         assert_ne!(first, second);
         assert_ne!(key, pool.key);
         assert_ne!(first[..36], first[64..]);
+    }
+
+    #[test]
+    fn the_next_key_and_the_output_never_overlap() {
+        let mut pool = Pool::new();
+        draw(&mut pool, &mut cpu(None, Some(7))).unwrap();
+        let mut stream = [0; 164];
+        ChaCha20Rng::from_seed(pool.key).fill_bytes(&mut stream);
+        let mut out = [0; 100];
+        assert!(pool.fill(&mut out));
+        assert_eq!(pool.key, stream[..32]);
+        assert_eq!(out, stream[64..]);
     }
 
     #[test]

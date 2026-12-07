@@ -729,3 +729,56 @@ fn every_mcfg_table_counts() {
     memory.0.insert(MADT, sdt(*b"MCFG", &body));
     assert_eq!(other_pci_segment(&memory, RSDP), Ok(Some(4)));
 }
+
+fn reserved(base: u64, limit: u64, scopes: &[&[u8]]) -> Vec<u8> {
+    let len = scopes.iter().fold(24, |len: usize, scope| {
+        len.checked_add(scope.len()).unwrap()
+    });
+    let mut entry = Vec::from(1u16.to_le_bytes());
+    entry.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes());
+    entry.extend_from_slice(&[0; 4]);
+    entry.extend_from_slice(&base.to_le_bytes());
+    entry.extend_from_slice(&limit.to_le_bytes());
+    for scope in scopes {
+        entry.extend_from_slice(scope);
+    }
+    entry
+}
+
+#[test]
+fn reserved_regions_list_their_range_and_devices() {
+    let graphics = [1, 8, 0, 0, 0, 0, 2, 0];
+    let usb = [1, 8, 0, 0, 0, 0, 0x14, 0];
+    let mut short = reserved(0, 0, &[]);
+    short.truncate(20);
+    short[2] = 20;
+    let memory = with_dmar(&[
+        unit(1, 0xfed9_0000, &[]),
+        reserved(0x7c00_0000, 0x7fff_ffff, &[&graphics]),
+        short,
+        reserved(0x3e2e_0000, 0x3e2f_ffff, &[&usb]),
+    ]);
+    let mut regions = Vec::new();
+    assert_eq!(
+        reserved_regions(&memory, RSDP, |region| regions.push(region)),
+        Ok(true)
+    );
+    let found: Vec<_> = regions
+        .iter()
+        .map(|region| {
+            let scope = region.scopes.clone().flatten().next().unwrap();
+            (region.base, region.limit, scope.source(|_| None))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (0x7c00_0000, 0x7fff_ffff, Some(0x0010)),
+            (0x3e2e_0000, 0x3e2f_ffff, Some(0x00a0)),
+        ]
+    );
+    assert_eq!(
+        reserved_regions(&machine(2, standard_madt()), RSDP, |_| {}),
+        Ok(false)
+    );
+}

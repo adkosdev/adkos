@@ -1,0 +1,244 @@
+//! The loader's part of DMA protection at the handover. Before `ExitBootServices` it builds, for
+//! each VT-d unit, tables that block every device except in the reserved memory regions (RMRR)
+//! the firmware lists for its own devices; right after `ExitBootServices`, once no firmware code
+//! can turn them off again, it turns them on. Devices then stay blocked until the kernel swaps in
+//! its own tables. While the boot framebuffer is shown, a unit that serves only display
+//! controllers is left as the firmware set it, as the kernel leaves it.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "the loader runs on x86_64, where addresses fit in usize, and 32-bit registers take the low half"
+)]
+
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use adkos_acpi::{PhysicalMemory, ReservedRegion, ScopeKind, Scopes};
+use adkos_bootinfo::covers;
+use adkos_iommu::{Hardware, Iommu};
+
+use crate::uefi::{Firmware, MemoryType, PAGE, PAGE_SIZE};
+use crate::x86_64;
+
+const DISPLAY_CLASS: u32 = 0x03;
+const CLASS: u8 = 0x08;
+const HEADER_TYPE: u8 = 0x0c;
+const BRIDGE_HEADER: u32 = 1;
+const BUSES: u8 = 0x18;
+const CACHE_LINE: usize = 64;
+
+/// The VT-d units the loader has tables ready for.
+#[derive(Debug, Default)]
+pub struct Takeover {
+    units: Vec<(u64, Iommu)>,
+}
+
+impl Takeover {
+    /// Builds the tables of every VT-d unit on segment 0, in pages the kernel never reuses.
+    pub fn prepare(firmware: &Firmware, rsdp: u64, framebuffer: bool) -> Self {
+        let Some(map) = firmware.memory_map_buffer().ok().and_then(|mut map| {
+            firmware.read_memory_map(&mut map).ok()?;
+            Some(map)
+        }) else {
+            return Self::default();
+        };
+        let kept = map
+            .descriptors()
+            .filter(|descriptor| !reusable(descriptor.kind))
+            .map(|descriptor| {
+                let bytes = descriptor.pages.saturating_mul(PAGE);
+                descriptor.start..descriptor.start.saturating_add(bytes)
+            });
+        let tables = Tables;
+        let mut regions = Vec::new();
+        let _ = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
+            if region.segment == 0 {
+                regions.extend(reserved(&region, |range| covers(&kept, range)));
+            }
+        });
+        let mut units = Vec::new();
+        let _ = adkos_acpi::remapping(&tables, rsdp, |unit| {
+            let graphics = framebuffer && !unit.all && serves_only_display(unit.scopes.clone());
+            if unit.segment == 0 && !graphics {
+                units.extend(build(firmware, unit.base, &regions));
+            }
+        });
+        Self { units }
+    }
+
+    #[must_use]
+    pub fn units(&self) -> usize {
+        self.units.len()
+    }
+
+    /// Turns every prepared unit on. It runs after `ExitBootServices`, so it allocates nothing and
+    /// a unit that does not answer is left for the kernel.
+    pub fn block(self) {
+        for (base, mut iommu) in self.units {
+            let _ = iommu.enable(&mut Unit {
+                base,
+                firmware: None,
+            });
+        }
+    }
+}
+
+/// A unit's tables: every device blocked, and each device a reserved region lists mapped to that
+/// region at its own address.
+fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<(u64, Iommu)> {
+    let mut unit = Unit {
+        base,
+        firmware: Some(firmware),
+    };
+    let mut iommu = Iommu::new(&mut unit).ok()?;
+    for &(source, start, pages) in regions {
+        let _ = iommu
+            .attach(&mut unit, source)
+            .and_then(|()| iommu.map(&mut unit, source, start, start, pages));
+    }
+    Some((base, iommu))
+}
+
+/// The device, first address and page count of each device a reserved region lists, when the
+/// region covers whole pages, all of them memory the firmware keeps (as the VT-d specification
+/// requires it to report them), so that no device reaches memory the loader or the kernel uses.
+fn reserved(
+    region: &ReservedRegion<'_>,
+    kept: impl Fn(&Range<u64>) -> bool,
+) -> impl Iterator<Item = (u16, u64, u64)> {
+    let pages = region
+        .limit
+        .checked_add(1)
+        .map(|end| region.base..end)
+        .filter(|range| {
+            !range.is_empty()
+                && range.start.is_multiple_of(PAGE)
+                && range.end.is_multiple_of(PAGE)
+                && kept(range)
+        })
+        .map(|range| range.end.saturating_sub(range.start) / PAGE);
+    let (base, scopes) = (region.base, region.scopes.clone());
+    scopes
+        .flatten()
+        .filter(|scope| scope.kind == ScopeKind::Endpoint)
+        .filter_map(|scope| scope.source(secondary_bus))
+        .filter_map(move |source| Some((source, base, pages?)))
+}
+
+fn serves_only_display(scopes: Scopes<'_>) -> bool {
+    let mut any = false;
+    let display = scopes.into_iter().all(|scope| {
+        any = true;
+        scope.is_some_and(|scope| {
+            scope.kind == ScopeKind::Endpoint
+                && scope
+                    .source(secondary_bus)
+                    .is_some_and(|source| x86_64::pci_config(source, CLASS) >> 24 == DISPLAY_CLASS)
+        })
+    });
+    any && display
+}
+
+/// Memory the kernel may hand out or the loader uses, which no reserved region may cover.
+const fn reusable(kind: MemoryType) -> bool {
+    matches!(
+        kind,
+        MemoryType::Conventional
+            | MemoryType::BootServicesCode
+            | MemoryType::BootServicesData
+            | MemoryType::LoaderCode
+            | MemoryType::LoaderData
+            | MemoryType::Kernel
+            | MemoryType::AcpiReclaim
+    )
+}
+
+/// The bus behind `bridge`, when it is a PCI-to-PCI bridge whose bus lies below its own.
+fn secondary_bus(bridge: u16) -> Option<u8> {
+    let is_bridge = x86_64::pci_config(bridge, HEADER_TYPE) >> 16 & 0x7f == BRIDGE_HEADER;
+    let [_, secondary, ..] = x86_64::pci_config(bridge, BUSES).to_le_bytes();
+    (is_bridge && u16::from(secondary) > bridge >> 8 && secondary != u8::MAX).then_some(secondary)
+}
+
+/// The ACPI tables, which the firmware maps at their own address while the loader runs.
+struct Tables;
+
+impl PhysicalMemory for Tables {
+    fn read(&self, address: u64, len: usize) -> Option<&[u8]> {
+        let pointer = core::ptr::with_exposed_provenance::<u8>(usize::try_from(address).ok()?);
+        (!pointer.is_null()).then(|| {
+            // SAFETY: the firmware maps memory at its own address until the kernel's tables are loaded, and ACPI tables stay in place.
+            unsafe { core::slice::from_raw_parts(pointer, len) }
+        })
+    }
+}
+
+/// A unit's registers, and the firmware to take table pages from while boot services last.
+struct Unit<'a> {
+    base: u64,
+    firmware: Option<&'a Firmware>,
+}
+
+impl Unit<'_> {
+    fn register<T>(&self, offset: u32) -> *mut T {
+        core::ptr::with_exposed_provenance_mut(self.base.saturating_add(u64::from(offset)) as usize)
+    }
+
+    fn pages(&mut self, count: usize) -> Option<u64> {
+        let pages = self
+            .firmware?
+            .allocate_pages(MemoryType::Kernel, count)
+            .ok()?;
+        pages.fill(0);
+        Some(pages.as_ptr().addr() as u64)
+    }
+}
+
+impl Hardware for Unit<'_> {
+    fn read(&mut self, offset: u32, wide: bool) -> u64 {
+        // SAFETY: the firmware maps the unit's registers at their own address, and only the loader drives the unit now.
+        unsafe {
+            if wide {
+                self.register::<u64>(offset).read_volatile()
+            } else {
+                u64::from(self.register::<u32>(offset).read_volatile())
+            }
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u64, wide: bool) {
+        // SAFETY: as in `read`.
+        unsafe {
+            if wide {
+                self.register::<u64>(offset).write_volatile(value);
+            } else {
+                self.register::<u32>(offset).write_volatile(value as u32);
+            }
+        }
+    }
+
+    fn allocate(&mut self) -> Option<u64> {
+        self.pages(1)
+    }
+
+    fn allocate_run(&mut self, pages: u32) -> Option<u64> {
+        self.pages(usize::try_from(pages).ok()?)
+    }
+
+    fn free(&mut self, _frame: u64) {}
+
+    fn table(&mut self, frame: u64) -> &mut [u64; 512] {
+        // SAFETY: table pages come from `pages`, which the loader alone owns, at their own address.
+        unsafe { &mut *core::ptr::with_exposed_provenance_mut(frame as usize) }
+    }
+
+    fn flush(&mut self, frame: u64) {
+        for line in (0..PAGE_SIZE).step_by(CACHE_LINE) {
+            x86_64::flush_line((frame as usize).saturating_add(line));
+        }
+    }
+
+    fn load(&mut self, frame: u64, index: usize) -> u64 {
+        self.table(frame).get(index).copied().unwrap_or(0)
+    }
+}
