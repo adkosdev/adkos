@@ -1,4 +1,4 @@
-use adkos_bootinfo::{Clock, Display, DisplayFormat};
+use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
@@ -106,7 +106,7 @@ const EVENT_DATA: usize = 4 + EVENT_HEADER as usize;
 #[repr(C)]
 struct Tcg2 {
     get_capability: usize,
-    get_event_log: usize,
+    get_event_log: unsafe extern "efiapi" fn(*mut Self, u32, *mut u64, *mut u64, *mut u8) -> Status,
     hash_log_extend_event: unsafe extern "efiapi" fn(*mut Self, u64, u64, u64, *mut u8) -> Status,
     submit_command: unsafe extern "efiapi" fn(*mut Self, u32, *const u8, u32, *mut u8) -> Status,
 }
@@ -210,6 +210,16 @@ const ADKOS_VARIABLES: Guid = Guid(
 const KEY_VERSION: [u16; 16] = utf16(b"AdkosKeyVersion");
 const BASE_FLOOR: [u16; 15] = utf16(b"AdkosBaseFloor");
 const NON_VOLATILE_BOOT_ONLY: u32 = 0x1 | 0x2;
+const GLOBAL_VARIABLES: Guid = Guid(
+    0x8be4_df61,
+    0x93ca,
+    0x11d2,
+    [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c],
+);
+const SECURE_BOOT: [u16; 11] = utf16(b"SecureBoot");
+const SETUP_MODE: [u16; 10] = utf16(b"SetupMode");
+/// `EFI_TCG2_EVENT_LOG_FORMAT_TCG_2`: the crypto-agile event log.
+const CRYPTO_AGILE_LOG: u32 = 2;
 
 #[expect(
     clippy::indexing_slicing,
@@ -745,6 +755,80 @@ impl Firmware {
             )
         };
         status.result().is_ok()
+    }
+
+    /// The firmware's `SecureBoot` and `SetupMode` variables; a missing one
+    /// reads as unset, as on firmware without Secure Boot.
+    pub fn secure_boot(&self) -> SecureBoot {
+        SecureBoot {
+            enabled: self.global_flag(&SECURE_BOOT),
+            setup_mode: self.global_flag(&SETUP_MODE),
+        }
+    }
+
+    fn global_flag(&self, name: &[u16]) -> u8 {
+        let Some(runtime) = self.runtime() else {
+            return 0;
+        };
+        let mut value = 0u8;
+        let mut size = 1;
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid, a null attributes
+        // pointer is allowed and `value` holds `size` bytes.
+        let status = unsafe {
+            (runtime.get_variable)(
+                name.as_ptr(),
+                &GLOBAL_VARIABLES,
+                ptr::null_mut(),
+                &raw mut size,
+                (&raw mut value).cast(),
+            )
+        };
+        u8::from(status.result().is_ok() && value == 1)
+    }
+
+    /// The TPM event log in the crypto-agile format, as the firmware keeps
+    /// it now: events measured later go to its final events table instead.
+    /// `None` without TCG2, a log, or one that is truncated, larger than
+    /// [`adkos_bootinfo::MAX_EVENT_LOG`] or whose last entry this loader
+    /// cannot size.
+    pub fn event_log(&self) -> Option<&'static [u8]> {
+        let (start, last) = self.event_log_bounds()?;
+        let last_entry = |offset: usize, len: usize| {
+            let at = last.checked_add(offset)?;
+            at.checked_add(len)?;
+            let pointer = ptr::with_exposed_provenance::<u8>(at);
+            // SAFETY: the firmware keeps the log entry that starts at `last`; `event_size` reads within the sizes it gives, bounded in count and length.
+            Some(unsafe { core::slice::from_raw_parts(pointer, len) })
+        };
+        let size = adkos_bootinfo::event_size(last_entry, last == start)?;
+        let len = last.checked_sub(start)?.checked_add(size)?;
+        if len > adkos_bootinfo::MAX_EVENT_LOG {
+            return None;
+        }
+        let pointer = ptr::with_exposed_provenance::<u8>(start);
+        // SAFETY: the log runs from `start` to the end of its last entry, in memory the firmware keeps until boot services exit.
+        Some(unsafe { core::slice::from_raw_parts(pointer, len) })
+    }
+
+    /// The addresses of the crypto-agile log and of its last entry, or `None`
+    /// without TCG2 or a whole log.
+    fn event_log_bounds(&self) -> Option<(usize, usize)> {
+        let tcg2 = self.locate::<Tcg2>(&TCG2)?;
+        let (mut start, mut last, mut truncated) = (0u64, 0u64, 0u8);
+        // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and the outputs are valid locations.
+        let status = unsafe {
+            ((*tcg2).get_event_log)(
+                tcg2,
+                CRYPTO_AGILE_LOG,
+                &raw mut start,
+                &raw mut last,
+                &raw mut truncated,
+            )
+        };
+        if status.result().is_err() || truncated != 0 || start == 0 || last < start {
+            return None;
+        }
+        Some((usize::try_from(start).ok()?, usize::try_from(last).ok()?))
     }
 
     /// Random bytes from the firmware's `EFI_RNG_PROTOCOL` and its default

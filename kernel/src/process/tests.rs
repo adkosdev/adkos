@@ -821,6 +821,11 @@ fn the_namespace_answers_records_by_path() {
         },
     );
     system.keep_release(Some(adkos_bootinfo::Release { keys: 3, floor: 5 }));
+    let state = adkos_bootinfo::SecureBoot {
+        enabled: 1,
+        setup_mode: 0,
+    };
+    system.keep_secure_boot(Some(state), b"log");
     let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
     let mut query = |path: &str| {
         user.memory.insert(0x2000, path.as_bytes().to_vec());
@@ -848,10 +853,15 @@ fn the_namespace_answers_records_by_path() {
         query("/sys"),
         answer(concat!(
             "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5\n",
-            "name=release keys=3 floor=5\n"
+            "name=release keys=3 floor=5\n",
+            "name=secureboot enabled=1 setup=0 log=3\n"
         ))
     );
     assert_eq!(query("/sys/release"), answer("name=release keys=3 floor=5"));
+    assert_eq!(
+        query("/sys/secureboot"),
+        answer("name=secureboot enabled=1 setup=0 log=3")
+    );
     assert_eq!(
         query("/dev"),
         answer("name=kbd kind=ports base=0x60 count=5\n")

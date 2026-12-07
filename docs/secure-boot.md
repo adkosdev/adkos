@@ -110,6 +110,8 @@ authority for both loaders.
 
 1. The signing key in the TPM, created and used by `users` (`libs/tpm`).
 2. The TPM event log and the Secure Boot state in the boot information.
+   Done: boot information version 9 and `/sys/secureboot`
+   ([boot.md](boot.md)).
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
    Started: `libs/pe` computes the SHA-256 Authenticode hash of a PE32+

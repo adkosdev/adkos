@@ -183,6 +183,14 @@ impl System {
                     let (keys, floor) = (release.keys, release.floor);
                     let _ = writeln!(out, "name=release keys={keys} floor={floor}");
                 }
+                if let Some(state) = self.secure_boot {
+                    let (enabled, setup) = (state.enabled, state.setup_mode);
+                    let log = self.event_log.len();
+                    let _ = writeln!(
+                        out,
+                        "name=secureboot enabled={enabled} setup={setup} log={log}"
+                    );
+                }
             }
             Some("dev") => {
                 for (name, object) in &self.devices {

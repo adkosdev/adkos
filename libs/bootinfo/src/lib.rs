@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -15,6 +15,14 @@ pub const PAGE_SIZE: u64 = 4096;
 const MACHINE_VERSION: u32 = 7;
 /// The first version with the key list version and security floor in force.
 const RELEASE_VERSION: u32 = 8;
+/// The first version with the Secure Boot state and the TPM event log.
+const SECURE_BOOT_VERSION: u32 = 9;
+/// The largest TPM event log the loader copies and the kernel accepts:
+/// firmware usually reserves 64 KiB for it.
+pub const MAX_EVENT_LOG: usize = 1 << 20;
+/// The most digests one event log entry carries: one for each algorithm
+/// [`digest_size`] knows.
+const MAX_DIGESTS: usize = 5;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
@@ -40,6 +48,12 @@ pub struct BootInfo {
     /// The key list version and security floor the loader enforced; see
     /// [`Self::release`].
     pub release: Release,
+    /// The firmware's Secure Boot state; see [`Self::secure_boot`].
+    pub secure_boot: SecureBoot,
+    /// A copy of the TPM event log in the TCG2 crypto-agile format, as the
+    /// firmware kept it when the loader finished measuring; empty without
+    /// one. See [`Self::event_log`].
+    pub event_log: Span,
 }
 
 impl BootInfo {
@@ -67,6 +81,8 @@ impl BootInfo {
             smbios: 0,
             clock: Clock::UNKNOWN,
             release: Release::UNKNOWN,
+            secure_boot: SecureBoot::UNKNOWN,
+            event_log: Span { address: 0, len: 0 },
         }
     }
 
@@ -95,10 +111,86 @@ impl BootInfo {
             .then_some(self.release)
     }
 
+    /// The firmware's Secure Boot state, if the loader read it.
+    #[must_use]
+    pub fn secure_boot(&self) -> Option<SecureBoot> {
+        (self.version >= SECURE_BOOT_VERSION && self.secure_boot != SecureBoot::UNKNOWN)
+            .then_some(self.secure_boot)
+    }
+
+    /// The copy of the TPM event log, if the loader made one.
+    #[must_use]
+    pub fn event_log(&self) -> Option<Span> {
+        let len = self.event_log.len;
+        (self.version >= SECURE_BOOT_VERSION && len != 0 && len <= MAX_EVENT_LOG as u64)
+            .then_some(self.event_log)
+    }
+
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
         self.magic == MAGIC && self.version >= MINIMUM_VERSION
     }
+}
+
+/// The size of the TPM event log entry that `read` gives, by offset and
+/// length from the entry's start: a `TCG_PCR_EVENT2` of the crypto-agile
+/// format, or, when `first`, the `TCG_PCClientPCREvent` that starts the log
+/// (TCG PC Client Platform Firmware Profile, 10.2). `None` for a digest
+/// algorithm it does not know, more than five digests, an entry
+/// larger than [`MAX_EVENT_LOG`] or one `read` cannot give.
+#[must_use]
+pub fn event_size<'a>(
+    read: impl Fn(usize, usize) -> Option<&'a [u8]>,
+    first: bool,
+) -> Option<usize> {
+    let le = |offset: usize, len: usize| -> Option<usize> {
+        let bytes = read(offset, len)?;
+        let mut value = [0; 8];
+        value.get_mut(..len)?.copy_from_slice(bytes.get(..len)?);
+        usize::try_from(u64::from_le_bytes(value)).ok()
+    };
+    let digests_end = if first {
+        8 + 20
+    } else {
+        let count = le(8, 4).filter(|count| *count <= MAX_DIGESTS)?;
+        (0..count).try_fold(12usize, |at, _| {
+            let size = digest_size(u16::try_from(le(at, 2)?).ok()?)?;
+            at.checked_add(2)?.checked_add(size)
+        })?
+    };
+    let data = le(digests_end, 4)?;
+    let size = digests_end.checked_add(4)?.checked_add(data)?;
+    if size > MAX_EVENT_LOG {
+        return None;
+    }
+    read(0, size).map(|_| size)
+}
+
+/// The digest size of the TPM algorithm `id`: SHA-1, SHA-256, SHA-384,
+/// SHA-512 or SM3-256.
+const fn digest_size(id: u16) -> Option<usize> {
+    match id {
+        0x0004 => Some(20),
+        0x000b | 0x0012 => Some(32),
+        0x000c => Some(48),
+        0x000d => Some(64),
+        _ => None,
+    }
+}
+
+/// The firmware's `SecureBoot` and `SetupMode` variables, 1 when set.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecureBoot {
+    pub enabled: u8,
+    pub setup_mode: u8,
+}
+
+impl SecureBoot {
+    pub const UNKNOWN: Self = Self {
+        enabled: u8::MAX,
+        setup_mode: u8::MAX,
+    };
 }
 
 /// The key list version and the security floor in force on this boot: the
@@ -527,6 +619,120 @@ mod tests {
         assert_eq!(info.release(), Some(release));
         info.version = RELEASE_VERSION - 1;
         assert_eq!(info.release(), None);
+    }
+
+    #[test]
+    fn the_secure_boot_state_and_event_log_are_read_only_from_a_loader_that_writes_them() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!((info.secure_boot(), info.event_log()), (None, None));
+        let state = SecureBoot {
+            enabled: 1,
+            setup_mode: 0,
+        };
+        let log = Span {
+            address: 0x1000,
+            len: 64,
+        };
+        (info.secure_boot, info.event_log) = (state, log);
+        assert_eq!(
+            (info.secure_boot(), info.event_log()),
+            (Some(state), Some(log))
+        );
+        info.version = SECURE_BOOT_VERSION - 1;
+        assert_eq!((info.secure_boot(), info.event_log()), (None, None));
+    }
+
+    #[test]
+    fn event_log_entries_are_sized_by_their_digests_and_data() {
+        let read =
+            |entry: &'static [u8]| move |at: usize, len: usize| entry.get(at..at.checked_add(len)?);
+        let header: &'static [u8] = &[
+            0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+            0, 0, 0, 7, 7,
+        ];
+        assert_eq!(event_size(read(header), true), Some(34));
+        assert_eq!(event_size(read(&header[..33]), true), None);
+        let both = entry(2, &[(0x000b, 32), (0x0004, 20)], 1);
+        assert_eq!(size_of_entry(&both), Some(73));
+        let unknown = entry(2, &[(0x0099, 32), (0x0004, 20)], 1);
+        assert_eq!(size_of_entry(&unknown), None);
+    }
+
+    /// A `TCG_PCR_EVENT2` that says it has `count` digests and `data` bytes
+    /// of event data, with the `(algorithm, size)` digests given and at most
+    /// 64 bytes of that data.
+    fn entry(count: u32, algorithms: &[(u16, usize)], data: u32) -> std::vec::Vec<u8> {
+        let mut entry = std::vec![0, 0, 0, 0, 1, 0, 0, 0];
+        entry.extend_from_slice(&count.to_le_bytes());
+        for (id, digest) in algorithms {
+            entry.extend_from_slice(&id.to_le_bytes());
+            entry.extend(core::iter::repeat_n(0xaa, *digest));
+        }
+        entry.extend_from_slice(&data.to_le_bytes());
+        entry.extend(core::iter::repeat_n(0x55, data.min(64) as usize));
+        entry
+    }
+
+    fn size_of_entry(entry: &[u8]) -> Option<usize> {
+        event_size(|at, len| entry.get(at..at.checked_add(len)?), false)
+    }
+
+    #[test]
+    fn event_log_entries_without_digests_or_data_are_sized() {
+        assert_eq!(size_of_entry(&entry(0, &[], 0)), Some(16));
+        assert_eq!(size_of_entry(&entry(1, &[(0x000c, 48)], 3)), Some(69));
+        assert_eq!(size_of_entry(&entry(1, &[(0x000d, 64)], 0)), Some(82));
+    }
+
+    #[test]
+    fn short_event_log_entries_are_refused() {
+        let whole = entry(2, &[(0x000b, 32), (0x0004, 20)], 9);
+        assert_eq!(size_of_entry(&whole), Some(whole.len()));
+        for len in 0..whole.len() {
+            assert_eq!(size_of_entry(&whole[..len]), None, "cut at {len}");
+        }
+    }
+
+    #[test]
+    fn event_log_entries_with_too_many_digests_or_too_much_data_are_refused() {
+        let digests = [(0x000b, 32); MAX_DIGESTS + 1];
+        assert_eq!(size_of_entry(&entry(6, &digests, 0)), None);
+        assert_eq!(size_of_entry(&entry(u32::MAX, &digests, 0)), None);
+        assert_eq!(size_of_entry(&entry(0, &[], u32::MAX)), None);
+        let mut largest = std::vec![0u8; MAX_EVENT_LOG + 1];
+        let data = u32::try_from(MAX_EVENT_LOG - 16).unwrap();
+        largest[12..16].copy_from_slice(&data.to_le_bytes());
+        assert_eq!(size_of_entry(&largest), Some(MAX_EVENT_LOG));
+        largest[12..16].copy_from_slice(&(data + 1).to_le_bytes());
+        assert_eq!(size_of_entry(&largest), None);
+    }
+
+    #[test]
+    fn event_logs_beyond_the_largest_are_not_handed_over() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        info.event_log = Span {
+            address: 0x1000,
+            len: MAX_EVENT_LOG as u64,
+        };
+        assert_eq!(info.event_log(), Some(info.event_log));
+        info.event_log.len = u64::MAX;
+        assert_eq!(info.event_log(), None);
     }
 
     #[test]
