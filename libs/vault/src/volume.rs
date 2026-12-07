@@ -34,6 +34,12 @@ const MAC_LABEL: &[u8] = b"adkos slot header";
 const BOOT: u8 = 6;
 /// The longest boot record: a hash identifier and a SHA-512 digest.
 pub const MAX_BOOT: usize = 2 + 64;
+/// The kind of the slot that records the name of the key that writes the
+/// TPM's release index, which raising the index needs before the volume is
+/// mounted. Like [`BOOT`], it wraps no key.
+const WRITER: u8 = 7;
+/// The longest key name: a hash identifier and a SHA-512 digest.
+pub const MAX_WRITER: usize = 2 + 64;
 
 /// What a slot asks for besides its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,20 +135,35 @@ pub fn slot(
 /// TPM changed; `None` past [`MAX_BOOT`]. The header's MAC covers it.
 #[must_use]
 pub fn boot_slot(boot: &[u8]) -> Option<Vec<u8>> {
-    let len = u16::try_from(boot.len())
+    record_slot(BOOT, boot, MAX_BOOT)
+}
+
+/// A slot that records `writer`, the name of the key that writes the TPM's
+/// release index; `None` past [`MAX_WRITER`]. The header's MAC covers it.
+#[must_use]
+pub fn writer_slot(writer: &[u8]) -> Option<Vec<u8>> {
+    record_slot(WRITER, writer, MAX_WRITER)
+}
+
+fn record_slot(kind: u8, record: &[u8], max: usize) -> Option<Vec<u8>> {
+    let len = u16::try_from(record.len())
         .ok()
-        .filter(|_| boot.len() <= MAX_BOOT)?;
-    Some([&[BOOT, VERSION][..], &len.to_le_bytes(), boot].concat())
+        .filter(|_| record.len() <= max)?;
+    Some([&[kind, VERSION][..], &len.to_le_bytes(), record].concat())
 }
 
 /// The boot recorded in `header`, unauthenticated: use it only to choose
 /// what to ask for.
 #[must_use]
 pub fn recorded_boot(header: &[u8]) -> Option<&[u8]> {
+    recorded(header, BOOT)
+}
+
+fn recorded(header: &[u8], kind: u8) -> Option<&[u8]> {
     let (slots, _) = parse(header)?;
     slots
         .iter()
-        .find(|slot| slot.kind == BOOT && slot.version == VERSION)
+        .find(|slot| slot.kind == kind && slot.version == VERSION)
         .map(|slot| slot.payload)
 }
 
@@ -150,10 +171,21 @@ pub fn recorded_boot(header: &[u8]) -> Option<&[u8]> {
 /// volume `key`.
 #[must_use]
 pub fn authentic_boot<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
+    authentic(header, key, BOOT)
+}
+
+/// The release index's writer recorded in `header`, once the header's MAC
+/// checks under the volume `key`.
+#[must_use]
+pub fn authentic_writer<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
+    authentic(header, key, WRITER)
+}
+
+fn authentic<'h>(header: &'h [u8], key: &Key, kind: u8) -> Option<&'h [u8]> {
     let (_, body) = parse(header)?;
     let (signed, stored) = header.split_at_checked(body)?;
     tags_match(&mac(key, signed), stored.try_into().ok()?)
-        .then(|| recorded_boot(header))
+        .then(|| recorded(header, kind))
         .flatten()
 }
 
