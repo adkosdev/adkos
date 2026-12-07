@@ -852,6 +852,14 @@ claim it as a BAR.
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
+- **Start-up failures.** A device driver that cannot bring its device up
+  says which step failed before it exits, for example `nvme failed at
+  enable: WouldBlock` (the controller never reported ready) or `xhci failed
+  at firmware handoff: TimedOut` (the firmware kept the controller). Each
+  driver tags its calls with `adkos_user::driver::Step` (`registers`,
+  `capabilities`, `memory`, `reset`, `enable`, `firmware handoff`, `queues`
+  and the like), so a boot log from real hardware tells why a device was
+  left unused.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
   four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
   once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the

@@ -5,7 +5,9 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, SECTOR},
-    clock, deadline, pause, write,
+    clock, deadline,
+    driver::{self, Failure, Step},
+    pause, write,
 };
 
 adkos_user::entry!(main);
@@ -87,14 +89,15 @@ struct Port {
 }
 
 impl Port {
-    fn open(interrupts: bool) -> Result<Option<Self>, Error> {
-        let mut registers = Registers::map(REGISTERS)?;
+    fn open(interrupts: bool) -> Result<Option<Self>, Failure> {
+        let mut registers = Registers::map(REGISTERS).step("registers")?;
         if registers.read(CAPABILITIES_2) & HANDOFF_SUPPORTED != 0 {
             let owned = registers.read(HANDOFF);
             registers.write(HANDOFF, owned | SYSTEM_OWNED);
             wait(None, SETTLE, || {
                 registers.read(HANDOFF) & FIRMWARE_OWNED == 0
-            })?;
+            })
+            .step("firmware handoff")?;
         }
         let control = registers.read(CONTROL) | AHCI_ENABLE;
         registers.write(CONTROL, control);
@@ -108,9 +111,9 @@ impl Port {
         else {
             return Ok(None);
         };
-        let memory = Dma::allocate(MEMORY, PAGES)?;
+        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
-            return Err(Error::NoMemory);
+            return Err(Error::NoMemory).step("memory");
         }
         let mut port = Self {
             registers,
@@ -120,7 +123,7 @@ impl Port {
             line: None,
             stuck: false,
         };
-        port.start()?;
+        port.start().step("port start")?;
         if interrupts {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
@@ -307,6 +310,9 @@ fn main(argument: u64) -> u64 {
             code
         }
         Ok(None) => u64::from(write(CONSOLE, b"ahci found no disk").is_err()),
-        Err(_) => 1,
+        Err(failure) => {
+            driver::report(CONSOLE, "ahci", failure);
+            1
+        }
     }
 }

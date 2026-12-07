@@ -6,6 +6,7 @@ pub mod account;
 pub mod app;
 pub mod block;
 pub mod checks;
+pub mod driver;
 pub mod file;
 pub mod input;
 pub mod lane;
