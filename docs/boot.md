@@ -200,26 +200,28 @@ when it starts and marks successful only the trying slot whose token matches,
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
-choose among signed releases at or above the floor. With no disk holding
-slots the loader boots the files on the ESP as before; more than one such disk
-stops the boot.
+choose among signed releases at or above the floor. The loader looks for
+slots only on the disk it was started from: the whole disk whose UEFI device
+path begins the path of the partition holding the loader, so another disk
+with slots, such as an install stick or a second system, never changes what
+boots. Without slots on that disk the loader boots the files on the ESP.
 
 QEMU boots from a 64 MiB FAT32 image of the ESP directory, which `cargo
 xtask` writes itself (`xtask/src/fat.rs`: 8.3 names where they fit, long
 names on every entry and fixed timestamps, so the same tree gives the same
 image), as the installer will copy it to a disk's EFI system partition.
-`cargo xtask` also builds a slot image from the ESP and a GPT disk with a
-protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
-release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
-and disabled, slot 0 boots), then a valid new release with one try (it boots
-on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
+`cargo xtask` also builds slot images from the ESP and writes them into the
+slots of an installed disk. The `boots_the_base_from_ab_slots` scenario boots
+an installed disk with an old release in slot A (GPT entry 1) and a new one
+with a flipped byte in slot B (entry 2): slot B is refused and disabled, and
+slot A boots. It then gives slot B a valid new release with one try (it boots
+on trial, `files` confirms it, the floor stays at 0), boots again (slot B
 confirmed, floor raised to 2), and finally gives the old release the highest
-priority (refused below the floor, slot 1 boots).
+priority (refused below the floor, slot B boots).
 
 Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
 the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
-from the valid one; the slot disk is not tied to the disk the loader came
-from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs

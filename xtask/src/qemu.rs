@@ -94,7 +94,7 @@ pub struct Machine {
     scratch: &'static str,
     /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
     tpm: Option<(&'static str, &'static str)>,
-    slots: bool,
+    installed: bool,
     kept: bool,
 }
 
@@ -108,20 +108,19 @@ impl Machine {
             options: Vec::new(),
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
             tpm: None,
-            slots: false,
+            installed: false,
             kept: false,
         }
     }
 
-    pub fn slots(self) -> Self {
+    /// Boots one installed disk, attached where other machines have the
+    /// scratch disk, instead of an ESP drive and a scratch disk; every
+    /// machine with a TPM does.
+    pub fn installed(self) -> Self {
         Self {
-            slots: true,
+            installed: true,
             ..self
         }
-    }
-
-    pub fn slot_disk(&self) -> PathBuf {
-        sibling(&self.esp, "slots.img")
     }
 
     /// Passes the host CPU through (or QEMU's richest model without KVM), so
@@ -202,20 +201,13 @@ impl Machine {
         sibling(&self.esp, "scratch.img")
     }
 
-    /// Whether the machine boots one installed disk, attached where other
-    /// machines have the scratch disk, instead of an ESP drive and a scratch
-    /// disk: every machine with a TPM does.
-    pub const fn installed(&self) -> bool {
-        self.tpm.is_some()
-    }
-
     /// Where swtpm keeps the TPM's state between boots.
     pub fn tpm_state(&self) -> PathBuf {
         sibling(&self.esp, "tpm")
     }
 
     /// Boots from the scratch disk a previous boot left, instead of a new one;
-    /// an installed disk first gets the ESP and base slot of the ESP directory.
+    /// an installed disk first gets the ESP image of the ESP directory.
     pub fn kept_disk(self) -> Self {
         Self { kept: true, ..self }
     }
@@ -226,6 +218,7 @@ impl Machine {
             tpm: Some(("tpm-tis", "sha256,sha384")),
             ..self
         }
+        .installed()
     }
 
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
@@ -234,6 +227,7 @@ impl Machine {
             tpm: Some(("tpm-crb", "sha256")),
             ..self
         }
+        .installed()
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -299,36 +293,25 @@ impl Machine {
     /// installed one first refreshed from the ESP directory, or a new one.
     fn scratch_drive(&self) -> Result<PathBuf> {
         if !self.kept {
-            return scratch_disk(&self.esp, self.installed());
+            return scratch_disk(&self.esp, self.installed);
         }
-        if self.installed() {
-            crate::slots::refresh_installed_disk(&self.disk(), &self.esp)?;
+        if self.installed {
+            crate::slots::refresh_esp(&self.disk(), &self.esp)?;
         }
         Ok(self.disk())
     }
 
-    /// The drives the firmware boots from, unless the installed disk holds
-    /// them: the ESP image, and the slot disk when the machine has one.
-    fn boot_drives(&self) -> Result<Vec<String>> {
-        let mut drives = Vec::new();
-        if !self.installed() {
-            let esp = escape(&esp_image(&self.esp)?);
-            drives.extend([
-                "-drive".to_owned(),
-                format!("if=virtio,format=raw,readonly=on,file={esp}"),
-            ]);
+    /// The ESP drive the firmware boots from, unless the installed disk
+    /// holds the ESP.
+    fn esp_drive(&self) -> Result<Vec<String>> {
+        if self.installed {
+            return Ok(Vec::new());
         }
-        if self.slots && self.installed() {
-            return Err("an installed machine boots the slots of its own disk".into());
-        }
-        if self.slots {
-            let slots = escape(&self.slot_disk());
-            drives.extend([
-                "-drive".to_owned(),
-                format!("if=virtio,format=raw,file={slots}"),
-            ]);
-        }
-        Ok(drives)
+        let esp = escape(&esp_image(&self.esp)?);
+        Ok(vec![
+            "-drive".to_owned(),
+            format!("if=virtio,format=raw,readonly=on,file={esp}"),
+        ])
     }
 
     fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
@@ -378,7 +361,7 @@ impl Machine {
                 "-drive",
                 &format!("if=pflash,format=raw,file={}", escape(&variables)),
             ])
-            .args(self.boot_drives()?)
+            .args(self.esp_drive()?)
             .args([
                 "-netdev",
                 &format!(

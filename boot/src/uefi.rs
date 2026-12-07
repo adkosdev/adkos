@@ -52,6 +52,17 @@ const SIMPLE_FILE_SYSTEM: Guid = Guid(
     0x11d2,
     [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
+const DEVICE_PATH: Guid = Guid(
+    0x0957_6e91,
+    0x6d3f,
+    0x11d2,
+    [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+);
+/// The type and subtype of the node that ends a device path.
+const END_OF_PATH: u8 = 0x7f;
+const END_ENTIRE_PATH: u8 = 0xff;
+/// The longest device path the loader follows, far beyond any real one.
+const MAX_DEVICE_PATH: usize = 4096;
 const BLOCK_IO: Guid = Guid(
     0x964e_5b21,
     0x6459,
@@ -999,27 +1010,70 @@ impl Firmware {
         }
     }
 
-    pub fn disks(&self) -> impl Iterator<Item = BlockDisk> + '_ {
-        let handles = self.handles(&BLOCK_IO);
-        handles.iter().filter_map(|&handle| {
-            let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
-            // SAFETY: `io` is null or a block protocol returned by the firmware, whose media
-            // pointer is null or valid.
-            let media = unsafe { io.as_ref()?.media.as_ref()? };
-            let whole = media.present != 0
-                && media.logical_partition == 0
-                && media.block_size as usize == adkos_gpt::BLOCK
-                && media.io_align as usize <= PAGE_SIZE;
-            let bounce = whole
-                .then(|| self.allocate_pages(MemoryType::LoaderData, 1).ok())
-                .flatten()?;
-            Some(BlockDisk {
-                io,
-                media_id: media.id,
-                last: media.last_block,
-                bounce,
-            })
+    /// The whole disk the loader was started from: the one whose device path
+    /// begins the path of the partition holding the loader's image.
+    pub fn boot_disk(&self) -> Option<BlockDisk> {
+        let image: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE).ok()?;
+        // SAFETY: `image` is the loaded image protocol returned by the firmware.
+        let partition = self.device_path(unsafe { (*image).device_handle })?;
+        let handle = self
+            .handles(&BLOCK_IO)
+            .iter()
+            .filter_map(|&handle| Some((handle, self.device_path(handle)?)))
+            .filter(|(_, disk)| disk.len() < partition.len() && partition.starts_with(disk))
+            .max_by_key(|(_, disk)| disk.len())?
+            .0;
+        self.block_disk(handle)
+    }
+
+    /// The block protocol of `handle`, when it is a whole disk of 512-byte
+    /// blocks present in the machine.
+    fn block_disk(&self, handle: Handle) -> Option<BlockDisk> {
+        let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
+        // SAFETY: `io` is null or a block protocol returned by the firmware, whose media
+        // pointer is null or valid.
+        let media = unsafe { io.as_ref()?.media.as_ref()? };
+        let whole = media.present != 0
+            && media.logical_partition == 0
+            && media.block_size as usize == adkos_gpt::BLOCK
+            && media.io_align as usize <= PAGE_SIZE;
+        let bounce = whole
+            .then(|| self.allocate_pages(MemoryType::LoaderData, 1).ok())
+            .flatten()?;
+        Some(BlockDisk {
+            io,
+            media_id: media.id,
+            last: media.last_block,
+            bounce,
         })
+    }
+
+    /// The device path of `handle` without its end node, when the firmware
+    /// gives one whose nodes are well formed and span at most
+    /// [`MAX_DEVICE_PATH`] bytes.
+    fn device_path(&self, handle: Handle) -> Option<&'static [u8]> {
+        let path: *const u8 = self.protocol::<u8>(handle, &DEVICE_PATH).ok()?;
+        let mut len = 0usize;
+        loop {
+            if path.is_null() || len > MAX_DEVICE_PATH {
+                return None;
+            }
+            // SAFETY: a device path is a list of nodes, each giving its length in its
+            // four-byte header, closed by an end node; `len` is where a node starts.
+            let [kind, subtype, low, high] =
+                unsafe { path.add(len).cast::<[u8; 4]>().read_unaligned() };
+            if kind == END_OF_PATH && subtype == END_ENTIRE_PATH {
+                break;
+            }
+            let node = usize::from(u16::from_le_bytes([low, high]));
+            if node < 4 {
+                return None;
+            }
+            len = len.saturating_add(node);
+        }
+        // SAFETY: the nodes before the end node span `len` bytes at `path`, which the
+        // firmware keeps until boot services end.
+        Some(unsafe { core::slice::from_raw_parts(path, len) })
     }
 
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {

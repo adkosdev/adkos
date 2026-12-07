@@ -55,7 +55,6 @@ enum BootError {
     ReleaseInvalid,
     BelowFloor(u64, u64),
     FloorUnrecorded,
-    SlotDisks,
     SlotTable,
     SlotImage,
     SlotUnrecorded,
@@ -103,7 +102,6 @@ impl fmt::Display for BootError {
                 "base version {version} is below the security floor {floor}"
             ),
             Self::FloorUnrecorded => write!(formatter, "cannot record the security floor"),
-            Self::SlotDisks => write!(formatter, "more than one disk holds base slots"),
             Self::SlotTable => write!(formatter, "the partition table of the slots is invalid"),
             Self::SlotImage => write!(formatter, "slot image is invalid"),
             Self::SlotUnrecorded => write!(formatter, "cannot record the boot try"),
@@ -141,8 +139,7 @@ impl BootError {
             | Self::ReleaseInvalid
             | Self::BelowFloor(..)
             | Self::FloorUnrecorded
-            | Self::SlotImage
-            | Self::SlotDisks => Status::SECURITY_VIOLATION,
+            | Self::SlotImage => Status::SECURITY_VIOLATION,
         }
     }
 }

@@ -19,22 +19,15 @@ pub fn boot(
     kept: u64,
 ) -> Result<Option<(Image, u64)>, BootError> {
     let buffer = firmware.allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)?;
-    let mut found = None;
-    for mut disk in firmware.disks() {
-        let Some(table) = Table::load(&mut disk, &mut buffer[..]) else {
-            continue;
-        };
-        if table.slots().next().is_some() {
-            if found.is_some() {
-                return Err(BootError::SlotDisks);
-            }
-            found = Some(disk);
-        }
-    }
-    let Some(mut disk) = found else {
+    let Some(mut disk) = firmware.boot_disk() else {
         return Ok(None);
     };
-    let mut table = Table::load(&mut disk, buffer).ok_or(BootError::SlotTable)?;
+    let Some(mut table) = Table::load(&mut disk, buffer) else {
+        return Ok(None);
+    };
+    if table.slots().next().is_none() {
+        return Ok(None);
+    }
     let mut indices = [0; MAX_SLOTS];
     let mut slots = [Slot::from_attributes(0); MAX_SLOTS];
     let mut count = 0usize;

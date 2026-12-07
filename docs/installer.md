@@ -10,9 +10,9 @@ come with the rest of item 10.
 
 ## One disk, five partitions
 
-A test machine without a TPM has the loader on an ESP drive, its base slots
-on a second disk and its volume on a third, whole; one with a TPM boots an
-installed disk. An installed machine has one GPT disk
+A test machine boots an installed disk when it has a TPM or tests the base
+slots; the others have the loader on an ESP drive and their volume on a
+second disk, whole. An installed machine has one GPT disk
 with a protective MBR, the same on x86-64 and AArch64:
 
 | Partition | Type | Size | Holds |
@@ -23,8 +23,8 @@ with a protective MBR, the same on x86-64 and AArch64:
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt3`), as on a whole disk today |
 
 The loader looks for the slots, the staging partition and the data partition
-on the disk it was started from, which closes the gap where the slot disk is
-not tied to the loader's disk. Every partition type is a GUID of adkos's
+on the disk it was started from (done for the slots), which closes the gap
+where the slot disk was not tied to the loader's disk. Every partition type is a GUID of adkos's
 own; nothing else ever has to understand them.
 
 The running system has no FAT driver and never gets one. The installer does
@@ -110,8 +110,8 @@ Each step is a small pull request with its own scenario.
    scratch disk, since they test drivers and the boot of the ESP files that
    install media use).
 2. `files` taking the data partition (done; the TPM scenarios boot a disk
-   with one), and the loader finding its slots, staging and data partition
-   on its own disk.
+   with one), and the loader finding its slots (done), staging and data
+   partition on its own disk.
 3. `adkos-slot-2` with the loader, and `users` staging the signed loader and
    variable writes.
 4. The loader applying staging in setup mode; a scenario on OVMF's Secure
