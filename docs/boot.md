@@ -44,9 +44,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 ## Signed images
 
-`libs/sign` holds SHA-512 and SLH-DSA-SHAKE-192s (FIPS 205) of our own,
-Ed25519 (RFC 8032) from the audited `ed25519-dalek`, and ML-DSA-65 (FIPS 204)
-and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`
+`libs/sign` holds SLH-DSA-SHAKE-192s (FIPS 205) of our own,
+Ed25519 (RFC 8032) from the audited `ed25519-dalek`, ML-DSA-65 (FIPS 204)
+and SHAKE256 from the proved `libcrux-ml-dsa` and `libcrux-sha3`, and SHA-512
+and SHA-384 from the proved `libcrux-sha2`
 ([audited code](dependencies.md)), checked
 against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
 vector. Every key is hybrid (32 bytes
@@ -1010,12 +1011,12 @@ request answers `Denied`.
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), SHA-256, SHA-384 (SHA-512 from
-`libs/sign` with its own initial values, checked against the FIPS 180-4
-examples), BLAKE2b, Argon2id (one
-lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
+`libs/crypto` is our own AES-256 (and XTS), BLAKE2b, Argon2id (one
+lane), P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
-cut to 32 bytes, compared in constant time). Its tests check the published
+cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
+SHA-384 from `libs/sign` and HMAC (RFC 2104) built on them
+([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its

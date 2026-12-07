@@ -2,7 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{Aes256, Cost, Xts, argon2id, blake2b, derive, hmac, open, seal, sha256};
+use super::{Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, open, seal, sha256};
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -135,4 +135,20 @@ fn sealed_data_opens_only_unchanged_with_the_same_key() {
     ));
     assert!(open(&key, &nonce, &mut data, &tag));
     assert_eq!(&data, b"user key material, 34 bytes long!!");
+}
+
+#[test]
+fn sha256_gives_the_same_hash_however_the_input_is_split() {
+    let data: Vec<u8> = (0..1000u32).map(|index| index.to_le_bytes()[0]).collect();
+    let whole = sha256(&data);
+    for split in [0, 1, 55, 56, 63, 64, 65, 999, 1000] {
+        let mut hash = Sha256::new();
+        hash.update(&data[..split]);
+        let copy = hash.clone();
+        hash.update(&data[split..]);
+        assert_eq!(hash.finish(), whole);
+        let mut resumed = copy;
+        resumed.update(&data[split..]);
+        assert_eq!(resumed.finish(), whole);
+    }
 }
