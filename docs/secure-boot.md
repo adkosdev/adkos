@@ -114,7 +114,7 @@ authority for both loaders.
    ([boot.md](boot.md)).
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
-   Started: `libs/pe` computes the SHA-256 Authenticode hash of a PE32+
+   Started: `libs/secure-boot` computes the SHA-256 Authenticode hash of a PE32+
    image whose certificate table, if any, ends the file, and builds the
    key's self-signed certificate (`CN=adkos Secure Boot`, a CA that never
    expires, with critical basic constraints and key usage and a subject
