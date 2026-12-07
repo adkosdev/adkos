@@ -435,6 +435,23 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
     Ok(())
 }
 
+/// Every IOMMU unit the kernel found was already translating through the loader's tables.
+fn loader_blocked_every_unit(session: &Session) -> Result {
+    let Some(line) = session.saw("adkos: iommu units=") else {
+        return Ok(());
+    };
+    let field = |name: &str| {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(name))
+            .map(str::to_owned)
+    };
+    if field("units=") == field("translating=") {
+        Ok(())
+    } else {
+        Err(format!("the loader left an IOMMU unit unblocked: {line:?}").into())
+    }
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
@@ -457,6 +474,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: hello from the kernel")?;
+    loader_blocked_every_unit(&session)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
     }

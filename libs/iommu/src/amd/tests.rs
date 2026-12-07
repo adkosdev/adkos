@@ -71,6 +71,9 @@ impl Fake {
 
 impl Hardware for Fake {
     fn read(&mut self, offset: u32, _: bool) -> u64 {
+        if offset == COMMAND_HEAD {
+            return self.head;
+        }
         self.registers.get(&offset).copied().unwrap_or(0)
     }
 
@@ -256,7 +259,8 @@ fn only_remapped_vectors_reach_the_processor() {
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     iommu.enable(&mut fake).unwrap();
-    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Unsupported));
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    assert!(iommu.remapping());
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     fake.stuck = true;
@@ -331,4 +335,73 @@ fn new_device_table_drops_cached_entries(invalidate_all: bool) -> Fake {
     loader.enable(&mut fake).unwrap();
     assert_eq!(fake.translate(0x0018, 0x10_0000), None);
     fake
+}
+
+#[test]
+fn a_unit_running_the_loader_tables_is_adopted_without_turning_it_off() {
+    let mut fake = Fake::new();
+    let mut loader = AmdIommu::new(&mut fake).unwrap();
+    loader.enable(&mut fake).unwrap();
+    let tables = (loader.devices, loader.commands, loader.events);
+    let running = (fake.registers[&CONTROL], fake.registers[&DEVICE_TABLE]);
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    assert!(kernel.enabled());
+    assert_eq!((kernel.devices, kernel.commands, kernel.events), tables);
+    kernel.start_remapping(&mut fake, 0).unwrap();
+    kernel.enable(&mut fake).unwrap();
+    assert_eq!(
+        (fake.registers[&CONTROL], fake.registers[&DEVICE_TABLE]),
+        running
+    );
+    assert!(kernel.remapping());
+    kernel.attach(&mut fake, 0x18).unwrap();
+    kernel.map(&mut fake, 0x18, 0x1000, 0x7000, 1).unwrap();
+    assert_eq!(fake.translate(0x18, 0x1000), Some(0x7000));
+    assert_eq!(fake.translate(0x20, 0x1000), None);
+}
+
+#[test]
+fn only_a_running_unit_with_tables_in_kept_memory_is_adopted() {
+    let mut fake = Fake::new();
+    assert!(AmdIommu::adopt(&mut fake, |_, _| true).is_none());
+    let mut loader = AmdIommu::new(&mut fake).unwrap();
+    loader.enable(&mut fake).unwrap();
+    assert!(AmdIommu::adopt(&mut fake, |_, _| false).is_none());
+    let devices = loader.devices;
+    assert!(AmdIommu::adopt(&mut fake, |start, _| start != devices).is_none());
+    fake.registers
+        .insert(DEVICE_TABLE, devices | u64::from(DEVICE_PAGES - 2));
+    assert!(AmdIommu::adopt(&mut fake, |_, _| true).is_none());
+}
+
+#[test]
+fn an_adopted_unit_that_stops_answering_keeps_blocking() {
+    let mut fake = Fake::new();
+    AmdIommu::new(&mut fake).unwrap().enable(&mut fake).unwrap();
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    fake.stuck = true;
+    assert_eq!(kernel.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    assert!(kernel.enabled() && !kernel.remapping());
+    assert_eq!(fake.registers[&CONTROL] & ENABLE, ENABLE);
+    assert_eq!(device_word(&mut fake, &kernel, 0x18, 2), 0);
+}
+
+#[test]
+fn commands_the_loader_left_unread_are_never_overwritten() {
+    let mut fake = Fake::new();
+    fake.frames = 2048;
+    let mut firmware = AmdIommu::new(&mut fake).unwrap();
+    firmware.attach(&mut fake, 0x0018).unwrap();
+    firmware.enable(&mut fake).unwrap();
+    firmware
+        .map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1)
+        .unwrap();
+    assert_eq!(fake.translate(0x0018, 0x10_0000), Some(0x5000));
+    let mut loader = AmdIommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(loader.enable(&mut fake), Err(Error::Timeout));
+    fake.stuck = false;
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    assert_eq!(kernel.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    assert!(!kernel.remapping());
 }

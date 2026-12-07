@@ -426,7 +426,7 @@ fn discover(
     });
     let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
         units = units.saturating_add(1);
-        started = started.saturating_add(usize::from(iommu::start_amd(&unit)));
+        started = started.saturating_add(usize::from(iommu::start_amd(&unit, memory)));
     });
     if [intel, amd].iter().any(|found| *found != Ok(false)) {
         iommu::mark_present(intel.is_ok() && amd.is_ok());
