@@ -112,3 +112,11 @@ authority for both loaders.
    checks that a second boot runs the signed loader with Secure Boot on, and
    that an unsigned loader is refused.
 5. The reseal after enrolment, and the reseal before a loader update.
+
+Two steps need parts of the [roadmap](roadmap.md) that do not exist yet: the
+staging partition (step 3) is laid out by the installer (item 10), which
+makes the disk's partitions, and the signature, staging and reseal before a
+loader update (step 5, [Updates](#updates)) are run by the updater (item
+11), which brings the new loader. Everything else can be built first; until
+the installer exists, `cargo xtask` will create the staging partition in the
+disk images it builds.
