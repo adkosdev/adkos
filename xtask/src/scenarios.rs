@@ -1023,6 +1023,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     let mut session = machine.boot()?;
     session.expect("adkos: machine QEMU ")?;
     session.expect("adkos: firmware clock 20")?;
+    session.sees("adkos: board ")?;
+    session.sees("adkos: cpu ")?;
+    session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
     let checks = [
         "page-tables",
         "memory",

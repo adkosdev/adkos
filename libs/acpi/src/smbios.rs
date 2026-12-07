@@ -1,18 +1,27 @@
-//! The machine's name from its SMBIOS tables: the manufacturer, product and
-//! version of the System Information structure (type 1). Serial numbers and
-//! UUIDs are never read. SMBIOS is not ACPI, but it is a firmware table read
-//! the same way, through [`PhysicalMemory`].
+//! The machine's and the board's names from the SMBIOS tables: the
+//! manufacturer, product and version of the System Information (type 1) and
+//! Baseboard Information (type 2) structures. Serial numbers, asset tags and
+//! UUIDs never appear in a name. SMBIOS is not ACPI, but it is a firmware
+//! table read the same way, through [`PhysicalMemory`].
 
 use super::PhysicalMemory;
 
 const ENTRY_64: &[u8] = b"_SM3_";
 const ENTRY_32: &[u8] = b"_SM_";
-const SYSTEM_INFORMATION: u8 = 1;
+/// The System Information structure, which names the machine.
+pub const SYSTEM: u8 = 1;
+/// The Baseboard Information structure, which names the main board.
+pub const BOARD: u8 = 2;
 const END_OF_TABLE: u8 = 127;
 const HEADER: usize = 4;
 /// Manufacturer, product name and version: the string numbers at these
-/// offsets of the System Information structure.
+/// offsets of both structures.
 const NAME_FIELDS: [usize; 3] = [4, 5, 6];
+/// The serial number's string number, in both structures. A name field that
+/// gives the same string number as a per-unit field is skipped.
+const SERIAL: usize = 7;
+/// The asset tag's string number, in the Baseboard Information structure.
+const ASSET_TAG: usize = 8;
 /// Tables larger than this are read only this far.
 const MAX_TABLE: usize = 64 * 1024;
 /// The longest name kept, in bytes.
@@ -52,20 +61,28 @@ impl Name {
     }
 }
 
-/// The machine's name from the SMBIOS entry point at `entry`, or `None` when
-/// the tables are missing, malformed or name nothing.
+/// The name the first structure of type `kind` ([`SYSTEM`] or [`BOARD`])
+/// gives, from the SMBIOS entry point at `entry`, or `None` when the tables
+/// are missing, malformed or name nothing.
 #[must_use]
-pub fn name(memory: &impl PhysicalMemory, entry: u64) -> Option<Name> {
+pub fn name(memory: &impl PhysicalMemory, entry: u64, kind: u8) -> Option<Name> {
     let (address, len) = table(memory, entry)?;
     let table = memory.read(address, len.min(MAX_TABLE))?;
-    let (formatted, strings) = system_information(table)?;
+    let (formatted, strings) = structure(table, kind)?;
     let mut name = Name {
         bytes: [0; MAX_NAME],
         len: 0,
     };
+    let private: &[usize] = if kind == BOARD {
+        &[SERIAL, ASSET_TAG]
+    } else {
+        &[SERIAL]
+    };
+    let shared = |number: &u8| private.iter().any(|&at| formatted.get(at) == Some(number));
     for field in NAME_FIELDS {
         if let Some(text) = formatted
             .get(field)
+            .filter(|number| !shared(number))
             .and_then(|&number| string(strings, number))
         {
             name.push(text);
@@ -100,9 +117,9 @@ fn table(memory: &impl PhysicalMemory, entry: u64) -> Option<(u64, usize)> {
     Some((address, usize::try_from(len).ok()?))
 }
 
-/// The formatted area and the string set of the first System Information
-/// structure in `table`.
-fn system_information(mut table: &[u8]) -> Option<(&[u8], &[u8])> {
+/// The formatted area and the string set of the first structure of type
+/// `wanted` in `table`.
+fn structure(mut table: &[u8], wanted: u8) -> Option<(&[u8], &[u8])> {
     loop {
         let kind = *table.first()?;
         let len = usize::from(*table.get(1)?);
@@ -113,7 +130,7 @@ fn system_information(mut table: &[u8]) -> Option<(&[u8], &[u8])> {
         let rest = table.get(len..)?;
         let strings_end = rest.windows(2).position(|pair| pair == [0, 0])?;
         let strings = rest.get(..strings_end)?;
-        if kind == SYSTEM_INFORMATION {
+        if kind == wanted {
             return Some((formatted, strings));
         }
         table = rest.get(strings_end.checked_add(2)?..)?;
@@ -187,16 +204,21 @@ mod tests {
     }
 
     fn name_of(memory: &Memory) -> Option<Vec<u8>> {
-        name(memory, ENTRY).map(|name| name.as_bytes().to_vec())
+        name(memory, ENTRY, SYSTEM).map(|name| name.as_bytes().to_vec())
     }
 
     #[test]
     fn names_the_machine_from_either_entry_point() {
         let mut table = structure(0, &[1, 2], &[b"bios vendor", b"1.0"]);
         table.extend(structure(
-            SYSTEM_INFORMATION,
+            SYSTEM,
             &[1, 2, 3, 4],
             &[b"LENOVO ", b"20W0", b"ThinkPad T14", b"SERIAL123"],
+        ));
+        table.extend(structure(
+            BOARD,
+            &[1, 2, 3, 4],
+            &[b"LENOVO", b"20W0", b"SDK0", b"BSN9"],
         ));
         table.extend(structure(END_OF_TABLE, &[], &[]));
         for entry_64 in [true, false] {
@@ -205,17 +227,19 @@ mod tests {
                 Some(&b"LENOVO 20W0 ThinkPad T14"[..])
             );
         }
+        let board = name(&machine(table, true), ENTRY, BOARD).unwrap();
+        assert_eq!(board.as_bytes(), b"LENOVO 20W0 SDK0");
     }
 
     #[test]
     fn skips_missing_strings_and_masks_odd_bytes() {
-        let table = structure(SYSTEM_INFORMATION, &[0, 1, 2, 0], &[b"Box\x07\xff", b"  "]);
+        let table = structure(SYSTEM, &[0, 1, 2, 0], &[b"Box\x07\xff", b"  "]);
         assert_eq!(
             name_of(&machine(table, true)).as_deref(),
             Some(&b"Box??"[..])
         );
         let long = [b'x'; 300];
-        let table = structure(SYSTEM_INFORMATION, &[1, 1, 1, 0], &[&long]);
+        let table = structure(SYSTEM, &[1, 1, 1, 0], &[&long]);
         assert_eq!(
             name_of(&machine(table, true)).map(|name| name.len()),
             Some(MAX_NAME)
@@ -223,19 +247,31 @@ mod tests {
     }
 
     #[test]
+    fn never_names_the_serial_or_asset_tag_strings() {
+        let table = structure(SYSTEM, &[1, 2, 3, 3], &[b"Acme", b"Box", b"SERIAL123"]);
+        assert_eq!(
+            name_of(&machine(table, true)).as_deref(),
+            Some(&b"Acme Box"[..])
+        );
+        let table = structure(BOARD, &[1, 2, 3, 0, 3], &[b"Acme", b"Board", b"TAG9"]);
+        let board = name(&machine(table, true), ENTRY, BOARD).unwrap();
+        assert_eq!(board.as_bytes(), b"Acme Board");
+    }
+
+    #[test]
     fn refuses_malformed_or_nameless_tables() {
-        let nameless = structure(SYSTEM_INFORMATION, &[0, 0, 0, 0], &[]);
+        let nameless = structure(SYSTEM, &[0, 0, 0, 0], &[]);
         assert_eq!(name_of(&machine(nameless, true)), None);
-        let short_header = std::vec![SYSTEM_INFORMATION, 2, 0, 0, 0, 0];
+        let short_header = std::vec![SYSTEM, 2, 0, 0, 0, 0];
         assert_eq!(name_of(&machine(short_header, true)), None);
-        let unterminated = std::vec![SYSTEM_INFORMATION, 8, 0, 0, 1, 0, 0, 0, b'a'];
+        let unterminated = std::vec![SYSTEM, 8, 0, 0, 1, 0, 0, 0, b'a'];
         assert_eq!(name_of(&machine(unterminated, true)), None);
-        let truncated = std::vec![SYSTEM_INFORMATION, 30, 0, 0];
+        let truncated = std::vec![SYSTEM, 30, 0, 0];
         assert_eq!(name_of(&machine(truncated, true)), None);
         let only_end = structure(END_OF_TABLE, &[], &[]);
         assert_eq!(name_of(&machine(only_end, false)), None);
         assert_eq!(
-            name(&Memory(std::vec![(ENTRY, std::vec![0; 32])]), ENTRY),
+            name(&Memory(std::vec![(ENTRY, std::vec![0; 32])]), ENTRY, SYSTEM),
             None
         );
     }
