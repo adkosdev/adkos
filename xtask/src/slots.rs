@@ -100,6 +100,9 @@ pub fn write_disk(path: &Path, slots: &[(&[u8], Slot)]) -> Result {
 /// whose only partition is the data partition, holding `volume`.
 pub fn write_data_disk(path: &Path, volume: &[u8]) -> Result {
     let size = volume.len().div_ceil(BLOCK) as u64;
+    if size == 0 {
+        return Err("empty data volume".into());
+    }
     let blocks = ALIGN + size + 64;
     let mut disk = File(vec![[0; BLOCK]; usize::try_from(blocks)?]);
     let mut entries = vec![0; ENTRIES * 128];
@@ -174,4 +177,32 @@ pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
     }
     fs::write(path, disk.0.concat())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_disk_holds_its_volume_in_its_only_partition() -> Result {
+        let path = std::env::temp_dir().join(format!("adkos-data-disk-{}", std::process::id()));
+        let volume = vec![7; 3 * BLOCK];
+        write_data_disk(&path, &volume)?;
+        let bytes = fs::read(&path)?;
+        fs::remove_file(&path)?;
+        let mut disk = File(
+            bytes
+                .chunks_exact(BLOCK)
+                .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
+                .collect(),
+        );
+        let mut buffer = vec![0; TABLE_BUFFER];
+        let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
+        let data = table.sole(DATA).ok_or("no data partition")?;
+        assert_eq!((data.first, data.last), (ALIGN, ALIGN + 2));
+        let start = usize::try_from(ALIGN)? * BLOCK;
+        assert_eq!(bytes[start..start + volume.len()], volume);
+        assert!(write_data_disk(&path, &[]).is_err());
+        Ok(())
+    }
 }

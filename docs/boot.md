@@ -171,7 +171,9 @@ change to every valid copy. A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
 pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
 backup whose layout differs from the primary is ignored, so a write never lands
-outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
+outside the table. The usable blocks must also leave room for the protective
+MBR and both copies' tables, so a partition never covers a table even when
+only one copy was read. A slot holds `adkos-slot-1` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the boot signature at byte
 512, the kernel at byte 4096 and the initrd after it; lengths beyond the
 partition are refused.
@@ -1069,9 +1071,11 @@ Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
-shell. It mounts the first disk with a file system, and formats a disk only
-when its first sector starts with `adkos-scratch`, so a real disk is never
-written by accident. It serves the `file` protocol of `idl/file.adl` over the
+shell. On a disk with a GPT that holds exactly one data partition, overlapping no
+other ([installer](installer.md)), `files` serves that partition alone, and
+otherwise the whole disk. It mounts the first disk with a file system, and
+formats one only when the first sector it serves starts with `adkos-scratch`,
+so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
 [wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
 `rename`, `write` and `map`, each with a path relative to `/file`. `list`
 answers a page of at most twelve entries from a given index, and whether more
@@ -1483,7 +1487,8 @@ or in its place, by mistake is not shown. Creating a user prints its recovery ke
 CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
 `tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
-`swtpm_setup` when the TPM is new) and a blank scratch disk, expects the
+`swtpm_setup` when the TPM is new) and a blank scratch disk whose only
+partition is a data partition, expects the
 measurement and a seal with `bank=sha384 aes=256`,
 answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and

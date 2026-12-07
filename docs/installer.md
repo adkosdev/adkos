@@ -106,8 +106,9 @@ Each step is a small pull request with its own scenario.
 1. The disk layout and staging format in a library (`libs/gpt` types and a
    staging reader and writer), and `cargo xtask` building one installed disk
    for every scenario.
-2. The loader finding its slots, staging and data partition on its own disk,
-   and `files` taking the data partition.
+2. `files` taking the data partition (done; the TPM scenarios boot a disk
+   with one), and the loader finding its slots, staging and data partition
+   on its own disk.
 3. `adkos-slot-2` with the loader, and `users` staging the signed loader and
    variable writes.
 4. The loader applying staging in setup mode; a scenario on OVMF's Secure
