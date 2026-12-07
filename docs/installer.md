@@ -1,0 +1,107 @@
+# Installer
+
+How a machine gets adkos on its disk, and the disk layout every machine then
+shares. This is a design: nothing here is built yet. It is the first part
+of item 10 of the [roadmap](roadmap.md), done ahead of the rest because the
+critical rows of [Known debt](debt.md#known-debt) on the boot chain, the
+release index and the TPM bus close only on disks it made. The screens of
+the normal and advanced installation, the device phrase and server profiles
+come with the rest of item 10.
+
+## One disk, five partitions
+
+Today a test machine has the loader on an ESP, its base slots on a second
+disk and its volume on a third, whole. An installed machine has one GPT disk
+with a protective MBR, the same on x86-64 and AArch64:
+
+| Partition | Type | Size | Holds |
+| --- | --- | --- | --- |
+| ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI` or `BOOTAA64.EFI`) and nothing else |
+| Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot.md#base-slots-ab) describe, now with its loader |
+| Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
+| Data | adkos data | the rest | The encrypted volume (`adkos-crypt3`), as on a whole disk today |
+
+The loader looks for the slots, the staging partition and the data partition
+on the disk it was started from, which closes the gap where the slot disk is
+not tied to the loader's disk. Every partition type is a GUID of adkos's
+own; nothing else ever has to understand them.
+
+The running system has no FAT driver and never gets one. The installer does
+not format the ESP: the install image carries the ESP as a finished FAT32
+image, built by `cargo xtask` for each architecture, and the installer
+copies its bytes into the partition. Only the loader ever changes a file on
+the ESP afterwards, through the firmware's own file system, while boot
+services run.
+
+## A loader in every base slot
+
+A release carries the loader it was built with: the slot format gains the
+loader's length and the loader after the initrd (`adkos-slot-2`; the
+signature covers it). `users` signs for Secure Boot only the loader of the
+release that is running, after checking that its Authenticode hash is the
+PCR 4 event of this boot in the TPM event log, so no file that someone put
+on the ESP is ever signed.
+
+## Staging
+
+The staging partition is how the running system, which cannot write the ESP
+or set firmware variables, hands work to the loader. It holds two copies of
+a small header, as the volume header area does, so a power loss in a write
+leaves the older copy whole. A header has a magic (`adkos-stage-1`), a
+generation, a list of entries (kind, offset, length, SHA-384) and a SHA-384
+over all that. The kinds:
+
+- **signed loader**: the running loader with its Authenticode signature;
+- **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's
+  key ([Secure Boot](secure-boot.md#enrolment)).
+
+The loader reads it only when it has work to do: in setup mode it checks
+that the signed loader has its own Authenticode hash, writes it beside
+itself on the ESP, renames it over itself, then sets `db`, `KEK` and `PK`
+in that order. A power loss leaves either the old loader or the new one,
+both of which boot, and the variables are set again on the next boot until
+setup mode ends. The staging partition is never trusted for anything else:
+the firmware checks every signature in it.
+
+## The installer
+
+The installer is a program on the install image, which boots like any
+adkos system (from a USB stick, its loader the removable-media one). Asked
+to install on a disk, it:
+
+1. checks the machine: TPM 2.0 and IOMMU on, or it stops and says how to
+   turn them on (the screens come with the rest of item 10);
+2. writes the GPT and protective MBR, then the ESP image, the release into
+   base slot A, an empty staging partition and the data partition's
+   scratch magic;
+3. asks to restart; on first boot `files` formats the data partition
+   encrypted and `users` seals it, as a scratch disk is formatted today.
+
+From then on `files` refuses a plain volume, every seal is made in the
+current format, and `users` stages Secure Boot on every boot with it off.
+
+## Disks made before the installer
+
+Disks made by `cargo xtask` before this (sealed in older formats, or plain)
+are not converted: the boot that finds one says it is not supported and
+stops, and the machine is installed again. Converting them in place would be
+code kept only for test disks, against the rule that nothing is added that
+has to be removed later.
+
+## Order of work
+
+Each step is a small pull request with its own scenario.
+
+1. The disk layout and staging format in a library (`libs/gpt` types and a
+   staging reader and writer), and `cargo xtask` building one installed disk
+   for every scenario.
+2. The loader finding its slots, staging and data partition on its own disk,
+   and `files` taking the data partition.
+3. `adkos-slot-2` with the loader, and `users` staging the signed loader and
+   variable writes.
+4. The loader applying staging in setup mode; a scenario on OVMF's Secure
+   Boot firmware enrols, then runs only the signed loader.
+5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).
+6. A raise cut short by a power loss falls back to the previous header
+   copy, which `files` keeps.
+7. The installer program, and refusing plain volumes and old seals.

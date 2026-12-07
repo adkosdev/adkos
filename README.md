@@ -183,7 +183,7 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [Secure Boot](docs/secure-boot.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
