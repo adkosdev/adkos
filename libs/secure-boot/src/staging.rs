@@ -2,12 +2,14 @@
 //! ESP or set firmware variables, hands the loader what to apply
 //! ([installer](../../../docs/installer.md#staging)).
 //!
-//! Its first two sectors are two copies of a header: the magic, a
-//! generation, the entries (kind, byte offset in the partition, length and
-//! SHA-384 of each payload) and a SHA-384 of all that. The rest is split in
-//! two halves, one for each copy, so a writer puts the payloads in the half
-//! of the older copy, flushes, then writes that copy's header: a power loss
-//! at any point leaves the newer copy and its half whole.
+//! It starts with two copies of a header, one sector each at
+//! [`COPY_OFFSETS`]: the magic, a generation, the entries (kind, byte offset
+//! in the partition, length and SHA-384 of each payload) and a SHA-384 of
+//! all that. Each copy owns 4 KiB, so writing one never touches the other,
+//! even on a disk of 4 KiB sectors. The rest is split in two halves, one for
+//! each copy, so a writer puts the payloads in the half of the older copy,
+//! flushes, then writes that copy's header: a power loss at any point
+//! leaves the newer copy and its half whole.
 
 use alloc::vec::Vec;
 
@@ -15,24 +17,36 @@ use adkos_crypto::sha384;
 
 pub const MAGIC: &[u8; 14] = b"adkos-stage-1\0";
 pub const SECTOR: usize = 512;
-/// The sectors before the payload halves: the two header copies and room.
-pub const HEADER_SECTORS: u64 = 8;
+/// The bytes each header copy owns, of which its header fills the first
+/// [`SECTOR`].
+pub const COPY_SIZE: u64 = 4096;
+/// Where the two header copies start, in bytes from the partition's start.
+pub const COPY_OFFSETS: [u64; 2] = [0, COPY_SIZE];
+/// Where the payload halves start: after both copies.
+pub const PAYLOADS: u64 = 2 * COPY_SIZE;
 /// The most entries a header holds.
 pub const MAX_ENTRIES: usize = 4;
+/// The longest payload, so a reader's buffer stays bounded whatever size
+/// the partition claims.
+pub const MAX_PAYLOAD: u32 = 2 << 20;
+const SECTOR_BYTES: u64 = 512;
 const GENERATION: usize = 4;
 const ENTRY: usize = 1 + 8 + 4 + DIGEST;
 const DIGEST: usize = 48;
 const BODY: usize = MAGIC.len() + GENERATION + 1 + MAX_ENTRIES * ENTRY;
-const _: () = assert!(BODY + DIGEST <= SECTOR);
+const _: () = assert!(BODY + DIGEST <= SECTOR && SECTOR as u64 == SECTOR_BYTES);
 
 /// What a payload is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Kind {
     /// The running loader with its Authenticode signature.
     SignedLoader = 1,
-    /// The authenticated writes of `db`, `KEK` and `PK`.
+    /// The authenticated write of `db`.
     Database = 2,
+    /// The authenticated write of `KEK`.
     KeyExchangeKey = 3,
+    /// The authenticated write of `PK`.
     PlatformKey = 4,
 }
 
@@ -48,7 +62,8 @@ impl Kind {
     }
 }
 
-/// One payload: where it lies in the partition, and its digest.
+/// One payload: where it lies in the partition, and its digest. The offset
+/// is on a sector and the length at most [`MAX_PAYLOAD`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub kind: Kind,
@@ -63,104 +78,120 @@ impl Entry {
     pub fn holds(&self, payload: &[u8]) -> bool {
         payload.len() == self.len as usize && sha384(payload) == self.digest
     }
+
+    /// The byte just past the payload.
+    fn end(&self) -> Option<u64> {
+        self.offset.checked_add(u64::from(self.len))
+    }
 }
 
-/// A header copy that decodes: its place (sector 0 or 1), generation and
-/// entries.
+/// A header copy that decodes: which copy it is (0 or 1), its generation
+/// and its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
-    pub index: usize,
+    pub copy: usize,
     pub generation: u32,
     pub entries: Vec<Entry>,
 }
 
-/// The header with the highest generation among the two copies in
-/// `sectors`, the first two sectors of a partition of `len` bytes; the
+/// The header with the highest generation among `copies`, the [`SECTOR`]
+/// read at each of [`COPY_OFFSETS`] in a partition of `len` bytes; the
 /// first on a tie. A copy counts only when it decodes and each payload lies
-/// in its own half. `None` when neither counts, as on a partition never
-/// written.
+/// in its own half, on a sector, with a kind of its own and at most
+/// [`MAX_PAYLOAD`] bytes. `None` when neither counts, as on a partition
+/// never written.
 #[must_use]
-pub fn newest(sectors: &[u8], len: u64) -> Option<Header> {
-    let (first, second) = sectors.split_at_checked(SECTOR)?;
-    [first, second]
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, copy)| decode(index, copy, half(len, index)?))
-        .reduce(|best, next| {
-            if next.generation > best.generation {
-                next
-            } else {
-                best
-            }
-        })
-}
-
-/// What to write to stage `payloads` in a partition of `len` bytes whose
-/// newest header is `newest`: each payload at its offset, then `header` at
-/// sector `index`. `None` when the payloads do not fit in one half, there
-/// are too many, two share a kind, or the generation would wrap.
-#[must_use]
-pub fn stage(newest: Option<&Header>, len: u64, payloads: &[(Kind, &[u8])]) -> Option<Staged> {
-    if payloads.len() > MAX_ENTRIES
-        || payloads.iter().enumerate().any(|(at, (kind, _))| {
-            payloads
-                .iter()
-                .skip(at.saturating_add(1))
-                .any(|(other, _)| other == kind)
-        })
-    {
-        return None;
+pub fn newest(copies: [&[u8]; 2], len: u64) -> Option<Header> {
+    let mut newest: Option<Header> = None;
+    for (copy, bytes) in copies.into_iter().enumerate() {
+        let Some(header) = half(len, copy).and_then(|half| decode(copy, bytes, half)) else {
+            continue;
+        };
+        if newest
+            .as_ref()
+            .is_none_or(|newest| header.generation > newest.generation)
+        {
+            newest = Some(header);
+        }
     }
-    let (index, generation) = match newest {
-        Some(header) => (
-            usize::from(header.index == 0),
-            header.generation.checked_add(1)?,
-        ),
-        None => (0, 0),
-    };
-    let (start, end) = half(len, index)?;
-    let mut offset = start;
-    let mut entries = Vec::with_capacity(payloads.len());
-    for (kind, payload) in payloads {
-        let size = u64::try_from(payload.len()).ok()?;
-        entries.push(Entry {
-            kind: *kind,
-            offset,
-            len: u32::try_from(payload.len()).ok()?,
-            digest: sha384(payload),
-        });
-        offset = offset
-            .checked_add(size)?
-            .checked_next_multiple_of(SECTOR as u64)?;
-    }
-    if offset > end {
-        return None;
-    }
-    let header = encode(generation, &entries)?;
-    Some(Staged {
-        index,
-        header,
-        entries,
-    })
+    newest
 }
 
 /// A staging plan from [`stage`]: write each payload at its entry's offset,
-/// flush, then write `header` at sector `index` and flush.
+/// flush, then write `header` at `header_offset` and flush.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
-    pub index: usize,
+    pub copy: usize,
+    pub header_offset: u64,
     pub header: [u8; SECTOR],
     pub entries: Vec<Entry>,
 }
 
-/// The byte range of the payload half of copy `index` in a partition of
-/// `len` bytes, starting on a sector.
-fn half(len: u64, index: usize) -> Option<(u64, u64)> {
-    let sector = SECTOR as u64;
-    let data = HEADER_SECTORS.checked_mul(sector)?;
-    let sectors = len.checked_sub(data)?.checked_div(sector)?.checked_div(2)?;
-    let size = sectors.checked_mul(sector)?;
-    let start = data.checked_add(size.checked_mul(u64::try_from(index).ok()?)?)?;
+/// What to write to stage `payloads` in a partition of `len` bytes whose
+/// newest header, from [`newest`], is `newest`: the other copy, one
+/// generation on, with the payloads one after another in its half, each
+/// from a sector. `None` when there are more than [`MAX_ENTRIES`], two share
+/// a kind, one is longer than [`MAX_PAYLOAD`], they do not fit in the half,
+/// or the generation would wrap.
+#[must_use]
+pub fn stage(newest: Option<&Header>, len: u64, payloads: &[(Kind, &[u8])]) -> Option<Staged> {
+    if payloads.len() > MAX_ENTRIES || repeats_a_kind(payloads, |(kind, _)| *kind) {
+        return None;
+    }
+    let (copy, generation) = match newest {
+        Some(header) => (other(header.copy), header.generation.checked_add(1)?),
+        None => (0, 0),
+    };
+    let entries = place(payloads, half(len, copy)?)?;
+    Some(Staged {
+        copy,
+        header_offset: *COPY_OFFSETS.get(copy)?,
+        header: encode(generation, &entries)?,
+        entries,
+    })
+}
+
+const fn other(copy: usize) -> usize {
+    if copy == 0 { 1 } else { 0 }
+}
+
+/// The entries of `payloads` laid out from the start of the half `(start,
+/// end)`, each from a sector; `None` when they do not fit.
+fn place(payloads: &[(Kind, &[u8])], (start, end): (u64, u64)) -> Option<Vec<Entry>> {
+    let mut offset = start;
+    let mut entries = Vec::with_capacity(payloads.len());
+    for &(kind, payload) in payloads {
+        let entry = Entry {
+            kind,
+            offset,
+            len: u32::try_from(payload.len()).ok()?,
+            digest: sha384(payload),
+        };
+        if entry.len > MAX_PAYLOAD {
+            return None;
+        }
+        offset = entry.end()?.checked_next_multiple_of(SECTOR_BYTES)?;
+        entries.push(entry);
+    }
+    (offset <= end).then_some(entries)
+}
+
+/// Whether two of `items` have the same kind.
+fn repeats_a_kind<T>(items: &[T], kind: impl Fn(&T) -> Kind) -> bool {
+    items.iter().enumerate().any(|(at, item)| {
+        items
+            .iter()
+            .take(at)
+            .any(|earlier| kind(earlier) == kind(item))
+    })
+}
+
+/// The byte range of the payload half of `copy` in a partition of `len`
+/// bytes, from a sector to a sector.
+fn half(len: u64, copy: usize) -> Option<(u64, u64)> {
+    let sectors = len.checked_sub(PAYLOADS)? / SECTOR_BYTES / 2;
+    let size = sectors.checked_mul(SECTOR_BYTES)?;
+    let start = PAYLOADS.checked_add(size.checked_mul(u64::try_from(copy).ok()?)?)?;
     Some((start, start.checked_add(size)?))
 }
 
@@ -177,16 +208,15 @@ fn encode(generation: u32, entries: &[Entry]) -> Option<[u8; SECTOR]> {
     }
     body.resize(BODY, 0);
     let mut sector = [0; SECTOR];
-    sector.get_mut(..BODY)?.copy_from_slice(&body);
-    sector
-        .get_mut(BODY..BODY + DIGEST)?
-        .copy_from_slice(&sha384(&body));
+    let (head, tail) = sector.split_at_mut(BODY);
+    head.copy_from_slice(&body);
+    tail.get_mut(..DIGEST)?.copy_from_slice(&sha384(&body));
     Some(sector)
 }
 
-fn decode(index: usize, copy: &[u8], (start, end): (u64, u64)) -> Option<Header> {
-    let body = copy.get(..BODY)?;
-    if copy.get(BODY..BODY + DIGEST)? != sha384(body) {
+fn decode(copy: usize, bytes: &[u8], (start, end): (u64, u64)) -> Option<Header> {
+    let (body, rest) = bytes.split_at_checked(BODY)?;
+    if rest.get(..DIGEST)? != sha384(body) {
         return None;
     }
     let rest = body.strip_prefix(MAGIC)?;
@@ -200,15 +230,21 @@ fn decode(index: usize, copy: &[u8], (start, end): (u64, u64)) -> Option<Header>
     for _ in 0..count {
         let (fields, next) = rest.split_first_chunk::<ENTRY>()?;
         let entry = decode_entry(fields)?;
-        let entry_end = entry.offset.checked_add(u64::from(entry.len))?;
-        if entry.offset < start || entry_end > end {
+        let well_placed = entry.offset >= start
+            && entry.end()? <= end
+            && entry.offset.is_multiple_of(SECTOR_BYTES)
+            && entry.len <= MAX_PAYLOAD;
+        if !well_placed {
             return None;
         }
         entries.push(entry);
         rest = next;
     }
+    if repeats_a_kind(&entries, |entry| entry.kind) {
+        return None;
+    }
     Some(Header {
-        index,
+        copy,
         generation: u32::from_le_bytes(*generation),
         entries,
     })
