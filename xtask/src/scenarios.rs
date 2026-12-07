@@ -801,6 +801,8 @@ fn no_echo(session: &Session) -> Result {
 fn stays_idle(session: &mut Session) -> Result {
     session.type_serial("get /sys/release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
+    session.type_serial("get /sys/secureboot\r")?;
+    session.expect("says name=secureboot enabled=0 setup=")?;
     let mut usage = || -> Result<(u64, u64)> {
         session.type_serial("get /sys/cpu\r")?;
         let line = session.expect("says name=cpu busy=")?;
@@ -1116,6 +1118,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
+    hands_over_the_event_log(&mut session)?;
     unlocks_the_first_user(&mut session)?;
     session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
     session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
@@ -1141,6 +1144,20 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     Ok(())
+}
+
+/// The loader read the Secure Boot state, off on the test firmware, and
+/// copied a non-empty TPM event log for the kernel.
+fn hands_over_the_event_log(session: &mut Session) -> Result {
+    session.type_serial("get /sys/secureboot\r")?;
+    let line = session.expect("says name=secureboot enabled=0 setup=")?;
+    let log = line
+        .rsplit_once("log=")
+        .and_then(|(_, len)| len.trim().parse::<u64>().ok());
+    match log {
+        Some(len) if len > 0 => Ok(()),
+        _ => Err(format!("no TPM event log in {line:?}").into()),
+    }
 }
 
 /// The first user's password, which also opens the disk.

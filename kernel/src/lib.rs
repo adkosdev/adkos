@@ -137,6 +137,10 @@ pub struct Boot<'a> {
     pub clock: Option<adkos_bootinfo::Clock>,
     /// The key list version and security floor the loader enforced.
     pub release: Option<adkos_bootinfo::Release>,
+    /// The firmware's Secure Boot state, if the loader read it.
+    pub secure_boot: Option<adkos_bootinfo::SecureBoot>,
+    /// The loader's copy of the TPM event log; empty without one.
+    pub event_log: &'static [u8],
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -610,6 +614,7 @@ fn start_drivers(
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
+        system.keep_secure_boot(boot.secure_boot, boot.event_log);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -1505,6 +1510,8 @@ mod tests {
                     second: 7,
                 }),
                 release: Some(adkos_bootinfo::Release { keys: 3, floor: 5 }),
+                secure_boot: None,
+                event_log: &[],
             },
         )
     }
@@ -1524,6 +1531,8 @@ mod tests {
                 machine: name,
                 clock: None,
                 release: None,
+                secure_boot: None,
+                event_log: &[],
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
