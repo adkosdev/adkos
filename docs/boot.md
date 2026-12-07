@@ -202,8 +202,11 @@ choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
 
-`cargo xtask` builds a slot image from the ESP and a GPT disk with a
-protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
+QEMU boots from a 64 MiB FAT32 image of the ESP directory, which `cargo
+xtask` writes itself (`xtask/src/fat.rs`, long names on every entry and fixed
+timestamps, so the same tree gives the same image), as the installer will
+copy it to a disk's EFI system partition. `cargo xtask` also builds a slot
+image from the ESP and a GPT disk with a protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
 release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
 and disabled, slot 0 boots), then a valid new release with one try (it boots
 on trial, `files` confirms it, the floor stays at 0), boots again (slot 1

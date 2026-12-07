@@ -6,6 +6,7 @@
 )]
 
 mod build;
+mod fat;
 mod idl;
 mod qemu;
 mod scenarios;
