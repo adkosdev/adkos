@@ -255,6 +255,7 @@ impl Handoff {
             Ok(map) => map,
             Err(status) => return status,
         };
+        crate::usb::take_from_firmware();
         takeover.block();
         let len = translate(&map, regions);
         let memory_map = Span {

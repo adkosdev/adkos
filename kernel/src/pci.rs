@@ -163,8 +163,8 @@ pub fn stop_dma(platform: &mut impl Platform, framebuffer: bool) -> usize {
 }
 
 /// Whether a function of `class` keeps the bus mastering the firmware left: the IOMMU, which
-/// reads its own tables, a USB controller, through which the firmware may still emulate the
-/// PS/2 keyboard that `input` reads, and, while the boot `framebuffer` is shown, a display
+/// reads its own tables, a USB controller, for the `xhci` driver and the OHCI and UHCI controllers
+/// the loader leaves to the firmware, and, while the boot `framebuffer` is shown, a display
 /// controller, which may scan it out of memory.
 const fn keeps_dma(class: u16, framebuffer: bool) -> bool {
     class == IOMMU_CLASS || class == USB_CLASS || framebuffer && is_display(class)

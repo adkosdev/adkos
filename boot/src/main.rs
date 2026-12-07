@@ -9,6 +9,7 @@ mod iommu;
 mod release;
 mod slots;
 mod uefi;
+mod usb;
 mod x86_64;
 
 use core::fmt::{self, Write};
