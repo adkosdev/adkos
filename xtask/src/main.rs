@@ -411,20 +411,19 @@ const MIRI_PACKAGES: [&str; 17] = [
 const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 
 /// Slower tests (minutes each under Miri, even where tests shrink their sizes
-/// with `cfg(miri)`), each job its own process so they run side by side. A job that names a test filter is paired with one that skips it, so
-/// no test is lost.
-const MIRI_SLOW: [&[&str]; 13] = [
+/// with `cfg(miri)`), each job its own process so they run side by side. A job
+/// that names a test filter is paired with one that skips it, so no test is
+/// lost.
+///
+/// The order sets the shards: the fast job is job 0, entry `n` here is job
+/// `n + 1`, and a job runs on shard `job % count`. With the six shards of
+/// `ci-full`, the fast job and the first five entries each lead a shard, and
+/// the shorter entries after them join those shards, so no runner interprets
+/// three long jobs at once. Keep that when adding a job.
+const MIRI_SLOW: [&[&str]; 14] = [
     &["--package", "adkos-crypto"],
-    &["--package", "adkos-tpm"],
-    &["--package", "adkos-kernel", "--", "random_system_calls"],
-    &[
-        "--package",
-        "adkos-kernel",
-        "--",
-        "--skip",
-        "random_system_calls",
-    ],
-    &["--package", "adkos-fs", "--", "crash"],
+    &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
+    &["--package", "adkos-vault", "--", "volume"],
     &[
         "--package",
         "adkos-fs",
@@ -440,10 +439,32 @@ const MIRI_SLOW: [&[&str]; 13] = [
         "--skip",
         "fails_to_read",
     ],
-    &["--package", "adkos-vault"],
+    &[
+        "--package",
+        "adkos-fs",
+        "--",
+        "sealed",
+        "replay",
+        "fails_to_read",
+        "--skip",
+        "crash",
+        "--skip",
+        "journal",
+    ],
     &["--package", "adkos-keys"],
+    &["--package", "adkos-kernel", "--", "random_system_calls"],
     &["--package", "adkos-sign", "--", "either_broken_half"],
     &["--package", "adkos-sign", "--", "hybrid_keys"],
+    &[
+        "--package",
+        "adkos-kernel",
+        "--",
+        "--skip",
+        "random_system_calls",
+    ],
+    &["--package", "adkos-tpm"],
+    &["--package", "adkos-fs", "--", "crash"],
+    &["--package", "adkos-vault", "--", "--skip", "volume"],
     &[
         "--package",
         "adkos-sign",
@@ -452,19 +473,6 @@ const MIRI_SLOW: [&[&str]; 13] = [
         "either_broken_half",
         "--skip",
         "hybrid_keys",
-    ],
-    &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
-    &[
-        "--package",
-        "adkos-fs",
-        "--",
-        "sealed",
-        "replay",
-        "fails_to_read",
-        "--skip",
-        "crash",
-        "--skip",
-        "journal",
     ],
 ];
 

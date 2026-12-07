@@ -499,14 +499,42 @@ fn boot<'a>(
     }
 }
 
+/// Names the main board and the processor model, so a boot log says what
+/// hardware it ran on.
+fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
+    let board = machine.name(memory, smbios, smbios::BOARD);
+    let board = board.as_ref().map_or(&[][..], smbios::Name::as_bytes);
+    let brand = arch::cpu_brand().unwrap_or([0; 48]);
+    let cpu = brand.split(|&byte| byte == 0).next().unwrap_or_default();
+    for (what, name) in [("board", board), ("cpu", cpu)] {
+        let name = name.trim_ascii();
+        let name = if name.is_empty() {
+            &b"unknown"[..]
+        } else {
+            name
+        };
+        let _ = write!(machine, "adkos: {what} ");
+        for &byte in name {
+            let shown = if byte.is_ascii_graphic() || byte == b' ' {
+                byte
+            } else {
+                b'?'
+            };
+            let _ = write!(machine, "{}", char::from(shown));
+        }
+        let _ = writeln!(machine);
+    }
+}
+
 impl Machine {
-    /// The machine's name from the SMBIOS tables at `entry`, if they give one.
-    fn name(&self, memory: &[MemoryRegion], entry: u64) -> Option<smbios::Name> {
+    /// The name that the SMBIOS structure of type `kind` at `entry` gives,
+    /// if any.
+    fn name(&self, memory: &[MemoryRegion], entry: u64, kind: u8) -> Option<smbios::Name> {
         let firmware = Firmware {
             physical_offset: self.physical_offset,
             memory,
         };
-        (entry != 0).then(|| smbios::name(&firmware, entry))?
+        (entry != 0).then(|| smbios::name(&firmware, entry, kind))?
     }
 
     fn direct_map<T>(&self, physical: u64) -> *mut T {
@@ -594,7 +622,8 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     };
     let _ = writeln!(machine, "adkos: check page-tables {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
-    let name = machine.name(memory, info.smbios());
+    log_hardware(&mut machine, memory, info.smbios());
+    let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
     let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);
     let _ = adkos_kernel::start(&mut machine, boot(info, (command_line, name), hardware));
     if hardware.is_none() {

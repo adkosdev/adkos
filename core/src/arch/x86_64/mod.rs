@@ -131,6 +131,25 @@ pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     shared && isolation::build(allocate)
 }
 
+/// The processor's brand string from CPUID leaves `0x8000_0002` to
+/// `0x8000_0004`, if it has them.
+pub fn cpu_brand() -> Option<[u8; 48]> {
+    if core::arch::x86_64::__cpuid(0x8000_0000).eax < 0x8000_0004 {
+        return None;
+    }
+    let mut brand = [0; 48];
+    for (leaf, chunk) in (0x8000_0002..).zip(brand.chunks_mut(16)) {
+        let result = core::arch::x86_64::__cpuid(leaf);
+        for (bytes, register) in chunk
+            .chunks_mut(4)
+            .zip([result.eax, result.ebx, result.ecx, result.edx])
+        {
+            bytes.copy_from_slice(&register.to_le_bytes());
+        }
+    }
+    Some(brand)
+}
+
 pub fn hardware_random() -> Option<u64> {
     if !HAS_RDRAND.load(Ordering::Relaxed) {
         return None;
