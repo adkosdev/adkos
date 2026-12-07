@@ -88,43 +88,165 @@ fn requests_through_bridges_take_the_ids_linux_would_alias() {
     );
 }
 
-#[test]
-fn devices_behind_one_root_slot_share_a_group() {
-    let root_port = bridge(0x0008, 1, 3, Link::Express);
-    let switch_up = bridge(0x0100, 2, 3, Link::Express);
-    let switch_down = [
+/// A topology whose functions are the bridges and `others`, with ACS on those listed in `acs`.
+fn devices(bridges: &[Bridge], others: &[u16], acs: &[u16]) -> Topology {
+    let sources = bridges
+        .iter()
+        .map(|bridge| bridge.source)
+        .chain(others.iter().copied());
+    Topology {
+        bridges: bridges.to_vec(),
+        functions: sources
+            .map(|source| Function {
+                source,
+                acs: acs.contains(&source),
+            })
+            .collect(),
+    }
+}
+
+/// A root port at 00:01.0 above a switch whose downstream ports 02:00.0 and 02:01.0 lead to buses
+/// 3 and 4, a multifunction device at 00:1f and a device at 00:02.0.
+fn switch() -> [Bridge; 4] {
+    [
+        bridge(0x0008, 1, 4, Link::Express),
+        bridge(0x0100, 2, 4, Link::Upstream),
         bridge(0x0200, 3, 3, Link::Express),
         bridge(0x0208, 4, 4, Link::Express),
-    ];
-    let bridges = [root_port, switch_up, switch_down[0], switch_down[1]];
-    assert_eq!(group(0x0300, &bridges), Some(0x0008));
-    assert_eq!(group(0x0400, &bridges), Some(0x0008));
-    assert_eq!(group(0x0008, &bridges), Some(0x0008));
+    ]
+}
+
+const ENDPOINTS: [u16; 5] = [0x0300, 0x0400, 0x00f8, 0x00fa, 0x0010];
+
+#[test]
+fn without_acs_devices_behind_one_root_slot_share_a_group() {
+    let topology = devices(&switch(), &ENDPOINTS, &[]);
+    assert_eq!(topology.group(0x0300), Some(0x0008));
+    assert_eq!(topology.group(0x0400), Some(0x0008));
+    assert_eq!(topology.group(0x0008), Some(0x0008));
     assert_eq!(
-        group(0x00fa, &bridges),
+        topology.group(0x00fa),
         Some(0x00f8),
         "one multifunction device"
     );
-    assert_eq!(group(0x0010, &bridges), Some(0x0010));
+    assert_eq!(topology.group(0x0010), Some(0x0010));
     let clash = [
         bridge(0x0008, 2, 2, Link::Express),
         bridge(0x0010, 2, 2, Link::Express),
     ];
-    assert_eq!(group(0x0200, &clash), None);
+    assert_eq!(devices(&clash, &[0x0200], &[]).group(0x0200), None);
+}
+
+#[test]
+fn ports_that_isolate_split_their_groups() {
+    let every_port = [0x0008, 0x0100, 0x0200, 0x0208];
+    let split = devices(&switch(), &ENDPOINTS, &every_port);
+    assert_eq!(split.group(0x0300), Some(0x0300));
+    assert_eq!(split.group(0x0400), Some(0x0400));
+    let without_root = devices(&switch(), &ENDPOINTS, &every_port[1..]);
+    assert_eq!(
+        without_root.group(0x0300),
+        Some(0x0008),
+        "the root port lets it out"
+    );
+    let one_down = devices(&switch(), &ENDPOINTS, &[0x0008, 0x0100, 0x0200]);
+    assert_eq!(
+        one_down.group(0x0300),
+        Some(0x0100),
+        "a neighbour without ACS reaches it, but not the root port"
+    );
+    assert_eq!(one_down.group(0x0400), Some(0x0100));
+    let behind_pci = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::ToPci),
+    ];
+    let conventional = devices(
+        &behind_pci,
+        &[0x0200, 0x0208],
+        &[0x0008, 0x0100, 0x0200, 0x0208],
+    );
+    assert_eq!(
+        conventional.group(0x0208),
+        Some(0x0100),
+        "PCI cannot isolate"
+    );
+    let functions = devices(&switch(), &ENDPOINTS, &[0x00f8, 0x00fa]);
+    assert_eq!(functions.group(0x00fa), Some(0x00fa));
+    let one_function = devices(&switch(), &ENDPOINTS, &[0x00fa]);
+    assert_eq!(one_function.group(0x00fa), Some(0x00f8));
 }
 
 #[test]
 fn only_one_device_of_a_group_is_alone() {
-    let bridges = [bridge(0x0008, 1, 1, Link::Express)];
-    assert!(alone(0x0100, &[0x0010, 0x0100], &bridges));
-    assert!(!alone(0x0108, &[0x0100], &bridges));
-    assert!(!alone(0x0009, &[0x0100], &bridges), "the root port itself");
-    assert!(alone(0x0010, &[0x0100], &bridges));
+    let topology = devices(
+        &[bridge(0x0008, 1, 1, Link::Express)],
+        &[0x0100, 0x0108, 0x0010],
+        &[],
+    );
+    assert!(topology.alone(0x0100, &[0x0010, 0x0100]));
+    assert!(!topology.alone(0x0108, &[0x0100]));
+    assert!(!topology.alone(0x0009, &[0x0100]), "the root port itself");
+    assert!(topology.alone(0x0010, &[0x0100]));
     let clash = [
         bridge(0x0008, 1, 1, Link::Express),
         bridge(0x0010, 1, 1, Link::Express),
     ];
-    assert!(!alone(0x0100, &[], &clash));
+    assert!(!devices(&clash, &[0x0100], &[]).alone(0x0100, &[]));
+}
+
+/// Extended configuration space with a capability of ID 1 at 0x100 and ACS at 0x140 offering
+/// `offered`, whose control word starts at `control`.
+fn acs_space(offered: u32, control: u32) -> std::collections::HashMap<u16, u32> {
+    std::collections::HashMap::from([
+        (0x100, 0x140 << 20 | 1),
+        (0x140, 0x0d),
+        (0x144, control << 16 | offered),
+    ])
+}
+
+#[test]
+fn acs_isolation_is_turned_on_where_a_function_offers_it() {
+    let mut space = acs_space(0x3f, 0x20);
+    let space = std::cell::RefCell::new(&mut space);
+    let read = |offset| space.borrow().get(&offset).copied().unwrap_or(0);
+    let write = |offset, value| {
+        space.borrow_mut().insert(offset, value);
+    };
+    assert!(enable_acs(read, write));
+    assert_eq!(space.borrow()[&0x144], (0x20 | 0x1f) << 16 | 0x3f);
+    let mut direct = acs_space(0x7f, 0x40);
+    let direct = std::cell::RefCell::new(&mut direct);
+    assert!(enable_acs(
+        |offset| direct.borrow().get(&offset).copied().unwrap_or(0),
+        |offset, value| {
+            direct.borrow_mut().insert(offset, value);
+        }
+    ));
+    assert_eq!(
+        direct.borrow()[&0x144] >> 16,
+        0x1f,
+        "direct translated turned off"
+    );
+}
+
+#[test]
+fn only_a_function_whose_controls_stay_on_isolates() {
+    let stuck = acs_space(0x1f, 0);
+    assert!(!enable_acs(
+        |offset| stuck.get(&offset).copied().unwrap_or(0),
+        |_, _| {}
+    ));
+    let none = acs_space(0, 0);
+    assert!(enable_acs(
+        |offset| none.get(&offset).copied().unwrap_or(0),
+        |_, _| {}
+    ));
+    assert!(!enable_acs(|_| u32::MAX, |_, _| {}), "no extended space");
+    assert!(!enable_acs(|_| 0, |_, _| {}));
+    assert!(!enable_acs(
+        |offset| if offset == 0x100 { 0x100 << 20 | 1 } else { 0 },
+        |_, _| {}
+    ));
 }
 
 fn scope(devices: &[u16], bridges: &[Bridge]) -> Scope {
@@ -166,4 +288,49 @@ fn a_unit_that_cannot_start_keeps_only_its_own_devices_from_the_include_all_unit
     let explicit = scope(&[net], &[]);
     assert_eq!(owner(net, [(&explicit, false)], &lost), Some(0));
     assert_eq!(owner(gpu, [(&explicit, false)], &lost), None);
+}
+
+#[test]
+fn a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it() {
+    let every_port = [0x0008, 0x0100, 0x0200, 0x0208];
+    let beside_upstream = devices(&switch(), &[0x0101, 0x0300], &every_port);
+    assert_eq!(
+        beside_upstream.group(0x0300),
+        beside_upstream.group(0x0101),
+        "a switch function without ACS"
+    );
+}
+
+#[test]
+fn a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot() {
+    let root_ports = [
+        bridge(0x00e0, 1, 1, Link::Express),
+        bridge(0x00e1, 2, 2, Link::Express),
+    ];
+    let beside_root = devices(&root_ports, &[0x0100, 0x0200], &[0x00e0]);
+    assert_eq!(
+        beside_root.group(0x0100),
+        beside_root.group(0x0200),
+        "a root port without ACS in the same slot"
+    );
+}
+
+#[test]
+fn a_bridge_to_pci_never_isolates_from_its_other_functions() {
+    let bridges = [
+        bridge(0x0008, 1, 2, Link::Express),
+        bridge(0x0100, 2, 2, Link::ToPci),
+    ];
+    let topology = devices(&bridges, &[0x0101, 0x0200], &[0x0008, 0x0100, 0x0101]);
+    assert_eq!(topology.group(0x0200), topology.group(0x0101));
+}
+
+#[test]
+fn an_acs_register_that_reads_all_ones_does_not_isolate() {
+    let at_the_end = |offset| match offset {
+        0x100 => 0xffc << 20 | 1,
+        0xffc => 0x0d,
+        _ => u32::MAX,
+    };
+    assert!(!enable_acs(at_the_end, |_, _| {}));
 }
