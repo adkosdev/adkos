@@ -81,6 +81,22 @@ type Failure = &'static str;
 
 struct Tpm(Registers, Option<Buffers>);
 
+/// The storage primary that this boot's seal pins: the profile to create it
+/// with and the name it must have.
+struct Pinned {
+    profile: Profile,
+    name: Vec<u8>,
+}
+
+impl Pinned {
+    fn of(sealed: &[u8]) -> Option<Self> {
+        adkos_tpm::unpin(sealed).map(|blob| Self {
+            profile: blob.profile,
+            name: Vec::from(blob.pinned),
+        })
+    }
+}
+
 /// The kind of a salted session: a policy session releases a sealed object,
 /// an HMAC session authorizes creating one.
 #[derive(Clone, Copy)]
@@ -554,9 +570,9 @@ impl Tpm {
 
     /// Defines the boot counter if it is missing and moves it on once, so
     /// it holds a value; answers that value.
-    fn create_counter(&mut self) -> Result<u64, Failure> {
+    fn create_counter(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
         match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
-            Ok(()) | Err(adkos_tpm::DEFINED) => self.advance(),
+            Ok(()) | Err(adkos_tpm::DEFINED) => self.advance(pinned),
             Err(_) => Err("counter refused"),
         }
     }
@@ -570,21 +586,47 @@ impl Tpm {
         }
     }
 
-    fn read_counter(&mut self) -> Result<u64, Failure> {
-        adkos_tpm::counter_value(&self.call(&adkos_tpm::read_counter())?)
-            .map_err(|_| "counter unreadable")
+    /// Reads the boot counter through a session salted to the primary the
+    /// seal pins, so that a device answering for the TPM, which cannot derive
+    /// the salt without that primary's private key, cannot forge the value.
+    fn read_counter(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
+        let primary = self.primary(pinned.profile)?;
+        let value = if primary.name == pinned.name {
+            self.read_counter_under(&primary, pinned.profile.hash)
+        } else {
+            Err("tpm key changed")
+        };
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        value
     }
 
-    fn epoch(&mut self) -> Result<u64, Failure> {
+    fn read_counter_under(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        hash: Hash,
+    ) -> Result<u64, Failure> {
+        let nonce = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let answer = self.call(&adkos_tpm::read_counter(&session, &nonce));
+        let value = answer.and_then(|answer| {
+            adkos_tpm::counter_value(&answer, &session, &nonce).map_err(|_| "counter unreadable")
+        });
+        if value.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
+        value
+    }
+
+    fn epoch(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
         self.check_counter()?;
-        self.read_counter()
+        self.read_counter(pinned)
     }
 
-    fn advance(&mut self) -> Result<u64, Failure> {
+    fn advance(&mut self, pinned: &Pinned) -> Result<u64, Failure> {
         self.check_counter()?;
         let answer = self.call(&adkos_tpm::increment_counter())?;
         adkos_tpm::done(&answer).map_err(|_| "counter refused")?;
-        self.read_counter()
+        self.read_counter(pinned)
     }
 }
 
@@ -698,6 +740,9 @@ struct Service {
     files: Files,
     tpm: Option<Tpm>,
     machine: Result<[u8; SECRET], Failure>,
+    /// The primary of the seal the TPM released or made this boot, which
+    /// authenticates the boot counter.
+    pinned: Option<Pinned>,
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: (u32, u64),
@@ -972,7 +1017,11 @@ impl Service {
         let (machine, sealed) = self.fresh()?;
         let key = self.random::<KEY>()?;
         let header = self.volume_header(&key, pin, code, &machine, &sealed)?;
-        let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::create_counter)?;
+        let epoch = match (&mut self.tpm, &self.pinned) {
+            (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
+            (Some(_), None) => return Err("counter unreadable"),
+            (None, _) => 0,
+        };
         Ok(Built {
             key,
             header,
@@ -1093,9 +1142,10 @@ impl Service {
         let (machine, sealed) = self.fresh()?;
         let header = self.volume_header(key, pin.as_bytes(), code, &machine, &sealed)?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let (epoch, adopt) = match tpm.epoch() {
+        let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
+        let (epoch, adopt) = match tpm.epoch(pinned) {
             Ok(epoch) => (epoch, false),
-            Err(_) => (tpm.create_counter()?, true),
+            Err(_) => (tpm.create_counter(pinned)?, true),
         };
         Ok(Resealed {
             secret,
@@ -1183,8 +1233,9 @@ impl Service {
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
     fn open_volume(&mut self, locked: &Locked, key: &Key) -> Result<Answer, Failure> {
-        let epoch = match (&mut self.tpm, &locked.machine) {
-            (Some(tpm), Ok(_)) => tpm.epoch(),
+        let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
+            (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
+            (Some(_), Ok(_), None) => Err("counter unreadable"),
             _ => Ok(0),
         };
         let answered = epoch.and_then(|epoch| {
@@ -1221,7 +1272,10 @@ impl Service {
         let (header, body) = receive(&mut buffer)?;
         let request = volume::Request::decode(&header, body, &[], volume::SINCE);
         let epoch = match request {
-            Ok(volume::Request::Advance(_)) => self.tpm.as_mut().map_or(Err("gone"), Tpm::advance),
+            Ok(volume::Request::Advance(_)) => match (&mut self.tpm, &self.pinned) {
+                (Some(tpm), Some(pinned)) => tpm.advance(pinned),
+                _ => Err("gone"),
+            },
             _ => Err("no storage"),
         };
         let level = volume::SINCE;
@@ -1247,6 +1301,7 @@ impl Service {
         }
         let secret = self.random::<SECRET>()?;
         let sealed = self.tpm.as_mut().ok_or("gone")?.seal(&secret)?;
+        self.pinned = Pinned::of(&sealed);
         Ok((secret, sealed))
     }
 
@@ -1254,7 +1309,9 @@ impl Service {
         if sealed.is_empty() {
             return Ok([0; SECRET]);
         }
-        self.tpm.as_mut().ok_or("tpm missing")?.release(sealed)
+        let secret = self.tpm.as_mut().ok_or("tpm missing")?.release(sealed)?;
+        self.pinned = Pinned::of(sealed);
+        Ok(secret)
     }
 
     fn check(
@@ -1855,6 +1912,7 @@ fn main(tpm: u64) -> u64 {
         files: Files(FILES),
         tpm: None,
         machine: Err("starting"),
+        pinned: None,
         disk: Disk::None,
         disk_attempts: (0, 0),
         unlocked: Vec::new(),

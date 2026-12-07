@@ -1106,7 +1106,12 @@ at that moment can offer a primary of its own and read the new secret
 every bank among SHA-256 and SHA-384 that holds those five PCRs. The
 session's nonces are as long as its hash's digest. The boot counter's NV
 index keeps its SHA-256 name: it guards no secret, and changing it would
-refuse counters already defined.
+refuse counters already defined. `users` reads it through a salted HMAC
+session to the primary the seal pins, after checking that primary's name,
+and keeps the value only when the answer's HMAC proves it came from the TPM,
+so a device answering for the TPM cannot give an older value without the
+machine secret (which an active attacker on the bus can still unseal, see
+[TPM hardening](tpm.md#the-tpm-bus)).
 
 The secret crosses the bus encrypted. `users` unseals through a policy session
 salted with an ephemeral P-256 ECDH share against the storage primary

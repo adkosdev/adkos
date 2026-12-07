@@ -40,6 +40,7 @@ const SIGNING: u32 = 0x0004_0472;
 /// UEFI firmware verifies.
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
+const NV_READ: u32 = 0x14e;
 const POLICY: u8 = 0x01;
 const HMAC_SESSION: u8 = 0x00;
 const ENCRYPT: u8 = 0x40;
@@ -70,8 +71,6 @@ pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 /// The NV index of the boot counter that sealed volumes record as their epoch.
 pub const COUNTER: u32 = 0x0180_ad00;
-/// The answer to reading a counter that was defined but never incremented.
-pub const UNINITIALIZED: u32 = 0x14a;
 /// The answer to defining an index that already exists.
 pub const DEFINED: u32 = 0x14c;
 /// The answer to reading the public area of an index that does not exist.
@@ -569,15 +568,32 @@ pub fn increment_counter() -> Vec<u8> {
         .finish()
 }
 
+/// Reads the boot counter with its empty auth value through `session`, a
+/// salted HMAC session, so that [`counter_value`] can check that the value
+/// came from the TPM.
 #[must_use]
-pub fn read_counter() -> Vec<u8> {
-    Command::new(true, 0x14e)
+pub fn read_counter(session: &Session, nonce: &[u8]) -> Vec<u8> {
+    let parameters = Command(Vec::new()).u16(8).u16(0).0;
+    let name = counter_name();
+    let cp_hash = session
+        .hash
+        .digest(&[&NV_READ.to_be_bytes()[..], &name, &name, &parameters].concat());
+    Command::new(true, NV_READ)
         .u32(COUNTER)
         .u32(COUNTER)
-        .authorized(PASSWORD)
-        .u16(8)
-        .u16(0)
+        .session_auth(session, nonce, 0, &cp_hash)
+        .bytes(&parameters)
         .finish()
+}
+
+/// The boot counter's name once written: its public area hashes with
+/// SHA-256, with `TPMA_NV_WRITTEN` set.
+fn counter_name() -> Vec<u8> {
+    let mut public = counter_public();
+    if let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) {
+        *attributes = (u32::from_be_bytes(*attributes) | WRITTEN).to_be_bytes();
+    }
+    name(Hash::Sha256, &public)
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -939,13 +955,15 @@ pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
     Ok(public == counter_public())
 }
 
-/// The value of the boot counter.
-pub fn counter_value(response: &[u8]) -> Result<u64, u32> {
-    let mut reader = body(response)?;
-    reader.u32().ok_or(MALFORMED)?;
+/// The boot counter's value, once the response HMAC of `session` proves it
+/// came from the TPM.
+pub fn counter_value(response: &[u8], session: &Session, nonce: &[u8]) -> Result<u64, u32> {
+    let (parameters, _, _) = authenticated(response, NV_READ, session, nonce)?;
+    let mut reader = Reader(parameters);
     let value: [u8; 8] = reader
         .sized()
         .and_then(|bytes| bytes.try_into().ok())
+        .filter(|_| reader.0.is_empty())
         .ok_or(MALFORMED)?;
     Ok(u64::from_be_bytes(value))
 }
