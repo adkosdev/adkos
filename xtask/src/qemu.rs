@@ -794,6 +794,13 @@ impl Session {
         self.transcript.iter().find(|line| line.contains(pattern))
     }
 
+    /// Every line seen so far that contains `pattern`, in order.
+    pub fn saw_all<'a>(&'a self, pattern: &'a str) -> impl Iterator<Item = &'a String> {
+        self.transcript
+            .iter()
+            .filter(move |line| line.contains(pattern))
+    }
+
     pub fn reject(&self, pattern: &str) -> Result {
         match self.saw(pattern) {
             Some(line) => Err(format!("unexpected output {line:?}\n{}", self.log()).into()),
