@@ -89,7 +89,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, first on QEMU `virt` and then on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64`, after the four stages of the roadmap (roadmap item 26).
-- In the kernel, architecture-specific code is meant to live only under `core/src/arch/<arch>`; today KASAN's memory layout and the IOMMU and PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs`, the loader and the user runtime's system call are also `x86_64`-only.
+- In the kernel, architecture-specific code is meant to live only under `core/src/arch/<arch>`; today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs`, the loader and the user runtime's system call are also `x86_64`-only.
 
 ## Real hardware first
 

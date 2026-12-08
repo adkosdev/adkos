@@ -49,9 +49,11 @@ the shared check once instead of every scenario.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
-- Not tested: that a program's addresses differ between boots or runs, and
-  that the loader also slides the physical window and maps the relocations
-  read only, a row of [Known debt](debt.md#known-debt).
+- The first program started at boot gets new code and stack addresses on
+  each boot, and a program the kernel restarts gets a new stack on each run:
+  `scenario moves_programs_on_every_boot`.
+- Not tested: that the loader also slides the physical window and maps the
+  relocations read only, a row of [Known debt](debt.md#known-debt).
 
 ## Process and device isolation
 
