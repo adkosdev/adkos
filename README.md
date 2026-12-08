@@ -109,7 +109,7 @@ What that means for you:
   nobody outside the project has reviewed it. Do not use adkos to protect
   anything that matters.
 - **It has been tried on little hardware.** Mostly QEMU and three physical
-  machines, in test mode so far; no disk or account has been opened on one.
+  machines.
 - **Its debt is public.** Known shortcuts and limits are listed in
   [Known debt](docs/debt.md#known-debt), and the list is kept current.
 
