@@ -35,9 +35,8 @@ SECTIONS
         __relro_start = .;
         *(.data.rel.ro .data.rel.ro.*) *(.got .got.*)
         /* Under KASAN, the compiler's descriptions of the globals it checks,
-           which hold addresses and are only read, and a pointer in `core`
-           that they keep, which only `std` changes. */
-        *(.data.anon.*) *(.data.*os_functions12OS_FUNCTIONS)
+           which hold addresses and are only read. */
+        *(.data.anon.*)
     } :relro :protected
     .dynamic : { *(.dynamic) } :relro :protected :dynamic
     .init_array : ALIGN(8) {
@@ -69,5 +68,5 @@ SECTIONS
         __image_end = .;
     } :stack
 
-    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.interp) }
+    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.interp) *(.fini_array*) }
 }
