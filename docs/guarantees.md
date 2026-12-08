@@ -216,8 +216,10 @@ the shared check once instead of every scenario.
   `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
 - A password can change, and the old one stops opening the account:
   `scenario keeps_users_encrypted_with_a_tpm`.
-- Not tested: erasing a file destroys its key, and a server's generated
-  secret opens its disk, a row of [Known debt](debt.md#known-debt).
+- A server's generated secret opens its disk but does not prove the owner:
+  `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
+- Not tested: erasing a file destroys its key, a row of
+  [Known debt](debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:
   `libs/vault/src/volume/tests.rs::the_pin_slot_needs_both_the_pin_and_the_tpm`,
