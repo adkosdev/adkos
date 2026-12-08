@@ -1041,18 +1041,22 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
+/// Two USB controllers are each driven, and keys typed on a keyboard on the
+/// second reach the shell.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb")
-        .option("-device", "usb-kbd,bus=usb.0")
+        .option("-device", "qemu-xhci,id=second")
+        .option("-device", "usb-kbd,bus=second.0")
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
-    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    session.sees("adkos: process 26 says xhci ok ports=8")?;
+    session.sees("adkos: process 26 says xhci keyboard port=")?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
-    session.sees("adkos: process 17 says xhci first key")?;
+    session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
 }
@@ -1161,12 +1165,14 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 /// With the `selftest` boot option, the boot warns that it is in test mode,
 /// starts no disk driver, `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
-/// then a summary; the shell is ready only after the report is saved.
+/// then a summary; the shell is ready only after the report is saved, on
+/// the stick of the second of two USB controllers.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
         .cpus(2)
+        .option("-device", "qemu-xhci,id=empty")
         .usb_storage()
         .kept_disk();
     let stick = machine.disk();
@@ -1196,9 +1202,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
     session.sees(&format!(
-        "adkos: process 17 says xhci reports zone sectors={}",
+        "adkos: process 26 says xhci reports zone sectors={}",
         REPORTS_ZONE.end - REPORTS_ZONE.start
     ))?;
+    session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("adkos: process 14 says files")?;

@@ -602,8 +602,13 @@ const FILES: u32 = 14;
 const NET: u32 = 15;
 const ECHO: u32 = 16;
 const USB: u32 = 17;
+/// The process ids of the `xhci` drivers, one per USB controller.
+const USB_IDS: [u32; 4] = [USB, 26, 27, 28];
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
+/// `selftest`'s argument holds the shell's process id below this bit and
+/// the number of its reports channels from it.
+const REPORTS_COUNT: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
 /// Set in `xhci`'s argument, above its interrupt count, when it is handed a
@@ -693,7 +698,7 @@ fn driver(id: u32, pci: &process::Pci) -> &'static str {
         NVME_CLASS => "nvme",
         AHCI_CLASS => "ahci",
         _ if id == NET => "net",
-        _ if id == USB => "xhci",
+        _ if USB_IDS.contains(&id) => "xhci",
         _ => "block",
     }
 }
@@ -776,6 +781,11 @@ fn start_drivers(
         &functions,
         serial_console(mode),
     );
+    let usb: Vec<u32> = hardware
+        .iter()
+        .map(|entry| entry.0)
+        .filter(|id| USB_IDS.contains(id))
+        .collect();
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -798,7 +808,11 @@ fn start_drivers(
         let files_ends = users(system, tpm, mode);
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
-        let reports = (mode == Mode::SelfTest).then(|| grant_selftest(system, done, text));
+        let zones = if mode == Mode::SelfTest {
+            grant_selftest(system, done, text, usb.len())
+        } else {
+            Vec::new()
+        };
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
@@ -810,8 +824,8 @@ fn start_drivers(
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
         }
-        if let Some(reports) = reports.filter(|_| hardware.iter().any(|entry| entry.0 == USB)) {
-            system.grant(USB, reports, both);
+        for (&id, &zone) in usb.iter().zip(&zones) {
+            system.grant(id, zone, both);
         }
         for &(id, _) in &drivers {
             let device = hardware
@@ -821,15 +835,12 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
-    let usb_interrupts = interrupts.iter().filter(|entry| entry.0 == USB).count() as u64;
-    let usb = usb_argument(usb_interrupts, mode);
-    let arguments = [
+    let mut arguments = Vec::from([
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
-        (USB, usb),
-        (SELFTEST, u64::from(SHELL)),
         (SHELL, mode as u64),
-    ];
+    ]);
+    arguments.extend(usb_arguments(&usb, &interrupts, mode));
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
         display.is_some(),
@@ -859,7 +870,7 @@ fn grant_hardware(
         system.grant(id, object, rights);
         system.grant(id, Object::Dma, Rights::MAP);
         system.grant(id, Object::Console, Rights::WRITE);
-        if id == USB {
+        if USB_IDS.contains(&id) {
             system.grant(id, keys, Rights::WRITE);
             continue;
         }
@@ -926,25 +937,32 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
     text
 }
 
-/// The console, the boot log, a channel to the USB stick's reports zone, the
-/// channel on which it tells the shell it is done and, when there is a
-/// display, the shell's text channel to it, in that order.
-/// Returns the zone's end of the channel, for `xhci` to serve.
+/// The console, the boot log, the channel on which it tells the shell it is
+/// done, one channel to the reports zone of each of the `controllers` USB
+/// controllers and, when there is a display, the shell's text channel to
+/// it, in that order. Returns the zones' ends of the channels, one for each
+/// `xhci` to serve, so that no two drivers answer on one channel.
 fn grant_selftest(
     system: &mut process::System,
     done: process::Object,
     text: Option<process::Object>,
-) -> process::Object {
+    controllers: usize,
+) -> Vec<process::Object> {
     use process::{Object, Record, Rights};
-    let [reports, zone] = system.channel();
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
     system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
-    system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
     system.grant(SELFTEST, done, Rights::WRITE);
+    let zones = (0..controllers)
+        .map(|_| {
+            let [reports, zone] = system.channel();
+            system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
+            zone
+        })
+        .collect();
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
     }
-    zone
+    zones
 }
 
 /// Whether the serial port is a full console, showing what programs write
@@ -1129,35 +1147,63 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    if let Some((registers, pci)) = usb_controller(platform, &hardware, claims) {
-        hardware.push((USB, registers, pci));
+    let controllers = usb_controllers(platform, &hardware, claims);
+    for ((registers, pci), id) in controllers.into_iter().zip(USB_IDS) {
+        hardware.push((id, registers, pci));
     }
     (hardware, blocks, net)
 }
 
-/// The USB controller `xhci` drives: the first the IOMMU can isolate once the
-/// devices already `driven` are, or else the first whose registers can be
-/// claimed. A chipset often shares one group between its USB and SATA
-/// controllers, while the CPU's own USB controller isolates; that one often
-/// follows a missing function, so functions past a gap count here.
-fn usb_controller(
+/// The USB controllers to drive, one `xhci` each, at most
+/// [`USB_IDS`]: every one that gets DMA once the devices already `driven`
+/// are isolated, or else the first whose registers can be claimed, which
+/// then shows why it cannot work. A chipset often shares one group between
+/// its USB and SATA controllers, so only test mode, which relaxes the DMA
+/// rules, drives such a controller. Controllers past a gap in the functions
+/// of a device are found too.
+fn usb_controllers(
     platform: &mut impl Platform,
     driven: &[Driven],
     claims: &mut pci::Claims,
-) -> Option<(process::Object, process::Pci)> {
+) -> Vec<(process::Object, process::Pci)> {
     for (_, _, pci) in driven {
         platform.isolate(pci);
     }
-    let mut controllers: Vec<_> = pci::enumerate(platform, true)
+    let controllers: Vec<_> = pci::enumerate(platform, true)
         .into_iter()
         .filter(|pci| pci::is_xhci(platform, pci))
         .collect();
-    if let Some(isolated) = controllers.iter().position(|pci| platform.isolate(pci)) {
-        controllers.rotate_left(isolated);
+    let mut claim = |platform: &mut _, pci: &process::Pci| {
+        Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci))
+    };
+    let mut usable = Vec::new();
+    for pci in &controllers {
+        if usable.len() == USB_IDS.len() {
+            break;
+        }
+        let _ = platform.isolate(pci);
+        if platform.allows_dma(pci) {
+            usable.extend(claim(platform, pci));
+        }
     }
-    controllers
+    if usable.is_empty() {
+        usable.extend(controllers.iter().find_map(|pci| claim(platform, pci)));
+    }
+    usable
+}
+
+/// Each `xhci` gets its [`usb_argument`]; `selftest` gets the shell's
+/// process id and, from bit [`REPORTS_COUNT`], the number of its reports
+/// channels, one per `xhci`.
+fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32, u64)> {
+    let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count() as u64;
+    let mut arguments: Vec<_> = usb
         .iter()
-        .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)))
+        .map(|&id| (id, usb_argument(count(id), mode)))
+        .collect();
+    let channels = usb.len() as u64;
+    arguments.push((SELFTEST, u64::from(SHELL) | channels << REPORTS_COUNT));
+    arguments
 }
 
 /// `xhci`'s argument: its interrupt count, with [`REPORTS_CLIENT`] in test
@@ -1610,6 +1656,8 @@ mod tests {
         Wrong(u32),
         Lingering,
         Hung,
+        /// No process exits, so the handles boot granted stay held.
+        Running,
     }
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
@@ -1773,7 +1821,12 @@ mod tests {
                     9
                 },
             };
-            if self.user_flaw != Some(UserFlaw::Hung) || id != PONG {
+            let hung = match self.user_flaw {
+                Some(UserFlaw::Hung) => id == PONG,
+                Some(UserFlaw::Running) => true,
+                _ => false,
+            };
+            if !hung {
                 self.system.finish(id, run);
             }
             if self.user_flaw == Some(UserFlaw::Lingering) {
@@ -2645,6 +2698,76 @@ mod tests {
             panic!("one controller should be driven: {driven:?}");
         };
         assert_eq!((*id, pci.device, pci.function), (USB, 3, 2));
+    }
+
+    #[test]
+    fn every_usb_controller_that_gets_dma_is_driven() {
+        let mut platform = FakePlatform::new();
+        for (device, base) in [(2_u32, 0xfebd_0000), (3, 0xfebe_0000), (4, 0xfebf_0000)] {
+            let address = device << 11;
+            add_xhci(&mut platform, address);
+            platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform.config.insert(0x8000_0010 | address, base);
+            platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        }
+        platform.iommu = Some(vec![2, 4]);
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &[], claims);
+        let driven: Vec<_> = driven
+            .iter()
+            .map(|&(id, _, pci)| (id, pci.device))
+            .collect();
+        assert_eq!(driven, [(USB, 2), (USB_IDS[1], 4)]);
+    }
+
+    #[test]
+    fn each_xhci_serves_its_own_reports_channel() {
+        let mut platform = FakePlatform::new();
+        for (device, base) in [(2_u32, 0xfebd_0000), (4, 0xfebf_0000)] {
+            let address = device << 11;
+            add_xhci(&mut platform, address);
+            platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform.config.insert(0x8000_0010 | address, base);
+            platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        }
+        platform.iommu = Some(vec![2, 4]);
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "xhci"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&files)),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        };
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        let channels = |id| {
+            let held = platform.system.held(id);
+            held.into_iter()
+                .filter(|object| matches!(object, process::Object::Channel { .. }))
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = (channels(USB), channels(USB_IDS[1]));
+        let shared = first.iter().filter(|end| second.contains(end)).count();
+        assert_eq!((first.len(), shared), (2, 1));
+        let selftest = u64::from(SHELL) | 2 << REPORTS_COUNT;
+        assert!(platform.launched.contains(&(SELFTEST, selftest)));
     }
 
     #[test]

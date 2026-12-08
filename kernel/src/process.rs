@@ -653,6 +653,16 @@ impl System {
         run
     }
 
+    /// The objects `id` holds, for tests that check what boot granted.
+    #[cfg(test)]
+    #[must_use]
+    pub fn held(&self, id: u32) -> Vec<Object> {
+        self.processes
+            .get(&id)
+            .map(|process| process.handles.objects().collect())
+            .unwrap_or_default()
+    }
+
     #[must_use]
     pub fn live(&self) -> (usize, usize) {
         (

@@ -353,6 +353,10 @@ the shared check once instead of every scenario.
   `libs/iommu/src/tests.rs::only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one`,
   `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
   `scenario boots_the_install_image`.
+- Each `xhci` serves the reports zone on a channel of its own, so no two
+  drivers answer on one channel (`selftest` saves to the first channel that
+  serves a zone, so a stick on an earlier controller still takes the report):
+  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
 
 ## Proofs and fuzzing
 
