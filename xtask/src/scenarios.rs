@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 33] = [
+const SCENARIOS: [(&str, Check); 34] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -233,6 +233,7 @@ const SCENARIOS: [(&str, Check); 33] = [
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
 ];
 
 /// The name of every boot scenario.
@@ -1850,6 +1851,34 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
         Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
         None => Ok(()),
     }
+}
+
+/// User ASLR: the first program started at boot gets a new code and a new
+/// stack address on each boot.
+fn moves_programs_on_every_boot(esp: &Path) -> Result {
+    let first = program_layout(esp)?;
+    let second = program_layout(esp)?;
+    for (before, after) in first.iter().zip(&second) {
+        if before == after {
+            return Err(format!("two boots placed process 1 at {before}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The code and stack addresses of process 1, as the kernel reports them.
+fn program_layout(esp: &Path) -> Result<[String; 2]> {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-cpu", PROTECTED_CPU)
+        .boot()?;
+    let line = session.expect("adkos: process 1 code=")?;
+    let field = |name: &str| {
+        line.split_whitespace()
+            .find(|word| word.starts_with(name))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no {name} in {line:?}"))
+    };
+    Ok([field("code=")?, field("stack=")?])
 }
 
 fn available_kib(report: &str) -> Option<u64> {
