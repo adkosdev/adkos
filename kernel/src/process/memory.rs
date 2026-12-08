@@ -40,8 +40,24 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
+                let free = call.user.stats().free_kib / 4;
+                let (used, budget) = self
+                    .processes
+                    .get(&call.id)
+                    .map_or((0, 0), |process| (process.used, process.budget));
+                if let Err(error) = self.charge(call, pages, tables_for(pages).saturating_mul(2)) {
+                    call.user.audit(format_args!(
+                        "dma charge failed pages={pages} used={used} budget={budget} free={free}"
+                    ));
+                    return Err(error);
+                }
                 let mapped = call.user.map_memory(pages, self.device(call.id));
+                if let Err(iommu) = mapped {
+                    let device = self.device(call.id).is_some();
+                    call.user.audit(format_args!(
+                        "dma map failed pages={pages} iommu={iommu} device={device} free={free}"
+                    ));
+                }
                 if mapped.is_ok() || mapped == Err(true) {
                     self.own(call.id, pages);
                 } else {

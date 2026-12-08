@@ -104,6 +104,9 @@ fn show_usb_lines(shell: u64) {
 /// `xhci `, as every line of the USB driver does. Only the kernel's console
 /// lines count, since the kernel keeps their text to printable ASCII.
 fn usb_line(line: &[u8]) -> Option<&[u8]> {
+    if let Some(audit) = line.strip_prefix(b"adkos: audit dma ") {
+        return Some(audit);
+    }
     let id_and_text = line.strip_prefix(b"adkos: process ")?;
     let digits = id_and_text
         .iter()
