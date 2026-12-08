@@ -9,7 +9,10 @@ import { readFile } from "node:fs/promises";
 /** Lines a pull request may add and delete, lock files and audits aside. */
 export const MAX_CHANGED_LINES = 500;
 
-/** Files a pull request may touch before it is too large to list. */
+/**
+ * Files a pull request may touch before it is too large to list. At most 100,
+ * so that one page of the files API lists them all.
+ */
 export const MAX_CHANGED_FILES = 50;
 
 /** Characters the "What and why" section needs once its comments are gone. */
@@ -112,11 +115,15 @@ export function restClient(apiUrl, token) {
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "user-agent": "contribution-gate",
         "x-github-api-version": "2022-11-28",
       },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`${method} ${path}: ${response.status}`);
+    if (!response.ok) {
+      throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+    }
     return response.json();
   };
 }

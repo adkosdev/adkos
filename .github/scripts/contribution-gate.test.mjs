@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  MAX_CHANGED_FILES,
   MAX_CHANGED_LINES,
   changedLines,
   closingComment,
@@ -150,15 +151,25 @@ test("the REST client sends the token and fails on an error status", async () =>
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     sent.push([url, options]);
-    return { ok: url.endsWith("/ok"), status: 404, json: async () => ({ done: true }) };
+    return {
+      ok: url.endsWith("/ok"),
+      status: 404,
+      json: async () => ({ done: true }),
+      text: async () => '{"message":"Not Found"}',
+    };
   };
   try {
     const api = restClient("https://api.example", "secret");
     assert.deepEqual(await api("PATCH", "/ok", { state: "closed" }), { done: true });
     assert.equal(sent[0][1].headers.authorization, "Bearer secret");
+    assert.equal(sent[0][1].headers["content-type"], "application/json");
     assert.equal(sent[0][1].body, '{"state":"closed"}');
-    await assert.rejects(api("GET", "/missing"), /GET \/missing: 404/);
+    await assert.rejects(api("GET", "/missing"), /GET \/missing: 404 .*Not Found/);
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("one page of the files API holds every file the gate reads", () => {
+  assert.ok(MAX_CHANGED_FILES <= 100);
 });
