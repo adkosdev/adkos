@@ -1108,11 +1108,13 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "adkos-console",
+ "adkos-crypto",
  "adkos-fs",
  "adkos-gpt",
  "adkos-initrd",
  "adkos-keys",
  "adkos-sign",
+ "adkos-vault",
 ]
 
 [[package]]

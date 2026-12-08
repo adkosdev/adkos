@@ -178,8 +178,7 @@ fn seed<const LEN: usize>(name: &str, variable: &str) -> Result<[u8; LEN]> {
     let path = std::env::var_os(variable)
         .map_or_else(|| target_directory().join("keys").join(name), PathBuf::from);
     if !path.exists() && std::env::var_os(variable).is_none() {
-        let mut seed = [0; LEN];
-        fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+        let seed = random::<LEN>()?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -193,6 +192,13 @@ fn seed<const LEN: usize>(name: &str, variable: &str) -> Result<[u8; LEN]> {
     fs::read(&path)?
         .try_into()
         .map_err(|_| format!("{} must hold {LEN} bytes", path.display()).into())
+}
+
+/// `LEN` bytes from the host's random source.
+pub fn random<const LEN: usize>() -> Result<[u8; LEN]> {
+    let mut bytes = [0; LEN];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn root_seed() -> Result<[u8; adkos_sign::ROOT_SEED]> {
