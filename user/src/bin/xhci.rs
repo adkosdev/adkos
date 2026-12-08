@@ -869,6 +869,30 @@ impl Controller {
             say_text(&line);
             return Ok(());
         }
+        let mut line = Text::<96>::new();
+        let _ = write!(
+            line,
+            "xhci unknown id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces",
+            identity[9], identity[8], identity[11], identity[10], identity[4]
+        );
+        let mut at = 0_usize;
+        while let (Some(&length), Some(&kind)) = (configuration.get(at), configuration.get(at + 1))
+        {
+            if length == 0 {
+                break;
+            }
+            if kind == 4
+                && let Some(fields) = configuration.get(at + 5..at + 8)
+            {
+                let _ = write!(
+                    line,
+                    " {:02x}/{:02x}/{:02x}",
+                    fields[0], fields[1], fields[2]
+                );
+            }
+            at += usize::from(length);
+        }
+        say_text(&line);
         Err(Error::NotFound)
     }
 
