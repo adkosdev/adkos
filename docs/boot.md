@@ -397,7 +397,7 @@ without the shell's lines, which can hold what its user was shown, such as
 a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
-`report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
+`report saved` or `report not saved:` and why. When the report is not saved, it also shows on the screen, which is then the only place to read them without a serial cable, up to 30 lines of the log about the IOMMU, DMA, the PCI groups, the drivers started and every `xhci`. Nothing else of the stick or of the machine's disks is written.
 
 The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
 records from the zone's first sector. A record is a header sector, the magic

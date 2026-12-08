@@ -32,6 +32,16 @@ const REPORTS: u64 = 3;
 const QUIET: u64 = 3000;
 /// The longest the report waits for the log to go quiet.
 const MOST: u64 = 60_000;
+/// The parts of a boot log line that mark it as one `show_devices` shows.
+const DEVICE_LINES: [&str; 5] = [
+    "adkos: iommu",
+    "adkos: dma",
+    "adkos: pci groups",
+    "adkos: drivers started",
+    "says xhci",
+];
+/// The most lines `show_devices` shows, so they fit on the screen.
+const MAX_DEVICE_LINES: usize = 30;
 const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const PLAIN: &str = "\x1b[0m";
@@ -84,6 +94,9 @@ fn main(argument: u64) -> u64 {
         Err(Saving::Log) => "report not saved: the log could not be read",
     };
     show(screen, saved);
+    if saved != "report saved" {
+        show_devices(screen);
+    }
     let _ = send(DONE, b"done", None);
     0
 }
@@ -181,6 +194,21 @@ impl Tally {
         let _ = write(CONSOLE, format!("{verdict} {name}").as_bytes());
         let shown = format!("{color}{verdict}{PLAIN} {name}\n");
         let _ = screen::text(self.screen, shown.as_bytes());
+    }
+}
+
+/// The boot log lines that tell how the USB controllers and the IOMMU fared,
+/// shown on the screen when the report could not be saved, since then the
+/// screen is the only place to read them without a serial cable.
+fn show_devices(screen: u64) {
+    let log = read_all().unwrap_or_default();
+    let lines = log
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| core::str::from_utf8(line).ok())
+        .filter(|line| DEVICE_LINES.iter().any(|start| line.contains(start)))
+        .take(MAX_DEVICE_LINES);
+    for line in lines {
+        let _ = screen::text(screen, format!("{line}\n").as_bytes());
     }
 }
 
