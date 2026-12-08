@@ -320,3 +320,10 @@ fn printable_text_cannot_clear_or_overwrite_the_screen() {
     assert_eq!(cells.text(), ["secret      ", "?[2J?[H???2J"]);
     assert_eq!(printable('ñ'), 'ñ');
 }
+
+#[test]
+fn a_full_hd_screen_fits_at_scale_one() {
+    let inside = |pixels: usize| pixels - 2 * super::MARGIN;
+    assert!(inside(1920) / WIDTH <= super::MAX_COLUMNS);
+    assert!(inside(1080) / HEIGHT <= super::MAX_ROWS);
+}
