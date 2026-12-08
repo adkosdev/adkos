@@ -2,11 +2,13 @@ use core::fmt::Write;
 
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, normalize, slide,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, claim, covers, normalize, slide,
 };
 
 use crate::iommu::Takeover;
-use crate::uefi::{Firmware, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status};
+use crate::uefi::{
+    Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
+};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel, Verified};
 
@@ -43,6 +45,7 @@ pub struct Handoff {
     event_log: Span,
     loader: Span,
     takeover: Takeover,
+    kept: &'static [Kept],
 }
 
 pub fn prepare(
@@ -80,7 +83,9 @@ pub fn prepare(
         pages: 0,
         kind: MemoryKind::Reserved,
     };
-    let regions = firmware.allocate_array(map.capacity(), empty)?;
+    let kept = firmware.take_kept();
+    let room = map.capacity().saturating_add(kept.len().saturating_mul(2));
+    let regions = firmware.allocate_array(room, empty)?;
     firmware.read_memory_map(&mut map)?;
     let top = map
         .descriptors()
@@ -139,6 +144,7 @@ pub fn prepare(
         event_log,
         loader: span(offset, verified.loader),
         takeover,
+        kept,
     })
 }
 
@@ -253,6 +259,7 @@ impl Handoff {
             event_log,
             loader,
             takeover,
+            kept,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
@@ -260,7 +267,7 @@ impl Handoff {
         };
         crate::usb::take_from_firmware();
         takeover.block();
-        let len = translate(&map, regions);
+        let len = translate(&map, kept, regions);
         let memory_map = Span {
             address: virtual_of(offset, regions.as_ptr()),
             len: len as u64,
@@ -300,7 +307,10 @@ fn virtual_of<T>(offset: u64, pointer: *const T) -> u64 {
     offset.saturating_add(pointer.addr() as u64)
 }
 
-fn translate(map: &MemoryMap, regions: &mut [MemoryRegion]) -> usize {
+/// The memory map for the kernel, with the `kept` pages marked as its own.
+/// `regions` holds two slots per kept range beyond the map's descriptors,
+/// for the loader's pieces a range splits off.
+fn translate(map: &MemoryMap, kept: &[Kept], regions: &mut [MemoryRegion]) -> usize {
     let mut len = 0usize;
     for (slot, descriptor) in regions.iter_mut().zip(map.descriptors()) {
         *slot = MemoryRegion {
@@ -315,7 +325,15 @@ fn translate(map: &MemoryMap, regions: &mut [MemoryRegion]) -> usize {
         reason = "the zip above stops len at the regions' length"
     )]
     let filled = &mut regions[..len];
-    normalize(filled)
+    let len = normalize(filled);
+    let len = kept.iter().fold(len, |len, range| {
+        claim(regions, len, range.start, range.pages)
+    });
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "claim never returns more than the regions' length"
+    )]
+    normalize(&mut regions[..len])
 }
 
 const fn kind(memory: MemoryType) -> MemoryKind {
@@ -324,7 +342,6 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::Usable
         }
         MemoryType::LoaderCode | MemoryType::LoaderData => MemoryKind::Bootloader,
-        MemoryType::Kernel => MemoryKind::Kernel,
         MemoryType::AcpiReclaim => MemoryKind::AcpiReclaimable,
         MemoryType::AcpiNonVolatile => MemoryKind::AcpiNonVolatile,
         MemoryType::RuntimeServicesCode | MemoryType::RuntimeServicesData => {

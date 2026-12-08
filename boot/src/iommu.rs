@@ -175,7 +175,6 @@ const fn reusable(kind: MemoryType) -> bool {
             | MemoryType::BootServicesData
             | MemoryType::LoaderCode
             | MemoryType::LoaderData
-            | MemoryType::Kernel
             | MemoryType::AcpiReclaim
     )
 }
@@ -212,10 +211,7 @@ impl Unit<'_> {
     }
 
     fn pages(&mut self, count: usize) -> Option<u64> {
-        let pages = self
-            .firmware?
-            .allocate_pages(MemoryType::Kernel, count)
-            .ok()?;
+        let pages = self.firmware?.allocate_kept(count).ok()?;
         pages.fill(0);
         Some(pages.as_ptr().addr() as u64)
     }

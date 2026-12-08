@@ -12,7 +12,7 @@ use adkos_secure_boot::{Variable, enrol};
 
 use crate::Console;
 use crate::arch::LOADER_PATH;
-use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
+use crate::uefi::{Firmware, PAGE_SIZE};
 
 const SECTOR: u64 = BLOCK as u64;
 
@@ -78,7 +78,7 @@ fn agree(database: &[u8], exchange: &[u8], platform: &[u8]) -> Result<(), &'stat
 fn staged(firmware: &Firmware) -> Result<Vec<(Entry, &'static [u8])>, &'static str> {
     let mut disk = firmware.boot_disk().ok_or("no boot disk")?;
     let buffer = firmware
-        .allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)
+        .allocate_pages(TABLE_BUFFER / PAGE_SIZE)
         .map_err(|_| "out of memory")?;
     let table = Table::load(&mut disk, buffer).ok_or("no partition table")?;
     let partition = table.sole(STAGING).ok_or("no staging partition")?;
@@ -107,7 +107,7 @@ fn staged(firmware: &Firmware) -> Result<Vec<(Entry, &'static [u8])>, &'static s
     for entry in header.entries {
         let len = entry.len as usize;
         let payload = firmware
-            .allocate_pages(MemoryType::LoaderData, len.div_ceil(PAGE_SIZE).max(1))
+            .allocate_pages(len.div_ceil(PAGE_SIZE).max(1))
             .map_err(|_| "out of memory")?;
         let block = partition
             .first
