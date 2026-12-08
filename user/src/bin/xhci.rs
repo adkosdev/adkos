@@ -59,6 +59,9 @@ const CONNECTED: u32 = 1;
 const PORT_ENABLED: u32 = 1 << 1;
 const PORT_RESET: u32 = 1 << 4;
 const RESET_DONE: u32 = 1 << 21;
+const PORT_POWERED: u32 = 1 << 9;
+/// How long a root port takes to see a device once it has power.
+const SETTLE_MS: u64 = 200;
 const CHANGES: u32 = 0x7f << 17;
 const LEGACY: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1 << 16;
@@ -581,6 +584,27 @@ impl Controller {
         push(&mut self.memory, &mut self.commands, command)?;
         self.doorbell(0, 0);
         self.expect(COMMAND_EVENT, 0, 0).map(Trb::slot)
+    }
+
+    /// Powers every root port the reset left off, as a controller with port
+    /// power control does, and gives devices time to show up.
+    fn power_ports(&mut self) {
+        for port in 0..self.ports {
+            let at = self.port_at(port);
+            let state = self.registers.read(at);
+            if state & PORT_POWERED == 0 {
+                self.registers
+                    .write(at, state & !(PORT_ENABLED | CHANGES) | PORT_POWERED);
+            }
+        }
+        sleep(SETTLE_MS);
+        for port in 0..self.ports {
+            let state = self.registers.read(self.port_at(port));
+            say(format_args!(
+                "xhci port={} state={state:#010x}",
+                port.saturating_add(1)
+            ));
+        }
     }
 
     fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
@@ -1299,10 +1323,16 @@ fn main(argument: u64) -> u64 {
         }
     };
     say(format_args!("xhci ok ports={}", controller.ports));
+    controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
-        let Ok(Some(speed)) = controller.reset(port) else {
-            continue;
+        let speed = match controller.reset(port) {
+            Ok(Some(speed)) => speed,
+            Ok(None) => continue,
+            Err(error) => {
+                say(format_args!("xhci port={root} reset failed: {error:?}"));
+                continue;
+            }
         };
         let place = Place {
             root,
