@@ -41,9 +41,11 @@ them, with no telemetry and no dependence on any company
   safe against a quantum computer: classical public-key cryptography may
   appear only combined with a post-quantum scheme, and symmetric keys are 256
   bits. This is the rule, not yet the whole of today's code: the TPM's unseal
-  session is salted with classical P-256, as TPM 2.0 offers nothing else, and
-  sealed volumes still carry 128-bit tags until their final format. Every gap
-  is listed as known debt with the stage that closes it.
+  session is salted with classical P-256, as TPM 2.0 offers nothing else, a
+  TPM without AES-256 or SHA-384 falls back to AES-128 or SHA-256, and sealed
+  volumes still carry 128-bit tags until their final format. What the TPM
+  forces is never the only guard, and every gap is listed as known debt with
+  the stage that closes it.
 - **Solidity before features.** Every shortcut and fixed limit is recorded as
   known debt; critical entries are closed before new features are added, and
   the rest carry the stage of the roadmap that removes them.
