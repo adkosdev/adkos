@@ -300,6 +300,9 @@ the shared check once instead of every scenario.
   report:
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
+- Each `xhci` serves the reports zone on a channel of its own, so a stick on
+  one controller cannot take or stall the report meant for another's:
+  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
 
 ## Proofs and fuzzing
 

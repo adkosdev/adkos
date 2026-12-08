@@ -1010,17 +1010,21 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
+/// Two USB controllers are each driven, and keys typed on a keyboard on the
+/// second reach the shell.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb")
-        .option("-device", "usb-kbd,bus=usb.0")
+        .option("-device", "qemu-xhci,id=second")
+        .option("-device", "usb-kbd,bus=second.0")
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
-    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    session.sees("adkos: process 26 says xhci ok ports=8")?;
+    session.sees("adkos: process 26 says xhci keyboard port=")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
-    session.sees("adkos: process 17 says xhci first key")?;
+    session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
 }
