@@ -28,6 +28,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_kernel::Message;
 use adkos_kernel::process::System;
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
@@ -232,28 +233,27 @@ impl Platform for Machine {
         table: u64,
         pci: &adkos_kernel::process::Pci,
         owner: u32,
-    ) -> Option<u8> {
+    ) -> Option<u32> {
         if !table.is_multiple_of(16) {
             return None;
         }
         let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
-        let vector = arch::claim_vector(owner)?;
-        let address = arch::device_message_address(pci, vector)?;
-        let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
+        let message = arch::claim_message(pci, owner)?;
+        let (address, data) = (message.address, message.data);
+        let words = [address as u32, (address >> 32) as u32, data, 0];
         for (index, word) in words.into_iter().enumerate() {
             // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
             unsafe { entry.add(index).write_volatile(word) };
         }
-        Some(vector)
+        Some(message.interrupt)
     }
 
-    fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<(u64, u8)> {
-        let vector = arch::claim_vector(owner)?;
-        Some((arch::device_message_address(pci, vector)?, vector))
+    fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<Message> {
+        arch::claim_message(pci, owner)
     }
 
-    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
-        arch::route_legacy(line, owner)
+    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {
+        arch::route_legacy(line, owner).map(u32::from)
     }
 }
 
