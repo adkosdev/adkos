@@ -49,21 +49,25 @@ The staging partition is how the running system, which cannot write the ESP
 or set firmware variables, hands work to the loader. It holds two copies of
 a small header, as the volume header area does, so a power loss in a write
 leaves the older copy whole. A header has a magic (`adkos-stage-2`), a
-generation, a list of up to four entries (kind, offset, length, SHA-384),
-a SHA-384 over all that and a 32-byte MAC of it (HMAC-SHA512, cut short)
-under a key `users` derives from the volume key, so only whoever opened
-the volume can stage what `users` later trusts. The copies are one sector each, at bytes 0 and
-4096, so writing one never touches the other even on a disk of 4 KiB
-sectors. The rest of the partition, from byte 8192, is split in two halves,
-one for each copy: a writer puts the payloads in the half of the older
-copy, each from a sector, flushes, then writes that copy's header one
-generation on, so the newer copy and its payloads stay whole until the new
-ones are complete. A reader takes the copy with the highest generation
-among those whose checksum holds and whose payloads each lie in its own
-half, on a sector, with a kind of their own and at most 2 MiB long, so a
-partition someone changed can make it read nothing, but never outside the
-partition or into a large buffer (`libs/secure-boot`, `staging`). The
-kinds:
+generation, a list of up to four entries (kind, offset, length, SHA-384), a
+SHA-384 over all that and a 32-byte MAC of it (HMAC-SHA512, cut short)
+under a key `users` derives from the volume key, so only whoever opened the
+volume can stage what `users` later trusts. The MAC does not say which
+header is newest: every header ever written under the volume's key stays
+authentic, so an older one put back is still accepted ([Secure
+Boot](secure-boot.md#enrolment)). `users` stages after the newest copy
+whose MAC holds, so a forged copy, whatever its generation, cannot stop it.
+The copies are one sector each, at bytes 0 and 4096, so writing one never
+touches the other even on a disk of 4 KiB sectors. The rest of the
+partition, from byte 8192, is split in two halves, one for each copy: a
+writer puts the payloads in the half of the older copy, each from a sector,
+flushes, then writes that copy's header one generation on, so the newer
+copy and its payloads stay whole until the new ones are complete. A reader
+takes the copy with the highest generation among those whose checksum holds
+and whose payloads each lie in its own half, on a sector, with a kind of
+their own and at most 2 MiB long, so a partition someone changed can make
+it read nothing, but never outside the partition or into a large buffer
+(`libs/secure-boot`, `staging`). The kinds:
 
 - **signed loader**: the running loader with its Authenticode signature;
 - **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's

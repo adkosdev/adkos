@@ -28,7 +28,8 @@ pub(crate) const GLOBAL_VARIABLE: [u8; 16] = guid(
     0x11d2,
     [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c],
 );
-const IMAGE_SECURITY_DATABASE: [u8; 16] = guid(
+/// `EFI_IMAGE_SECURITY_DATABASE_GUID`, the vendor of `db` and `dbx`.
+pub(crate) const IMAGE_SECURITY_DATABASE: [u8; 16] = guid(
     0xd719_b2cb,
     0x3d3a,
     0x4596,

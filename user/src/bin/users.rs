@@ -1653,10 +1653,10 @@ impl Service {
     /// Boot is no reason, since sealing to it would hand the secret to
     /// whatever now runs first; the one exception is Secure Boot turned on
     /// under exactly the keys the machine staged to enrol its own (see
-    /// [`Self::boot_under_staged_keys`]). A seal
-    /// that is corrupt or from an earlier release is not one either, so
-    /// whoever can write the disk cannot make the owner seal it again and
-    /// drop every account's machine binding.
+    /// [`Self::boot_under_staged_keys`]). A seal that is corrupt or from an
+    /// earlier release is not one either, so whoever can write the disk
+    /// cannot make the owner seal it again and drop every account's machine
+    /// binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) if locked.resealable => locked,
@@ -2690,8 +2690,9 @@ fn measured_loader() -> Result<(Vec<u8>, Vec<u8>), Failure> {
     Ok((loader, log))
 }
 
-/// The staging partition, its length in bytes and its newest header.
-fn open_staging() -> Result<(block::Client, u64, Option<staging::Header>), Failure> {
+/// The staging partition, its length in bytes and the [`staging::SECTOR`]
+/// at each header copy.
+fn open_staging() -> Result<(block::Client, u64, [[u8; staging::SECTOR]; 2]), Failure> {
     let disk = block::Client::inline(STAGING);
     let sectors = disk.sectors().ok_or("no staging")?;
     let len = sectors
@@ -2703,25 +2704,23 @@ fn open_staging() -> Result<(block::Client, u64, Option<staging::Header>), Failu
             return Err("staging unreadable");
         }
     }
-    let [first, second] = &copies;
-    let newest = staging::newest([first, second], len);
-    Ok((disk, len, newest))
+    Ok((disk, len, copies))
 }
 
 /// Writes `payloads` to the staging partition as `staging::stage` plans
 /// it, under `key`, payloads first and the header last, each followed by a
-/// flush, and answers the generation that holds them: the newest,
-/// unchanged, when it already does under `key`, as on every boot after the
-/// first with the same key and loader.
+/// flush, and answers the generation that holds them: the newest header
+/// authentic under `key`, unchanged, when it already does, as on every
+/// boot after the first with the same key and loader. A forged copy is
+/// passed over, so its generation cannot stop staging.
 fn write_staging(payloads: &[(staging::Kind, Vec<u8>)], key: &[u8]) -> Result<u32, Failure> {
-    let (disk, len, newest) = open_staging()?;
+    let (disk, len, [first, second]) = open_staging()?;
+    let newest = staging::newest_authentic([&first, &second], len, key);
     let planned: Vec<_> = payloads
         .iter()
         .map(|(kind, bytes)| (*kind, bytes.as_slice()))
         .collect();
-    let holds_all =
-        |newest: &&staging::Header| newest.holds_all(&planned) && newest.is_authentic(key);
-    if let Some(newest) = newest.as_ref().filter(holds_all) {
+    if let Some(newest) = newest.as_ref().filter(|newest| newest.holds_all(&planned)) {
         return Ok(newest.generation);
     }
     let staged = staging::stage(newest.as_ref(), len, &planned, key).ok_or("staging refused")?;
@@ -2742,8 +2741,8 @@ fn write_staging(payloads: &[(staging::Kind, Vec<u8>)], key: &[u8]) -> Result<u3
 /// set, once each payload is the one its entry names and, given `key`, the
 /// header is the one `users` staged under it.
 fn staged_keys(key: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>), Failure> {
-    let (disk, _, newest) = open_staging()?;
-    let header = newest.ok_or("nothing staged")?;
+    let (disk, len, [first, second]) = open_staging()?;
+    let header = staging::newest([&first, &second], len).ok_or("nothing staged")?;
     if key.is_some_and(|key| !header.is_authentic(key)) {
         return Err("staging forged");
     }

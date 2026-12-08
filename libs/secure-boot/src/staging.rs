@@ -108,9 +108,25 @@ pub struct Header {
 /// never written.
 #[must_use]
 pub fn newest(copies: [&[u8]; 2], len: u64) -> Option<Header> {
+    newest_where(copies, len, |_| true)
+}
+
+/// The header [`newest`] picks among the copies whose MAC holds under
+/// `key`, so a forged copy, whatever its generation, never stands in for
+/// the one whoever holds `key` staged last.
+#[must_use]
+pub fn newest_authentic(copies: [&[u8]; 2], len: u64, key: &[u8]) -> Option<Header> {
+    newest_where(copies, len, |header| header.is_authentic(key))
+}
+
+/// The header [`newest`] picks among the copies `counts` accepts.
+fn newest_where(copies: [&[u8]; 2], len: u64, counts: impl Fn(&Header) -> bool) -> Option<Header> {
     let mut newest: Option<Header> = None;
     for (copy, bytes) in copies.into_iter().enumerate() {
-        let Some(header) = half(len, copy).and_then(|half| decode(copy, bytes, half)) else {
+        let Some(header) = half(len, copy)
+            .and_then(|half| decode(copy, bytes, half))
+            .filter(&counts)
+        else {
             continue;
         };
         if newest
@@ -167,9 +183,10 @@ pub struct Staged {
 /// What to write to stage `payloads` in a partition of `len` bytes whose
 /// newest header, from [`newest`], is `newest`: the other copy, one
 /// generation on, with the payloads one after another in its half, each
-/// from a sector, and a header whose MAC is under `key`. `None` when there are more than [`MAX_ENTRIES`], two share
-/// a kind, one is longer than [`MAX_PAYLOAD`], they do not fit in the half,
-/// or the generation would wrap.
+/// from a sector, and a header whose MAC is under `key`. `None` when
+/// there are more than [`MAX_ENTRIES`], two share a kind, one is longer
+/// than [`MAX_PAYLOAD`], they do not fit in the half, or the generation
+/// would wrap.
 #[must_use]
 pub fn stage(
     newest: Option<&Header>,

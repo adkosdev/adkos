@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use adkos_bootinfo::{digest_size, event_size};
 use adkos_crypto::sha256;
 
-use crate::variable::{GLOBAL_VARIABLE, listed_certificate};
+use crate::variable::{GLOBAL_VARIABLE, IMAGE_SECURITY_DATABASE, listed_certificate};
 use crate::{SecureBootKey, Variable};
 
 /// The register the firmware measures every UEFI application into.
@@ -33,6 +33,10 @@ const END_NODE: [u8; 2] = [0x7f, 0xff];
 const SECURE_BOOT_PCR: u32 = 7;
 /// `EV_NO_ACTION`: an entry that extends no register.
 const NO_ACTION: u32 = 3;
+/// `EV_EFI_VARIABLE_DRIVER_CONFIG`: a variable of the Secure Boot state.
+const VARIABLE_DRIVER_CONFIG: u32 = 0x8000_0001;
+/// The vendors of the variables firmware measures before the separator.
+const VARIABLE_VENDORS: [[u8; 16]; 2] = [GLOBAL_VARIABLE, IMAGE_SECURITY_DATABASE];
 /// The data of `EV_SEPARATOR`, which ends the Secure Boot configuration
 /// in PCR 7: the measurements that follow name only where an image's
 /// certificate came from (TCG PC Client Platform Firmware Profile, PCR 7).
@@ -122,7 +126,10 @@ pub struct StagedKeys<'a> {
 /// read whatever its type, so a program the firmware ran later can add
 /// entries but never hide one: `SecureBoot`, `PK`, `KEK` and `db` must each
 /// be measured once before the separator, and only `db`, which names where
-/// an image's certificate came from, may follow it. `None` otherwise.
+/// an image's certificate came from, may follow it. Before the separator,
+/// an entry that claims to be a variable, by its type or by the vendor its
+/// data starts with, must parse as one, so a layout this module does not
+/// read refuses rather than hides. `None` otherwise.
 #[must_use]
 pub fn enrolled_key(log: &[u8], pcr7: &[u8], staged: &StagedKeys<'_>) -> Option<SecureBootKey> {
     let state = secure_boot_state(log, pcr7)?;
@@ -159,16 +166,20 @@ struct SecureBootState<'a> {
 }
 
 impl<'a> SecureBootState<'a> {
-    /// Notes `data`, the data of an entry that extends PCR 7: the
-    /// separator, or the value of a variable in [`Noted`]. False when the
-    /// variable was noted already, or follows the separator and is not
-    /// `db`.
-    fn note(&mut self, data: &'a [u8]) -> bool {
+    /// Notes `data`, the data of an entry of type `kind` that extends
+    /// PCR 7: the separator, or the value of a variable in [`Noted`].
+    /// False when the variable was noted already, follows the separator
+    /// and is not `db`, or comes before it as a variable (see
+    /// [`claims_variable`]) whose data does not parse as one.
+    fn note(&mut self, kind: u32, data: &'a [u8]) -> bool {
         if data == SEPARATOR_DATA {
             self.separated = true;
             return true;
         }
-        let Some((variable, value)) = noted_value(data) else {
+        let Some(parsed) = variable_data(data) else {
+            return self.separated || !claims_variable(kind, data);
+        };
+        let Some((variable, value)) = noted_value(&parsed) else {
             return true;
         };
         if self.separated {
@@ -203,14 +214,50 @@ fn secure_boot_state<'a>(log: &'a [u8], pcr7: &[u8]) -> Option<SecureBootState<'
             return;
         };
         replayed = sha256(&[replayed, digest].concat());
-        trusted &= sha256(event.data) == digest && state.note(event.data);
+        trusted &= sha256(event.data) == digest && state.note(event.kind, event.data);
     })?;
     (trusted && state.separated && replayed[..] == *pcr7).then_some(state)
 }
 
-/// The variable in [`Noted`] that `data`, a `UEFI_VARIABLE_DATA`, holds,
+/// Whether an entry of type `kind` holding `data` is a variable: an
+/// `EV_EFI_VARIABLE_DRIVER_CONFIG`, or, as the type is not measured, data
+/// that starts with the vendor of a Secure Boot variable.
+fn claims_variable(kind: u32, data: &[u8]) -> bool {
+    kind == VARIABLE_DRIVER_CONFIG
+        || VARIABLE_VENDORS
+            .iter()
+            .any(|vendor| data.starts_with(vendor))
+}
+
+/// A `UEFI_VARIABLE_DATA`: the variable's vendor, its name in UTF-16LE
 /// and its value.
-fn noted_value(data: &[u8]) -> Option<(Noted, &[u8])> {
+struct VariableData<'a> {
+    vendor: &'a [u8],
+    name: &'a [u8],
+    value: &'a [u8],
+}
+
+/// `data` as a `UEFI_VARIABLE_DATA`, when its lengths account for every
+/// byte of it and its name holds no NUL, which the name length never
+/// counts.
+fn variable_data(data: &[u8]) -> Option<VariableData<'_>> {
+    let name_len = length(data, NAME_LENGTH_AT)?.checked_mul(2)?;
+    let value_at = NAME_AT.checked_add(name_len)?;
+    let value_end = value_at.checked_add(length(data, VALUE_LENGTH_AT)?)?;
+    let name = data.get(NAME_AT..value_at)?;
+    let unterminated = !name.chunks_exact(2).any(|unit| unit == [0, 0]);
+    if !unterminated || value_end != data.len() {
+        return None;
+    }
+    Some(VariableData {
+        vendor: data.get(..16)?,
+        name,
+        value: data.get(value_at..)?,
+    })
+}
+
+/// The variable in [`Noted`] that `variable` is, and its value.
+fn noted_value<'a>(variable: &VariableData<'a>) -> Option<(Noted, &'a [u8])> {
     [
         (Noted::SecureBoot, ("SecureBoot", GLOBAL_VARIABLE)),
         (Noted::PlatformKey, Variable::PlatformKey.name_and_vendor()),
@@ -221,23 +268,11 @@ fn noted_value(data: &[u8]) -> Option<(Noted, &[u8])> {
         (Noted::Database, Variable::Database.name_and_vendor()),
     ]
     .into_iter()
-    .find_map(|(variable, (name, vendor))| {
-        variable_value(data, name, &vendor).map(|value| (variable, value))
+    .find(|(_, (name, vendor))| {
+        let encoded: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        variable.vendor == vendor && variable.name == encoded
     })
-}
-
-/// The value in `data`, a `UEFI_VARIABLE_DATA`, when it is the one of the
-/// variable `name` under `vendor` and its lengths account for every byte
-/// of `data`.
-fn variable_value<'a>(data: &'a [u8], name: &str, vendor: &[u8; 16]) -> Option<&'a [u8]> {
-    let name_len = length(data, NAME_LENGTH_AT)?.checked_mul(2)?;
-    let value_at = NAME_AT.checked_add(name_len)?;
-    let value_end = value_at.checked_add(length(data, VALUE_LENGTH_AT)?)?;
-    let encoded: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let named = data.first_chunk::<16>()? == vendor && data.get(NAME_AT..value_at)? == encoded;
-    (named && value_end == data.len())
-        .then(|| data.get(value_at..))
-        .flatten()
+    .map(|(noted, _)| (noted, variable.value))
 }
 
 /// The little-endian `u64` length at `offset` in `data`.

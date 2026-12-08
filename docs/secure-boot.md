@@ -130,11 +130,18 @@ digest of its data), and every one is read as a variable when it parses as
 one. `SecureBoot`, `PK`, `KEK` and `db` must each be measured exactly once
 before the separator (data `00000000`), and only `db`, which then names the
 database an image's certificate came from (`EV_EFI_VARIABLE_AUTHORITY`),
-may follow it. A driver the firmware runs later can extend more entries,
-but cannot change or hide the firmware's own, so a forged copy of a
-variable is always a second one and refused. A firmware that measures
-otherwise, or ends PCR 7 with the error separator, never gets the
-exception: the recovery code still opens the disk.
+may follow it. Before the separator, an entry that claims to be a variable,
+by its type (`EV_EFI_VARIABLE_DRIVER_CONFIG`) or by data that starts with
+the vendor of a Secure Boot variable, must parse as a `UEFI_VARIABLE_DATA`
+whose lengths account for every byte and whose name holds no NUL; other
+entries, such as the `EV_EFI_ACTION` "UEFI Debug Mode" of an OVMF debug
+build, and variables that parse but are not read, such as `dbx`, pass. A
+driver the firmware runs later can extend more entries, but cannot change
+or hide the firmware's own: each genuine variable is either read, so a
+forged copy is a second one and refused, or does not parse, and then the
+log is refused. A firmware that measures otherwise, or ends PCR 7 with the
+error separator, never gets the exception: the recovery code still opens
+the disk.
 
 `users` checks this before it offers the reseal, reading the staging
 partition without its MAC (`files` serves it while the volume is asked
@@ -145,15 +152,21 @@ exactly ours, `dbx` can only refuse more images. So a later boot is
 accepted only while `PK`, `KEK` and `db` are still the staged ones, and
 whatever `dbx` holds, as after a firmware update that adds to it, and only
 with the recovery code. A boot with Secure Boot off, with any other keys,
-or with another loader never gets a new seal. Predicting PCR 7 from the event log, so no code is
-needed, comes later. A
-reseal keeps the Secure Boot key when the header records the key that
-writes the release index, the TPM's storage primary is the one the old seal
-pins, and this TPM still holds that index: it seals the new machine secret
-to the index as it stands, and the new header records the same key, so the
-enrolled key keeps signing and keeps raising the index. Only a new or
-cleared TPM, or a deleted index, gets a new key. So the reseal on the first
-boot after enrolment keeps the enrolled key: the
+or with another loader never gets a new seal. The MAC shows only that
+`users` wrote a header under this volume's key at some time, not that it is
+the newest: every header ever staged under it stays authentic, so an older
+one put back, such as one whose `db` still holds option ROM hashes a later
+staging dropped, is still accepted for the reseal, while `PK` and `KEK`
+must still be the current key. Refusing it would need monotonic state, such
+as a TPM counter ([Known debt](debt.md#known-debt)). Predicting PCR 7 from
+the event log, so no code is needed, comes later. A reseal keeps the Secure
+Boot key when the header records the key that writes the release index, the
+TPM's storage primary is the one the old seal pins, and this TPM still
+holds that index: it seals the new machine secret to the index as it
+stands, and the new header records the same key, so the enrolled key keeps
+signing and keeps raising the index. Only a new or cleared TPM, or a
+deleted index, gets a new key. So the reseal on the first boot after
+enrolment keeps the enrolled key: the
 `enrols_its_own_secure_boot_key_with_a_tpm` scenario reseals on that boot
 with the recovery code, sees the same key fingerprint, and opens the disk
 with the password alone on the next boot.

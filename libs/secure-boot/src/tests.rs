@@ -616,6 +616,36 @@ fn only_the_staging_key_authenticates_a_header() {
     assert!(!damaged.is_authentic(STAGING_KEY));
 }
 
+/// Someone with the disk forges the other copy with the last generation:
+/// staging still goes on from the newest header under the key.
+#[test]
+fn a_forged_newest_header_cannot_stop_staging() {
+    use staging::Kind;
+    let loader: [(Kind, &[u8]); 1] = [(Kind::SignedLoader, b"loader")];
+    let mut disk = Disk::new();
+    let first = staging::stage(None, STAGING_LEN, &loader, STAGING_KEY).unwrap();
+    disk.apply(&first, &[b"loader"], true);
+    let second = staging::stage(disk.newest().as_ref(), STAGING_LEN, &loader, STAGING_KEY);
+    let last = forge(&second.unwrap().header, |body| body[14..18].fill(0xff));
+    disk.write(staging::COPY_OFFSETS[1], &last);
+    let forged = disk.newest().unwrap();
+    assert_eq!(forged.generation, u32::MAX);
+    assert_eq!(
+        staging::stage(Some(&forged), STAGING_LEN, &loader, STAGING_KEY),
+        None
+    );
+
+    let copies = staging::COPY_OFFSETS.map(|offset| disk.read(offset, staging::SECTOR));
+    let newest = staging::newest_authentic(copies, STAGING_LEN, STAGING_KEY).unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    let next = staging::stage(Some(&newest), STAGING_LEN, &loader, STAGING_KEY).unwrap();
+    assert_eq!((next.copy, next.generation), (1, 1));
+    assert_eq!(
+        staging::newest_authentic(copies, STAGING_LEN, &[0x43; 64]),
+        None
+    );
+}
+
 /// A PCR, an event type and digests, each an algorithm and the byte it
 /// repeats.
 type Event<'a> = (u32, u32, &'a [(u16, u8)]);
@@ -1104,6 +1134,31 @@ fn genuine_entries_cannot_be_hidden_behind_forged_ones() {
             assert_eq!(enrolled(&within), None);
         }
     }
+}
+
+/// Genuine entries in a layout the log check does not parse, each name
+/// length counting a trailing NUL, then forged ones that parse.
+#[test]
+fn an_unparsed_variable_before_the_separator_is_refused() {
+    let (db, db_vendor) = Variable::Database.name_and_vendor();
+    let genuine = [
+        global("SecureBoot\0", &[0]),
+        global("PK\0", &enrolled_pk()),
+        global("KEK\0", &enrolled_pk()),
+        variable_data(&db_vendor, &std::format!("{db}\0"), &staged_db()),
+    ];
+    let mut forged = secure_boot_entries(1, &enrolled_pk());
+    for kind in [VARIABLE_CONFIG, EFI_ACTION] {
+        let mut entries: Vec<Entry> = genuine
+            .iter()
+            .map(|data| measured(kind, data.clone()))
+            .collect();
+        entries.extend(forged.iter().cloned());
+        assert_eq!(enrolled(&entries), None);
+    }
+    let dbx = variable_data(&db_vendor, "dbx", b"revoked hashes");
+    forged.insert(4, measured(VARIABLE_CONFIG, dbx));
+    assert_eq!(enrolled(&forged), Some([0xab; RSA_SIZE]));
 }
 
 #[test]
