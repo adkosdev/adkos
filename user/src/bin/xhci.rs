@@ -1172,7 +1172,12 @@ impl Controller {
             self.acknowledge();
             let lines = [self.line, zone.as_ref().map(|served| served.client)];
             let lines: Vec<u64> = lines.into_iter().flatten().collect();
-            let _ = wait_any(&lines, FOREVER);
+            let until = if self.line.is_some() {
+                FOREVER
+            } else {
+                deadline(PAUSE)
+            };
+            let _ = wait_any(&lines, until);
         }
     }
 
@@ -1374,7 +1379,15 @@ fn main(argument: u64) -> u64 {
             return 1;
         }
     };
-    say(format_args!("xhci ok ports={}", controller.ports));
+    say(format_args!(
+        "xhci ok ports={} interrupts={}",
+        controller.ports,
+        if controller.line.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
     controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
