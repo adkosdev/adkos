@@ -163,7 +163,7 @@ impl System {
             Object::Channel { id, end } => self
                 .channel_at(id)
                 .is_none_or(|channel| !channel.inbox(end).is_empty() || channel.peer_closed(end)),
-            Object::Interrupt { id } => call.user.interrupted(id),
+            Object::Interrupt { number } => call.user.interrupted(number),
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             Object::Pressure { id, serial } => {
                 let free = call.user.stats().free_kib / 4;

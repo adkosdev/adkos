@@ -114,7 +114,9 @@ pub trait Platform: Write {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Message {
     pub address: u64,
+    /// What the device writes; plain MSI keeps only the low 16 bits.
     pub data: u32,
+    /// The number the driver's interrupt handle waits on.
     pub interrupt: u32,
 }
 
@@ -698,7 +700,7 @@ fn start_drivers(
         }
         system.grant(FILES, storage, both);
         for &(id, interrupt) in &interrupts {
-            system.grant(id, Object::Interrupt { id: interrupt }, Rights::READ);
+            system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
         }
         if let Some(reports) = reports.filter(|_| hardware.iter().any(|entry| entry.0 == USB)) {
             system.grant(USB, reports, both);
@@ -1510,7 +1512,7 @@ mod tests {
         fn message(&mut self, _: &process::Pci, owner: u32) -> Option<Message> {
             (owner != 0).then_some(Message {
                 address: 0xfee0_0000,
-                data: 49,
+                data: 0x4049,
                 interrupt: 49,
             })
         }
@@ -1898,7 +1900,7 @@ mod tests {
         assert_eq!(interrupt(&mut platform, &pci, 5), Some(49));
         assert_eq!(
             [0x80, 0x84, 0x88, 0x8c, 0x04].map(|offset| platform.config[&at(offset)]),
-            [0x0081_a805, 0xfee0_0000, 0, 49, 0x0000_0407]
+            [0x0081_a805, 0xfee0_0000, 0, 0x4049, 0x0000_0407]
         );
         assert!(platform.tables.is_empty());
         platform.config.insert(at(0x80), 0x0000_a805);

@@ -107,7 +107,7 @@ pub enum Object {
     Namespace,
     Dma,
     Pci(Pci),
-    Interrupt { id: u32 },
+    Interrupt { number: u32 },
     Memory { id: usize },
     Launcher,
     Registers { base: u64, size: u64 },

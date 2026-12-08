@@ -1300,7 +1300,7 @@ fn a_closing_peer_wakes_its_waiter() {
 fn interrupts_are_waited_on_and_consumed() {
     let (mut system, mut user) = connected();
     let line = system
-        .grant(A, Object::Interrupt { id: 50 }, Rights::READ)
+        .grant(A, Object::Interrupt { number: 50 }, Rights::READ)
         .unwrap();
     assert_eq!(
         wait(&mut system, &mut user, A, &[1, line], 300),
