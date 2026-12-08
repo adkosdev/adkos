@@ -73,8 +73,11 @@ Everything else is automatic.
    and `PK`, in that order. Setting `PK` ends setup mode. The variables are
    signed, so the loader only passes them on. The signed copy is the old
    file with a certificate table appended, so the loader writes the table
-   after itself, then the entry that names it, and a power loss at any
-   point leaves a loader that boots ([installer](installer.md#staging)).
+   after itself, then the entry that names it, and a power loss between
+   the two leaves a loader that boots in setup mode
+   ([installer](installer.md#staging)). Whoever controls `users` chooses
+   the keys it stages, as it already holds the machine secret; the loader
+   only checks that they name one certificate.
 3. From then on the firmware runs only a loader this machine signed.
 
 `db` holds our certificate. When the event log shows option ROMs (drivers in

@@ -65,7 +65,7 @@ impl Firmware {
     /// plain one (`ADKOS_OVMF_SECURE_CODE` points elsewhere).
     fn secure_code(&self) -> Option<PathBuf> {
         if let Some(code) = env::var_os("ADKOS_OVMF_SECURE_CODE") {
-            return Some(code.into());
+            return Some(PathBuf::from(code)).filter(|path| path.is_file());
         }
         let name = self.code.file_name()?.to_str()?;
         let secure = match name.split_once('.') {
@@ -251,8 +251,9 @@ impl Machine {
         .installed()
     }
 
-    /// Boots OVMF's Secure Boot build with SMM, and keeps the installed
-    /// disk's ESP as the last boot left it, since the loader changes it.
+    /// Boots OVMF's Secure Boot build with SMM (q35's, x86-64 only), and
+    /// keeps the installed disk's ESP as the last boot left it, since the
+    /// loader changes it.
     pub fn secure_boot(self) -> Self {
         Self {
             secure_boot: true,

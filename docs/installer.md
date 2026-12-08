@@ -68,18 +68,22 @@ kinds:
   key ([Secure Boot](secure-boot.md#enrolment)).
 
 The loader reads it only when it has work to do: in setup mode
-(`boot/src/enrol.rs`) it checks that the signed loader is its own file
-with a certificate table appended and its entry set, and nothing else
-changed (`enrol::in_place`). It then writes the table at the end of its
-file and flushes, and writes the 8-byte entry and flushes. After that it
-sets `db`, `KEK` and `PK`, in that order, skipping `db` or `KEK` when it
-already holds the value. FAT cannot rename a file over another, so the
-loader is changed in place: a power loss leaves the old loader, with or
-without unused bytes after it, or the signed one, and all of them boot. A
-loss before the entry is written changes the old file's hash, so that
-boot needs the disk recovery code once. The variables are set again on the
-next boot until setup mode ends. The loader's heap is 64 KiB, so each
-payload is read into pages of its own. The staging partition is never trusted for anything else:
+(`boot/src/enrol.rs`) it checks that `KEK` and `PK` hold one certificate
+and `db` starts with it, and that the signed loader is its own image, read
+by its own headers, with nothing changed but a certificate table after the
+image and the table's entry (`enrol::in_place`). It writes the table and
+flushes, then the 8-byte entry and flushes, then sets `db`, `KEK` and
+`PK`, in that order, skipping `db` or `KEK` when it already holds the
+value. FAT cannot rename a file over another, so the loader changes in
+place: a power loss between the writes leaves the old image with part of
+the table after it, which boots while Secure Boot is not enforced and is
+written over on the next boot; such a boot changes PCR 4, so it needs the
+disk recovery code once. The variables are set again on the next boot
+until setup mode ends. Each payload is read into pages of its own, since
+the loader's heap is 64 KiB. Only an installed disk has a staging
+partition, so the install media's loader, which hashes its own file to
+boot the ESP files, is never signed in place.
+The staging partition is never trusted for anything else:
 the firmware checks every signature in it.
 
 ## The installer

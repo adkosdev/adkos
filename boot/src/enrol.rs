@@ -47,11 +47,29 @@ fn enrol(firmware: &Firmware) -> Result<(), &'static str> {
             .map(|(_, payload)| *payload)
             .ok_or("incomplete")
     };
+    agree(
+        payload(Kind::Database)?,
+        payload(Kind::KeyExchangeKey)?,
+        payload(Kind::PlatformKey)?,
+    )?;
     replace_loader(firmware, payload(Kind::SignedLoader)?)?;
     for (kind, variable) in VARIABLES {
         set(firmware, variable, payload(kind)?)?;
     }
     Ok(())
+}
+
+/// Checks that the staged writes enrol one key: `KEK` holds what `PK`
+/// holds, and `db` starts with it, so the key that signed the loader is
+/// the one the firmware will trust.
+fn agree(database: &[u8], exchange: &[u8], platform: &[u8]) -> Result<(), &'static str> {
+    let value = |write| enrol::written_value(write).ok_or("staging damaged");
+    let key = value(platform)?;
+    if value(exchange)? == key && value(database)?.starts_with(key) {
+        Ok(())
+    } else {
+        Err("staged keys disagree")
+    }
 }
 
 /// The entries of the newest staging header on the boot disk, each with
@@ -69,6 +87,9 @@ fn staged(firmware: &Firmware) -> Result<Vec<(Entry, &'static [u8])>, &'static s
         .saturating_sub(partition.first)
         .saturating_add(1);
     let len = sectors.saturating_mul(SECTOR);
+    if len < staging::PAYLOADS {
+        return Err("staging partition too small");
+    }
     let mut copies = [[0; staging::SECTOR]; 2];
     for (copy, offset) in copies.iter_mut().zip(staging::COPY_OFFSETS) {
         if !disk.read(
@@ -107,16 +128,17 @@ fn staged(firmware: &Firmware) -> Result<Vec<(Entry, &'static [u8])>, &'static s
 }
 
 /// Makes the loader file the `signed` copy in place: its certificate table
-/// first, then the entry that names it, so a power loss leaves a loader
-/// that boots. Nothing is written when it is signed already.
+/// first, then the entry that names it, so a power loss between the two
+/// leaves a loader that boots in setup mode. Nothing is written when it is
+/// signed already.
 fn replace_loader(firmware: &Firmware, signed: &[u8]) -> Result<(), &'static str> {
     let own = firmware
         .read_file(LOADER_PATH)
         .map_err(|_| "loader unreadable")?;
-    let plan = enrol::in_place(own, signed).ok_or("staged loader is not this one")?;
-    if plan.tail.is_empty() && own.get(plan.directory_at..) == signed.get(plan.directory_at..) {
+    if own == signed {
         return Ok(());
     }
+    let plan = enrol::in_place(own, signed).ok_or("staged loader is not this one")?;
     firmware
         .write_file(
             LOADER_PATH,
