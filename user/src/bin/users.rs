@@ -401,20 +401,23 @@ impl Tpm {
     /// unmeasured is refused, since another system could reach the same
     /// values, and so is a boot with options. The object's auth value is
     /// `auth`, derived from the disk secret, so the TPM releases it only to
-    /// someone who typed that secret.
+    /// someone who typed that secret. While a raise moves the index to
+    /// `raised`, the seal opens under the values it holds or the raised ones
+    /// (see [`adkos_tpm::ReleasePolicy`]).
     fn seal(
         &mut self,
         secret: &[u8; SECRET],
         auth: &[u8],
         (hash, boot): &(Hash, [Vec<u8>; 3]),
         release: adkos_tpm::Requirement<'_>,
+        raised: Option<(u64, u64)>,
     ) -> Result<Vec<u8>, Failure> {
         let hash = *hash;
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let policy = adkos_tpm::policy(hash, boot, release);
+        let policy = adkos_tpm::ReleasePolicy::new(hash, boot, release, raised);
         let object = self.create(&primary, hash, PATIENCE, |parent| {
-            adkos_tpm::create_sealed(parent, secret, auth, &policy, hash)
+            adkos_tpm::create_sealed(parent, secret, auth, &policy.digest, hash)
         });
         if object.is_ok() {
             self.keep_attempts_limited(&primary, hash);
@@ -429,7 +432,12 @@ impl Tpm {
             profile.aes
         );
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        Ok(adkos_tpm::pin(profile, &object, &primary.name, true))
+        Ok(adkos_tpm::pin(
+            profile,
+            &object,
+            &primary.name,
+            policy.format(),
+        ))
     }
 
     /// The bank [`Self::bank`] picks and PCRs 4, 7 and 12 there, when this
@@ -464,7 +472,12 @@ impl Tpm {
             adkos_tpm::create_signing_key(parent, auth, hash)
         });
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        Ok(adkos_tpm::pin(profile, &object?, &primary.name, false))
+        Ok(adkos_tpm::pin(
+            profile,
+            &object?,
+            &primary.name,
+            Format::WithAuth,
+        ))
     }
 
     /// The modulus of the Secure Boot key `blob`, once this TPM has loaded
@@ -814,22 +827,16 @@ impl Tpm {
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
         let fresh = &Self::nonce(hash)?;
-        let release = match sealed.format {
-            Format::Release => Some(self.release_values()?),
-            Format::WithoutAuth | Format::WithAuth => None,
+        let release = if sealed.format.requires_release() {
+            Some(self.release_values()?)
+        } else {
+            None
         };
         let session = self.start_session(primary, hash, SessionKind::Policy)?;
         let handle = session.handle;
         let session = adkos_tpm::with_auth(&session, auth);
         let answer = self
-            .call(&adkos_tpm::policy_pcr(handle, hash, sealed.format))
-            .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
-            .and_then(|()| match release {
-                Some(values) => self.policy_command(&adkos_tpm::policy_release(handle, values)),
-                None => Ok(()),
-            })
-            .and_then(|()| self.call(&adkos_tpm::policy_auth_value(handle)))
-            .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
+            .satisfy(handle, hash, sealed.format, release)
             .and_then(|()| self.call(&adkos_tpm::unseal(object, &sealed.name, &session, fresh)));
         let secret =
             answer.and_then(
@@ -846,6 +853,37 @@ impl Tpm {
             let _ = self.call(&adkos_tpm::flush(handle));
         }
         secret
+    }
+
+    /// Runs in the policy session `handle` the policy of a seal of `format`:
+    /// its PCRs, the `release` values the index holds, when it requires
+    /// them, and its auth value, then for [`Format::Either`] `PolicyOR`
+    /// over its branches, which holds for the branch of the values the
+    /// index holds. A branch that does not hold answers `locked` before the
+    /// auth value is checked, so it never counts towards the lockout.
+    fn satisfy(
+        &mut self,
+        handle: u32,
+        hash: Hash,
+        format: Format<'_>,
+        release: Option<(u64, u64)>,
+    ) -> Result<(), Failure> {
+        self.policy_command(&adkos_tpm::policy_pcr(handle, hash, format))?;
+        if let Some(values) = release {
+            self.policy_command(&adkos_tpm::policy_release(handle, values))?;
+        }
+        self.policy_command(&adkos_tpm::policy_auth_value(handle))?;
+        let Format::Either(branches) = format else {
+            return Ok(());
+        };
+        let answer = self.call(&adkos_tpm::policy_or(handle, branches))?;
+        adkos_tpm::done(&answer).map_err(|code| {
+            if adkos_tpm::no_branch_held(code) {
+                "locked"
+            } else {
+                "policy"
+            }
+        })
     }
 
     /// Starts a session of `kind` on `hash`, salted to `primary` with an
@@ -1911,23 +1949,26 @@ impl Service {
         let sealed = slots::unpack(header).map_or(&[][..], |(sealed, _)| sealed);
         let machine = self.mounted(sealed, auth, locked.machine);
         let header = header.clone();
-        self.raise = raised.map(|(_, raise)| raise);
+        self.raise = raised.and_then(|(_, raise)| raise);
         self.finish(Disk::Open(header), machine);
         Ok(Answer::Done)
     }
 
-    /// The header of the volume `locked`, opened with `key`, sealed again to
-    /// raised release values, when the loader enforced values above those
-    /// in the TPM's release index (an update raised them) and `files` can
-    /// store it, with the writer and values to raise the index to once the
-    /// volume is mounted (see
-    /// [TPM hardening](../../../docs/tpm.md#rollback)).
+    /// The header of the volume `locked`, opened with `key`, sealed again
+    /// when `files` can store it: to open under either the values the TPM's
+    /// release index holds or raised ones, when the loader enforced values
+    /// above those in the index (an update raised them), with the writer and
+    /// values to raise the index to once the volume is mounted; or to the
+    /// values the index holds alone, when a raise left a seal of both and
+    /// the index is raised, so the previous release reads the header again.
+    /// A power loss before the index is raised leaves a seal the next boot
+    /// still opens (see [TPM hardening](../../../docs/tpm.md#rollback)).
     fn raised_header(
         &mut self,
         locked: &Locked,
         key: &Key,
         auth: &[u8],
-    ) -> Option<(Vec<u8>, Raise)> {
+    ) -> Option<(Vec<u8>, Option<Raise>)> {
         let machine = locked
             .machine
             .as_ref()
@@ -1936,31 +1977,36 @@ impl Service {
         let (sealed, slot_header) = slots::unpack(&locked.header)?;
         let writer = slots::authentic_writer(slot_header, key)?;
         let tpm = self.tpm.as_mut()?;
-        if adkos_tpm::unpin(sealed)?.format != Format::Release {
+        let format = adkos_tpm::unpin(sealed)?.format;
+        if !format.requires_release() {
             return None;
         }
         let index = tpm.release_values().ok()?;
         let loader = loader_release()?;
         let values = (index.0.max(loader.0), index.1.max(loader.1));
-        if values == index {
+        let raised = (values != index).then_some(values);
+        if raised.is_none() && format == Format::Release {
             return None;
         }
-        let release = adkos_tpm::Requirement { writer, values };
-        let raised = tpm
+        let release = adkos_tpm::Requirement {
+            writer,
+            values: index,
+        };
+        let sealed = tpm
             .sealable()
-            .and_then(|boot| tpm.seal(machine, auth, &boot, release));
-        let raised = match raised {
-            Ok(raised) => raised,
+            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised));
+        let sealed = match sealed {
+            Ok(sealed) => sealed,
             Err(failure) => {
                 report_raise(Err(failure), values);
                 return None;
             }
         };
-        let header = slots::pack(&raised, slot_header)?;
-        let raise = Raise {
+        let header = slots::pack(&sealed, slot_header)?;
+        let raise = raised.map(|values| Raise {
             writer: Vec::from(writer),
             values,
-        };
+        });
         Some((header, raise))
     }
 
@@ -2038,7 +2084,7 @@ impl Service {
             values: writer.values,
         };
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal(&machine, auth, &boot, release)?;
+        let sealed = tpm.seal(&machine, auth, &boot, release, None)?;
         self.pinned = Pinned::of(&sealed);
         Ok(Seal {
             machine,

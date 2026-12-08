@@ -644,7 +644,7 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     );
     for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
         let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
-        let blob = pin(profile, &object, &name, false);
+        let blob = pin(profile, &object, &name, Format::WithAuth);
         let sealed = Sealed {
             profile,
             object: &object,
@@ -652,7 +652,7 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
             pinned: &name,
             format: Format::WithAuth,
         };
-        let released = pin(profile, &object, &name, true);
+        let released = pin(profile, &object, &name, Format::Release);
         assert_eq!(released, [&blob[..], &[1]].concat());
         assert_eq!(
             unpin(&released),
@@ -671,17 +671,30 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     let name = [&[0, 0x0b][..], &[9; 32]].concat();
     let before_auth = hex("0002010200080008000b00000412");
     assert_eq!(
-        unpin(&pin(OLD, &before_auth, &name, false)).map(|sealed| sealed.format),
+        unpin(&pin(OLD, &before_auth, &name, Format::WithAuth)).map(|sealed| sealed.format),
         Some(Format::WithoutAuth)
     );
-    assert_eq!(unpin(&pin(OLD, &before_auth, &name, true)), None);
+    assert_eq!(unpin(&pin(OLD, &before_auth, &name, Format::Release)), None);
     let other_attributes = hex("0002010200080008000b00000052");
-    assert_eq!(unpin(&pin(OLD, &other_attributes, &name, false)), None);
+    assert_eq!(
+        unpin(&pin(OLD, &other_attributes, &name, Format::WithAuth)),
+        None
+    );
     let pinned_before = [&object[..], &[0, 34, 0, 0x0b], &[9; 32]].concat();
     assert_eq!(unpin(&pinned_before), None);
-    let mismatched = pin(STRONG, &object, &[&[0, 0x0b][..], &[9; 48]].concat(), false);
+    let mismatched = pin(
+        STRONG,
+        &object,
+        &[&[0, 0x0b][..], &[9; 48]].concat(),
+        Format::WithAuth,
+    );
     assert_eq!(unpin(&mismatched), None);
-    let short_name = pin(STRONG, &object, &[&[0, 0x0c][..], &[9; 32]].concat(), false);
+    let short_name = pin(
+        STRONG,
+        &object,
+        &[&[0, 0x0c][..], &[9; 32]].concat(),
+        Format::WithAuth,
+    );
     assert_eq!(unpin(&short_name), None);
     let odd_key = pin(
         Profile {
@@ -690,11 +703,97 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
         },
         &object,
         &[&[0, 0x0c][..], &[9; 48]].concat(),
-        false,
+        Format::WithAuth,
     );
     assert_eq!(unpin(&odd_key), None);
     let unknown = [&[0, 0x0d, 1, 0][..], &object, &[0, 0]].concat();
     assert_eq!(unpin(&unknown), None);
+}
+
+#[test]
+fn a_seal_during_a_raise_records_both_branches() {
+    let object = hex("0002010200080008000b00000012");
+    let name = [&[0, 0x0b][..], &[9; 32]].concat();
+    let held = [1; 32];
+    let raised = [2; 32];
+    let either = pin(OLD, &object, &name, Format::Either([&held, &raised]));
+    let release = pin(OLD, &object, &name, Format::Release);
+    assert_eq!(
+        either,
+        [&release[..release.len() - 1], &[2], &held, &raised].concat()
+    );
+    assert_eq!(
+        unpin(&either).map(|sealed| sealed.format),
+        Some(Format::Either([&held[..], &raised[..]]))
+    );
+    assert_eq!(unpin(&either[..either.len() - 1]), None);
+    assert_eq!(unpin(&[&either[..], &[0]].concat()), None);
+    let before_auth = hex("0002010200080008000b00000412");
+    let without_auth = pin(OLD, &before_auth, &name, Format::Either([&held, &raised]));
+    assert_eq!(unpin(&without_auth), None);
+    let strong_name = [&[0, 0x0c][..], &[9; 48]].concat();
+    let short = pin(
+        STRONG,
+        &object,
+        &strong_name,
+        Format::Either([&held, &raised]),
+    );
+    assert_eq!(unpin(&short), None);
+}
+
+#[test]
+fn policy_or_matches_the_specification() {
+    let held = hex("784b7f7b96238ca3bcb46fda088b4f3dd29c7775beeacaa775e17002b8168ddb");
+    assert_eq!(
+        either_policy(Hash::Sha256, [&held, &[0x11; 32]]),
+        hex("9f1305c785413f237c46d53a46c28fb61631c6641944e8e6cd6ae59c0d113626")
+    );
+    assert_eq!(
+        either_policy(Hash::Sha384, [&[1; 48], &[2; 48]]),
+        hex(concat!(
+            "61c7e92668db8424f29bc4c9571571c2244a3c6b0006f36e",
+            "d99575f2d372d55c7a79cf1a92bab7c977369cb0481e6374"
+        ))
+    );
+    assert_eq!(
+        policy_or(0x0300_0000, [&[1; 32], &[2; 32]]),
+        [
+            &hex("8001000000560000017103000000000000020020")[..],
+            &[1; 32],
+            &[0, 0x20],
+            &[2; 32],
+        ]
+        .concat()
+    );
+    assert!(no_branch_held(0x1c4));
+    assert!(!no_branch_held(0x9d));
+    assert!(!policy_failed(0x1c4));
+}
+
+#[test]
+fn a_raise_seals_to_either_the_held_or_the_raised_values() {
+    let measured = [vec![3; 32], vec![4; 32], vec![5; 32]];
+    let held = policy(Hash::Sha256, &measured, RELEASED);
+    let raised_requirement = Requirement {
+        values: (4, 6),
+        ..RELEASED
+    };
+    let raised = policy(Hash::Sha256, &measured, raised_requirement);
+    let during = ReleasePolicy::new(Hash::Sha256, &measured, RELEASED, Some((4, 6)));
+    assert_eq!(during.digest, either_policy(Hash::Sha256, [&held, &raised]));
+    assert_eq!(during.format(), Format::Either([&held[..], &raised[..]]));
+    assert_ne!(during.digest, held);
+    assert_ne!(during.digest, raised);
+    let without = ReleasePolicy::new(Hash::Sha256, &measured, RELEASED, None);
+    assert_eq!(without.digest, held);
+    assert_eq!(without.format(), Format::Release);
+    let strong = ReleasePolicy::new(
+        Hash::Sha384,
+        &[vec![3; 48], vec![4; 48], vec![5; 48]],
+        RELEASED,
+        None,
+    );
+    assert_eq!(strong.digest, policy_of_sha384());
 }
 
 #[test]
@@ -791,7 +890,12 @@ fn a_secure_boot_keys_name_follows_from_its_modulus() {
         ]
         .concat();
         let pinned = [&hash.id().to_be_bytes()[..], &vec![7; hash.size()]].concat();
-        let blob = pin(Profile { hash, aes: 128 }, &object, &pinned, false);
+        let blob = pin(
+            Profile { hash, aes: 128 },
+            &object,
+            &pinned,
+            Format::WithAuth,
+        );
         let key = unpin(&blob).unwrap();
         assert!(names_signing_key(&key.name, &[0x5a; MODULUS]));
         assert!(!names_signing_key(&key.name, &[0x5b; MODULUS]));
@@ -802,6 +906,13 @@ fn a_secure_boot_keys_name_follows_from_its_modulus() {
         let mut other_bank = key.name.clone();
         other_bank[1] = if hash == Hash::Sha256 { 0x0c } else { 0x0b };
         assert!(!names_signing_key(&other_bank, &[0x5a; MODULUS]));
+        let either = pin(
+            Profile { hash, aes: 128 },
+            &object,
+            &pinned,
+            Format::Either([&vec![1; hash.size()], &vec![2; hash.size()]]),
+        );
+        assert_eq!(unpin(&either), None);
     }
 }
 

@@ -119,6 +119,14 @@ stops, and the machine is installed again. Converting them in place would be
 code kept only for test disks, against the rule that nothing is added that
 has to be removed later.
 
+## What a sealed disk does not catch
+
+A sealed volume is checked against a TPM counter that moves once per boot.
+Someone who copies the disk and puts the copy back before the next boot gets
+it mounted as it was, and the same holds for the journal of a single commit.
+The installer's screens say so in plain words until the final volume format
+of stage 2 anchors each commit in the TPM ([Known debt](debt.md#known-debt)).
+
 ## Order of work
 
 Each step is a small pull request with its own scenario.
@@ -143,6 +151,11 @@ Each step is a small pull request with its own scenario.
    with the recovery code, keeps the enrolled key, and opens the disk with
    the password alone on the next boot; see
    [Secure Boot](secure-boot.md#enrolment)).
-6. A raise cut short by a power loss falls back to the previous header
-   copy, which `files` keeps.
+6. A raise cut short by a power loss still opens with the password (done:
+   a raise seals to either the values the release index holds or the raised
+   ones; the `keeps_users_sealed_with_a_crb_tpm` scenario stops the machine
+   once `files` stores the raised header, and the next boot opens with the
+   password alone and raises the index, and the boot after seals to the
+   raised values alone again; see
+   [TPM hardening](tpm.md#rollback)).
 7. The installer program, and refusing plain volumes and old seals.

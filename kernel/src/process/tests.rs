@@ -15,7 +15,7 @@ struct User {
     audit: Vec<String>,
     memory: HashMap<u64, Vec<u8>>,
     ports: Vec<(u16, u32, u8)>,
-    interrupts: Vec<u8>,
+    interrupts: Vec<u32>,
     now: u64,
     shared: Vec<(usize, bool)>,
     started: Vec<(u32, usize, u64)>,
@@ -165,11 +165,11 @@ impl UserAccess for User {
         !self.refuse
     }
 
-    fn interrupted(&mut self, vector: u8) -> bool {
+    fn interrupted(&mut self, interrupt: u32) -> bool {
         let found = self
             .interrupts
             .iter()
-            .position(|&pending| pending == vector);
+            .position(|&pending| pending == interrupt);
         found.map(|index| self.interrupts.remove(index)).is_some()
     }
 
@@ -1332,7 +1332,7 @@ fn a_closing_peer_wakes_its_waiter() {
 fn interrupts_are_waited_on_and_consumed() {
     let (mut system, mut user) = connected();
     let line = system
-        .grant(A, Object::Interrupt { vector: 50 }, Rights::READ)
+        .grant(A, Object::Interrupt { number: 50 }, Rights::READ)
         .unwrap();
     assert_eq!(
         wait(&mut system, &mut user, A, &[1, line], 300),

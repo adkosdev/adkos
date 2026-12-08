@@ -199,6 +199,13 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_release_index_is_read_and_measured_as_the_loader_does`,
   `scenario enforces_the_base_security_floor`,
   `xtask/src/scenarios.rs::raises_the_release_index`.
+- A raise of the release index cut short after the raised header is stored
+  needs no recovery code, and once the index is raised the seal opens under
+  the raised values alone, and is sealed to them alone on the next boot:
+  `libs/tpm/src/tests.rs::a_raise_seals_to_either_the_held_or_the_raised_values`,
+  `libs/tpm/src/tests.rs::policy_or_matches_the_specification`,
+  `libs/tpm/src/tests.rs::a_seal_during_a_raise_records_both_branches`,
+  `xtask/src/scenarios.rs::opens_after_a_cut_raise`.
 - Programs are signed too, and an unsigned one is refused:
   `xtask/src/scenarios.rs::runs_programs`,
   `kernel/src/process/tests.rs::signed_programs_load_and_others_are_refused_and_audited`.
