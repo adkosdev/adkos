@@ -23,7 +23,7 @@ use core::fmt::{self, Write};
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
-use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
+use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
@@ -446,7 +446,7 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     } = layout(file)?;
     let random = x86_64::random(firmware.random());
     let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
-    let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
+    let image = firmware.allocate_kept(pages)?;
     image.fill(0);
     for segment in executable.segments() {
         place(image, base, segment.address, segment.data.len())?.copy_from_slice(segment.data);
