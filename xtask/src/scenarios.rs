@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 34] = [
+const SCENARIOS: [(&str, Check); 35] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -192,6 +192,10 @@ const SCENARIOS: [(&str, Check); 34] = [
     (
         "keeps_users_sealed_with_a_crb_tpm",
         keeps_users_sealed_with_a_crb_tpm,
+    ),
+    (
+        "enrols_its_own_secure_boot_key_with_a_tpm",
+        enrols_its_own_secure_boot_key_with_a_tpm,
     ),
     (
         "rotates_and_revokes_signing_keys",
@@ -494,7 +498,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
-    session.expect("adkos: check page-tables ok")?;
+    checks_kernel_page_tables(&mut session)?;
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
@@ -1478,8 +1482,40 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     reseals_to_a_new_tpm(esp, code, &dan, key)
 }
 
+/// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
+/// machine's key, the second enrols it, the third runs the signed loader
+/// with Secure Boot on, and the loader without its signature is refused.
+fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    if !qemu::has_secure_boot_firmware() {
+        return skip("OVMF's Secure Boot build is not installed", true);
+    }
+    let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
+    let mut first = machine().boot()?;
+    first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
+    first.sees("adkos: secure-boot off")?;
+    sets_up_the_disk(&mut first)?;
+    signing_key(&mut first)?;
+    drop(first);
+    let mut second = machine().kept_disk().boot()?;
+    second.expect("adkos-boot: secure boot key enrolled")?;
+    drop(second);
+    let mut third = machine().kept_disk().boot()?;
+    third.expect("adkos: secure-boot on")?;
+    drop(third);
+    let disk = machine().disk();
+    slots::refresh_esp(&disk, esp)?;
+    let mut unsigned = machine().kept_disk().boot()?;
+    unsigned.expect("Access Denied")?;
+    unsigned.reject("adkos-boot:")
+}
+
 /// The fingerprint of the Secure Boot key `users` reports once the disk is
-/// open, after the TPM signed its certificate.
+/// open, after the TPM signed its certificate, and then that `users`
+/// staged the key's enrolment: Secure Boot is off, and the loader passed
+/// in the boot information is the one the firmware measured.
 fn signing_key(session: &mut Session) -> Result<String> {
     let line = session.sees("adkos: process 18 says users secure boot key ")?;
     let fingerprint = line
@@ -1490,6 +1526,7 @@ fn signing_key(session: &mut Session) -> Result<String> {
     if fingerprint.len() != 16 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(format!("no secure boot key: {line}").into());
     }
+    session.sees("adkos: process 18 says users secure boot staged generation=")?;
     Ok(fingerprint.to_owned())
 }
 
@@ -1866,10 +1903,12 @@ fn moves_programs_on_every_boot(esp: &Path) -> Result {
 }
 
 /// The code and stack of process 1 as the kernel reports them, keeping
-/// their `code=` and `stack=` prefixes, after checking that each of the
-/// three runs of process 4, which the kernel restarts twice, had its own
-/// stack.
-fn layouts(esp: &Path) -> Result<[String; 2]> {
+/// their `code=` and `stack=` prefixes, and the kernel's physical window as
+/// the QEMU monitor shows it, after checking that each of the three runs of
+/// process 4, which the kernel restarts twice, had its own stack. The CPU
+/// must not need page table isolation, as the monitor reads the tables of
+/// whatever runs, and a user root then has no physical window.
+fn layouts(esp: &Path) -> Result<[String; 3]> {
     let mut session = Machine::new(esp.to_path_buf())
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
@@ -1885,7 +1924,32 @@ fn layouts(esp: &Path) -> Result<[String; 2]> {
         return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
     }
     let line = session.sees("adkos: process 1 code=")?;
-    Ok([field(&line, "code=")?, field(&line, "stack=")?])
+    let window = physical_window(&session.monitor("info tlb")?)?;
+    Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
+}
+
+/// The kernel's own checks of its page tables: a process space adds and
+/// removes tables and gives every frame back, and KASLR left the relocated
+/// data read only.
+fn checks_kernel_page_tables(session: &mut Session) -> Result {
+    session.expect("adkos: check page-tables ok")?;
+    session.expect("adkos: check relocations read-only ok")?;
+    Ok(())
+}
+
+/// The kernel address that maps physical address 0, the start of the
+/// physical window, in the page tables `info tlb` lists, as `window=`.
+fn physical_window(tlb: &str) -> Result<String> {
+    tlb.lines()
+        .find_map(|line| {
+            let (virtual_address, rest) = line.split_once(": ")?;
+            let physical = rest.split_whitespace().next()?;
+            let virtual_address = u64::from_str_radix(virtual_address.trim(), 16).ok()?;
+            let kernel_half = virtual_address & (1 << 47) != 0;
+            (kernel_half && u64::from_str_radix(physical, 16).ok()? == 0)
+                .then(|| format!("window={virtual_address:#x}"))
+        })
+        .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
 /// The first word of `line` that starts with `name`.
@@ -1913,5 +1977,16 @@ mod tests {
         let line = "adkos: memory usable=118272 KiB reclaimable=1024 KiB regions=9";
         assert_eq!(available_kib(line), Some(119_296));
         assert_eq!(available_kib("adkos: idle"), None);
+    }
+
+    #[test]
+    fn the_physical_window_is_the_kernel_address_of_physical_zero() {
+        let tlb = "info tlb\r\n\
+            0000000000400000: 0000000000000000 ----A--U-\r\n\
+            ffffb63440000000: 0000000000000000 X-PDA---W\r\n\
+            ffffb63440200000: 0000000000200000 X-PDA---W\r\n\
+            (qemu) ";
+        assert_eq!(physical_window(tlb).unwrap(), "window=0xffffb63440000000");
+        assert!(physical_window("0000000000400000: 0000000000000000 ----A--U-\r\n").is_err());
     }
 }

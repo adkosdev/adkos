@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+adkos-bootinfo.workspace = true
 adkos-crypto.workspace = true
 
 [lints]

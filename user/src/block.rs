@@ -31,7 +31,7 @@ impl Page for Shared {
 #[derive(Debug)]
 pub struct Client {
     channel: u64,
-    lane: Lane,
+    lane: Option<Lane>,
     buffer: Option<Shared>,
 }
 
@@ -42,9 +42,21 @@ impl Client {
         let lane = Lane::open(channel)?;
         Ok(Self {
             channel,
-            lane,
+            lane: Some(lane),
             buffer: Self::lend(channel),
         })
+    }
+
+    /// A client whose calls and sectors all travel in messages on
+    /// `channel`, for a server that shares no memory with it
+    /// ([`Server::inline`]).
+    #[must_use]
+    pub const fn inline(channel: u64) -> Self {
+        Self {
+            channel,
+            lane: None,
+            buffer: None,
+        }
     }
 
     fn lend(channel: u64) -> Option<Shared> {
@@ -65,11 +77,26 @@ impl Client {
     fn call<'b, T: Wire<'b>>(
         &self,
         request: &Request<'_>,
-        reply: &'b mut [u8; MESSAGE],
+        (reply, slot): (&'b mut [u8; MESSAGE], &'b mut u64),
     ) -> Result<T, Fault> {
+        let encode = |bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(protocol::CALL, SINCE, bytes, handles)
+        };
+        let Some(lane) = &self.lane else {
+            let (reply, _) = reply
+                .split_first_chunk_mut::<MAX_MESSAGE>()
+                .ok_or(Fault::Channel(Error::BadAddress))?;
+            return protocol::ask(
+                self.channel,
+                encode,
+                (reply, slot),
+                SINCE,
+                Failure::from_value,
+            );
+        };
         protocol::ask_lane(
-            (&self.lane, self.channel),
-            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            (lane, self.channel),
+            encode,
             reply,
             SINCE,
             Failure::from_value,
@@ -78,16 +105,18 @@ impl Client {
 
     #[must_use]
     pub fn sectors(&self) -> Option<u64> {
-        let mut reply = [0; MESSAGE];
-        let size = self.call::<SizeResponse>(&Request::Size(SizeRequest::default()), &mut reply);
+        let (mut reply, mut slot) = ([0; MESSAGE], 0);
+        let request = Request::Size(SizeRequest::default());
+        let size = self.call::<SizeResponse>(&request, (&mut reply, &mut slot));
         size.ok().map(|size| size.sectors)
     }
 
     /// Puts every write answered so far on stable storage.
     #[must_use]
     pub fn flush(&self) -> bool {
-        let mut reply = [0; MESSAGE];
-        self.call::<FlushResponse>(&Request::Flush(FlushRequest::default()), &mut reply)
+        let (mut reply, mut slot) = ([0; MESSAGE], 0);
+        let request = Request::Flush(FlushRequest::default());
+        self.call::<FlushResponse>(&request, (&mut reply, &mut slot))
             .is_ok()
     }
 
@@ -112,7 +141,7 @@ impl Client {
             return false;
         };
         let buffer = self.buffer.as_ref();
-        let mut reply = [0; MESSAGE];
+        let (mut reply, mut slot) = ([0; MESSAGE], 0);
         if write {
             let inline = match buffer {
                 Some(buffer) if buffer.write_bytes(0, data) == data.len() => &[][..],
@@ -126,10 +155,15 @@ impl Client {
                     .with_count(count)
                     .with_data(data),
             );
-            return self.call::<WriteResponse>(&request, &mut reply).is_ok();
+            return self
+                .call::<WriteResponse>(&request, (&mut reply, &mut slot))
+                .is_ok();
         }
         let request = Request::Read(ReadRequest::default().with_sector(sector).with_count(count));
-        match (self.call::<ReadResponse<'_>>(&request, &mut reply), buffer) {
+        match (
+            self.call::<ReadResponse<'_>>(&request, (&mut reply, &mut slot)),
+            buffer,
+        ) {
             (
                 Ok(ReadResponse {
                     data: Bytes([]), ..
@@ -347,6 +381,17 @@ impl Server {
             },
             session: protocol::Session::default(),
         }
+    }
+
+    /// A server that maps no memory of the client's, refusing its lane and
+    /// its buffer, for a client less trusted than the server: a client
+    /// that lends memory can take it back while the server uses it
+    /// ([`Client::inline`]).
+    #[must_use]
+    pub fn inline(client: u64) -> Self {
+        let mut server = Self::new(client);
+        (server.peer.opened, server.peer.lent) = (true, true);
+        server
     }
 
     /// Answers `message`, received on the client's channel with the handle

@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -17,9 +17,14 @@ const MACHINE_VERSION: u32 = 7;
 const RELEASE_VERSION: u32 = 8;
 /// The first version with the Secure Boot state and the TPM event log.
 const SECURE_BOOT_VERSION: u32 = 9;
+/// The first version with the loader the release was signed with.
+const LOADER_VERSION: u32 = 10;
 /// The largest TPM event log the loader copies and the kernel accepts:
 /// firmware usually reserves 64 KiB for it.
 pub const MAX_EVENT_LOG: usize = 1 << 20;
+/// The largest loader the kernel accepts: a staged payload's limit
+/// (`adkos_secure_boot::staging`).
+pub const MAX_LOADER: usize = 2 << 20;
 /// The most digests one event log entry carries: one for each algorithm
 /// [`digest_size`] knows.
 const MAX_DIGESTS: usize = 5;
@@ -54,6 +59,9 @@ pub struct BootInfo {
     /// firmware kept it when the loader finished measuring; empty without
     /// one. See [`Self::event_log`].
     pub event_log: Span,
+    /// The loader the release signature covers: the copy in the base slot,
+    /// or the file at the removable-media path on the ESP. See [`Self::loader`].
+    pub loader: Span,
 }
 
 impl BootInfo {
@@ -83,6 +91,7 @@ impl BootInfo {
             release: Release::UNKNOWN,
             secure_boot: SecureBoot::UNKNOWN,
             event_log: Span { address: 0, len: 0 },
+            loader: Span { address: 0, len: 0 },
         }
     }
 
@@ -124,6 +133,14 @@ impl BootInfo {
         let len = self.event_log.len;
         (self.version >= SECURE_BOOT_VERSION && len != 0 && len <= MAX_EVENT_LOG as u64)
             .then_some(self.event_log)
+    }
+
+    /// The loader the release signature covers, if the loader passed it.
+    #[must_use]
+    pub fn loader(&self) -> Option<Span> {
+        let len = self.loader.len;
+        (self.version >= LOADER_VERSION && len != 0 && len <= MAX_LOADER as u64)
+            .then_some(self.loader)
     }
 
     #[must_use]
@@ -168,7 +185,8 @@ pub fn event_size<'a>(
 
 /// The digest size of the TPM algorithm `id`: SHA-1, SHA-256, SHA-384,
 /// SHA-512 or SM3-256.
-const fn digest_size(id: u16) -> Option<usize> {
+#[must_use]
+pub const fn digest_size(id: u16) -> Option<usize> {
     match id {
         0x0004 => Some(20),
         0x000b | 0x0012 => Some(32),
@@ -741,6 +759,30 @@ mod tests {
         );
         info.version = SECURE_BOOT_VERSION - 1;
         assert_eq!((info.secure_boot(), info.event_log()), (None, None));
+    }
+
+    #[test]
+    fn the_loader_is_read_only_from_a_loader_that_writes_it_and_within_the_limit() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.loader(), None);
+        info.loader = Span {
+            address: 0x1000,
+            len: MAX_LOADER as u64,
+        };
+        assert_eq!(info.loader(), Some(info.loader));
+        info.loader.len += 1;
+        assert_eq!(info.loader(), None);
+        info.loader.len = 64;
+        info.version = LOADER_VERSION - 1;
+        assert_eq!(info.loader(), None);
     }
 
     #[test]

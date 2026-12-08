@@ -81,8 +81,10 @@ pub enum Variable {
 }
 
 impl Variable {
-    /// The name, in UTF-16 without its terminating zero, and vendor GUID.
-    fn name_and_vendor(self) -> (&'static str, [u8; 16]) {
+    /// The name, to encode in UTF-16 without its terminating zero, and the
+    /// vendor GUID in its byte order.
+    #[must_use]
+    pub const fn name_and_vendor(self) -> (&'static str, [u8; 16]) {
         match self {
             Self::PlatformKey => ("PK", GLOBAL_VARIABLE),
             Self::KeyExchangeKey => ("KEK", GLOBAL_VARIABLE),
@@ -90,6 +92,19 @@ impl Variable {
         }
     }
 }
+
+/// The time stamp of every enrolment write, 2026-01-01 00:00:00. The
+/// firmware only asks that a write be later than the value it replaces,
+/// and the loader writes only in setup mode, where there is none, so a
+/// fixed stamp lets the same key stage the same bytes on every boot.
+pub const ENROLMENT_TIME: Time = Time {
+    year: 2026,
+    month: 1,
+    day: 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+};
 
 /// An `EFI_TIME` in UTC, the only fields an authenticated write may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

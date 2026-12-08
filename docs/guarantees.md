@@ -52,8 +52,14 @@ the shared check once instead of every scenario.
 - The first program started at boot gets new code and stack addresses on
   each boot, and a program the kernel restarts gets a new stack on each run:
   `scenario moves_programs_on_every_boot`.
-- Not tested: that the loader also slides the physical window and maps the
-  relocations read only, a row of [Known debt](debt.md#known-debt).
+- The loader puts the physical window at a new address on each boot, read
+  from the page tables through the QEMU monitor, so the guest prints none:
+  `scenario moves_programs_on_every_boot`.
+- The loader relocates only data that it then maps read only through the
+  image, for the kernel too (CR0.WP), checked at boot through the running
+  page tables (the physical window still maps those frames writable, a row
+  of [Known debt](debt.md#known-debt)):
+  `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 
 ## Process and device isolation
 
@@ -222,7 +228,8 @@ the shared check once instead of every scenario.
   `scenario keeps_users_encrypted_with_a_tpm`.
 - A server's generated secret opens its disk but does not prove the owner:
   `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
-- Not tested: erasing a file destroys its key, a row of
+- Planned: removing a user or resetting the machine destroys a key held in
+  the TPM, so their data becomes unreadable, the erasure row of
   [Known debt](debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:

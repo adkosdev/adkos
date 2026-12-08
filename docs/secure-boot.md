@@ -71,9 +71,13 @@ Everything else is automatic.
 2. When the firmware is in setup mode, the loader, still in boot services,
    replaces itself on the ESP with the signed copy, then sets `db`, `KEK`
    and `PK`, in that order. Setting `PK` ends setup mode. The variables are
-   signed, so the loader only passes them on. The copy is written beside
-   the old loader and swapped in, so a power loss at any point leaves a
-   loader that boots.
+   signed, so the loader only passes them on. The signed copy is the old
+   file with a certificate table appended, so the loader writes the table
+   after itself, then the entry that names it, and a power loss between
+   the two leaves a loader that boots in setup mode
+   ([installer](installer.md#staging)). Whoever controls `users` chooses
+   the keys it stages, as it already holds the machine secret; the loader
+   only checks that they name one certificate.
 3. From then on the firmware runs only a loader this machine signed.
 
 `db` holds our certificate. When the event log shows option ROMs (drivers in
@@ -110,8 +114,12 @@ authority for both loaders.
 
 1. The signing key in the TPM, created and used by `users` (`libs/tpm`).
 2. The TPM event log and the Secure Boot state in the boot information.
-   Done: boot information version 9 and `/sys/secureboot`
-   ([boot.md](boot.md)).
+   Done: boot information version 9 and `/sys/secureboot`; version 10
+   passes the loader, and `users` reads it and the log and checks that the
+   loader is the last application measured into PCR 4 ([boot.md](boot.md)).
+   The log is only the loader's copy, not replayed against the TPM: `users`
+   checks it only once the TPM released the machine secret to this boot's
+   PCR 4, so a log that names another loader cannot get that one signed.
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
    Started: `libs/secure-boot` computes the SHA-256 Authenticode hash of a
@@ -125,19 +133,28 @@ authority for both loaders.
    already has a certificate table or does not end on 8 bytes is refused
    before the TPM signs, so the signed copy keeps its hash. The PE checksum
    is left as it was, since UEFI does not check it. `users` has the TPM
-   sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md));
-   signing the loader comes next. It also builds the authenticated writes
+   sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md)).
+   It also builds the authenticated writes
    of `PK`, `KEK` and `db` (`EFI_VARIABLE_AUTHENTICATION_2`, time-based,
    with a detached PKCS #7 `SignedData` and no signed attributes, as
    `sign-efi-sig-list` makes them): an X.509 signature list for the
    certificate and a SHA-256 list for option ROM hashes, each entry owned
    by adkos's GUID, with `Update::digest` for the TPM to sign; a time
    stamp outside `EFI_TIME`'s ranges or an empty list is refused. All of it
-   is the same for x86-64 and AArch64.
+   is the same for x86-64 and AArch64. Done: on every boot with Secure
+   Boot off, once its key is ready and the loader is the one measured,
+   `users` has the TPM sign the loader and the writes (`enrol::payloads`:
+   `db` holds the certificate and the option ROMs of PCR 2, those drivers
+   whose device path is a PCI card's ROM, never a file; each write is
+   stamped 2026-01-01, later than any value firmware has once the owner
+   clears all its keys, see Known debt) and writes them to the staging
+   partition, which `files` serves it alone, sharing no memory with it.
+   A boot that finds them staged already writes nothing
+   (`users secure boot staged generation=N`).
 4. The loader swapping in the signed copy and setting the variables in
-   setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
-   checks that a second boot runs the signed loader with Secure Boot on, and
-   that an unsigned loader is refused.
+   setup mode. Done: a scenario boots OVMF's Secure Boot firmware in setup
+   mode, checks that a later boot runs the signed loader with Secure Boot
+   on, and that an unsigned loader is refused.
 5. The reseal after enrolment, and the reseal before a loader update.
 
 Two steps need parts of the [roadmap](roadmap.md) that do not exist yet: the

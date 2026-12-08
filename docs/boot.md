@@ -140,9 +140,16 @@ loader does not copy yet. A log the firmware reports as truncated, one over
 SHA-256, SHA-384, SHA-512 or SM3-256 is left out (`log=0`), and the kernel
 ignores a span over 1 MiB. The kernel shows both as `/sys/secureboot`
 (`name=secureboot enabled=0 setup=1 log=<bytes>`); a loader that read
-neither leaves the record out. Nothing reads the log yet: it is there so the
-system can predict PCR 7 and check option ROMs before enrolling its key
-([secure-boot.md](secure-boot.md)). All of it is plain UEFI, so it works
+neither leaves the record out. Version 10 adds the loader the release
+signature covers: the copy in the base slot, or the file at the
+removable-media path on the ESP. A loader over 2 MiB, the largest staged
+payload, is not passed (today's is about 0.3 MiB). The kernel gives
+`users`, and no one else, a handle to read each of the log and the loader.
+Once its Secure Boot key is ready, `users` checks that the loader's
+Authenticode hash is the last application the firmware measured into PCR 4
+before it signs it, so it signs only the loader that is running
+([secure-boot.md](secure-boot.md)).
+All of it is plain UEFI, so it works
 the same on x86-64 and AArch64 firmware.
 
 Rotating a signing key is publishing a new list, with a higher version, that
@@ -277,7 +284,14 @@ them each region stays at its base, and the time stamp counter is never used
 for them.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
-register pages before its first allocation.
+register pages before its first allocation. The loader maps the data it
+relocated (`__relro_start` to `__relro_end`, the image's `PT_GNU_RELRO`) read
+only and refuses a kernel with a relocation anywhere else. At boot
+`adkos: check relocations read-only ok` says the running page tables still
+map it read only through the image, with CR0.WP on so the kernel cannot write
+it there either; the physical window still maps the same frames writable, a
+row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
+tables through the QEMU monitor.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -564,8 +578,8 @@ kernel stack of the next thread on every switch.
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `read` (up to 4 KiB of the boot log from an offset, on a log
-  handle), `kill` and `pressure` on a process handle; `spawn` and
+  bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
+  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` and
   `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
@@ -1102,7 +1116,10 @@ volume cannot stand in for a sealed one.
 The `files` process holds one lane to each block driver and a channel to the
 shell. On a disk with a GPT that holds exactly one data partition, overlapping no
 other ([installer](installer.md)), `files` serves that partition alone, and
-otherwise the whole disk. It mounts the first disk with a file system, and
+otherwise the whole disk. When that disk also holds exactly one staging
+partition, `files` serves it to `users`, and to no one else, over the
+`block` protocol as a disk of its own (`adkos_serve::block::Window`), so
+`users` reaches nothing outside it. It mounts the first disk with a file system, and
 formats one only when the first sector it serves starts with `adkos-scratch`,
 so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
 [wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
@@ -1574,7 +1591,7 @@ echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
-and counter, destroying their keys, and `rm /user/<name>/<file>` erases one
+and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
 file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets

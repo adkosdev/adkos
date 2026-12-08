@@ -4,9 +4,10 @@ use std::vec::Vec;
 
 use adkos_crypto::sha256;
 
+use super::enrol::{self, Refusal};
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
-    hash_list, image_digest, sign, staging,
+    hash_list, image_digest, measured, sign, staging,
 };
 
 const OPTIONAL: usize = 0x58;
@@ -453,8 +454,15 @@ fn staging_alternates_copies_and_halves() {
     disk.apply(&second, &[], true);
     let newest = disk.newest().unwrap();
     assert_eq!((newest.copy, newest.generation), (1, 1));
-    assert_eq!(newest.entries, second.entries);
+    assert_eq!(
+        (second.generation, newest.entries.clone()),
+        (1, second.entries)
+    );
     assert!(disk.whole());
+    assert!(newest.holds_all(&payloads));
+    assert!(!newest.holds_all(&payloads[..1]));
+    assert!(!newest.holds_all(&[(Kind::Database, b"db"), (Kind::PlatformKey, b"pK")]));
+    assert!(!newest.holds_all(&[(Kind::PlatformKey, b"db"), (Kind::Database, b"pk")]));
 
     let third = staging::stage(Some(&newest), STAGING_LEN, &[]).unwrap();
     assert_eq!((third.copy, third.entries.len()), (0, 0));
@@ -553,4 +561,259 @@ fn staging_refuses_hostile_headers() {
     assert_eq!(staging::newest([&past_half, &[]], STAGING_LEN), None);
     let wrong_half = staging::newest([&[0; 512], &staged.header], STAGING_LEN);
     assert_eq!(wrong_half, None);
+}
+
+/// A PCR, an event type and digests, each an algorithm and the byte it
+/// repeats.
+type Event<'a> = (u32, u32, &'a [(u16, u8)]);
+
+/// A crypto-agile event log: the `TCG_PCClientPCREvent` that starts it,
+/// then one `TCG_PCR_EVENT2` for each event given, with `app` as its data.
+fn event_log(events: &[Event<'_>]) -> Vec<u8> {
+    let with_data: Vec<_> = events.iter().map(|&event| (event, &b"app"[..])).collect();
+    event_log_with(&with_data)
+}
+
+/// A crypto-agile event log of events with their data.
+fn event_log_with(events: &[(Event<'_>, &[u8])]) -> Vec<u8> {
+    let mut log = std::vec![0; 28];
+    log.extend_from_slice(&2u32.to_le_bytes());
+    log.extend_from_slice(&[7, 7]);
+    for ((pcr, kind, digests), data) in events {
+        log.extend_from_slice(&pcr.to_le_bytes());
+        log.extend_from_slice(&kind.to_le_bytes());
+        log.extend_from_slice(&u32::try_from(digests.len()).unwrap().to_le_bytes());
+        for &(id, byte) in *digests {
+            let size = adkos_bootinfo::digest_size(id).unwrap();
+            log.extend_from_slice(&id.to_le_bytes());
+            log.extend(core::iter::repeat_n(byte, size));
+        }
+        log.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        log.extend_from_slice(data);
+    }
+    log
+}
+
+/// A `UEFI_IMAGE_LOAD_EVENT` whose device path holds `nodes`, each a type
+/// and subtype with two bytes of its own, then the end node.
+fn image_load(nodes: &[[u8; 2]]) -> Vec<u8> {
+    let mut path = Vec::new();
+    for [kind, subtype] in nodes {
+        path.extend_from_slice(&[*kind, *subtype, 6, 0, 0, 0]);
+    }
+    path.extend_from_slice(&[0x7f, 0xff, 4, 0]);
+    let mut data = std::vec![0; 24];
+    data.extend_from_slice(&u64::try_from(path.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&path);
+    data
+}
+
+const APPLICATION: u32 = 0x8000_0003;
+const SHA1: u16 = 0x0004;
+const SHA256: u16 = 0x000b;
+
+#[test]
+fn the_measured_loader_is_the_last_application_in_pcr_4() {
+    let log = event_log(&[
+        (4, APPLICATION, &[(SHA1, 1), (SHA256, 2)]),
+        (7, APPLICATION, &[(SHA256, 3)]),
+        (4, 0x8000_0007, &[(SHA256, 4)]),
+        (4, APPLICATION, &[(SHA1, 5), (SHA256, 6)]),
+        (5, 0x0000_0004, &[(SHA256, 7)]),
+    ]);
+    assert_eq!(measured::last_application(&log), Some([6; 32]));
+}
+
+#[test]
+fn no_loader_is_measured_without_a_sha256_application_or_a_whole_log() {
+    assert_eq!(measured::last_application(&event_log(&[])), None);
+    let other = event_log(&[(7, APPLICATION, &[(SHA256, 3)])]);
+    assert_eq!(measured::last_application(&other), None);
+    let sha1_only = event_log(&[(4, APPLICATION, &[(SHA1, 1)])]);
+    assert_eq!(measured::last_application(&sha1_only), None);
+    let log = event_log(&[(4, APPLICATION, &[(SHA256, 2)])]);
+    assert_eq!(measured::last_application(&log[..log.len() - 1]), None);
+    assert_eq!(measured::last_application(&[]), None);
+}
+
+#[test]
+fn a_loader_passes_only_when_its_authenticode_hash_was_measured() {
+    let loader = image();
+    let hash = authenticode_sha256(&loader).unwrap();
+    let mut log = event_log(&[(4, APPLICATION, &[(SHA256, 0)])]);
+    let digest_at = log.len() - 7 - 32;
+    log[digest_at..digest_at + 32].copy_from_slice(&hash);
+    assert_eq!(measured::check(&log, &loader), Ok(()));
+    let other = event_log(&[(4, APPLICATION, &[(SHA256, 9)])]);
+    assert_eq!(
+        measured::check(&other, &loader),
+        Err("not the one measured")
+    );
+    assert_eq!(
+        measured::check(&log, b"MZ not an image"),
+        Err("not an image")
+    );
+    assert_eq!(measured::check(&log, &[]), Err("none"));
+    assert_eq!(measured::check(&[], &loader), Err("none"));
+}
+
+#[test]
+fn a_damaged_event_log_never_panics() {
+    let log = event_log(&[
+        (4, APPLICATION, &[(SHA1, 1), (SHA256, 2)]),
+        (7, 0x8000_0007, &[(SHA256, 3)]),
+    ]);
+    for len in 0..log.len() {
+        let _ = measured::last_application(&log[..len]);
+    }
+    for at in 0..log.len() {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut damaged = log.clone();
+            damaged[at] = byte;
+            let _ = measured::last_application(&damaged);
+        }
+    }
+}
+
+const DRIVER: u32 = 0x8000_0004;
+
+const ACPI: [u8; 2] = [2, 1];
+const PCI: [u8; 2] = [1, 1];
+const ROM_OFFSET: [u8; 2] = [4, 8];
+const FILE_PATH: [u8; 2] = [4, 4];
+
+#[test]
+fn option_roms_are_the_drivers_loaded_from_a_cards_rom_into_pcr_2() {
+    let rom = image_load(&[ACPI, PCI, ROM_OFFSET]);
+    let file = image_load(&[ACPI, PCI, FILE_PATH]);
+    let log = event_log_with(&[
+        ((2, DRIVER, &[(SHA1, 1), (SHA256, 2)]), &rom),
+        ((2, DRIVER, &[(SHA1, 3)]), &rom),
+        ((4, DRIVER, &[(SHA256, 4)]), &rom),
+        ((2, APPLICATION, &[(SHA256, 5)]), &rom),
+        ((2, DRIVER, &[(SHA256, 6)]), &file),
+        ((2, DRIVER, &[(SHA256, 7)]), &image_load(&[PCI])),
+        ((2, 0x8000_0005, &[(SHA256, 8)]), &rom),
+        ((2, DRIVER, &[(SHA256, 2)]), &rom),
+        ((2, DRIVER, &[(SHA256, 9)]), b"short"),
+    ]);
+    assert_eq!(measured::option_roms(&log), [[2; 32], [8; 32]]);
+    assert!(measured::option_roms(&log[..log.len() - 1]).is_empty());
+}
+
+#[test]
+fn enrolment_signs_the_loader_then_db_kek_and_pk_in_that_order() {
+    let loader = unsigned_image();
+    let rom = image_load(&[PCI, ROM_OFFSET]);
+    let log = event_log_with(&[((2, DRIVER, &[(SHA256, 6)]), &rom)]);
+    let mut digests = Vec::new();
+    let payloads = enrol::payloads(&key(), &[0x5a; RSA_SIZE], (&loader, &log), |digest| {
+        digests.push(*digest);
+        Ok::<_, ()>([0xa5; RSA_SIZE])
+    })
+    .unwrap();
+    let kinds: Vec<_> = payloads.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            staging::Kind::SignedLoader,
+            staging::Kind::Database,
+            staging::Kind::KeyExchangeKey,
+            staging::Kind::PlatformKey
+        ]
+    );
+    assert_eq!(Some(payloads[0].1.clone()), sign(&loader));
+    assert_eq!(digests.len(), 4);
+    assert_eq!(digests[0], image_digest(&loader).unwrap());
+    let rom = hash_list(&[[6; 32]]).unwrap();
+    assert!(payloads[1].1.ends_with(&rom));
+    assert!(!payloads[2].1.ends_with(&rom));
+    assert_eq!(payloads[2].1.len(), payloads[3].1.len());
+}
+
+#[test]
+fn enrolment_stops_at_a_signing_failure_or_an_unsignable_loader() {
+    let sign = |_: &[u8; 32]| Err::<[u8; RSA_SIZE], _>("tpm");
+    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&unsigned_image(), &[]), sign);
+    assert_eq!(refused, Err(Refusal::Sign("tpm")));
+    let sign = |_: &[u8; 32]| Ok::<_, ()>([0; RSA_SIZE]);
+    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), sign);
+    assert_eq!(refused, Err(Refusal::Unsignable));
+}
+
+#[test]
+fn a_loader_becomes_its_signed_copy_in_place_tail_first() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let plan = enrol::in_place(&own, &signed).unwrap();
+    assert_eq!((plan.tail_at, plan.tail), (own.len(), &signed[own.len()..]));
+    let mut file = own.clone();
+    file.extend_from_slice(plan.tail);
+    file[plan.directory_at..plan.directory_at + 8].copy_from_slice(plan.directory);
+    assert_eq!(file, signed);
+    assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&own));
+}
+
+#[test]
+fn an_interrupted_or_earlier_signature_is_written_over() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let entry = enrol::in_place(&own, &signed).unwrap().directory_at;
+    for torn in [own.len() + 8, signed.len() - 1] {
+        let mut file = signed[..torn].to_vec();
+        file[torn - 4..].fill(0xee);
+        file[entry..entry + 8].fill(0);
+        let plan = enrol::in_place(&file, &signed).unwrap();
+        assert_eq!((plan.tail_at, plan.tail), (own.len(), &signed[own.len()..]));
+    }
+    let other = SecureBootKey::new([0xcd; RSA_SIZE])
+        .signed_image(&own, &[1; RSA_SIZE], &[2; RSA_SIZE])
+        .unwrap();
+    assert!(enrol::in_place(&other, &signed).is_some());
+    assert!(enrol::in_place(&signed, &signed).is_some());
+}
+
+#[test]
+fn a_staged_copy_that_changes_the_loader_is_refused() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let entry = enrol::in_place(&own, &signed).unwrap().directory_at;
+    let mut changed = own.clone();
+    changed[0x200] ^= 1;
+    assert_eq!(enrol::in_place(&changed, &signed), None);
+    assert_eq!(enrol::in_place(&own, &own), None);
+    assert_eq!(enrol::in_place(&own[..own.len() - 8], &signed), None);
+
+    let mut overlapping = own.clone();
+    let size = u32::try_from(own.len() + 64).unwrap();
+    overlapping[entry..entry + 8].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+    overlapping[entry + 4..entry + 8].copy_from_slice(&size.to_le_bytes());
+    overlapping.extend_from_slice(&[0xff; 64]);
+    assert_eq!(enrol::in_place(&own, &overlapping), None);
+
+    let mut not_a_table = signed.clone();
+    not_a_table[own.len() + 6] ^= 1;
+    assert_eq!(enrol::in_place(&own, &not_a_table), None);
+    let mut short = signed.clone();
+    short.pop();
+    assert_eq!(enrol::in_place(&own, &short), None);
+
+    let mut many_sections = signed.clone();
+    let coff = u32::from_le_bytes(signed[0x3c..0x40].try_into().unwrap()) as usize + 4;
+    many_sections[coff + 2..coff + 4].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(enrol::in_place(&own, &many_sections), None);
+}
+
+#[test]
+fn the_written_value_follows_the_time_and_certificate() {
+    let update = Update {
+        variable: Variable::PlatformKey,
+        time: crate::ENROLMENT_TIME,
+        value: std::vec![1, 2, 3],
+    };
+    let write = key()
+        .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
+    assert_eq!(enrol::written_value(&write[..17]), None);
 }

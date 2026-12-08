@@ -141,6 +141,9 @@ pub struct Boot<'a> {
     pub secure_boot: Option<adkos_bootinfo::SecureBoot>,
     /// The loader's copy of the TPM event log; empty without one.
     pub event_log: &'static [u8],
+    /// The loader the release signature covers; empty if the loader did
+    /// not pass it.
+    pub loader: &'static [u8],
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -651,14 +654,14 @@ fn start_drivers(
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
-        system.keep_secure_boot(boot.secure_boot, boot.event_log);
+        system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let storage = users(system, tpm);
+        let files_ends = users(system, tpm);
         let text = display.map(|display| screen(system, display));
         let reports = selftest.then(|| grant_selftest(system, text));
         for &function in &functions {
@@ -687,7 +690,7 @@ fn start_drivers(
                 system.grant(id, sockets, both);
             }
         }
-        system.grant(FILES, storage, both);
+        let _ = files_ends.map(|end| system.grant(FILES, end, both));
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);
         }
@@ -779,10 +782,10 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 /// when there is a display, the shell's text channel to it, in that order.
 /// Returns the zone's end of the channel, for `xhci` to serve.
 fn grant_selftest(system: &mut process::System, text: Option<process::Object>) -> process::Object {
-    use process::{Object, Rights};
+    use process::{Object, Record, Rights};
     let [reports, zone] = system.channel();
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
-    system.grant(SELFTEST, Object::Log, Rights::READ);
+    system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
     system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
@@ -806,12 +809,16 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
 
-fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Object {
-    use process::{Object, Rights};
+/// Grants `users` its handles and answers the ends of its channels that
+/// `files` serves: the file system, and the staging partition, which only
+/// a machine with a TPM uses.
+fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> [process::Object; 2] {
+    use process::{Object, Record, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
     let [vault, storage] = system.channel();
+    let [stager, staging] = system.channel();
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
@@ -822,8 +829,11 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Obj
         };
         system.grant(USERS, registers, Rights::MAP);
         system.grant(USERS, Object::Namespace, Rights::READ);
+        system.grant(USERS, Object::Record(Record::EventLog), Rights::READ);
+        system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
+        system.grant(USERS, stager, both);
     }
-    storage
+    [storage, staging]
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's
@@ -1564,6 +1574,7 @@ mod tests {
                     setup_mode: 0,
                 }),
                 event_log: &[],
+                loader: &[],
             },
         )
     }
@@ -1585,6 +1596,7 @@ mod tests {
                 release: None,
                 secure_boot: None,
                 event_log: &[],
+                loader: &[],
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(

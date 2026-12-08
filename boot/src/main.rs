@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod arena;
+mod enrol;
 mod handoff;
 mod iommu;
 mod release;
@@ -189,6 +190,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     firmware.use_native_mode();
+    enrol::apply(&firmware);
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
     let prepared = verified(&firmware).and_then(|verified| {
         let kernel = load_kernel(&firmware, verified.kernel)?;
@@ -217,6 +219,7 @@ struct Verified {
     kernel: &'static [u8],
     initrd: &'static [u8],
     keys: &'static [u8],
+    loader: &'static [u8],
     base_slot: u64,
     release: Release,
 }
@@ -276,6 +279,7 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         kernel: image.kernel,
         initrd: image.initrd,
         keys,
+        loader: image.loader,
         base_slot: image.token,
         release,
     })
@@ -305,7 +309,7 @@ struct Image {
     kernel: &'static [u8],
     initrd: &'static [u8],
     /// The loader the release was signed with: in a slot, the copy it holds;
-    /// on the ESP, the file the firmware starts.
+    /// on the ESP, the file at the removable-media path.
     loader: &'static [u8],
     release: &'static [u8; RELEASE],
     signature: &'static [u8; adkos_sign::SIGNATURE],
@@ -419,6 +423,8 @@ fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
     })
 }
 
+/// A kernel with a relocation outside the data it gets read only afterwards.
+const UNPROTECTED: BootError = BootError::KernelInvalid(adkos_elf::Error::UnsupportedRelocation);
 const OVERFLOW: BootError = BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow);
 
 /// The `len` bytes of `image` at virtual `address`, where `image` starts at
@@ -445,7 +451,12 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     for segment in executable.segments() {
         place(image, base, segment.address, segment.data.len())?.copy_from_slice(segment.data);
     }
+    let (protected_start, protected_end) =
+        executable.read_only_after_relocation().ok_or(UNPROTECTED)?;
     for (target, addend) in executable.relocations() {
+        if target < protected_start || target.saturating_add(8) > protected_end {
+            return Err(UNPROTECTED);
+        }
         place(image, base, target, 8)?.copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
     }
     let physical = image.as_ptr().addr() as u64;

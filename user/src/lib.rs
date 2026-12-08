@@ -340,9 +340,10 @@ pub fn pressure_level(handle: u64) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(level))
 }
 
-/// Copies bytes of the boot log from `offset` into `buffer`, up to 4 KiB,
-/// through a log handle, and returns how many; 0 at its end.
-pub fn read_log(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+/// Copies bytes of a boot record (the boot log, the TPM event log or the
+/// loader) from `offset` into `buffer`, up to 4 KiB, through the record's
+/// handle, and returns how many; 0 at its end.
+pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
     let len = checked(
         call::READ,
         [
