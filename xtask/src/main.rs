@@ -65,8 +65,9 @@ commands:
              origin/main; needs cargo-semver-checks)
   ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
              unit tests: minutes, for every pull request
-  ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
-             loom, timing, a short fuzz, then verify: for every merge
+  ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
+             coverage, miri, loom, timing, a short fuzz, then verify: for
+             every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              the boot scenarios under KASAN, then mutants";
@@ -141,6 +142,7 @@ fn execute(args: &[String]) -> Result {
             ci_fast()?;
             scenarios::run_all(Profile::from_flag(false))?;
             scenarios::run_all(Profile::from_flag(true))?;
+            scenarios::run_all(Profile::Kasan)?;
             coverage()?;
             miri(None)?;
             loom()?;
