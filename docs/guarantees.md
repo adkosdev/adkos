@@ -222,8 +222,8 @@ the shared check once instead of every scenario.
   `scenario keeps_users_encrypted_with_a_tpm`.
 - A server's generated secret opens its disk but does not prove the owner:
   `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
-- Planned: removing a user or wiping the machine destroys a key the TPM
-  holds, so their data becomes unreadable, the erasure row of
+- Planned: removing a user or resetting the machine destroys a key held in
+  the TPM, so their data becomes unreadable, the erasure row of
   [Known debt](debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:

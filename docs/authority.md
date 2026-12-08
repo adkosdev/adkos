@@ -22,6 +22,12 @@ Authority over a machine is not an account. It has three parts:
 Losing the phrase costs no data: users keep their accounts and files, and an
 active owner can make a new phrase.
 
+Erasing follows Apple and Android: removing an account or resetting the
+machine destroys a key held in the TPM, rather than overwriting data, which
+flash storage cannot do reliably. What that key protected stays unreadable
+whatever else is kept, the phrase included, so the phrase recovers a machine
+whose TPM changed but never one that was reset.
+
 ## The phrase
 
 - 256 random bits and an 8-bit checksum, written as 24 words of the English
