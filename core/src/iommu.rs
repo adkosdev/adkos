@@ -292,11 +292,25 @@ pub fn isolate(pci: &Pci) -> bool {
         ..
     } = &mut *IOMMU.lock();
     let source = source(pci);
+    let say = |why: &str| {
+        let _guard = crate::user::OUTPUT.lock();
+        let _ = core::fmt::Write::write_fmt(
+            &mut crate::arch::Serial::attach(),
+            format_args!("adkos: iommu isolate {source:#06x} failed: {why}\n"),
+        );
+    };
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
+        say("no unit");
         return false;
     };
     let topology = topology.get_or_insert_with(self::topology);
     if !topology.alone(source, isolated) {
+        let group = topology.group(source);
+        let _guard = crate::user::OUTPUT.lock();
+        let _ = core::fmt::Write::write_fmt(
+            &mut crate::arch::Serial::attach(),
+            format_args!("adkos: iommu isolate {source:#06x} failed: not alone group={group:?} isolated={isolated:x?}\n"),
+        );
         return false;
     }
     let aliases = if engine.takes_aliases() {
@@ -304,13 +318,23 @@ pub fn isolate(pci: &Pci) -> bool {
     } else {
         Some(Vec::new())
     };
-    let done = aliases.is_some_and(|aliases| {
-        engine.attach(unit, source).is_ok()
-            && aliases
-                .into_iter()
-                .all(|alias| engine.alias(unit, source, alias).is_ok())
-            && engine.enable(unit).is_ok()
-    });
+    let Some(aliases) = aliases else {
+        say("aliases");
+        return false;
+    };
+    let attached = engine.attach(unit, source);
+    let aliased = aliases
+        .iter()
+        .try_for_each(|&alias| engine.alias(unit, source, alias));
+    let enabled = engine.enable(unit);
+    if attached.is_err() || aliased.is_err() || enabled.is_err() {
+        let _guard = crate::user::OUTPUT.lock();
+        let _ = core::fmt::Write::write_fmt(
+            &mut crate::arch::Serial::attach(),
+            format_args!("adkos: iommu isolate {source:#06x} failed: attach={attached:?} alias={aliased:?} enable={enabled:?}\n"),
+        );
+    }
+    let done = attached.is_ok() && aliased.is_ok() && enabled.is_ok();
     if done && !isolated.contains(&source) {
         isolated.push(source);
     }

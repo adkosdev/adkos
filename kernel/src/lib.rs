@@ -922,7 +922,8 @@ fn hardware(
     .into_iter()
     .map(|(range, pci)| (ports(range), pci))
     .collect();
-    for (class, bar) in [(NVME_CLASS, NVME_BAR), (AHCI_CLASS, AHCI_BAR)] {
+    for (class, bar) in [(NVME_CLASS, NVME_BAR)] {
+        let _ = (AHCI_CLASS, AHCI_BAR);
         let found = functions
             .iter()
             .filter(|pci| pci.class == class)
