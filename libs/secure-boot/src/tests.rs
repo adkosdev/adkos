@@ -740,3 +740,45 @@ fn enrolment_stops_at_a_signing_failure_or_an_unsignable_loader() {
     let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), sign);
     assert_eq!(refused, Err(Refusal::Unsignable));
 }
+
+#[test]
+fn a_loader_becomes_its_signed_copy_in_place_tail_first() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let plan = enrol::in_place(&own, &signed).unwrap();
+    assert_eq!((plan.tail_at, plan.tail), (own.len(), &signed[own.len()..]));
+    let mut file = own.clone();
+    file.extend_from_slice(plan.tail);
+    assert_eq!(
+        authenticode_sha256(&file[..own.len()]),
+        authenticode_sha256(&own)
+    );
+    file[plan.directory_at..plan.directory_at + 8].copy_from_slice(plan.directory);
+    assert_eq!(file, signed);
+
+    let half = &signed[..own.len() + 8];
+    let resumed = enrol::in_place(half, &signed).unwrap();
+    assert_eq!(resumed.tail, &signed[own.len() + 8..]);
+    let done = enrol::in_place(&signed, &signed).unwrap();
+    assert!(done.tail.is_empty());
+
+    let mut changed = own.clone();
+    changed[0x200] ^= 1;
+    assert_eq!(enrol::in_place(&changed, &signed), None);
+    assert_eq!(enrol::in_place(&own, &own), None);
+    assert_eq!(enrol::in_place(&own[..own.len() - 8], &signed), None);
+}
+
+#[test]
+fn the_written_value_follows_the_time_and_certificate() {
+    let update = Update {
+        variable: Variable::PlatformKey,
+        time: crate::ENROLMENT_TIME,
+        value: std::vec![1, 2, 3],
+    };
+    let write = key()
+        .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
+    assert_eq!(enrol::written_value(&write[..17]), None);
+}

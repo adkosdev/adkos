@@ -60,6 +60,21 @@ struct Firmware {
 }
 
 impl Firmware {
+    /// The build of `self.code` that enforces Secure Boot and keeps its
+    /// variables behind SMM, named as distributions name it beside the
+    /// plain one (`ADKOS_OVMF_SECURE_CODE` points elsewhere).
+    fn secure_code(&self) -> Option<PathBuf> {
+        if let Some(code) = env::var_os("ADKOS_OVMF_SECURE_CODE") {
+            return Some(code.into());
+        }
+        let name = self.code.file_name()?.to_str()?;
+        let secure = match name.split_once('.') {
+            Some((stem, rest)) => format!("{stem}.secboot.{rest}"),
+            None => return None,
+        };
+        Some(self.code.with_file_name(secure)).filter(|path| path.is_file())
+    }
+
     fn locate() -> Result<Self> {
         if let (Some(code), Some(variables)) = (
             env::var_os("ADKOS_OVMF_CODE"),
@@ -96,6 +111,9 @@ pub struct Machine {
     tpm: Option<(&'static str, &'static str)>,
     installed: bool,
     kept: bool,
+    /// Boots OVMF's Secure Boot build, which starts in setup mode with a
+    /// new variable store.
+    secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
 }
@@ -112,6 +130,7 @@ impl Machine {
             tpm: None,
             installed: false,
             kept: false,
+            secure_boot: false,
             other_disk: None,
         }
     }
@@ -232,6 +251,15 @@ impl Machine {
         .installed()
     }
 
+    /// Boots OVMF's Secure Boot build with SMM, and keeps the installed
+    /// disk's ESP as the last boot left it, since the loader changes it.
+    pub fn secure_boot(self) -> Self {
+        Self {
+            secure_boot: true,
+            ..self
+        }
+    }
+
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
@@ -306,7 +334,7 @@ impl Machine {
         if !self.kept {
             return scratch_disk(&self.esp, self.installed);
         }
-        if self.installed {
+        if self.installed && !self.secure_boot {
             crate::slots::refresh_esp(&self.disk(), &self.esp)?;
         }
         Ok(self.disk())
@@ -338,6 +366,13 @@ impl Machine {
         let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
         let firmware = Firmware::locate()?;
+        let code = if self.secure_boot {
+            firmware
+                .secure_code()
+                .ok_or("OVMF's Secure Boot build not found: set ADKOS_OVMF_SECURE_CODE")?
+        } else {
+            firmware.code.clone()
+        };
         let variables = sibling(&self.esp, "ovmf-vars.fd");
         if !variables.exists() {
             fs::write(&variables, fs::read(&firmware.variables)?)?;
@@ -374,13 +409,23 @@ impl Machine {
                 "-drive",
                 &format!(
                     "if=pflash,format=raw,readonly=on,file={}",
-                    escape(&firmware.code)
+                    escape(&code)
                 ),
             ])
             .args([
                 "-drive",
                 &format!("if=pflash,format=raw,file={}", escape(&variables)),
             ])
+            .args(if self.secure_boot {
+                vec![
+                    "-machine",
+                    "smm=on",
+                    "-global",
+                    "driver=cfi.pflash01,property=secure,value=on",
+                ]
+            } else {
+                Vec::new()
+            })
             .args(self.esp_drive()?)
             .args(self.other_drive())
             .args([
@@ -582,6 +627,12 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
         .split('.')
         .map(|part| part.parse().ok());
     Some((numbers.next()??, numbers.next()??))
+}
+
+/// Whether OVMF's Secure Boot build is installed.
+#[must_use]
+pub fn has_secure_boot_firmware() -> bool {
+    Firmware::locate().is_ok_and(|firmware| firmware.secure_code().is_some())
 }
 
 /// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, are

@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 33] = [
+const SCENARIOS: [(&str, Check); 34] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -192,6 +192,10 @@ const SCENARIOS: [(&str, Check); 33] = [
     (
         "keeps_users_sealed_with_a_crb_tpm",
         keeps_users_sealed_with_a_crb_tpm,
+    ),
+    (
+        "enrols_its_own_secure_boot_key_with_a_tpm",
+        enrols_its_own_secure_boot_key_with_a_tpm,
     ),
     (
         "rotates_and_revokes_signing_keys",
@@ -1470,6 +1474,36 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     fs::rename(&current, disk)?;
     refuses_a_plain_disk_in_place_of_the_encrypted_one(esp)?;
     reseals_to_a_new_tpm(esp, code, &dan, key)
+}
+
+/// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
+/// machine's key, the second enrols it, the third runs the signed loader
+/// with Secure Boot on, and the loader without its signature is refused.
+fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    if !qemu::has_secure_boot_firmware() {
+        return skip("OVMF's Secure Boot build is not installed", true);
+    }
+    let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
+    let mut first = machine().boot()?;
+    first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
+    first.sees("adkos: secure-boot off")?;
+    sets_up_the_disk(&mut first)?;
+    signing_key(&mut first)?;
+    drop(first);
+    let mut second = machine().kept_disk().boot()?;
+    second.expect("adkos-boot: secure boot key enrolled")?;
+    drop(second);
+    let mut third = machine().kept_disk().boot()?;
+    third.expect("adkos: secure-boot on")?;
+    drop(third);
+    let disk = machine().disk();
+    slots::refresh_esp(&disk, esp)?;
+    let mut unsigned = machine().kept_disk().boot()?;
+    unsigned.expect("Access Denied")?;
+    unsigned.reject("adkos-boot:")
 }
 
 /// The fingerprint of the Secure Boot key `users` reports once the disk is
