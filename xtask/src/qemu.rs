@@ -24,6 +24,8 @@ pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 const FILE_CHUNK: usize = 32 * 1024;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
+/// How long the QEMU monitor may pause in a reply.
+const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -585,6 +587,22 @@ fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
     Ok(directory.join(format!("{:016x}.{suffix}", hasher.finish())))
 }
 
+/// What the QEMU monitor writes up to its next prompt, failing if it stops
+/// for longer than `MONITOR_TIMEOUT` or closes first.
+fn read_to_prompt(monitor: &mut UnixStream) -> Result<String> {
+    const PROMPT: &[u8] = b"(qemu) ";
+    let mut reply = Vec::new();
+    let mut chunk = [0; 1 << 14];
+    while !reply.ends_with(PROMPT) {
+        let read = monitor.read(&mut chunk)?;
+        if read == 0 {
+            return Err("the QEMU monitor closed before its prompt".into());
+        }
+        reply.extend_from_slice(chunk.get(..read).unwrap_or_default());
+    }
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
 /// Quotes a path as one HMP monitor argument, spaces included.
 fn monitor_argument(path: &Path) -> String {
     let text = path.display().to_string();
@@ -773,6 +791,16 @@ impl Session {
         let mut reply = Vec::new();
         let _ = monitor.read_to_end(&mut reply);
         Ok(())
+    }
+
+    /// The reply of the QEMU monitor to `command`, which never reaches the
+    /// guest's console.
+    pub fn monitor(&self, command: &str) -> Result<String> {
+        let mut monitor = UnixStream::connect(&self.monitor)?;
+        monitor.set_read_timeout(Some(MONITOR_TIMEOUT))?;
+        read_to_prompt(&mut monitor)?;
+        writeln!(monitor, "{command}")?;
+        read_to_prompt(&mut monitor)
     }
 
     pub fn screen(&self) -> Result<Screen> {
