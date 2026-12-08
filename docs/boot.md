@@ -1008,8 +1008,15 @@ both without knowing where they come from. The driver:
   resets it, sets up to eight device slots, the device context array (with scratchpad
   buffers when the controller asks for them), a 64-entry command ring and one
   event ring segment on interrupter 0, and starts it with interrupts on;
-- resets every connected port that is not yet enabled, then enables a slot
-  and addresses the device with its port speed;
+- powers every root port the reset left off (controllers with port power
+  control) and waits 200 ms for devices to show up;
+- resets every connected port that is not yet enabled, waits the 10 ms
+  reset recovery of USB 2.0, then enables a slot and addresses the device
+  with its port speed; for a full-speed device it reads the first 8 bytes of
+  the device descriptor and, when the control endpoint takes larger packets
+  (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
+  longer reply would otherwise end as babble; any other size, which USB 2.0
+  does not allow, leaves the device unused (`libs/hid`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
@@ -1018,7 +1025,8 @@ both without knowing where they come from. The driver:
   key that was not down in the previous one (US layout with shift, and the
   arrows, home, end and delete as VT sequences, as `input` sends them).
 
-It sleeps on its interrupt between events. The `types_on_a_usb_keyboard`
+It sleeps on its interrupt between events, or polls every 10 ms when it
+was given none. The `types_on_a_usb_keyboard`
 scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
 types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
 key` and the shell's echo of the line.
