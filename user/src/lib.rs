@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod account;
 pub mod app;
+mod arch;
 pub mod block;
 pub mod checks;
 pub mod driver;
@@ -18,7 +19,6 @@ pub mod socket;
 pub mod virtio;
 
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_abi::process::Start;
@@ -29,24 +29,17 @@ pub use adkos_abi::{
 use adkos_proto::process::Event as ProcessEvent;
 pub use adkos_proto::volume;
 pub use adkos_ring::Ring;
+use arch::enter;
+pub use arch::{privileged, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
-        extern "sysv64" fn _start(argument: u64) -> ! {
+        extern "C" fn _start(argument: u64) -> ! {
             $crate::exit($main(argument))
         }
     };
-}
-
-fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
-    let result;
-    // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
-    unsafe {
-        asm!("int 0x80", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, options(nostack));
-    }
-    result
 }
 
 #[repr(C, align(4096))]
@@ -860,31 +853,6 @@ fn address_of(handles: &[u64]) -> u64 {
 
 fn address(bytes: &[u8]) -> u64 {
     bytes.as_ptr().addr() as u64
-}
-
-#[must_use]
-pub fn read_kernel() -> u64 {
-    let value;
-    // SAFETY: the read targets kernel memory on purpose; the kernel kills this process instead.
-    unsafe {
-        asm!(
-            "mov {value}, 0xffff800000000000",
-            "mov {value}, qword ptr [{value}]",
-            value = out(reg) value,
-            options(nostack, readonly),
-        );
-    }
-    value
-}
-
-pub fn privileged() {
-    // SAFETY: `cli` is privileged; the kernel kills this process instead of running it.
-    unsafe { asm!("cli", options(nomem, nostack)) };
-}
-
-pub fn write_code() {
-    // SAFETY: the write targets this process's own read-only code on purpose; the kernel kills it instead.
-    unsafe { asm!("lea {0}, [rip]", "mov byte ptr [{0}], 0", out(reg) _, options(nostack)) };
 }
 
 #[cfg(target_os = "none")]
