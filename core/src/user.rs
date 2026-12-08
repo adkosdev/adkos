@@ -96,13 +96,10 @@ impl UserAccess for Access<'_> {
             }
             return Err(false);
         };
-        if let Some(pci) = device
-            && let Err(error) = crate::iommu::map(&pci, physical, pages)
-        {
-            let _ = writeln!(self.output, "adkos: audit dma iommu map error={error:?}");
-            return Err(true);
-        }
-        Ok((address, physical))
+        device
+            .is_none_or(|pci| crate::iommu::map(&pci, physical, pages))
+            .then_some((address, physical))
+            .ok_or(true)
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {

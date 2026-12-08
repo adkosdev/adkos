@@ -38,7 +38,7 @@ pub const HEIGHT: usize = 22;
 pub const LEVELS: u8 = 15;
 /// The empty space around the grid, in pixels at scale 1.
 pub const MARGIN: usize = 24;
-pub const MAX_COLUMNS: usize = 192;
+pub const MAX_COLUMNS: usize = 160;
 pub const MAX_ROWS: usize = 64;
 
 /// The color behind the text, as `0xRRGGBB`.
@@ -157,6 +157,8 @@ impl Cell {
 pub trait Screen {
     /// Draws `cell` at `column` and `row`, as the cursor when `cursor` is set.
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool);
+    /// Moves every row up by one and clears the last.
+    fn scroll(&mut self);
 }
 
 /// The numbers of an escape sequence read so far: the first [`MAX_VALUES`],
@@ -253,19 +255,10 @@ impl Grid {
         reason = "the cursor's row is below `rows` and callers pass a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
     )]
     fn at(&self, column: usize) -> Cell {
-        self.cell(column, self.row)
-    }
-
-    /// The cell kept at `column` of `row`.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "callers pass a row below `rows` and a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
-    )]
-    fn cell(&self, column: usize, row: usize) -> Cell {
-        let paper = self.papers[row][column];
+        let paper = self.papers[self.row][column];
         Cell {
-            glyph: self.glyphs[row][column],
-            ink: self.inks[row][column],
+            glyph: self.glyphs[self.row][column],
+            ink: self.inks[self.row][column],
             paper: Some(paper).filter(|&paper| paper != NO_PAPER),
         }
     }
@@ -469,32 +462,14 @@ impl Grid {
             self.row = next;
             return;
         }
-        self.scroll(screen);
-    }
-
-    /// Moves every row up by one and clears the last, drawing only the
-    /// cells that change: reading the screen back to move its pixels is
-    /// very slow on a framebuffer that is not cached.
-    fn scroll(&mut self, screen: &mut impl Screen) {
-        let blank = Cell::blank();
-        for row in 0..self.rows {
-            for column in 0..self.columns.get() {
-                let below = if row.saturating_add(1) < self.rows {
-                    self.cell(column, row.saturating_add(1))
-                } else {
-                    blank
-                };
-                if below != self.cell(column, row) {
-                    screen.draw(column, row, below, false);
-                }
-            }
-        }
         self.glyphs.copy_within(1..self.rows, 0);
         self.inks.copy_within(1..self.rows, 0);
         self.papers.copy_within(1..self.rows, 0);
+        let blank = Cell::blank();
         for column in 0..self.columns.get() {
             self.set(column, blank);
         }
+        screen.scroll();
     }
 }
 

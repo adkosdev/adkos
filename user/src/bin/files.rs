@@ -13,9 +13,8 @@ use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS, SEAL_KEY};
 use adkos_proto::file::{self, Request};
 use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
-use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait, wait_any, write,
-};
+use adkos_user::protocol::{self, Beside};
+use adkos_user::{FOREVER, MAX_MESSAGE, Text, block, close, fill, volume, wait, wait_any, write};
 use adkos_vault::area::{self, Kind};
 use adkos_wire::{self as wire, Bytes, status};
 
@@ -256,8 +255,14 @@ impl Device for Volume {
 }
 
 /// Asks users for the key of the volume, and for a new volume the header to
-/// store in it, with the value of the boot counter.
-fn ask(users: u64, request: &volume::Request<'_>) -> Option<Answer> {
+/// store in it, with the value of the boot counter, serving it `staging`
+/// meanwhile: `users` reads what it staged to decide on a volume it opens
+/// ([secure boot](../../../docs/secure-boot.md#enrolment)).
+fn ask(
+    users: u64,
+    request: &volume::Request<'_>,
+    staging: Option<&mut StagingClient>,
+) -> Option<Answer> {
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let encode = |bytes: &mut [u8], handles: &mut [u64]| {
@@ -265,23 +270,25 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<Answer> {
     };
     let (key, header, epoch, adopt) = match request {
         volume::Request::New(_) => {
-            let answer: volume::NewResponse<'_> = protocol::ask(
+            let answer: volume::NewResponse<'_> = protocol::ask_beside(
                 users,
                 encode,
                 (&mut buffer, &mut slot),
                 volume::SINCE,
                 no_failure,
+                staging.map(|client| client as &mut dyn Beside),
             )
             .ok()?;
             (answer.key.0, answer.header.0, answer.epoch, false)
         }
         volume::Request::Open(_) => {
-            let answer: volume::OpenResponse<'_> = protocol::ask(
+            let answer: volume::OpenResponse<'_> = protocol::ask_beside(
                 users,
                 encode,
                 (&mut buffer, &mut slot),
                 volume::SINCE,
                 no_failure,
+                staging.map(|client| client as &mut dyn Beside),
             )
             .ok()?;
             (answer.key.0, answer.header.0, answer.epoch, answer.adopt)
@@ -411,12 +418,22 @@ fn write_area(disk: &mut Disk, header: &[u8]) -> Option<()> {
         .then_some(())
 }
 
-/// Formats or mounts an encrypted disk of `kind`.
-fn open(users: u64, disk: Disk, kind: &Kind<'_>, sectors: u64) -> Option<Fs<Volume>> {
+/// Formats or mounts an encrypted disk of `kind`, serving `users` its
+/// `staging` partition while it is asked.
+fn open(
+    users: u64,
+    disk: Disk,
+    (kind, sectors): (&Kind<'_>, u64),
+    staging: Option<&mut StagingClient>,
+) -> Option<Fs<Volume>> {
     match kind {
-        Kind::Scratch => format_encrypted(users, disk, sectors),
-        Kind::Current(newest) => mount_encrypted(users, disk, newest.header, Some(newest)),
-        Kind::Previous(header) => mount_encrypted(users, disk, header.unwrap_or_default(), None),
+        Kind::Scratch => format_encrypted(users, disk, sectors, staging),
+        Kind::Current(newest) => {
+            mount_encrypted(users, disk, (newest.header, Some(newest)), staging)
+        }
+        Kind::Previous(header) => {
+            mount_encrypted(users, disk, (header.unwrap_or_default(), None), staging)
+        }
         Kind::First | Kind::Plain => None,
     }
 }
@@ -431,14 +448,14 @@ fn open(users: u64, disk: Disk, kind: &Kind<'_>, sectors: u64) -> Option<Fs<Volu
 fn mount_encrypted(
     users: u64,
     disk: Disk,
-    header: &[u8],
-    stored: Option<&area::Newest<'_>>,
+    (header, stored): (&[u8], Option<&area::Newest<'_>>),
+    staging: Option<&mut StagingClient>,
 ) -> Option<Fs<Volume>> {
     let first = stored.map_or(area::COPY_SECTORS, |_| area::SECTORS) as u64;
     let request = volume::OpenRequest::default()
         .with_header(Bytes(header))
         .with_replaceable(stored.is_some());
-    let answer = ask(users, &volume::Request::Open(request))?;
+    let answer = ask(users, &volume::Request::Open(request), staging)?;
     let volume = Volume {
         disk,
         cipher: Some(Xts::new(&answer.key)),
@@ -489,11 +506,16 @@ fn replace_header(fs: &mut Fs<Volume>, stored: Option<&area::Newest<'_>>, header
 
 /// Asks `users` for a new key and header, writes the header area and
 /// formats a sealed volume after it.
-fn format_encrypted(users: u64, mut disk: Disk, sectors: u64) -> Option<Fs<Volume>> {
+fn format_encrypted(
+    users: u64,
+    mut disk: Disk,
+    sectors: u64,
+    staging: Option<&mut StagingClient>,
+) -> Option<Fs<Volume>> {
     let request = volume::Request::New(volume::NewRequest::default());
     let Answer {
         key, header, epoch, ..
-    } = ask(users, &request)?;
+    } = ask(users, &request, staging)?;
     write_area(&mut disk, &header)?;
     let first = area::SECTORS as u64;
     let volume = Volume {
@@ -523,18 +545,8 @@ fn main(argument: u64) -> u64 {
     let token = argument >> 8;
     let users = FIRST_DISK.saturating_add(disks);
     let staging_channel = users.saturating_add(1);
-    match mount_first(disks, token, users) {
-        Ok(Some((fs, staging))) => {
-            if staging.is_none() {
-                let _ = close(staging_channel);
-            }
-            let staging = staging.map(|disk| StagingClient {
-                channel: staging_channel,
-                server: block::Server::inline(staging_channel),
-                disk,
-            });
-            serve(fs, [SHELL, users], staging)
-        }
+    match mount_first(disks, token, (users, staging_channel)) {
+        Ok(Some((fs, staging))) => serve(fs, [SHELL, users], staging),
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -546,9 +558,14 @@ fn main(argument: u64) -> u64 {
 }
 
 /// Mounts the first disk with a file system, after confirming a trial base
-/// slot, with that disk's staging partition. Kept out of `main` so its
-/// frame is gone while `files` serves.
-fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Mounted>, ()> {
+/// slot, with `users`' client of that disk's staging partition on
+/// `staging_channel`. Kept out of `main` so its frame is gone while `files`
+/// serves.
+fn mount_first(
+    disks: u64,
+    token: u64,
+    (users, staging_channel): (u64, u64),
+) -> Result<Option<Mounted>, ()> {
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
@@ -585,7 +602,8 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Mounted>, ()
         }
         let mounted = if encrypted {
             asked = true;
-            open(users, disk, &kind, sectors)
+            let mut client = staging_client(staging_channel, staging);
+            open(users, disk, (&kind, sectors), client.as_mut()).map(|fs| (fs, client))
         } else {
             Fs::mount(Volume {
                 disk,
@@ -604,8 +622,9 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Mounted>, ()
                 }
                 accepted
             })
+            .map(|fs| (fs, staging_client(staging_channel, staging)))
         };
-        if let Some(fs) = mounted {
+        if let Some((fs, staging)) = mounted {
             let mut line = Text::<128>::new();
             let answer = |yes: bool| if yes { "yes" } else { "no" };
             if write!(
@@ -639,14 +658,29 @@ impl serve::LentMemory for Lent {
     }
 }
 
-/// The mounted file system, and the staging partition of its disk.
-type Mounted = (Fs<Volume>, Option<Staging>);
+/// The mounted file system, and `users`' client of the staging partition
+/// of its disk.
+type Mounted = (Fs<Volume>, Option<StagingClient>);
 
 /// `users`' channel to the staging partition.
 struct StagingClient {
     channel: u64,
     server: block::Server,
     disk: Staging,
+}
+
+/// `users`' client of `staging` on `channel`; the channel is closed when
+/// the disk has no staging partition, so `users` is never left waiting.
+fn staging_client(channel: u64, staging: Option<Staging>) -> Option<StagingClient> {
+    let Some(disk) = staging else {
+        let _ = close(channel);
+        return None;
+    };
+    Some(StagingClient {
+        channel,
+        server: block::Server::inline(channel),
+        disk,
+    })
 }
 
 impl StagingClient {
@@ -657,6 +691,17 @@ impl StagingClient {
         };
         self.server.answer(&mut self.disk, buffer.get(..len), moved);
         true
+    }
+}
+
+impl Beside for StagingClient {
+    fn channel(&self) -> u64 {
+        self.channel
+    }
+
+    fn serve(&mut self) -> bool {
+        let mut buffer = [0; MAX_MESSAGE];
+        self.answer(&mut buffer)
     }
 }
 

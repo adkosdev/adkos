@@ -417,7 +417,7 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 17] = [
+const MIRI_PACKAGES: [&str; 16] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -428,7 +428,6 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-secure-boot",
     "adkos-proto",
     "adkos-ring",
     "adkos-serve",
@@ -450,7 +449,7 @@ const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 /// `ci-full`, the fast job and the first five entries each lead a shard, and
 /// the shorter entries after them join those shards, so no runner interprets
 /// three long jobs at once. Keep that when adding a job.
-const MIRI_SLOW: [&[&str]; 14] = [
+const MIRI_SLOW: [&[&str]; 15] = [
     &["--package", "adkos-crypto"],
     &["--package", "adkos-fs", "--", "journal", "--skip", "crash"],
     &["--package", "adkos-vault", "--", "volume"],
@@ -504,6 +503,7 @@ const MIRI_SLOW: [&[&str]; 14] = [
         "--skip",
         "hybrid_keys",
     ],
+    &["--package", "adkos-secure-boot"],
 ];
 
 /// Miri and cargo-fuzz need a nightly toolchain; `ADKOS_NIGHTLY` picks which one.

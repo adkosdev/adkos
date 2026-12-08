@@ -48,20 +48,26 @@ on the ESP is ever signed.
 The staging partition is how the running system, which cannot write the ESP
 or set firmware variables, hands work to the loader. It holds two copies of
 a small header, as the volume header area does, so a power loss in a write
-leaves the older copy whole. A header has a magic (`adkos-stage-1`), a
-generation, a list of up to four entries (kind, offset, length, SHA-384)
-and a SHA-384 over all that. The copies are one sector each, at bytes 0 and
-4096, so writing one never touches the other even on a disk of 4 KiB
-sectors. The rest of the partition, from byte 8192, is split in two halves,
-one for each copy: a writer puts the payloads in the half of the older
-copy, each from a sector, flushes, then writes that copy's header one
-generation on, so the newer copy and its payloads stay whole until the new
-ones are complete. A reader takes the copy with the highest generation
-among those whose checksum holds and whose payloads each lie in its own
-half, on a sector, with a kind of their own and at most 2 MiB long, so a
-partition someone changed can make it read nothing, but never outside the
-partition or into a large buffer (`libs/secure-boot`, `staging`). The
-kinds:
+leaves the older copy whole. A header has a magic (`adkos-stage-2`), a
+generation, a list of up to four entries (kind, offset, length, SHA-384), a
+SHA-384 over all that and a 32-byte MAC of it (HMAC-SHA512, cut short)
+under a key `users` derives from the volume key, so only whoever opened the
+volume can stage what `users` later trusts. The MAC does not say which
+header is newest: every header ever written under the volume's key stays
+authentic, so an older one put back is still accepted ([Secure
+Boot](secure-boot.md#enrolment)). `users` stages after the newest copy
+whose MAC holds, so a forged copy, whatever its generation, cannot stop it.
+The copies are one sector each, at bytes 0 and 4096, so writing one never
+touches the other even on a disk of 4 KiB sectors. The rest of the
+partition, from byte 8192, is split in two halves, one for each copy: a
+writer puts the payloads in the half of the older copy, each from a sector,
+flushes, then writes that copy's header one generation on, so the newer
+copy and its payloads stay whole until the new ones are complete. A reader
+takes the copy with the highest generation among those whose checksum holds
+and whose payloads each lie in its own half, on a sector, with a kind of
+their own and at most 2 MiB long, so a partition someone changed can make
+it read nothing, but never outside the partition or into a large buffer
+(`libs/secure-boot`, `staging`). The kinds:
 
 - **signed loader**: the running loader with its Authenticode signature;
 - **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's
@@ -83,8 +89,10 @@ until setup mode ends. Each payload is read into pages of its own, since
 the loader's heap is 64 KiB. Only an installed disk has a staging
 partition, so the install media's loader, which hashes its own file to
 boot the ESP files, is never signed in place.
-The staging partition is never trusted for anything else:
-the firmware checks every signature in it.
+The loader does not read the MAC, which it has no key for: the firmware
+checks every signature in the partition. `users` checks it before it
+trusts what it staged ([Secure Boot](secure-boot.md#enrolment)); the
+partition is never trusted for anything else.
 
 ## The installer
 
@@ -130,7 +138,11 @@ Each step is a small pull request with its own scenario.
    `enrols_its_own_secure_boot_key_with_a_tpm` scenario on OVMF's Secure
    Boot firmware stages, enrols, boots the signed loader with Secure Boot
    on, and sees the unsigned loader refused).
-5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).
+5. The reseal after enrolment (done: on the first boot with Secure Boot
+   on, the `enrols_its_own_secure_boot_key_with_a_tpm` scenario reseals
+   with the recovery code, keeps the enrolled key, and opens the disk with
+   the password alone on the next boot; see
+   [Secure Boot](secure-boot.md#enrolment)).
 6. A raise cut short by a power loss falls back to the previous header
    copy, which `files` keeps.
 7. The installer program, and refusing plain volumes and old seals.

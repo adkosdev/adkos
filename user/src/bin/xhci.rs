@@ -81,11 +81,7 @@ const BULK_STATUS_AT: usize = 4 * PAGE + 1088;
 const BULK_AT: usize = 5 * PAGE;
 const SCRATCH_AT: usize = 6 * PAGE;
 const BASE_PAGES: u64 = 7;
-/// The most scratchpad pages taken, the entries of the one-page array that
-/// lists them; the specification allows up to 1023.
-const MAX_SCRATCH: usize = PAGE / 8;
-/// The pages of one scratchpad allocation, the most one DMA mapping holds.
-const SCRATCH_CHUNK: usize = 16;
+const MAX_SCRATCH: usize = 16;
 const MAX_DEVICES: u32 = 8;
 const MAX_DEPTH: u32 = 5;
 const DEVICE_PAGES: u64 = 2;
@@ -276,7 +272,7 @@ struct Device {
 struct Controller {
     registers: Registers,
     memory: Dma,
-    scratch: Vec<Dma>,
+    scratch: Option<Dma>,
     operational: usize,
     runtime: usize,
     doorbells: usize,
@@ -301,36 +297,6 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
 /// The physical address of offset `at` in `memory`.
 const fn bus_address(memory: &Dma, at: usize) -> u64 {
     memory.physical.saturating_add(at as u64)
-}
-
-/// The `pages` scratchpad pages the controller asks for, in allocations of
-/// at most [`SCRATCH_CHUNK`] pages.
-fn scratchpad(pages: usize) -> Result<Vec<Dma>, Error> {
-    let mut buffers = Vec::new();
-    let mut left = pages;
-    let result = if pages > MAX_SCRATCH {
-        Err(Error::NoMemory)
-    } else {
-        loop {
-            if left == 0 {
-                break Ok(());
-            }
-            let chunk = left.min(SCRATCH_CHUNK);
-            match Dma::allocate(MEMORY, chunk as u64) {
-                Ok(buffer) => buffers.push(buffer),
-                Err(error) => break Err(error),
-            }
-            left = left.saturating_sub(chunk);
-        }
-    };
-    if let Err(error) = result {
-        say(format_args!(
-            "xhci scratchpad pages={pages} taken={}: {error:?}",
-            pages.saturating_sub(left)
-        ));
-        return Err(error);
-    }
-    Ok(buffers)
 }
 
 fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
@@ -378,12 +344,18 @@ impl Controller {
         let features = registers.read(FEATURES);
         let scratch = registers.read(SCRATCHPADS);
         let scratch = ((scratch >> 21 & 0x1f) | (scratch >> 27 & 0x1f) << 5) as usize;
+        if scratch > MAX_SCRATCH {
+            return Err(Error::NoMemory).step("scratchpad");
+        }
         let extended = ((features >> 16) as usize).saturating_mul(4);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
         let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
-        let buffers = scratchpad(scratch).step("scratchpad")?;
+        let buffers = match scratch {
+            0 => None,
+            pages => Some(Dma::allocate(MEMORY, pages as u64).step("scratchpad")?),
+        };
         let mut controller = Self {
             operational,
             runtime: (registers.read(RUNTIME) & !0x1f) as usize,
@@ -396,7 +368,7 @@ impl Controller {
             ports: (structure >> 24) as usize,
             registers,
             memory,
-            scratch: Vec::new(),
+            scratch: None,
             commands: Ring::new(COMMANDS_AT),
             events: Ring::new(EVENTS_AT),
             line: interrupts.then_some(INTERRUPT),
@@ -405,7 +377,7 @@ impl Controller {
             tag: 0,
         };
         controller
-            .start((structure & 0xff).min(MAX_DEVICES), &buffers)
+            .start((structure & 0xff).min(MAX_DEVICES), buffers.as_ref())
             .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)
@@ -455,7 +427,7 @@ impl Controller {
         self.registers.write(offset.saturating_add(4), high);
     }
 
-    fn start(&mut self, slots: u32, scratch: &[Dma]) -> Result<(), Error> {
+    fn start(&mut self, slots: u32, scratch: Option<&Dma>) -> Result<(), Error> {
         self.operational(COMMAND, 0);
         wait(None, LIMIT, || self.status() & HALTED != 0)?;
         self.operational(COMMAND, RESET);
@@ -463,15 +435,14 @@ impl Controller {
             self.registers.read(self.operational_at(COMMAND)) & RESET == 0
                 && self.status() & NOT_READY == 0
         })?;
-        if !scratch.is_empty() {
-            let pages = scratch.iter().flat_map(|buffer| {
-                (0..buffer.len)
-                    .step_by(PAGE)
-                    .map(|page| bus_address(buffer, page))
-            });
-            for (index, page) in pages.enumerate() {
+        if let Some(buffers) = scratch {
+            for (index, page) in (0..buffers.len).step_by(PAGE).enumerate() {
                 let entry = SCRATCH_AT.saturating_add(index.saturating_mul(8));
-                put(&mut self.memory, entry, &page.to_le_bytes())?;
+                put(
+                    &mut self.memory,
+                    entry,
+                    &bus_address(buffers, page).to_le_bytes(),
+                )?;
             }
             let array = self.physical(SCRATCH_AT);
             put(&mut self.memory, SLOTS_AT, &array.to_le_bytes())?;
@@ -855,30 +826,6 @@ impl Controller {
             say_text(&line);
             return Ok(());
         }
-        let mut line = Text::<96>::new();
-        let _ = write!(
-            line,
-            "xhci unknown id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces",
-            identity[9], identity[8], identity[11], identity[10], identity[4]
-        );
-        let mut at = 0_usize;
-        while let (Some(&length), Some(&kind)) = (configuration.get(at), configuration.get(at + 1))
-        {
-            if length == 0 {
-                break;
-            }
-            if kind == 4
-                && let Some(fields) = configuration.get(at + 5..at + 8)
-            {
-                let _ = write!(
-                    line,
-                    " {:02x}/{:02x}/{:02x}",
-                    fields[0], fields[1], fields[2]
-                );
-            }
-            at += usize::from(length);
-        }
-        say_text(&line);
         Err(Error::NotFound)
     }
 
@@ -1360,15 +1307,7 @@ fn main(argument: u64) -> u64 {
             return 1;
         }
     };
-    say(format_args!(
-        "xhci ok ports={} interrupts={}",
-        controller.ports,
-        if controller.line.is_some() {
-            "yes"
-        } else {
-            "no"
-        }
-    ));
+    say(format_args!("xhci ok ports={}", controller.ports));
     controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {

@@ -385,17 +385,19 @@ sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `driver
 It then saves the whole log as a report on the USB stick. The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
-stick creates and fills with zeros. With `selftest` the kernel gives
-`selftest` a channel and `xhci` its other end; `xhci` looks for the zone on
-the first mass storage device it finds and serves the block protocol on that
+stick creates and fills with zeros. With `selftest` the kernel gives each
+`xhci` a channel of its own and `selftest` their other ends, in controller
+order, with their number above the shell's process id in its argument, so
+no two drivers ever answer on one channel. Each `xhci` looks for the zone on
+the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds it to the zone without the shell's lines, which can hold what
-its user was shown, such as a recovery key (the kernel passes the shell's
-process id as `selftest`'s argument) and with every MAC address and IPv4
+most), adds it to the zone of the first channel whose driver serves one,
+without the shell's lines, which can hold what its user was shown, such as
+a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
-`report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
+`report saved` or `report not saved:` and why. When the report is not saved, it also shows on the screen, which is then the only place to read them without a serial cable, up to 30 lines of the log about the IOMMU, DMA, the PCI groups, the drivers started and every `xhci`. Nothing else of the stick or of the machine's disks is written.
 
 The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
 records from the zone's first sector. A record is a header sector, the magic
@@ -761,7 +763,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   `idl/screen.adl`) and draws it with the adkos terminal font
   (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
   antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768, and
-  everything scaled 2x when the screen would hold more than 192x64 cells, so a 1920x1080 screen draws at its own size),
+  everything scaled 2x when the screen would hold more than 160x64 cells),
   wrapping long lines and scrolling. The text is UTF-8 and may carry the
   small set of VT escape sequences that `libs/console` documents: ink and
   paper colors, cursor moves along the line, erasing the rest of a row and
@@ -1016,17 +1018,21 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
-to `xhci`: the first that the IOMMU can isolate once the disks and the
-network device are, or else the first whose registers it can claim. Functions
-past a gap in a device's functions count here, because a chipset often puts
-its USB and SATA controllers in one group that cannot be split, while the
-CPU's own USB controller isolates and often follows a missing function. EHCI,
+The kernel starts one `xhci` per xHCI controller (class 0x0c03, interface
+0x30, BAR 0), up to four, as processes 17, 26, 27 and 28: every controller
+that gets DMA once the disks and the network device are isolated, or else
+only the first whose registers it can claim, which then logs why it cannot
+work. Functions past a gap in a device's functions count here, because the
+CPU's own USB controller often follows a missing function. A chipset often
+puts its USB and SATA controllers in one group that cannot be split: the
+disk controller is isolated first, so a normal boot gives that USB
+controller no DMA, while test mode, which relaxes that rule and starts no
+disk driver, drives it (see [Self-test](#self-test)). EHCI,
 OHCI and UHCI controllers get no driver, so their registers are reserved like
 those of any function no driver takes. The controller
 comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
-both without knowing where they come from. The driver:
+every keyboard without knowing where they come from. The driver:
 
 - takes the controller from the firmware (USB legacy support capability),
   resets it, sets up to eight device slots, the device context array (with scratchpad
@@ -1051,9 +1057,10 @@ both without knowing where they come from. The driver:
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
 was given none. The `types_on_a_usb_keyboard`
-scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
-types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
-key` and the shell's echo of the line.
+scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
+expects both driven, waits for `xhci keyboard port=` from the second, types
+`get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
+and the shell's echo of the line.
 
 Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
 keyboard found is used), and bulk-only
@@ -1156,29 +1163,33 @@ Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
-shell. On a disk with a GPT that holds exactly one data partition, overlapping no
-other ([installer](installer.md)), `files` serves that partition alone, and
+shell. On a disk with a GPT that holds exactly one data partition, overlapping
+no other ([installer](installer.md)), `files` serves that partition alone, and
 otherwise the whole disk. When that disk also holds exactly one staging
-partition, `files` serves it to `users`, and to no one else, over the
-`block` protocol as a disk of its own (`adkos_serve::block::Window`), so
-`users` reaches nothing outside it. It mounts the first disk with a file system, and
-formats one only when the first sector it serves starts with `adkos-scratch`,
-so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
-[wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
+partition, `files` serves it to `users`, and to no one else, over the `block`
+protocol as a disk of its own (`adkos_serve::block::Window`), so `users`
+reaches nothing outside it. It serves it while it waits for `users` to answer
+for the volume too (`protocol::ask_beside`), as `users` reads what it staged
+before it offers a reseal ([Secure Boot](secure-boot.md#enrolment)). It mounts
+the first disk with a file system, and formats one only when the first sector
+it serves starts with `adkos-scratch`, so a real disk is never written by
+accident. It serves the `file` protocol of `idl/file.adl` over the [wire
+format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
 `rename`, `write` and `map`, each with a path relative to `/file`. `list`
 answers a page of at most twelve entries from a given index, and whether more
-follow, so a directory of any size is listed in pages; a file lists as
-itself. `get` answers up to 3 KiB of content from an offset, so larger files
-are read in pieces. `write` takes an offset, at most the file's size, and up
-to 3 KiB to write there, so larger files are written in pieces. `map` takes
-a handle to shared memory the reader made, and so pays for, lent with the
-write right; `files` writes the file into it through `fill`, as far as it
-fits, closes the handle and answers with the file's size, so a reader whose
-memory was too small asks again with enough (up to 1 MiB, 256 shared pages).
-The copy is a snapshot: later writes do not change it. The shell forwards
-`map`, with the handle, for files lent from `/file` only. A failure answers with the `Failure` code
-of the file system error, which the shell prints by name; a request that does
-not decode answers with a common status code, and `files` goes on serving.
+follow, so a directory of any size is listed in pages; a file lists as itself.
+`get` answers up to 3 KiB of content from an offset, so larger files are read
+in pieces. `write` takes an offset, at most the file's size, and up to 3 KiB
+to write there, so larger files are written in pieces. `map` takes a handle to
+shared memory the reader made, and so pays for, lent with the write right;
+`files` writes the file into it through `fill`, as far as it fits, closes the
+handle and answers with the file's size, so a reader whose memory was too
+small asks again with enough (up to 1 MiB, 256 shared pages). The copy is a
+snapshot: later writes do not change it. The shell forwards `map`, with the
+handle, for files lent from `/file` only. A failure answers with the `Failure`
+code of the file system error, which the shell prints by name; a request that
+does not decode answers with a common status code, and `files` goes on
+serving.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
@@ -1491,10 +1502,15 @@ While `files` waits for its answer, `users` serves the shell, which asks
   changed (a new or cleared TPM, whose primary has another name, or whose
   PCRs no longer match), the disk is in the current format and this boot is
   the one the seal recorded, `start` answers `reseal` to whatever is typed.
-  Each seal records a hash of PCRs 4 and 7 in the header, authenticated with
-  the volume key; `users` compares it with the current values before it
-  offers, and again after the recovery code opens the key, so a new loader,
-  other firmware or a forged record never leads to a new seal. The shell
+  Each seal records the bank and the values of PCRs 4 and 7 in the header,
+  authenticated with the volume key; `users` compares them with the current
+  values before it offers, and again after the recovery code opens the key,
+  so a new loader, other firmware or a forged record never leads to a new
+  seal. The one exception is the first boot after enrolling the machine's
+  own Secure Boot key: PCR 4 must still match, and the TPM-checked event
+  log must show Secure Boot on with that key's certificate as `PK`
+  ([Secure Boot](secure-boot.md#enrolment)). A record made before PCR 4 was
+  kept apart has another length and never matches. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
   twice, or nothing for a server, and sends them with `reseal`. `users` opens

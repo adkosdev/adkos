@@ -41,6 +41,12 @@ impl Screen for Cells {
             self.cursor = None;
         }
     }
+
+    fn scroll(&mut self) {
+        let blank = std::vec![Cell::blank(); self.rows[0].len()];
+        self.rows.remove(0);
+        self.rows.push(blank);
+    }
 }
 
 #[test]

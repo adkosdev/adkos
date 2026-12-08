@@ -396,7 +396,7 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
     owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
 
-pub fn map(pci: &Pci, physical: u64, pages: u64) -> Result<(), adkos_iommu::Error> {
+pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
     let State {
         units,
         lost,
@@ -404,7 +404,7 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> Result<(), adkos_iommu::Erro
         ..
     } = &mut *IOMMU.lock();
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci)) else {
-        return Ok(());
+        return true;
     };
     let before = unit.taken;
     let mapped = engine.map(unit, source(pci), physical, physical, pages);
@@ -413,7 +413,7 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> Result<(), adkos_iommu::Erro
         Some((_, count)) => *count = count.saturating_add(added),
         None => tables.push((source(pci), added)),
     }
-    mapped
+    mapped.is_ok()
 }
 
 /// Table frames the DMA mappings of `pci`'s domain have added since it was last cleared.
