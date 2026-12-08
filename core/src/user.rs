@@ -9,7 +9,7 @@ use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::random::{Pool, Sources};
 use adkos_kernel::{UserOutcome, UserRun};
 
-use crate::arch::{self, AddressSpace, LARGE, PAGE, Serial};
+use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
 
@@ -74,11 +74,11 @@ impl UserAccess for Access<'_> {
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
         crate::screen::release(physical, size);
-        self.map_physical(physical, size, (false, false))
+        self.map_physical(physical, size, (false, Caching::WriteCombining))
     }
 
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
-        self.map_physical(physical, size, (false, true))
+        self.map_physical(physical, size, (false, Caching::Uncached))
     }
 
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
@@ -86,8 +86,11 @@ impl UserAccess for Access<'_> {
             .ok()
             .and_then(crate::allocate_contiguous)
             .ok_or(false)?;
-        let Some(address) = self.map_physical(physical, pages.saturating_mul(PAGE), (true, false))
-        else {
+        let Some(address) = self.map_physical(
+            physical,
+            pages.saturating_mul(PAGE),
+            (true, Caching::WriteBack),
+        ) else {
             for page in 0..pages {
                 crate::free_frame(physical.saturating_add(page.saturating_mul(PAGE)));
             }
@@ -219,7 +222,7 @@ impl UserAccess for Access<'_> {
 }
 
 impl Access<'_> {
-    fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, bool)) -> Option<u64> {
+    fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
         (0..8).map(|_| random_page(CODE_START)).find(|&address| {
             self.space
                 .map_physical(address, physical, size, kind, crate::allocate_frame)

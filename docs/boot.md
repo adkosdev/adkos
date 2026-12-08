@@ -9,8 +9,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    `\adkos\signature` and refuses to go on unless the signature verifies (see
    "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
    no segment may be writable and executable) and copies it to physical pages
-   the firmware picks. Kernel pages get their own UEFI memory type so they are
-   recognised in the final map.
+   the firmware picks. Kernel pages are ordinary loader data, as some
+   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   OS; the loader notes them and marks them as the kernel's in the map it
+   hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
    keeps it on the screen for 60 seconds before it returns to the firmware,
    since many firmwares clear the screen at once with a message of their own
@@ -270,7 +272,7 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
-| 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, the firmware's cache type |
+| 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, write-combining |
 | `0xffff_ffff_8000_0000` plus a random 4 KiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
@@ -282,7 +284,14 @@ them each region stays at its base, and the time stamp counter is never used
 for them.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
-register pages before its first allocation.
+register pages before its first allocation. The loader maps the data it
+relocated (`__relro_start` to `__relro_end`, the image's `PT_GNU_RELRO`) read
+only and refuses a kernel with a relocation anywhere else. At boot
+`adkos: check relocations read-only ok` says the running page tables still
+map it read only through the image, with CR0.WP on so the kernel cannot write
+it there either; the physical window still maps the same frames writable, a
+row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
+tables through the QEMU monitor.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -323,9 +332,21 @@ Space separated. Unknown options are reported and ignored.
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
-| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone (see [Self-test](#self-test)) |
+| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
 
 ## Self-test
+
+The `selftest` option boots in test mode, which is for diagnosing a machine
+and the kernel, not for using the system. The kernel writes `adkos: test
+mode, not secure: for diagnosis only; disks and accounts stay closed` right
+after the boot's origin, and starts no disk driver, `files` or `users`, so no
+disk, account or key is opened; each disk controller's decoding and bus
+mastering are turned off. The shell says the same, then waits until
+`selftest` writes to a channel the kernel gave both (the shell's handle 7)
+or ends, and only then says `shell ready, type help`; its argument is 1 in
+test mode. Commands that need the disk or the accounts fail. Since `files`
+does not start, a base slot on trial is not confirmed: the boot spends one of
+its tries (see [base slots](#base-slots-ab)).
 
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
@@ -376,8 +397,8 @@ zone refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
-failures and `report saved`, and then reads the report back from the
-stick's image.
+failures, `report saved` and then `shell ready`, checks that `files` and
+`users` never ran, and reads the report back from the stick's image.
 
 ## Boot screen
 
@@ -386,12 +407,12 @@ framebuffer (`core/src/screen.rs`), with the terminal font, from just after
 the frame allocator and the kernel's page tables are ready until a program,
 `display`, maps the framebuffer. A machine without a serial port then shows
 how far the boot got and why it stopped: a CPU refused for its microcode, a
-missing IOMMU, an exception or a panic. The framebuffer is mapped with the
-cache type the firmware gives it, as `display` maps it, and only written,
-since reading it is slow: past the last row, writing goes on at the top, and
-the row after the newest line is cleared as it starts. Drawing never waits:
-text that comes while the screen is being drawn, such as an exception's
-report, reaches only the serial port.
+missing IOMMU, an exception or a panic. The framebuffer is mapped
+write-combining, as `display` maps it, and only written, since reading it is
+slow: past the last row, writing goes on at the top, and the row after the
+newest line is cleared as it starts. Drawing never waits: text that comes
+while the screen is being drawn, such as an exception's report, reaches only
+the serial port.
 
 COM1 is probed through its scratch register when it is configured. A port
 that does not answer, or whose transmitter does not empty within 100,000
@@ -705,10 +726,13 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   BGR framebuffers; anything else is reported as no display) and passes base,
   size, width, height and stride in the boot information. The kernel wraps it
   in a display object: `describe` returns the geometry and `map` maps the
-  framebuffer into the caller at a random address, writable and never
-  executable. Device pages are marked so that tearing a process down never
-  frees them. The `display` program checks the mapping by drawing colour bars
-  and reading them back.
+  framebuffer into the caller at a random address, writable, never
+  executable and write-combining: every CPU loads a page attribute table whose
+  entry 1 is write-combining, as Linux does, since the firmware leaves a
+  framebuffer uncached and drawing a full screen one write at a time is slow.
+  Device pages are marked so that tearing a process down never frees them.
+  The `display` program checks the mapping by drawing colour bars and reading
+  them back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
@@ -776,8 +800,8 @@ Until ExitBootServices the firmware alone guards memory from DMA. The loader
 then keeps every IOMMU unit blocking until the kernel takes it over:
 
 - **Before ExitBootServices**, with the kernel and initrd already read, it
-  builds tables for each VT-d unit of segment 0 in pages of the kernel's own
-  memory type, which the kernel never reuses: a root table that lists no
+  builds tables for each VT-d unit of segment 0 in pages it marks as the
+  kernel's, which the kernel never reuses: a root table that lists no
   device, so every device faults, except each device a reserved memory region
   (RMRR) of the DMAR table lists, which is mapped to that region at the
   region's own address, as the firmware needs for an integrated GPU's stolen
@@ -980,8 +1004,15 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands the first xHCI controller (class 0x0c03, BAR 0) to `xhci`
-as an uncached register handle, with DMA, its MSI-X vector and the same
+The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
+to `xhci`: the first that the IOMMU can isolate once the disks and the
+network device are, or else the first whose registers it can claim. Functions
+past a gap in a device's functions count here, because a chipset often puts
+its USB and SATA controllers in one group that cannot be split, while the
+CPU's own USB controller isolates and often follows a missing function. EHCI,
+OHCI and UHCI controllers get no driver, so their registers are reserved like
+those of any function no driver takes. The controller
+comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
 both without knowing where they come from. The driver:
 
@@ -989,8 +1020,15 @@ both without knowing where they come from. The driver:
   resets it, sets up to eight device slots, the device context array (with scratchpad
   buffers when the controller asks for them), a 64-entry command ring and one
   event ring segment on interrupter 0, and starts it with interrupts on;
-- resets every connected port that is not yet enabled, then enables a slot
-  and addresses the device with its port speed;
+- powers every root port the reset left off (controllers with port power
+  control) and waits 200 ms for devices to show up;
+- resets every connected port that is not yet enabled, waits the 10 ms
+  reset recovery of USB 2.0, then enables a slot and addresses the device
+  with its port speed; for a full-speed device it reads the first 8 bytes of
+  the device descriptor and, when the control endpoint takes larger packets
+  (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
+  longer reply would otherwise end as babble; any other size, which USB 2.0
+  does not allow, leaves the device unused (`libs/hid`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
@@ -999,7 +1037,8 @@ both without knowing where they come from. The driver:
   key that was not down in the previous one (US layout with shift, and the
   arrows, home, end and delete as VT sequences, as `input` sends them).
 
-It sleeps on its interrupt between events. The `types_on_a_usb_keyboard`
+It sleeps on its interrupt between events, or polls every 10 ms when it
+was given none. The `types_on_a_usb_keyboard`
 scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
 types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
 key` and the shell's echo of the line.
@@ -1208,17 +1247,29 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-Each time `users` seals a new machine secret, when the disk is set up or
-sealed again to a new TPM, it creates the machine's
-[Secure Boot](secure-boot.md) key: an RSA-2048 key that signs with RSASSA and
-SHA-256, under the storage primary of the seal's profile, whose only
-authorization is a value derived from the new machine secret and which does
-not count towards the TPM's lockout. With it, `users` defines the TPM's
-release index again, written only with this key, writes the key list version
-and floor the loader enforced (read from `/sys/release`), and then seals.
-Once the volume is mounted it keeps the key's blob, pinned to that primary
-as a sealed blob is, in `/users/.secure-boot` (no account name has a dot),
-and on every boot checks that the TPM loads it. `users` prints a
+When `users` seals the disk to a TPM that does not hold its key yet, at
+setup or when the disk is sealed again to a new or cleared TPM, it creates
+the machine's [Secure Boot](secure-boot.md) key: an RSA-2048 key that signs
+with RSASSA and SHA-256, under the storage primary of the seal's profile,
+whose only authorization is a value derived from the volume key
+(`derive(volume key, "adkos secure boot")`; a volume without encryption,
+which has no key, derives it from the machine secret) and which does not
+count towards the TPM's lockout. The value is stored nowhere: `users` holds
+the volume key at setup, at a reseal and when it opens the disk, and keeps
+only the derived value. With it, `users` defines the TPM's release index
+again, written only with this key, writes the key list version and floor the
+loader enforced (read from `/sys/release`), and then seals. Once the volume
+is mounted it keeps the key's blob, pinned to that primary as a sealed blob
+is, in `/users/.secure-boot` (no account name has a dot), and on every boot
+checks that the TPM loads it. A reseal with the recovery code keeps that key
+when the TPM's storage primary is still the one the old seal pins and the
+TPM holds the release index written with the key the header records: it
+reads the index through an HMAC session salted to that primary, seals the
+new machine secret to the values the index holds and records the same key
+in the new header. A changed primary (a new or cleared TPM), a missing index
+or a read the TPM refuses as for another writer gets a new key; any other
+failure, such as a busy TPM, fails the reseal, which the next boot tries
+again. `users` prints a
 fingerprint of it, the first eight bytes of the SHA-256 of its modulus
 (`users secure boot key 0123456789abcdef certified`), and the TPM scenarios
 check that it stays the same on the same TPM and changes with a new one.
@@ -1229,8 +1280,8 @@ written; the signature is taken only with the TPM's HMAC over its answer)
 and `users` keeps it there; a new key gets a new certificate. A kept
 certificate is checked to be byte for byte this key's, not its signature,
 since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
-RSA key; it happens on every new seal, at setup and when the disk is sealed
-to a new TPM.
+RSA key; it happens at setup and when the disk is sealed to a new or
+cleared TPM.
 
 Each sealed blob records a profile: the hash of its PCR bank, policy, session
 and names, and the AES key size of the storage primary that wraps it. When

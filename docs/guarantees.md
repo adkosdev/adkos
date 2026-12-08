@@ -52,8 +52,14 @@ the shared check once instead of every scenario.
 - The first program started at boot gets new code and stack addresses on
   each boot, and a program the kernel restarts gets a new stack on each run:
   `scenario moves_programs_on_every_boot`.
-- Not tested: that the loader also slides the physical window and maps the
-  relocations read only, a row of [Known debt](debt.md#known-debt).
+- The loader puts the physical window at a new address on each boot, read
+  from the page tables through the QEMU monitor, so the guest prints none:
+  `scenario moves_programs_on_every_boot`.
+- The loader relocates only data that it then maps read only through the
+  image, for the kernel too (CR0.WP), checked at boot through the running
+  page tables (the physical window still maps those frames writable, a row
+  of [Known debt](debt.md#known-debt)):
+  `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 
 ## Process and device isolation
 
@@ -281,6 +287,14 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - Planned: key exchange with X25519 and ML-KEM-768, with TLS in item 9 of
   the [roadmap](roadmap.md#roadmap).
+
+## Test mode
+
+- Test mode starts no disk driver, `files` or `users`, turns every undriven
+  disk off, and its shell waits for the report; a normal boot starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+  `scenario shows_every_check_in_selftest`.
 
 ## Proofs and fuzzing
 

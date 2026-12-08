@@ -30,7 +30,7 @@ pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{left_open as speculation_left_open, report_line as speculation};
 pub use trampoline::set_thread_top as set_kernel_stack;
-pub use user::{AddressSpace, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
+pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -42,8 +42,20 @@ const NOT_PRESENT: u64 = 0;
 const HUGE: u64 = 1 << 7;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+/// CR0.WP: read-only pages are read-only for the kernel too.
+const WRITE_PROTECT: u64 = 1 << 16;
 const UNCACHED: u64 = 0b11 << 3;
+/// In a 4 KiB page entry, picks entry 1 of the page attribute table, which
+/// [`PAGE_ATTRIBUTES`] makes write-combining.
+const WRITE_COMBINING: u64 = 1 << 3;
 const NO_EXECUTE: u64 = 1 << 63;
+const PAGE_ATTRIBUTE_TABLE: u32 = 0x277;
+/// The power-on page attribute table with entry 1 write-combining instead
+/// of write-through, as Linux sets entry 1: entries 0 to 7 are write-back,
+/// write-combining, uncached-minus, uncached, write-back, write-through,
+/// uncached-minus and uncached. Write-combining lets the CPU send
+/// framebuffer writes in bursts, where uncached writes go one at a time.
+const PAGE_ATTRIBUTES: u64 = 0x0007_0406_0007_0106;
 const EFER: u32 = 0xc000_0080;
 /// The first four bytes of the CPU vendor string, in EBX of CPUID leaf 0:
 /// "Genu" and "Auth".
@@ -69,6 +81,7 @@ pub fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
+    set_page_attributes();
     interrupts::load();
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
@@ -112,6 +125,26 @@ pub fn protections() -> [(&'static str, bool); 4] {
         ("smap", cr4 & CR4_SMAP != 0),
         ("umip", cr4 & CR4_UMIP != 0),
     ]
+}
+
+/// Whether the running page tables map every page from `start` to `end`
+/// and the kernel itself cannot write any of them. It only reads the
+/// tables: an allocator that answers `None` stops the walk at a missing
+/// table instead of adding one.
+pub fn read_only(start: u64, end: u64) -> bool {
+    let cr0: u64;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
+    let first = start & !(PAGE - 1);
+    cr0 & WRITE_PROTECT != 0
+        && start < end
+        && (first..end).step_by(PAGE as usize).all(|page| {
+            entry(root_table(), page, 0, false, || None).is_some_and(|entry| {
+                // SAFETY: `entry` returns a valid entry of the running page tables.
+                let entry = unsafe { *entry };
+                entry & (PRESENT | WRITABLE) == PRESENT
+            })
+        })
 }
 
 /// Gives the kernel root a table for every upper-half entry, so every root
@@ -420,14 +453,20 @@ pub fn map_registers(
     map_device_page(virtual_address, physical, UNCACHED, allocate)
 }
 
-/// Maps a page of the firmware's framebuffer with the cache type the
-/// firmware's MTRRs give it, usually write-combining, as `display` maps it.
+/// Loads [`PAGE_ATTRIBUTES`]; every CPU must, before it touches a
+/// write-combining page, so that they agree.
+pub(super) fn set_page_attributes() {
+    write_msr(PAGE_ATTRIBUTE_TABLE, PAGE_ATTRIBUTES);
+}
+
+/// Maps a page of the firmware's framebuffer write-combining, as `display`
+/// maps it.
 pub fn map_framebuffer(
     virtual_address: u64,
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
 ) -> bool {
-    map_device_page(virtual_address, physical, 0, allocate)
+    map_device_page(virtual_address, physical, WRITE_COMBINING, allocate)
 }
 
 fn map_device_page(

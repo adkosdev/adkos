@@ -5,7 +5,7 @@
 //! quiet it adds the log, without the shell's lines and with network
 //! addresses scrubbed, as a report to
 //! the reports zone of the USB stick, if there is one, and says whether it
-//! did.
+//! did. Then it tells the shell, which waits for it in test mode.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -18,14 +18,15 @@ use alloc::vec::Vec;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault};
-use adkos_user::{Error, MAX_MESSAGE, clock, read_record, screen, sleep, write};
+use adkos_user::{Error, MAX_MESSAGE, clock, read_record, screen, send, sleep, write};
 
 adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const LOG: u64 = 1;
 const REPORTS: u64 = 2;
-const SCREEN: u64 = 3;
+const DONE: u64 = 3;
+const SCREEN: u64 = 4;
 /// How long the log must stay unchanged before the report is saved.
 const QUIET: u64 = 3000;
 /// The longest the report waits for the log to go quiet.
@@ -72,6 +73,7 @@ fn main(shell: u64) -> u64 {
         Err(Saving::Log) => "report not saved: the log could not be read",
     };
     show(saved);
+    let _ = send(DONE, b"done", None);
     0
 }
 

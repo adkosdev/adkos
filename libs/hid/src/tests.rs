@@ -111,13 +111,29 @@ fn bulk_only_blocks_and_answers_round_trip() {
     status[..4].copy_from_slice(b"USBS");
     status[4] = 7;
     status[8] = 12;
-    assert_eq!(command_status(7, &status), Some(12));
+    assert_eq!(
+        command_status(7, &status),
+        Some(Outcome::Passed { residue: 12 })
+    );
     assert_eq!(command_status(8, &status), None);
     status[12] = 1;
+    assert_eq!(command_status(7, &status), Some(Outcome::Failed));
+    status[12] = 2;
     assert_eq!(command_status(7, &status), None);
     assert_eq!(capacity(&[0, 0, 0x07, 0xff, 0, 0, 2, 0]), Some((2048, 512)));
     assert_eq!(capacity(&[0, 0, 0, 1, 0, 0, 2, 1]), None);
     assert_eq!(capacity(&[0xff; 8]), None);
+}
+
+#[test]
+fn control_packet_sizes_are_only_those_full_speed_allows() {
+    let head = |packet| [18, 1, 0x10, 1, 0, 0, 0, packet];
+    for packet in [8, 16, 32, 64] {
+        assert_eq!(control_packet(&head(packet)), Some(packet));
+    }
+    for packet in [0, 1, 7, 9, 63, 65, 128, 255] {
+        assert_eq!(control_packet(&head(packet)), None);
+    }
 }
 
 #[test]

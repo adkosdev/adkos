@@ -1,5 +1,6 @@
 use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
 use adkos_gpt::device_path;
+use core::cell::RefCell;
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
@@ -503,6 +504,7 @@ const ALLOCATE_ANY_PAGES: u32 = 0;
 const LOADER_DATA: u32 = 2;
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE: u64 = PAGE_SIZE as u64;
+const KEPT_PER_PAGE: usize = PAGE_SIZE / size_of::<Kept>();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
@@ -516,13 +518,10 @@ pub enum MemoryType {
     Unusable,
     AcpiReclaim,
     AcpiNonVolatile,
-    Kernel,
     Other,
 }
 
 impl MemoryType {
-    const KERNEL_CODE: u32 = 0x8000_0000 | u32::from_le_bytes(*b"ADK\0");
-
     const fn from_raw(raw: u32) -> Self {
         match raw {
             1 => Self::LoaderCode,
@@ -535,15 +534,7 @@ impl MemoryType {
             8 => Self::Unusable,
             9 => Self::AcpiReclaim,
             10 => Self::AcpiNonVolatile,
-            Self::KERNEL_CODE => Self::Kernel,
             _ => Self::Other,
-        }
-    }
-
-    const fn raw(self) -> u32 {
-        match self {
-            Self::Kernel => Self::KERNEL_CODE,
-            _ => LOADER_DATA,
         }
     }
 }
@@ -594,6 +585,25 @@ pub struct Firmware {
     image: Handle,
     system_table: &'static SystemTable,
     boot_services: &'static BootServicesTable,
+    kept: RefCell<KeptList>,
+}
+
+/// Pages the kernel keeps for good: its image and the IOMMU tables. They are
+/// allocated as loader data, as some firmware hangs in `ExitBootServices` on
+/// the memory types the specification leaves to the OS, and the loader marks
+/// them as the kernel's in the memory map it hands over.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Kept {
+    pub start: u64,
+    pub pages: u64,
+}
+
+/// The first `len` of `ranges` are in use; once taken, the list is closed.
+#[derive(Debug, Default)]
+struct KeptList {
+    ranges: &'static mut [Kept],
+    len: usize,
+    taken: bool,
 }
 
 impl Firmware {
@@ -606,6 +616,7 @@ impl Firmware {
             image,
             system_table,
             boot_services,
+            kept: RefCell::default(),
         })
     }
 
@@ -1004,11 +1015,7 @@ impl Firmware {
         .checked()
     }
 
-    pub fn allocate_pages(
-        &self,
-        kind: MemoryType,
-        pages: usize,
-    ) -> Result<&'static mut [u8], Status> {
+    pub fn allocate_pages(&self, pages: usize) -> Result<&'static mut [u8], Status> {
         let len = pages
             .checked_mul(PAGE_SIZE)
             .ok_or(Status::OUT_OF_RESOURCES)?;
@@ -1017,7 +1024,7 @@ impl Firmware {
         unsafe {
             (self.boot_services.allocate_pages)(
                 ALLOCATE_ANY_PAGES,
-                kind.raw(),
+                LOADER_DATA,
                 pages,
                 &raw mut address,
             )
@@ -1079,7 +1086,7 @@ impl Firmware {
 
     fn block_disk(&self, handle: Handle) -> Option<BlockDisk> {
         let (io, media) = self.whole_disk_media(handle)?;
-        let bounce = self.allocate_pages(MemoryType::LoaderData, 1).ok()?;
+        let bounce = self.allocate_pages(1).ok()?;
         Some(BlockDisk {
             io,
             media_id: media.id,
@@ -1153,10 +1160,8 @@ impl Firmware {
         let (Some(runtime), Some(name)) = (self.runtime(), variable_name(name)) else {
             return false;
         };
-        let Ok(held) = self.allocate_pages(
-            MemoryType::LoaderData,
-            value.len().saturating_add(1).div_ceil(PAGE_SIZE),
-        ) else {
+        let Ok(held) = self.allocate_pages(value.len().saturating_add(1).div_ceil(PAGE_SIZE))
+        else {
             return false;
         };
         let mut size = held.len();
@@ -1229,7 +1234,7 @@ impl Firmware {
             ((*file).set_position)(file, 0).result()?;
         }
         let size = usize::try_from(size).map_err(|_| Status::LOAD_ERROR)?;
-        let buffer = self.allocate_pages(MemoryType::LoaderData, size.div_ceil(PAGE_SIZE))?;
+        let buffer = self.allocate_pages(size.div_ceil(PAGE_SIZE))?;
         let mut read = size;
         // SAFETY: the buffer has room for `read` bytes, which the firmware never exceeds.
         unsafe { ((*file).read)(file, &raw mut read, buffer.as_mut_ptr()) }.result()?;
@@ -1268,7 +1273,7 @@ impl Firmware {
             .and_then(|slack| size.checked_add(slack))
             .ok_or(Status::OUT_OF_RESOURCES)?
             .div_ceil(PAGE_SIZE);
-        let buffer = self.allocate_pages(MemoryType::LoaderData, pages)?;
+        let buffer = self.allocate_pages(pages)?;
         Ok(MemoryMap {
             buffer,
             size: 0,
@@ -1311,6 +1316,45 @@ impl Firmware {
 }
 
 impl Firmware {
+    /// Allocates `pages` pages that the kernel keeps, see [`Kept`]. Fails
+    /// once [`Firmware::take_kept`] has handed the list over.
+    pub fn allocate_kept(&self, pages: usize) -> Result<&'static mut [u8], Status> {
+        let mut kept = self.kept.borrow_mut();
+        if kept.taken {
+            return Err(Status::UNSUPPORTED);
+        }
+        if kept.len == kept.ranges.len() {
+            let grown = self.allocate_array(
+                kept.len.saturating_mul(2).max(KEPT_PER_PAGE),
+                Kept::default(),
+            )?;
+            for (new, old) in grown.iter_mut().zip(kept.ranges.iter()) {
+                *new = *old;
+            }
+            kept.ranges = grown;
+        }
+        let memory = self.allocate_pages(pages)?;
+        let index = kept.len;
+        let slot = kept.ranges.get_mut(index).ok_or(Status::OUT_OF_RESOURCES)?;
+        *slot = Kept {
+            start: memory.as_ptr().addr() as u64,
+            pages: pages as u64,
+        };
+        kept.len = index.saturating_add(1);
+        Ok(memory)
+    }
+
+    /// Every range allocated with [`Firmware::allocate_kept`], once all are
+    /// allocated: the list closes, and an empty one is all a second call gets.
+    pub fn take_kept(&self) -> &'static [Kept] {
+        let mut kept = self.kept.borrow_mut();
+        kept.taken = true;
+        let len = kept.len;
+        let ranges: &'static mut [Kept] = core::mem::take(&mut kept.ranges);
+        let ranges: &'static [Kept] = ranges;
+        ranges.get(..len).unwrap_or_default()
+    }
+
     pub fn allocate_array<T: Copy>(
         &self,
         len: usize,
@@ -1321,7 +1365,7 @@ impl Firmware {
             .checked_mul(size_of::<T>())
             .ok_or(Status::INVALID_PARAMETER)?;
         let pages = bytes.div_ceil(PAGE_SIZE).max(1);
-        let memory = self.allocate_pages(MemoryType::LoaderData, pages)?;
+        let memory = self.allocate_pages(pages)?;
         let base = memory.as_mut_ptr().cast::<T>();
         for index in 0..len {
             // SAFETY: the allocation holds at least `len` values of `T`, aligned to a page.

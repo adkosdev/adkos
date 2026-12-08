@@ -23,7 +23,7 @@ use core::fmt::{self, Write};
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
 use adkos_keys::List;
-use uefi::{Firmware, Handle, MemoryType, PAGE, PAGE_SIZE, Status, SystemTable};
+use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
 /// How long a boot error stays on the screen before the loader returns to
 /// the firmware, which often clears the screen at once with its own message.
@@ -423,6 +423,8 @@ fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
     })
 }
 
+/// A kernel with a relocation outside the data it gets read only afterwards.
+const UNPROTECTED: BootError = BootError::KernelInvalid(adkos_elf::Error::UnsupportedRelocation);
 const OVERFLOW: BootError = BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow);
 
 /// The `len` bytes of `image` at virtual `address`, where `image` starts at
@@ -444,12 +446,17 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     } = layout(file)?;
     let random = x86_64::random(firmware.random());
     let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
-    let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
+    let image = firmware.allocate_kept(pages)?;
     image.fill(0);
     for segment in executable.segments() {
         place(image, base, segment.address, segment.data.len())?.copy_from_slice(segment.data);
     }
+    let (protected_start, protected_end) =
+        executable.read_only_after_relocation().ok_or(UNPROTECTED)?;
     for (target, addend) in executable.relocations() {
+        if target < protected_start || target.saturating_add(8) > protected_end {
+            return Err(UNPROTECTED);
+        }
         place(image, base, target, 8)?.copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
     }
     let physical = image.as_ptr().addr() as u64;
