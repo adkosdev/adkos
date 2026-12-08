@@ -865,12 +865,10 @@ impl Tpm {
     }
 
     fn random(&mut self, out: &mut [u8]) -> Result<(), Failure> {
-        for chunk in out.chunks_mut(SECRET) {
-            let count = u16::try_from(chunk.len()).unwrap_or(0);
-            let answer = self.call(&adkos_tpm::random(count))?;
-            adkos_tpm::mix_random(chunk, &answer).map_err(|_| "random")?;
-        }
-        Ok(())
+        adkos_tpm::mix_random(out, |command| self.call(command)).map_err(|error| match error {
+            adkos_tpm::RandomError::Call(failure) => failure,
+            adkos_tpm::RandomError::Answer(_) => "random",
+        })
     }
 
     /// Defines the boot counter if it is missing and moves it on once, so

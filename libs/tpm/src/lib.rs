@@ -1097,18 +1097,48 @@ pub fn handle(response: &[u8]) -> Result<u32, u32> {
     body(response)?.u32().ok_or(MALFORMED)
 }
 
-/// Mixes the bytes of a `GetRandom` response into `into` by XOR, so the
-/// result is as strong as the stronger of the two sources. A response with
-/// fewer or more bytes than `into` is malformed and leaves `into` unchanged.
-pub fn mix_random(into: &mut [u8], response: &[u8]) -> Result<(), u32> {
-    let bytes = body(response)?.sized().ok_or(MALFORMED)?;
-    if bytes.len() != into.len() {
+/// The most bytes one `GetRandom` asks for: a SHA-256 digest, which every
+/// TPM returns at once.
+pub const RANDOM_CHUNK: usize = 32;
+
+/// Why [`mix_random`] stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RandomError<E> {
+    /// Sending the command failed.
+    Call(E),
+    /// The TPM refused, or answered with another number of bytes than asked.
+    Answer(u32),
+}
+
+/// Mixes TPM randomness into every byte of `into` by XOR, so the result is
+/// as strong as the stronger of the two sources. `call` sends a command to
+/// the TPM and returns its response; each command asks for at most
+/// [`RANDOM_CHUNK`] bytes. On an error `into` may be partly mixed, so the
+/// caller drops it.
+pub fn mix_random<E>(
+    into: &mut [u8],
+    mut call: impl FnMut(&[u8]) -> Result<Vec<u8>, E>,
+) -> Result<(), RandomError<E>> {
+    for chunk in into.chunks_mut(RANDOM_CHUNK) {
+        let count = u16::try_from(chunk.len()).map_err(|_| RandomError::Answer(MALFORMED))?;
+        let response = call(&random(count)).map_err(RandomError::Call)?;
+        let bytes = random_answer(&response, chunk.len()).map_err(RandomError::Answer)?;
+        chunk
+            .iter_mut()
+            .zip(bytes)
+            .for_each(|(byte, mixed)| *byte ^= mixed);
+    }
+    Ok(())
+}
+
+/// The `count` random bytes of a `GetRandom` response, with nothing after them.
+fn random_answer(response: &[u8], count: usize) -> Result<&[u8], u32> {
+    let mut reader = body(response)?;
+    let bytes = reader.sized().ok_or(MALFORMED)?;
+    if bytes.len() != count || !reader.0.is_empty() {
         return Err(MALFORMED);
     }
-    into.iter_mut()
-        .zip(bytes)
-        .for_each(|(byte, mixed)| *byte ^= mixed);
-    Ok(())
+    Ok(bytes)
 }
 
 /// The allocated banks, among SHA-256 and SHA-384, that hold every PCR of

@@ -158,9 +158,10 @@ the shared check once instead of every scenario.
 - Every source changes the output, so no single one is trusted:
   `kernel/src/random.rs::every_source_changes_the_output`,
   `kernel/src/random.rs::keystream_matches_rfc_8439`.
-- `users` mixes the TPM's `GetRandom` into every byte it draws, and refuses
-  an answer of the wrong length:
-  `libs/tpm/src/tests.rs::tpm_randomness_is_mixed_into_every_byte_and_a_wrong_length_is_refused`.
+- `users` mixes the TPM's `GetRandom` into every byte of the secrets it
+  draws, and refuses an answer of another length:
+  `libs/tpm/src/tests.rs::tpm_randomness_is_mixed_into_every_byte_in_chunks`,
+  `libs/tpm/src/tests.rs::a_tpm_answer_of_another_length_or_with_more_after_it_is_refused`.
 
 ## Secrets as kernel objects
 
