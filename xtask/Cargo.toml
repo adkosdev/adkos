@@ -7,11 +7,13 @@ publish.workspace = true
 
 [dependencies]
 adkos-console.workspace = true
+adkos-crypto.workspace = true
 adkos-fs.workspace = true
 adkos-gpt.workspace = true
 adkos-initrd.workspace = true
 adkos-keys.workspace = true
 adkos-sign.workspace = true
+adkos-vault.workspace = true
 
 [lints]
 workspace = true

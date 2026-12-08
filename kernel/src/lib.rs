@@ -559,8 +559,7 @@ const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
     let weight = |id| match id {
         SHELL => 8,
-        FILES => 4,
-        USERS => 2,
+        FILES | USERS => 4,
         _ => 1,
     };
     let quota = |id| process::Quota {
@@ -2070,11 +2069,11 @@ mod tests {
         let kernel = process::RESERVE_PAGES
             + process::kernel_pages(SERVICE)
             + 4 * process::kernel_pages(alone);
-        let records = 1600 / process::RECORDS_PER_PAGE;
-        let free = kernel + 1600 + records;
+        let records = 2304 / process::RECORDS_PER_PAGE;
+        let free = kernel + 2304 + records;
         let pages = ids.map(|id| service(free, &ids, id).pages);
-        assert_eq!(pages, [800, 400, 200, 100, 100]);
-        assert_eq!(pages.iter().sum::<u64>(), 1600);
+        assert_eq!(pages, [1024, 512, 512, 128, 128]);
+        assert_eq!(pages.iter().sum::<u64>(), 2304);
         assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
         assert_eq!(service(free, &ids, SHELL).programs, SERVICE.programs);
         assert_eq!(service(free, &ids, FILES).programs, 0);
