@@ -67,6 +67,26 @@ fn probe<const N: usize>(name: &str, samples: usize, fixed: [u8; N], op: impl Fn
             welch(&times, 0.5),
             welch(&times, 0.99),
         );
+        let cutoff = med[med.len() * 9 / 10];
+        let mut groups = [(0f64, 0f64, 0f64); 4];
+        for pair in times.windows(2) {
+            let (prev, cur) = (pair[0], pair[1]);
+            if cur.1 <= cutoff {
+                let g = usize::from(prev.0) * 2 + usize::from(cur.0);
+                groups[g].0 += cur.1 as f64;
+                groups[g].1 += 1.0;
+                groups[g].2 += (cur.1 as f64).powi(2);
+            }
+        }
+        let mean = |g: usize| {
+            let (sum, n, sq) = groups[g];
+            let m = sum / n;
+            format!("{m:.1}±{:.2}", ((sq / n - m * m) / n).sqrt())
+        };
+        println!(
+            "GROUP {name:<28} seed={seed} FF={} RF={} FR={} RR={}",
+                mean(0), mean(2), mean(1), mean(3)
+        );
     }
 }
 
@@ -96,24 +116,22 @@ fn probe_sealing_parts() {
     let mac: [u8; 32] = key[32..].try_into().unwrap();
     let cipher: [u8; 32] = key[..32].try_into().unwrap();
 
-    probe("null copy 32", n, scattered::<32>(), |k| {
-        black_box(*black_box(k));
-    });
-    probe("xor fold 32", n, scattered::<32>(), |k| {
-        black_box(k.iter().fold(0u8, |a, b| a ^ b));
-    });
+    probe("counter 64 (key varies)", n, cipher, |k| counter64(k));
     probe("aes key schedule", n, cipher, |k| {
         black_box(Aes256::new(k));
     });
     probe("aes encrypt block", n, scattered::<16>(), |b| {
         black_box(Aes256::new(&cipher).encrypt(b));
     });
-    probe("counter 64 (key varies)", n, cipher, |k| counter64(k));
-    probe("hmac msg 64 varies", n, scattered::<64>(), |m| {
-        black_box(adkos_crypto::hmac(&mac, &[&[0; 16], m]));
-    });
-    probe("sha512 msg 64 varies", n, scattered::<64>(), |m| {
-        black_box(adkos_sign::sha512(m));
+    let mut seeds = Random(77);
+    let pool: Vec<Aes256> = (0..64).map(|i| Aes256::new(&if i == 0 { cipher } else { seeds.bytes() })).collect();
+    probe("encrypt 4 blocks, prebuilt key", n, [0u8; 1], |i| {
+        let c = &pool[usize::from(i[0]) % 64];
+        let mut block = [0u8; 16];
+        for _ in 0..4 {
+            black_box(c.encrypt(black_box(&block)));
+            block[15] = block[15].wrapping_add(1);
+        }
     });
     probe("seal cipher key", n, cipher, |c| {
         let mut k = key;
