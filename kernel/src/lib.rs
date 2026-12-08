@@ -661,7 +661,7 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let [storage, staging] = users(system, tpm);
+        let files_ends = users(system, tpm);
         let text = display.map(|display| screen(system, display));
         let reports = selftest.then(|| grant_selftest(system, text));
         for &function in &functions {
@@ -690,8 +690,7 @@ fn start_drivers(
                 system.grant(id, sockets, both);
             }
         }
-        system.grant(FILES, storage, both);
-        system.grant(FILES, staging, both);
+        let _ = files_ends.map(|end| system.grant(FILES, end, both));
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);
         }
