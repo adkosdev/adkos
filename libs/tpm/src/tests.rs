@@ -168,6 +168,67 @@ fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_
     assert_eq!(expected_len(&created), Some(created.len()));
 }
 
+/// A TPM that answers each `GetRandom` with the bytes `answer` makes for
+/// the count it was asked, and records the counts.
+fn random_tpm<'a>(
+    asked: &'a mut Vec<u16>,
+    answer: impl Fn(u16) -> Vec<u8> + 'a,
+) -> impl FnMut(&[u8]) -> Result<Vec<u8>, &'static str> + 'a {
+    move |command| {
+        let count = u16::from_be_bytes([command[10], command[11]]);
+        asked.push(count);
+        Ok(response(0, &answer(count)))
+    }
+}
+
+fn sized(bytes: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+    [&len.to_be_bytes()[..], bytes].concat()
+}
+
+#[test]
+fn tpm_randomness_is_mixed_into_every_byte_in_chunks() {
+    let mut drawn = [0x0f; 70];
+    let mut asked = Vec::new();
+    let tpm = random_tpm(&mut asked, |count| sized(&vec![0xff; usize::from(count)]));
+    assert_eq!(mix_random(&mut drawn, tpm), Ok(()));
+    assert_eq!(drawn, [0xf0; 70]);
+    assert_eq!(asked, [32, 32, 6]);
+}
+
+#[test]
+fn a_tpm_answer_of_another_length_or_with_more_after_it_is_refused() {
+    for answer in [&[0, 1, 5][..], &[0, 3, 5, 6, 7], &[0, 2, 5, 6, 7]] {
+        let mut asked = Vec::new();
+        let mut drawn = [0; 2];
+        let tpm = random_tpm(&mut asked, |_| answer.to_vec());
+        assert_eq!(
+            mix_random(&mut drawn, tpm),
+            Err(RandomError::Answer(MALFORMED))
+        );
+    }
+    let mut drawn = [0; 2];
+    let refused = |_: &[u8]| Ok::<_, &str>(response(INITIALIZE, &[]));
+    assert_eq!(
+        mix_random(&mut drawn, refused),
+        Err(RandomError::Answer(INITIALIZE))
+    );
+    let mut calls = 0;
+    let fails_second = |_: &[u8]| {
+        calls += 1;
+        if calls == 2 {
+            Err("busy")
+        } else {
+            Ok(response(0, &sized(&[1; 32])))
+        }
+    };
+    let mut drawn = [0; 64];
+    assert_eq!(
+        mix_random(&mut drawn, fails_second),
+        Err(RandomError::Call("busy"))
+    );
+}
+
 #[test]
 fn responses_are_checked_and_parsed() {
     assert_eq!(handle(&response(0, &[0x80, 0, 0, 2, 9])), Ok(0x8000_0002));
@@ -175,11 +236,6 @@ fn responses_are_checked_and_parsed() {
     assert_eq!(done(&response(INITIALIZE, &[])), Err(INITIALIZE));
     assert!(policy_failed(0x99d) && policy_failed(0x09d));
     assert!(!policy_failed(0x9a2) && !policy_failed(INITIALIZE));
-    assert_eq!(random_bytes(&response(0, &[0, 2, 5, 6])), Ok(&[5, 6][..]));
-    assert_eq!(random_bytes(&response(0, &[0, 3, 5, 6])), Err(MALFORMED));
-    let mut short = response(0, &[0, 1, 5]);
-    short.pop();
-    assert_eq!(random_bytes(&short), Err(MALFORMED));
     let blob = [0, 2, 1, 2, 0, 1, 3];
     assert!(load(0x8000_0000, &blob).is_some_and(|command| command.ends_with(&blob)));
     assert_eq!(load(0x8000_0000, &blob[..5]), None);

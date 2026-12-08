@@ -110,8 +110,12 @@ authority for both loaders.
 
 1. The signing key in the TPM, created and used by `users` (`libs/tpm`).
 2. The TPM event log and the Secure Boot state in the boot information.
-   Done: boot information version 9 and `/sys/secureboot`
-   ([boot.md](boot.md)).
+   Done: boot information version 9 and `/sys/secureboot`; version 10
+   passes the loader, and `users` reads it and the log and checks that the
+   loader is the last application measured into PCR 4 ([boot.md](boot.md)).
+   The log is only the loader's copy, not replayed against the TPM: `users`
+   checks it only once the TPM released the machine secret to this boot's
+   PCR 4, so a log that names another loader cannot get that one signed.
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
    Started: `libs/secure-boot` computes the SHA-256 Authenticode hash of a
