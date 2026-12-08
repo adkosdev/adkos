@@ -762,7 +762,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
   antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768, and
   everything scaled 2x when the screen would hold more than 160x64 cells),
-  wrapping long lines and scrolling. The text is UTF-8 and may carry the
+  wrapping long lines and scrolling. Scrolling and erasing redraw only the
+  cells that change and never read the framebuffer back, which is very slow
+  on a GPU's uncached or write-combining memory. The text is UTF-8 and may carry the
   small set of VT escape sequences that `libs/console` documents: ink and
   paper colors, cursor moves along the line, erasing the rest of a row and
   clearing the screen. A character the font lacks is drawn as `?`. The

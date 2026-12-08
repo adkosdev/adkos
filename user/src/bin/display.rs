@@ -41,7 +41,6 @@ fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
 struct Cells<'a> {
     framebuffer: &'a mut Framebuffer,
     scale: usize,
-    rows: usize,
 }
 
 impl Cells<'_> {
@@ -88,18 +87,6 @@ impl Screen for Cells<'_> {
             }
         }
     }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
-    )]
-    fn scroll(&mut self) {
-        let paper = pixel(self.framebuffer, BACKGROUND);
-        let height = HEIGHT * self.scale;
-        let top = self.margin();
-        self.framebuffer
-            .scroll(top..top + self.rows * height, height, paper);
-    }
 }
 
 fn main(_: u64) -> u64 {
@@ -121,7 +108,6 @@ fn main(_: u64) -> u64 {
     }
     let scale = scale(&framebuffer);
     let mut grid = grid(&framebuffer, scale);
-    let (_, rows) = grid.size();
     let paper = pixel(&framebuffer, BACKGROUND);
     for y in 0..framebuffer.height {
         for x in 0..framebuffer.width {
@@ -133,7 +119,6 @@ fn main(_: u64) -> u64 {
         &mut Cells {
             framebuffer: &mut framebuffer,
             scale,
-            rows,
         },
     );
     let Some(line) = report(&framebuffer, &grid, scale) else {
@@ -157,7 +142,6 @@ fn main(_: u64) -> u64 {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,
                 scale,
-                rows,
             };
             grid.write(data.0, &mut cells);
         }
