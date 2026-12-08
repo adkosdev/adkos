@@ -209,11 +209,7 @@ impl Platform for Machine {
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-        let mut ranges = Vec::from([(arch::local_apic(), PAGE), CHIPSET]);
-        if let Some(topology) = *ROUTING.lock() {
-            let io_apics = topology.controllers.iter().flatten();
-            ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));
-        }
+        let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::region());
         ranges
@@ -232,7 +228,7 @@ impl Platform for Machine {
         if !table.is_multiple_of(16) {
             return None;
         }
-        let entry = with_exposed_provenance_mut::<u32>(map_page(table)? as usize);
+        let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
         let vector = arch::claim_vector(owner)?;
         let address = iommu::message_address(pci, vector)?;
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
@@ -249,7 +245,7 @@ impl Platform for Machine {
     }
 
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
-        route_legacy(line, owner)
+        arch::route_legacy(line, owner)
     }
 }
 
@@ -261,24 +257,13 @@ const TIMER_HZ: u32 = 100;
 /// A tick in milliseconds; `TIMER_HZ` divides 1000.
 const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 const PAGE: u64 = 4096;
-/// The top of the 32-bit space, which x86 chipsets keep for their own
-/// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
-/// the firmware's flash.
-const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
 const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
 const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
-static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
 /// The chipset's power management, timer and event ports the FADT lists.
 static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
-const SELECT: usize = 0;
-const WINDOW: usize = 4;
-const VERSION: u32 = 1;
-const REDIRECTIONS: u32 = 0x10;
-const LOW_ACTIVE: u32 = 1 << 13;
-const LEVEL: u32 = 1 << 15;
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -287,72 +272,15 @@ fn place_registers(random: Option<u64>) {
     REGISTERS_NEXT.store(start, Ordering::Relaxed);
 }
 
-fn map_page(physical: u64) -> Option<u64> {
+/// Maps the page of device registers at `physical` and returns the address
+/// of `physical` in it.
+fn map_register_page(physical: u64) -> Option<u64> {
     let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
     let end = REGISTERS
         .load(Ordering::Relaxed)
         .saturating_add(REGISTERS_SIZE);
     (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
         .then_some(page.saturating_add(physical % PAGE))
-}
-
-struct IoApic(*mut u32);
-
-impl IoApic {
-    fn read(&self, register: u32) -> u32 {
-        // SAFETY: the pointer is a mapped, uncached I/O APIC register window; the select and window registers are 16 bytes apart.
-        unsafe {
-            self.0.add(SELECT).write_volatile(register);
-            self.0.add(WINDOW).read_volatile()
-        }
-    }
-
-    fn write(&self, register: u32, value: u32) {
-        // SAFETY: as in `read`.
-        unsafe {
-            self.0.add(SELECT).write_volatile(register);
-            self.0.add(WINDOW).write_volatile(value);
-        }
-    }
-}
-
-fn route_legacy(line: u8, owner: u32) -> Option<u8> {
-    let topology = (*ROUTING.lock())?;
-    let route = *topology.isa.get(usize::from(line))?;
-    for controller in topology.controllers.iter().flatten() {
-        let Some(window) = map_page(controller.address) else {
-            continue;
-        };
-        let apic = IoApic(with_exposed_provenance_mut(window as usize));
-        let entries = (apic.read(VERSION) >> 16 & 0xff).saturating_add(1);
-        let Some(index) = route
-            .gsi
-            .checked_sub(controller.base)
-            .filter(|&index| index < entries)
-        else {
-            continue;
-        };
-        let vector = arch::claim_vector(owner)?;
-        let destination = (arch::message_address() >> 12 & 0xff) as u32;
-        let mut low = u32::from(vector);
-        if route.low_active {
-            low |= LOW_ACTIVE;
-        }
-        if route.level {
-            low |= LEVEL;
-        }
-        let entry = iommu::io_apic_entry(controller.id, vector, route.level)?;
-        let high = if entry == 0 {
-            destination << 24
-        } else {
-            (entry >> 32) as u32
-        };
-        let redirection = REDIRECTIONS.saturating_add(index.saturating_mul(2));
-        apic.write(redirection.saturating_add(1), high);
-        apic.write(redirection, low | entry as u32);
-        return Some(vector);
-    }
-    None
 }
 
 struct Firmware<'a> {
@@ -410,7 +338,7 @@ fn discover(
                 ..Topology::new()
             }
         });
-    *ROUTING.lock() = Some(topology);
+    arch::keep_routing(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
         *CHIPSET_PORTS.lock() = ports;
