@@ -33,18 +33,22 @@ Secure Boot; the TPM is a [hardware minimum](FOUNDATIONS.md#hardware-target).
   release index ([TPM hardening](tpm.md#rollback)). The private half never
   leaves the TPM. Its blob, which only this TPM can load, is kept in the
   encrypted volume.
-- **Who can use it.** Its only authorization is a random 32-byte value
-  created with the key and kept in the encrypted volume beside its blob
-  (`/users/.secure-boot-auth`), proved through a salted HMAC session, so
-  the value never crosses the bus. Whoever opens the volume on this
-  machine, with the disk password and the TPM's release or with the
-  recovery code, can sign. A stolen disk alone cannot, since only this TPM
-  loads the blob, and another system started from a USB stick on this
-  machine cannot without opening the volume. The value is not derived from
-  the machine secret because the key must outlive it: enrolment changes
-  PCR 7, so the old machine secret is never released again, and a reseal
-  with the recovery code seals a new one while keeping the key the firmware
-  now trusts.
+- **Who can use it.** Its only authorization is a value derived from the
+  volume key (`derive(volume key, "adkos secure boot")`), proved through a
+  salted HMAC session, so the value never crosses the bus; it is stored
+  nowhere, as [secrets are never kept in plain files](FOUNDATIONS.md#security-model).
+  `users` signs only on a boot the TPM released the machine secret to,
+  that is this loader, this Secure Boot state and no boot options. But
+  whoever opens the volume can derive the value: with the disk password, or
+  with the recovery code alone, even from another system started on this
+  machine, and so can a compromised `files` service, which holds the volume
+  key. A stolen disk alone cannot sign, since only this TPM loads the blob.
+  The value is not derived from the machine secret because the key must
+  outlive it: enrolment changes PCR 7, so the old machine secret is never
+  released again, and a reseal with the recovery code seals a new one while
+  keeping the key the firmware now trusts. The wider reach is a row of
+  [Known debt](debt.md#known-debt), until predicting PCR 7 binds the key to
+  a measured boot again.
 - **Why RSA-2048.** It is the only key type every UEFI firmware verifies,
   and it alone decides which loader runs. The principle allows it only as
   an exception the firmware fixes: a forged signature lets a loader run but
@@ -101,10 +105,11 @@ boot information shows Secure Boot on with our certificate as `PK`. A boot
 with Secure Boot off, or with someone else's keys, never gets a new seal.
 Predicting PCR 7 from the event log, so no code is needed, comes later. A
 reseal keeps the Secure Boot key when the header records the key that
-writes the release index and this TPM still holds that index: it seals the
-new machine secret to the index as it stands, and the new header records the
-same key, so the enrolled key keeps signing and keeps raising the index.
-Only a new or cleared TPM gets a new key. The reseal on the first boot after
+writes the release index, the TPM's storage primary is the one the old seal
+pins, and this TPM still holds that index: it seals the new machine secret
+to the index as it stands, and the new header records the same key, so the
+enrolled key keeps signing and keeps raising the index. Only a new or
+cleared TPM, or a deleted index, gets a new key. The reseal on the first boot after
 enrolment itself comes next.
 
 ## Updates
@@ -164,8 +169,8 @@ authority for both loaders.
    mode, checks that a later boot runs the signed loader with Secure Boot
    on, and that an unsigned loader is refused.
 5. The reseal after enrolment, and the reseal before a loader update.
-   Started: the key's auth value is a random secret kept in the volume, and
-   a reseal with the recovery code keeps the key while the TPM holds the
+   Started: the key's auth value is derived from the volume key, and a
+   reseal with the recovery code keeps the key while the TPM holds the
    release index the header records.
 
 Two steps need parts of the [roadmap](roadmap.md) that do not exist yet: the

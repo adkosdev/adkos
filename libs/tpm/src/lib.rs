@@ -1083,6 +1083,16 @@ pub const fn wrong_auth(code: u32) -> bool {
     code & 0xbf == 0x8e
 }
 
+/// Whether `code` refuses a session's HMAC, for any session: the
+/// `TPM_RC_AUTH_FAIL` of [`wrong_auth`], or `TPM_RC_BAD_AUTH`, which an
+/// object outside the lockout, as the owner hierarchy, answers. The HMAC
+/// covers the names of the command's handles, so an index named otherwise
+/// than the caller expects is refused this way too.
+#[must_use]
+pub const fn refused_auth(code: u32) -> bool {
+    wrong_auth(code) || code & 0xbf == 0xa2
+}
+
 /// `TPM_RC_LOCKOUT`: too many wrong auth values, so the TPM refuses every
 /// object whose failures it counts until its lockout recovery time passes.
 pub const LOCKOUT: u32 = 0x921;

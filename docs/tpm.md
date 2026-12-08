@@ -19,14 +19,14 @@ the key list version, then the floor, each a big-endian `u64`.
 
 - **Only a genuine boot raises them.** The index is written only through a
   policy (`TPMA_NV_POLICYWRITE`): `PolicySecret` with the machine's
-  [Secure Boot](secure-boot.md) key, whose auth value is a random secret
-  kept in the encrypted volume and is proved through a salted HMAC session,
-  so it never crosses the bus. The policy is part of the index's name, so an index
+  [Secure Boot](secure-boot.md) key, whose auth value is derived from the
+  volume key and is proved through a salted HMAC session, so it never
+  crosses the bus. The policy is part of the index's name, so an index
   someone deletes and defines again in its place, with the same name, can
   only be written with that key; with any other policy its name changes and
   the seal's `PolicyNV` fails. `users` computes the key's name from the
   public area in its own blob, never from the TPM's answer. The loader cannot write it, since it never
-  opens the volume that holds the key's auth value: it passes the version and floor it accepted to `users` in the
+  holds the volume key the key's auth value is derived from: it passes the version and floor it accepted to `users` in the
   boot information, and `users` raises the index, never lowers it, once it
   has released the secret and loaded the key, writing the larger of each
   value it reads from the index and the loader's. The index is read with the owner hierarchy's empty auth
@@ -61,11 +61,14 @@ the key list version, then the floor, each a big-endian `u64`.
   TPM refuses the secret, as it does when the index is deleted and not
   defined again. A seal at setup or after a new TPM makes a new Secure Boot
   key and defines the index again for it; a reseal with the recovery code
-  on a TPM that still holds the index written with the key the header
-  records keeps that key and seals to the index as it stands. Whoever holds
-  the owner hierarchy's empty auth can delete the index, and the next boot
-  then needs the recovery code, which seals the disk again with a new key
-  and leaves the accounts bound to the old machine secret unavailable.
+  keeps the key the header records when the TPM's storage primary is the
+  one the old seal pins and the TPM holds the index written with that key,
+  and seals to the index as it stands. Whoever holds the owner hierarchy's
+  empty auth can delete the index, and the next boot then needs the
+  recovery code, which seals the disk again with a new key and leaves the
+  accounts bound to the old machine secret unavailable; after enrolment the
+  key the firmware trusts is then lost, and enrolment is done again in
+  setup mode.
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.
@@ -126,7 +129,8 @@ sealed from now on, as far as the TPM allows:
    when it seals the disk to a TPM that does not hold the index yet, writes
    the values in force and seals to them; a reseal on a TPM that holds the
    index the header records keeps the key and seals to the values the index
-   holds, read through a salted HMAC session. When the loader enforces higher values than the index
+   holds, read through an HMAC session salted to the primary the old seal
+   pins, which `users` first checks is the TPM's primary. When the loader enforces higher values than the index
    holds (an update raised them), `users` seals the same machine secret to
    them as the disk opens, `files` stores that header, and once the volume
    is mounted `users` writes the index with the key whose name the header's
