@@ -1190,7 +1190,8 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     drop(session);
-    raises_the_release_index(esp)
+    raises_the_release_index(esp)?;
+    opens_after_a_cut_raise(esp)
 }
 
 /// A release that raises the security floor raises the TPM's release index
@@ -1207,6 +1208,47 @@ fn raises_the_release_index(esp: &Path) -> Result {
         opens_the_disk(&mut session, DISK_PASSWORD)?;
         session.expect("adkos: process 9 says disk open")?;
         session.sees(&format!("adkos: process 18 says {expected}"))?;
+    }
+    Ok(())
+}
+
+/// A raise cut short by a power loss after `files` stored the raised header,
+/// before the TPM's release index holds the raised values, needs no recovery
+/// code: the seal opens under either the values the index holds or the
+/// raised ones, so the next boot opens with the password alone and raises
+/// the index, and the boot after opens with the raised values and seals the
+/// header to them alone. Stopping the machine once `files` reports the
+/// header races `users` raising the index; a lost race leaves the index
+/// raised, so the next boot raises nothing and the scenario fails: the race
+/// can cause a false failure, never a false pass.
+fn opens_after_a_cut_raise(esp: &Path) -> Result {
+    build::sign_release(esp, &build::signing_seed()?, (2, 2))?;
+    let disk = Machine::new(esp.to_path_buf()).disk();
+    slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
+    let boot = || Machine::new(esp.to_path_buf()).crb_tpm().kept_disk().boot();
+    let mut cut = boot()?;
+    opens_the_disk(&mut cut, DISK_PASSWORD)?;
+    cut.sees("adkos: process 14 says files replaced the volume header")?;
+    cut.monitor("stop")?;
+    cut.reject("users release raised")?;
+    drop(cut);
+    let mut raised = boot()?;
+    opens_the_disk(&mut raised, DISK_PASSWORD)?;
+    raised.expect("adkos: process 9 says disk open")?;
+    raised.sees("adkos: process 18 says users release raised keys=1 floor=2")?;
+    drop(raised);
+    for replaced in [true, false] {
+        let mut after = boot()?;
+        opens_the_disk(&mut after, DISK_PASSWORD)?;
+        after.expect("adkos: process 9 says disk open")?;
+        after.sees("adkos: process 18 says users ok tpm=yes")?;
+        after.sees("adkos: process 18 says users secure boot key")?;
+        after.reject("users release raised")?;
+        if replaced {
+            after.sees("adkos: process 14 says files replaced the volume header")?;
+        } else {
+            after.reject("files replaced the volume header")?;
+        }
     }
     Ok(())
 }
