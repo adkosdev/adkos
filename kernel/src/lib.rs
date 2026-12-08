@@ -935,14 +935,35 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
-    let usb = functions
-        .iter()
-        .filter(|pci| pci.class == pci::USB_CLASS)
-        .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)));
-    if let Some((registers, pci)) = usb {
+    if let Some((registers, pci)) = usb_controller(platform, &hardware, claims) {
         hardware.push((USB, registers, pci));
     }
     (hardware, blocks, net)
+}
+
+/// The USB controller `xhci` drives: the first the IOMMU can isolate once the
+/// devices already `driven` are, or else the first whose registers can be
+/// claimed. A chipset often shares one group between its USB and SATA
+/// controllers, while the CPU's own USB controller isolates; that one often
+/// follows a missing function, so functions past a gap count here.
+fn usb_controller(
+    platform: &mut impl Platform,
+    driven: &[Driven],
+    claims: &mut pci::Claims,
+) -> Option<(process::Object, process::Pci)> {
+    for (_, _, pci) in driven {
+        platform.isolate(pci);
+    }
+    let mut controllers: Vec<_> = pci::enumerate(platform, true)
+        .into_iter()
+        .filter(|pci| pci.class == pci::USB_CLASS)
+        .collect();
+    if let Some(isolated) = controllers.iter().position(|pci| platform.isolate(pci)) {
+        controllers.rotate_left(isolated);
+    }
+    controllers
+        .iter()
+        .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)))
 }
 
 /// `files` gets the number of block devices in the low byte and the base slot
@@ -1980,6 +2001,7 @@ mod tests {
         let functions = [xhci(2), xhci(3)];
         let mut platform = FakePlatform::new();
         for (device, base) in [(2_u32, 0x10_0000), (3, 0xfebd_0000)] {
+            add_xhci(&mut platform, device << 11);
             platform.config.insert(0x8000_0004 | device << 11, 0x0006);
             platform.config.insert(0x8000_0010 | device << 11, base);
             platform
@@ -2000,6 +2022,40 @@ mod tests {
         assert_eq!(driven, [(USB, registers, xhci(3))]);
         assert_eq!(platform.config[&0x8000_1004], 0);
         assert_eq!(platform.config[&0x8000_1804], 0x0006);
+    }
+
+    /// Gives the fake function at configuration `address` the identity of
+    /// QEMU's xHCI controller.
+    fn add_xhci(platform: &mut FakePlatform, address: u32) {
+        platform.config.insert(0x8000_0000 | address, 0x000d_1b36);
+        platform.config.insert(0x8000_0008 | address, 0x0c03_3000);
+    }
+
+    #[test]
+    fn the_usb_controller_the_iommu_isolates_is_driven_even_past_a_gap() {
+        let shared = 2_u32 << 11;
+        let own = 3 << 11 | 2 << 8;
+        let mut platform = FakePlatform::new();
+        platform.config.insert(0x8000_0000 | 3 << 11, 0x1485_1022);
+        platform.config.insert(0x8000_000c | 3 << 11, 0x0080_0000);
+        for (address, base) in [(shared, 0xfebd_0000), (own, 0xfebe_0000)] {
+            add_xhci(&mut platform, address);
+            platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform.config.insert(0x8000_0010 | address, base);
+            platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        }
+        platform.iommu = Some(vec![3]);
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &[], claims);
+        let [(id, _, pci)] = driven.as_slice() else {
+            panic!("one controller should be driven: {driven:?}");
+        };
+        assert_eq!((*id, pci.device, pci.function), (USB, 3, 2));
     }
 
     #[test]
