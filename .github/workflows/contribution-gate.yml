@@ -3,7 +3,7 @@
 #
 # `pull_request_target` runs the workflow and the script as they are on the
 # base branch, never the pull request's code, which is not checked out. The
-# token may only comment on and close pull requests.
+# token can write only to pull requests, and the script only comments and closes.
 name: contribution-gate
 
 on:
