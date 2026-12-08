@@ -992,8 +992,15 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands the first xHCI controller (class 0x0c03, BAR 0) to `xhci`
-as an uncached register handle, with DMA, its MSI-X vector and the same
+The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
+to `xhci`: the first that the IOMMU can isolate once the disks and the
+network device are, or else the first whose registers it can claim. Functions
+past a gap in a device's functions count here, because a chipset often puts
+its USB and SATA controllers in one group that cannot be split, while the
+CPU's own USB controller isolates and often follows a missing function. EHCI,
+OHCI and UHCI controllers get no driver, so their registers are reserved like
+those of any function no driver takes. The controller
+comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
 both without knowing where they come from. The driver:
 
