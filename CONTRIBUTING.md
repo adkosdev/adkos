@@ -36,8 +36,30 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   [audited code](docs/dependencies.md), and is preferred to writing the same
   work by hand.
 
+- No private details of any machine or person: local paths, host or device
+  names, IP addresses, user names, email addresses, tokens or keys.
+- Work that fits [the roadmap](docs/roadmap.md). adkos is a base for others to
+  build on, so applications, desktops and vendor drivers belong in capsules
+  outside it.
+
 Pull requests are squash-merged, so the title becomes the commit message.
 Say in the description if you used an LLM; it is expected here, not a problem.
+
+## How contributions are triaged
+
+The project is run by one person, so contributions are filtered before anyone
+reads them in full.
+
+- A pull request from outside the project is closed automatically, with a
+  comment that says why, when its "What and why" section is missing or shorter
+  than 40 characters, when it changes more than 500 lines (`Cargo.lock` files
+  and `supply-chain/` aside) or 50 files, or when it changes `.github/`. Split
+  it, or open an issue first. Drafts are checked when marked ready.
+- Pull requests and issues are then reviewed every few hours. Those that add
+  nothing to the code or the design, such as cosmetic churn, untested changes,
+  work outside the roadmap, or reports without a way to reproduce them, are
+  closed with a short note. The rest go to the maintainer, who decides.
+- A pull request whose checks still fail a week after it was opened is closed.
 
 By contributing you agree that your work is released under the
 [MIT license](LICENSE).
