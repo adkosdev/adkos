@@ -1,0 +1,309 @@
+//! The IOMMUs of `x86_64` machines, Intel VT-d and AMD-Vi, as the engines
+//! behind the kernel's common DMA isolation, and their interrupt remapping.
+
+use alloc::vec::Vec;
+
+use adkos_acpi::{AmdUnit, PhysicalMemory, RemappingUnit, ScopeKind};
+use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
+use adkos_iommu::amd::AmdIommu;
+use adkos_iommu::{Error, Iommu};
+use adkos_kernel::process::Pci;
+use adkos_kernel::topology::Scope;
+
+use super::PAGE;
+use crate::iommu::{self, Remapper, Serves, Unit, bridge};
+
+const AMD_REGISTERS: u64 = 0x4000;
+/// QEMU's AMD IOMMU logs page faults with the address left at zero.
+const QEMU_AMD_FAULT_ADDRESS: u64 = 0;
+
+/// One IOMMU unit and the I/O APICs whose interrupts it remaps.
+pub struct Engine {
+    kind: Kind,
+    io_apics: Vec<(u8, u16)>,
+}
+
+enum Kind {
+    Intel(Iommu),
+    Amd(AmdIommu),
+}
+
+impl Engine {
+    pub fn attach(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.attach(unit, source),
+            Kind::Amd(iommu) => iommu.attach(unit, source),
+        }
+    }
+
+    pub fn enable(&mut self, unit: &mut Unit) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.enable(unit),
+            Kind::Amd(iommu) => iommu.enable(unit),
+        }
+    }
+
+    pub fn map(
+        &mut self,
+        unit: &mut Unit,
+        source: u16,
+        address: u64,
+        physical: u64,
+        pages: u64,
+    ) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.map(unit, source, address, physical, pages),
+            Kind::Amd(iommu) => iommu.map(unit, source, address, physical, pages),
+        }
+    }
+
+    /// Whether the domain of a device must also be given the requester IDs
+    /// the bridges above it use for its DMA. AMD-Vi's firmware tables
+    /// already name them, as ranges of the unit's scope.
+    pub const fn takes_aliases(&self) -> bool {
+        matches!(self.kind, Kind::Intel(_))
+    }
+
+    pub fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.alias(unit, source, alias),
+            Kind::Amd(_) => Err(Error::Unsupported),
+        }
+    }
+
+    pub fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.clear(unit, source),
+            Kind::Amd(iommu) => iommu.clear(unit, source),
+        }
+    }
+
+    pub fn fault(&mut self, unit: &mut Unit) -> Option<(u16, u64)> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.fault(unit),
+            Kind::Amd(iommu) => iommu.fault(unit),
+        }
+    }
+
+    /// Whether `fault` is the one a blocked write by `source` to `address` raises.
+    pub fn is_fault_at(&self, fault: Option<(u16, u64)>, source: u16, address: u64) -> bool {
+        match self.kind {
+            Kind::Intel(_) => fault == Some((source, address)),
+            Kind::Amd(_) => fault.is_some_and(|(from, at)| {
+                from == source && (at == address || at == QEMU_AMD_FAULT_ADDRESS)
+            }),
+        }
+    }
+
+    /// Whether devices behind the unit may need the reserved memory regions
+    /// the firmware lists for them (VT-d's RMRR), which the kernel does not
+    /// map yet.
+    pub const fn needs_reserved_regions(&self) -> bool {
+        matches!(self.kind, Kind::Intel(_))
+    }
+
+    fn can_remap(&self, x2apic: bool) -> bool {
+        match &self.kind {
+            Kind::Intel(iommu) => iommu.can_remap(x2apic),
+            Kind::Amd(_) => AmdIommu::can_remap(super::initial_apic_id()),
+        }
+    }
+
+    fn start_remapping(&mut self, unit: &mut Unit, x2apic: bool) -> Result<(), Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) => iommu.start_remapping(unit, x2apic),
+            Kind::Amd(iommu) => iommu.start_remapping(unit, super::initial_apic_id()),
+        }
+    }
+
+    fn remap(
+        &mut self,
+        unit: &mut Unit,
+        source: u16,
+        vector: u8,
+        level: bool,
+    ) -> Result<Option<u64>, Error> {
+        match &mut self.kind {
+            Kind::Intel(iommu) if iommu.remapping() => iommu
+                .remap(unit, vector, source, vector, super::apic_id(), level)
+                .map(|handle| Some(u64::from(handle))),
+            Kind::Amd(iommu) if iommu.remapping() => iommu
+                .remap(unit, source, vector, super::apic_id())
+                .map(|()| None),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// Starts every VT-d and AMD-Vi unit the firmware's DMAR and IVRS tables
+/// list, and returns how many units they list and how many started.
+pub fn start_iommus(
+    firmware: &impl PhysicalMemory,
+    rsdp: u64,
+    memory: &[MemoryRegion],
+) -> (usize, usize) {
+    let (mut units, mut started) = (0_usize, 0_usize);
+    let intel = adkos_acpi::remapping(firmware, rsdp, |unit| {
+        units = units.saturating_add(1);
+        started = started.saturating_add(usize::from(start_vtd(&unit)));
+    });
+    let amd = adkos_acpi::amd_remapping(firmware, rsdp, |unit| {
+        units = units.saturating_add(1);
+        started = started.saturating_add(usize::from(start_amd_vi(&unit, memory)));
+    });
+    if [intel, amd].iter().any(|found| *found != Ok(false)) {
+        iommu::mark_present(intel.is_ok() && amd.is_ok());
+    }
+    (units, started)
+}
+
+/// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
+/// in kernel memory, so it is never turned off; any other gets new tables.
+fn start_amd_vi(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
+    let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
+    scope.devices(
+        |first, last| ranges.push(first..=last),
+        |id, source| io_apics.push((id, source)),
+    );
+    let serves = Serves {
+        all: false,
+        scope: Scope {
+            devices: Vec::new(),
+            ranges,
+        },
+        resolved: true,
+    };
+    let kernel = memory
+        .iter()
+        .filter(|region| region.kind == MemoryKind::Kernel)
+        .map(|region| region.start..region.end());
+    let kept = |start: u64, len: u64| covers(&kernel, &(start..start.saturating_add(len)));
+    let place = (scope.segment, scope.base, AMD_REGISTERS);
+    iommu::add_unit(place, serves, |unit| {
+        let adopted = AmdIommu::adopt(unit, kept);
+        let found_translating = adopted.is_some();
+        let iommu = adopted.or_else(|| AmdIommu::new(unit).ok())?;
+        let kind = Kind::Amd(iommu);
+        Some((Engine { kind, io_apics }, found_translating))
+    })
+    .is_ok()
+}
+
+/// Starts a VT-d unit with new tables.
+fn start_vtd(scope: &RemappingUnit<'_>) -> bool {
+    let (devices, io_apics, complete) = resolve(scope);
+    let serves = Serves {
+        all: scope.all,
+        scope: devices,
+        resolved: complete,
+    };
+    let started = iommu::add_unit((scope.segment, scope.base, PAGE), serves, |unit| {
+        let iommu = Iommu::new(unit).ok()?;
+        let found_translating = iommu.found_translating();
+        let kind = Kind::Intel(iommu);
+        Some((Engine { kind, io_apics }, found_translating))
+    });
+    let Err(serves) = started else {
+        if !complete {
+            iommu::lose(None);
+        }
+        return true;
+    };
+    if scope.segment == 0 && !scope.all {
+        iommu::lose(complete.then_some(serves.scope));
+    }
+    false
+}
+
+fn resolve(scope: &RemappingUnit<'_>) -> (Scope, Vec<(u8, u16)>, bool) {
+    let (mut devices, mut io_apics, mut complete) = (Scope::new(), Vec::new(), true);
+    for device in scope.scopes.clone() {
+        let Some(device) = device else {
+            complete = false;
+            continue;
+        };
+        let Some(source) = device.source(|at| bridge(at).map(|found| found.secondary)) else {
+            complete = false;
+            continue;
+        };
+        match device.kind {
+            ScopeKind::Endpoint => devices.devices.push(source),
+            ScopeKind::Bridge => {
+                if let Some(found) = bridge(source) {
+                    devices.add_bridge(&found);
+                } else {
+                    devices.devices.push(source);
+                    complete = false;
+                }
+            }
+            ScopeKind::IoApic(id) => io_apics.push((id, source)),
+            ScopeKind::Hpet(_) => {}
+        }
+    }
+    (devices, io_apics, complete)
+}
+
+/// Turns interrupt remapping on in every unit, if every unit can and the
+/// units list every I/O APIC in `io_apics`.
+pub fn start_interrupt_remapping(mut io_apics: impl Iterator<Item = u8>) -> bool {
+    iommu::start_remapping(|units| {
+        let x2apic = super::x2apic();
+        let listed = io_apics.all(|id| {
+            units
+                .iter()
+                .any(|remapper| remapper.engine.io_apics.iter().any(|&(apic, _)| apic == id))
+        });
+        if units.is_empty()
+            || !listed
+            || !units
+                .iter()
+                .all(|remapper| remapper.engine.can_remap(x2apic))
+        {
+            return false;
+        }
+        units
+            .iter_mut()
+            .fold(true, |started, Remapper { engine, unit, .. }| {
+                engine.start_remapping(unit, x2apic).is_ok() && started
+            })
+    })
+}
+
+/// The message address `pci` sends `vector` to: a remapping handle when its
+/// unit remaps interrupts, else the local APIC directly.
+pub fn device_message_address(pci: &Pci, vector: u8) -> Option<u64> {
+    let source = iommu::source(pci);
+    let handle = match iommu::with_domain(pci, |engine, unit| {
+        engine.remap(unit, source, vector, false)
+    }) {
+        Some(remapped) => remapped.ok()?,
+        None => None,
+    };
+    Some(handle.map_or_else(super::message_address, |handle| {
+        0xfee0_0000 | (handle & 0x7fff) << 5 | 1 << 4 | (handle >> 15) << 2
+    }))
+}
+
+/// The remapping part of the redirection entry for `vector` on I/O APIC `id`,
+/// or 0 when its interrupts are not remapped.
+pub fn io_apic_entry(id: u8, vector: u8, level: bool) -> Option<u64> {
+    let handle = iommu::with_units(|units| {
+        let found = units.iter_mut().find_map(|remapper| {
+            let &(_, source) = remapper
+                .engine
+                .io_apics
+                .iter()
+                .find(|&&(apic, _)| apic == id)?;
+            Some((remapper, source))
+        });
+        match found {
+            Some((Remapper { engine, unit, .. }, source)) => {
+                engine.remap(unit, source, vector, level).ok()
+            }
+            None => Some(None),
+        }
+    })?;
+    Some(handle.map_or(0, |handle| {
+        1 << 48 | (handle & 0x7fff) << 49 | (handle >> 15) << 11
+    }))
+}

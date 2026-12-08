@@ -1,15 +1,17 @@
+//! DMA isolation shared by every IOMMU: the units the firmware lists and the
+//! devices each serves, a domain per device, DMA mappings, the PCI topology
+//! that decides which devices can be told apart, and the boot-time DMA probe.
+//! The engine behind each unit comes from the architecture layer.
+
 use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
-use adkos_acpi::{AmdUnit, RemappingUnit, ScopeKind};
-use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
-use adkos_iommu::amd::AmdIommu;
-use adkos_iommu::{Error, Hardware, Iommu};
+use adkos_iommu::Hardware;
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
-use crate::arch;
+use crate::arch::{self, IommuEngine as Engine};
 use crate::sync::SpinLock;
 
 const PROBE_BAR: u8 = 0x10;
@@ -22,8 +24,6 @@ const RUN: u64 = 1;
 const TO_MEMORY: u64 = 2;
 const MAPPED: u64 = 0x10_0000;
 const STRAY: u64 = 0x20_0000;
-/// QEMU's AMD IOMMU logs page faults with the address left at zero.
-const QEMU_AMD_FAULT_ADDRESS: u64 = 0;
 const PATTERN: u64 = 0x0123_4567_89ab_cdef;
 const PROBE_TICKS: u64 = 200;
 const PROBE_WAITS: u32 = 100_000;
@@ -31,112 +31,31 @@ const MEMORY_SPACE: u32 = 1 << 1;
 const BUS_MASTER: u32 = 1 << 2;
 
 const PAGE: u64 = 0x1000;
-const AMD_REGISTERS: u64 = 0x4000;
 const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 
+/// The registers of one IOMMU unit and the frames it has taken.
 pub struct Unit {
     base: u64,
     /// Frames this unit has taken one at a time so far.
     taken: u64,
 }
 
-enum Engine {
-    Intel(Iommu),
-    Amd(AmdIommu),
+/// The devices a unit serves, as the firmware lists them.
+pub struct Serves {
+    /// Whether the unit serves every device the scopes of others do not list.
+    pub all: bool,
+    pub scope: Scope,
+    /// Whether every entry of the firmware's scope resolved to a device.
+    pub resolved: bool,
 }
 
-impl Engine {
-    fn attach(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.attach(unit, source),
-            Self::Amd(iommu) => iommu.attach(unit, source),
-        }
-    }
-
-    fn enable(&mut self, unit: &mut Unit) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.enable(unit),
-            Self::Amd(iommu) => iommu.enable(unit),
-        }
-    }
-
-    fn map(
-        &mut self,
-        unit: &mut Unit,
-        source: u16,
-        address: u64,
-        physical: u64,
-        pages: u64,
-    ) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.map(unit, source, address, physical, pages),
-            Self::Amd(iommu) => iommu.map(unit, source, address, physical, pages),
-        }
-    }
-
-    fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.alias(unit, source, alias),
-            Self::Amd(_) => Err(Error::Unsupported),
-        }
-    }
-
-    fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.clear(unit, source),
-            Self::Amd(iommu) => iommu.clear(unit, source),
-        }
-    }
-
-    fn fault(&mut self, unit: &mut Unit) -> Option<(u16, u64)> {
-        match self {
-            Self::Intel(iommu) => iommu.fault(unit),
-            Self::Amd(iommu) => iommu.fault(unit),
-        }
-    }
-
-    fn can_remap(&self, x2apic: bool) -> bool {
-        match self {
-            Self::Intel(iommu) => iommu.can_remap(x2apic),
-            Self::Amd(_) => AmdIommu::can_remap(arch::initial_apic_id()),
-        }
-    }
-
-    fn start_remapping(&mut self, unit: &mut Unit, x2apic: bool) -> Result<(), Error> {
-        match self {
-            Self::Intel(iommu) => iommu.start_remapping(unit, x2apic),
-            Self::Amd(iommu) => iommu.start_remapping(unit, arch::initial_apic_id()),
-        }
-    }
-
-    fn remap(
-        &mut self,
-        unit: &mut Unit,
-        source: u16,
-        vector: u8,
-        level: bool,
-    ) -> Result<Option<u64>, Error> {
-        match self {
-            Self::Intel(iommu) if iommu.remapping() => iommu
-                .remap(unit, vector, source, vector, arch::apic_id(), level)
-                .map(|handle| Some(u64::from(handle))),
-            Self::Amd(iommu) if iommu.remapping() => iommu
-                .remap(unit, source, vector, arch::apic_id())
-                .map(|()| None),
-            _ => Ok(None),
-        }
-    }
-}
-
-struct Remapper {
-    engine: Engine,
-    unit: Unit,
-    all: bool,
-    scope: Scope,
-    resolved: bool,
-    io_apics: Vec<(u8, u16)>,
+/// An IOMMU unit, the devices it serves and how the kernel found it.
+pub struct Remapper {
+    pub engine: Engine,
+    pub unit: Unit,
+    serves: Serves,
     /// Whether the unit already translated when the kernel took it.
     found_translating: bool,
 }
@@ -168,7 +87,7 @@ fn config(source: u16, offset: u8) -> u32 {
     crate::pci::read(source, offset.into())
 }
 
-fn bridge(source: u16) -> Option<Bridge> {
+pub(crate) fn bridge(source: u16) -> Option<Bridge> {
     Bridge::read(source, |offset| config(source, offset))
 }
 
@@ -203,7 +122,9 @@ fn topology() -> Topology {
 }
 
 fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
-    let scopes = units.iter().map(|remapper| (&remapper.scope, remapper.all));
+    let scopes = units
+        .iter()
+        .map(|remapper| (&remapper.serves.scope, remapper.serves.all));
     let index = topology::owner(source, scopes, lost)?;
     units.get_mut(index)
 }
@@ -270,158 +191,66 @@ impl Hardware for Unit {
     }
 }
 
+/// Whether a unit at `base` can be driven: on segment 0, inside the
+/// physical window and not already started.
 fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
     segment == 0
         && base.saturating_add(size) <= adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
         && units.iter().all(|remapper| remapper.unit.base != base)
 }
 
-/// Starts an AMD-Vi unit: the one the loader left running is taken over with the tables it built
-/// in kernel memory, so it is never turned off; any other gets new tables.
-pub fn start_amd(scope: &AmdUnit<'_>, memory: &[MemoryRegion]) -> bool {
+/// Records the unit the firmware lists at `base`, with `size` bytes of
+/// registers, and starts it with `start` when it can be driven. `start`
+/// returns the unit's engine and whether the unit already translated. A unit
+/// that does not start gives back what it serves.
+pub fn add_unit(
+    (segment, base, size): (u16, u64, u64),
+    serves: Serves,
+    start: impl FnOnce(&mut Unit) -> Option<(Engine, bool)>,
+) -> Result<(), Serves> {
     let state = &mut *IOMMU.lock();
     state.present = true;
-    state.registers.push((scope.base, AMD_REGISTERS));
-    let units = &mut state.units;
-    if !usable(units, scope.segment, scope.base, AMD_REGISTERS) {
-        return false;
-    }
-    let mut unit = Unit {
-        base: scope.base,
-        taken: 0,
-    };
-    let kernel = memory
-        .iter()
-        .filter(|region| region.kind == MemoryKind::Kernel)
-        .map(|region| region.start..region.end());
-    let kept = |start: u64, len: u64| covers(&kernel, &(start..start.saturating_add(len)));
-    let adopted = AmdIommu::adopt(&mut unit, kept);
-    let found_translating = adopted.is_some();
-    let Some(iommu) = adopted.or_else(|| AmdIommu::new(&mut unit).ok()) else {
-        return false;
-    };
-    let (mut ranges, mut io_apics) = (Vec::new(), Vec::new());
-    scope.devices(
-        |first, last| ranges.push(first..=last),
-        |id, source| io_apics.push((id, source)),
-    );
-    units.push(Remapper {
-        engine: Engine::Amd(iommu),
-        unit,
-        all: false,
-        scope: Scope {
-            devices: Vec::new(),
-            ranges,
-        },
-        resolved: true,
-        io_apics,
-        found_translating,
-    });
-    true
-}
-
-pub fn start(scope: &RemappingUnit<'_>) -> bool {
-    let (devices, io_apics, complete) = resolve(scope);
-    let mut state = IOMMU.lock();
-    state.present = true;
-    state.registers.push((scope.base, PAGE));
-    let Err(devices) = start_unit(&mut state.units, scope, (devices, complete), io_apics) else {
-        if !complete {
-            state.lost.add(None);
-        }
-        return true;
-    };
-    if scope.segment == 0 && !scope.all {
-        state.lost.add(complete.then_some(devices));
-    }
-    false
-}
-
-fn resolve(scope: &RemappingUnit<'_>) -> (Scope, Vec<(u8, u16)>, bool) {
-    let (mut devices, mut io_apics, mut complete) = (Scope::new(), Vec::new(), true);
-    for device in scope.scopes.clone() {
-        let Some(device) = device else {
-            complete = false;
-            continue;
-        };
-        let Some(source) = device.source(|at| bridge(at).map(|found| found.secondary)) else {
-            complete = false;
-            continue;
-        };
-        match device.kind {
-            ScopeKind::Endpoint => devices.devices.push(source),
-            ScopeKind::Bridge => {
-                if let Some(found) = bridge(source) {
-                    devices.add_bridge(&found);
-                } else {
-                    devices.devices.push(source);
-                    complete = false;
-                }
-            }
-            ScopeKind::IoApic(id) => io_apics.push((id, source)),
-            ScopeKind::Hpet(_) => {}
-        }
-    }
-    (devices, io_apics, complete)
-}
-
-fn start_unit(
-    units: &mut Vec<Remapper>,
-    scope: &RemappingUnit<'_>,
-    (devices, resolved): (Scope, bool),
-    io_apics: Vec<(u8, u16)>,
-) -> Result<(), Scope> {
-    let base = scope.base;
-    if !usable(units, scope.segment, base, PAGE) {
-        return Err(devices);
+    state.registers.push((base, size));
+    if !usable(&state.units, segment, base, size) {
+        return Err(serves);
     }
     let mut unit = Unit { base, taken: 0 };
-    let Ok(iommu) = Iommu::new(&mut unit) else {
-        return Err(devices);
+    let Some((engine, found_translating)) = start(&mut unit) else {
+        return Err(serves);
     };
-    units.push(Remapper {
-        found_translating: iommu.found_translating(),
-        engine: Engine::Intel(iommu),
+    state.units.push(Remapper {
+        engine,
         unit,
-        all: scope.all,
-        scope: devices,
-        resolved,
-        io_apics,
+        serves,
+        found_translating,
     });
     Ok(())
 }
 
-pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
+/// Records devices that no started unit isolates: `devices`, or with `None`
+/// some the kernel could not name, which then get no DMA anywhere.
+pub fn lose(devices: Option<Scope>) {
+    IOMMU.lock().lost.add(devices);
+}
+
+/// Runs `action` on every started unit under the IOMMU lock.
+pub fn with_units<T>(action: impl FnOnce(&mut [Remapper]) -> T) -> T {
+    action(&mut IOMMU.lock().units)
+}
+
+/// Starts interrupt remapping with `start`, which says whether every unit
+/// now remaps. Devices get DMA only once it does.
+pub fn start_remapping(start: impl FnOnce(&mut [Remapper]) -> bool) -> bool {
     let state = &mut *IOMMU.lock();
-    let units = &mut state.units;
-    let x2apic = arch::x2apic();
-    let mut io_apics = io_apics;
-    let listed = io_apics.all(|id| {
-        units
-            .iter()
-            .any(|remapper| remapper.io_apics.iter().any(|&(apic, _)| apic == id))
-    });
-    if units.is_empty()
-        || !listed
-        || !units
-            .iter()
-            .all(|remapper| remapper.engine.can_remap(x2apic))
-    {
-        return false;
-    }
-    state.remapping = units
-        .iter_mut()
-        .fold(true, |started, Remapper { engine, unit, .. }| {
-            engine.start_remapping(unit, x2apic).is_ok() && started
-        });
+    state.remapping = start(&mut state.units);
     state.remapping
 }
 
 /// Turns every started unit on with its own tables, so that every device not yet isolated for a
 /// driver is blocked, and returns how many units block. While the boot `framebuffer` is shown, a
-/// VT-d unit whose whole scope resolved to display controllers stays as the firmware left it: the
-/// kernel maps no reserved memory regions (RMRR) yet, and an integrated GPU blocked from them stops
-/// scanning out. A unit with an unresolved scope entry blocks, since the kernel gives that entry's
+/// unit whose whole scope resolved to display controllers stays as the firmware left it when its
+/// engine needs reserved memory regions, which the kernel does not map yet: an integrated GPU
+/// blocked from them stops scanning out. A unit with an unresolved scope entry blocks, since the kernel gives that entry's
 /// device no DMA and it would otherwise reach memory through the firmware's state of the unit.
 pub fn block(framebuffer: bool) -> usize {
     let units = &mut IOMMU.lock().units;
@@ -432,8 +261,8 @@ pub fn block(framebuffer: bool) -> usize {
         .count()
 }
 
-/// How many units already translated when the kernel took them: VT-d units through tables the
-/// loader or the firmware set, AMD-Vi units through the loader's tables, which the kernel adopted.
+/// How many units already translated when the kernel took them, through tables the loader or the
+/// firmware set.
 pub fn found_translating() -> usize {
     let units = &IOMMU.lock().units;
     units
@@ -444,46 +273,10 @@ pub fn found_translating() -> usize {
 
 fn serves_only_graphics(remapper: &Remapper) -> bool {
     let class = |source| (config(source, CLASS) >> 16) as u16;
-    matches!(remapper.engine, Engine::Intel(_))
-        && !remapper.all
-        && remapper.resolved
-        && remapper.scope.graphics_only(class)
-}
-
-fn remap(
-    remapper: &mut Remapper,
-    source: u16,
-    vector: u8,
-    level: bool,
-) -> Result<Option<u64>, Error> {
-    let Remapper { engine, unit, .. } = remapper;
-    engine.remap(unit, source, vector, level)
-}
-
-pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {
-    let State { units, lost, .. } = &mut *IOMMU.lock();
-    let handle = match owner(units, lost, source(pci)) {
-        Some(remapper) => remap(remapper, source(pci), vector, false).ok()?,
-        None => None,
-    };
-    Some(handle.map_or_else(arch::message_address, |handle| {
-        0xfee0_0000 | (handle & 0x7fff) << 5 | 1 << 4 | (handle >> 15) << 2
-    }))
-}
-
-pub fn io_apic_entry(id: u8, vector: u8, level: bool) -> Option<u64> {
-    let units = &mut IOMMU.lock().units;
-    let found = units.iter_mut().find_map(|remapper| {
-        let &(_, source) = remapper.io_apics.iter().find(|&&(apic, _)| apic == id)?;
-        Some((remapper, source))
-    });
-    let handle = match found {
-        Some((remapper, source)) => remap(remapper, source, vector, level).ok()?,
-        None => None,
-    };
-    Some(handle.map_or(0, |handle| {
-        1 << 48 | (handle & 0x7fff) << 49 | (handle >> 15) << 11
-    }))
+    remapper.engine.needs_reserved_regions()
+        && !remapper.serves.all
+        && remapper.serves.resolved
+        && remapper.serves.scope.graphics_only(class)
 }
 
 pub const fn source(pci: &Pci) -> u16 {
@@ -506,9 +299,10 @@ pub fn isolate(pci: &Pci) -> bool {
     if !topology.alone(source, isolated) {
         return false;
     }
-    let aliases = match engine {
-        Engine::Intel(_) => topology::aliases(source, &topology.bridges),
-        Engine::Amd(_) => Some(Vec::new()),
+    let aliases = if engine.takes_aliases() {
+        topology::aliases(source, &topology.bridges)
+    } else {
+        Some(Vec::new())
     };
     let done = aliases.is_some_and(|aliases| {
         engine.attach(unit, source).is_ok()
@@ -562,7 +356,8 @@ pub fn allows_dma(pci: &Pci) -> bool {
     state.present && state.remapping && state.isolated.contains(&source(pci))
 }
 
-fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {
+/// Runs `action` on the engine and unit that serve `pci`, if any, under the IOMMU lock.
+pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {
     let State { units, lost, .. } = &mut *IOMMU.lock();
     owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
@@ -670,12 +465,7 @@ pub fn probe(
     let fault = || {
         with_domain(pci, |engine, unit| {
             let fault = engine.fault(unit);
-            let expected = match engine {
-                Engine::Amd(_) => fault.is_some_and(|(from, address)| {
-                    from == source(pci) && (address == STRAY || address == QEMU_AMD_FAULT_ADDRESS)
-                }),
-                Engine::Intel(_) => fault == Some((source(pci), STRAY)),
-            };
+            let expected = engine.is_fault_at(fault, source(pci), STRAY);
             (
                 expected,
                 fault.map_or(0, |(source, address)| u64::from(source) << 48 | address),
