@@ -145,7 +145,7 @@ payload, is not passed (today's is about 0.3 MiB). The kernel gives
 `users`, and no one else, a handle to read each of the log and the loader.
 Once its Secure Boot key is ready, `users` checks that the loader's
 Authenticode hash is the last application the firmware measured into PCR 4
-(`users loader measured`), so it signs only the loader that is running
+before it signs it, so it signs only the loader that is running
 ([secure-boot.md](secure-boot.md)).
 All of it is plain UEFI, so it works
 the same on x86-64 and AArch64 firmware.
@@ -1107,7 +1107,10 @@ volume cannot stand in for a sealed one.
 The `files` process holds one lane to each block driver and a channel to the
 shell. On a disk with a GPT that holds exactly one data partition, overlapping no
 other ([installer](installer.md)), `files` serves that partition alone, and
-otherwise the whole disk. It mounts the first disk with a file system, and
+otherwise the whole disk. When that disk also holds exactly one staging
+partition, `files` serves it to `users`, and to no one else, over the
+`block` protocol as a disk of its own (`adkos_serve::block::Window`), so
+`users` reaches nothing outside it. It mounts the first disk with a file system, and
 formats one only when the first sector it serves starts with `adkos-scratch`,
 so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
 [wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,

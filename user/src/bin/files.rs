@@ -4,15 +4,17 @@
 
 extern crate alloc;
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS, SEAL_KEY};
 use adkos_proto::file::{self, Request};
+use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait_any, write,
+    FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait, wait_any, write,
 };
 use adkos_vault::area::{self, Kind};
 use adkos_wire::{self as wire, Bytes, status};
@@ -31,7 +33,7 @@ const SEAL: &[u8] = b"adkos volume seal";
 /// partition of an installed one. Blocks count from `start`, and none at or
 /// past `len` is reached.
 struct Disk {
-    client: block::Client,
+    client: Rc<block::Client>,
     start: u64,
     len: u64,
 }
@@ -106,20 +108,76 @@ impl adkos_gpt::Disk for Whole<'_> {
     }
 }
 
-/// Confirms a trial base slot and narrows `disk` to its data partition,
-/// when the disk holds a GPT ([installer](../../../docs/installer.md)).
-fn prepare(disk: &mut Disk, token: u64) -> Result<(), ()> {
-    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
-    let mut whole = Whole(disk);
-    let Some(mut table) = adkos_gpt::Table::load(&mut whole, &mut buffer) else {
-        return Ok(());
-    };
-    let confirmed = confirm(&mut table, &mut whole, token);
-    if let Some(data) = table.sole(adkos_gpt::DATA) {
-        disk.start = data.first;
-        disk.len = data.last.saturating_sub(data.first).saturating_add(1);
+/// A disk's client as the block protocol serves it, shared with the
+/// volume on the same disk.
+struct Served {
+    client: Rc<block::Client>,
+    sectors: u64,
+}
+
+impl adkos_serve::block::Disk for Served {
+    fn sectors(&self) -> u64 {
+        self.sectors
     }
-    confirmed
+
+    fn transfer(
+        &mut self,
+        write: bool,
+        sector: u64,
+        data: &mut [u8],
+    ) -> Result<(), adkos_user::Error> {
+        if self.client.transfer(write, sector, data) {
+            Ok(())
+        } else {
+            Err(adkos_user::Error::PeerClosed)
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), adkos_user::Error> {
+        if self.client.flush() {
+            Ok(())
+        } else {
+            Err(adkos_user::Error::PeerClosed)
+        }
+    }
+}
+
+/// The staging partition of an installed disk, which `files` serves to
+/// `users` alone as a disk of its own ([installer](../../../docs/installer.md#staging)).
+type Staging = Window<Served>;
+
+/// Confirms a trial base slot and narrows `disk` to its data partition,
+/// when the disk holds a GPT ([installer](../../../docs/installer.md));
+/// answers its staging partition, when it has one beside the data
+/// partition, which no other partition overlaps.
+fn prepare(disk: &mut Disk, token: u64) -> Option<Staging> {
+    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let sectors = disk.len;
+    let mut whole = Whole(disk);
+    let mut table = adkos_gpt::Table::load(&mut whole, &mut buffer)?;
+    if confirm(&mut table, &mut whole, token).is_err() {
+        let _ = write(CONSOLE, b"files cannot confirm the base slot");
+    }
+    let data = table.sole(adkos_gpt::DATA)?;
+    (disk.start, disk.len) = (data.first, blocks(data));
+    let staging = table.sole(adkos_gpt::STAGING)?;
+    let served = Served {
+        client: Rc::clone(&disk.client),
+        sectors,
+    };
+    Some(Window {
+        disk: served,
+        first: staging.first,
+        sectors: blocks(staging),
+    })
+}
+
+/// How many blocks `partition` spans.
+fn blocks(partition: adkos_gpt::Partition) -> u64 {
+    partition
+        .last
+        .saturating_sub(partition.first)
+        .saturating_add(1)
 }
 
 fn confirm(table: &mut adkos_gpt::Table, whole: &mut Whole, token: u64) -> Result<(), ()> {
@@ -464,8 +522,19 @@ fn main(argument: u64) -> u64 {
     let disks = argument & 0xff;
     let token = argument >> 8;
     let users = FIRST_DISK.saturating_add(disks);
+    let staging_channel = users.saturating_add(1);
     match mount_first(disks, token, users) {
-        Ok(Some(fs)) => serve(fs, [SHELL, users]),
+        Ok(Some((fs, staging))) => {
+            if staging.is_none() {
+                let _ = close(staging_channel);
+            }
+            let staging = staging.map(|disk| StagingClient {
+                channel: staging_channel,
+                server: block::Server::inline(staging_channel),
+                disk,
+            });
+            serve(fs, [SHELL, users], staging)
+        }
         Ok(None) => {
             if write(CONSOLE, b"files found no file system").is_err() {
                 return 1;
@@ -477,8 +546,9 @@ fn main(argument: u64) -> u64 {
 }
 
 /// Mounts the first disk with a file system, after confirming a trial base
-/// slot. Kept out of `main` so its frame is gone while `files` serves.
-fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>, ()> {
+/// slot, with that disk's staging partition. Kept out of `main` so its
+/// frame is gone while `files` serves.
+fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Mounted>, ()> {
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
@@ -489,16 +559,14 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
             continue;
         };
         let mut disk = Disk {
-            client,
+            client: Rc::new(client),
             start: 0,
             len: sectors,
         };
-        if prepare(&mut disk, token).is_err() {
-            let _ = write(CONSOLE, b"files cannot confirm the base slot");
-        }
-        found.push((index, disk));
+        let staging = prepare(&mut disk, token);
+        found.push((index, disk, staging));
     }
-    for (index, mut disk) in found {
+    for (index, mut disk, staging) in found {
         let sectors = disk.len;
         let Some(start) = read_start(&mut disk) else {
             continue;
@@ -553,7 +621,7 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
             {
                 return Err(());
             }
-            return Ok(Some(fs));
+            return Ok(Some((fs, staging)));
         }
     }
     if !asked {
@@ -571,18 +639,54 @@ impl serve::LentMemory for Lent {
     }
 }
 
-fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
+/// The mounted file system, and the staging partition of its disk.
+type Mounted = (Fs<Volume>, Option<Staging>);
+
+/// `users`' channel to the staging partition.
+struct StagingClient {
+    channel: u64,
+    server: block::Server,
+    disk: Staging,
+}
+
+impl StagingClient {
+    /// Answers the next message; `false` once the channel failed.
+    fn answer(&mut self, buffer: &mut [u8]) -> bool {
+        let Ok((len, moved)) = wait(self.channel, buffer) else {
+            return false;
+        };
+        self.server.answer(&mut self.disk, buffer.get(..len), moved);
+        true
+    }
+}
+
+/// Serves the file protocol to the shell and `users` on `clients` until
+/// either channel fails, and the block protocol on the staging partition
+/// to `users` while that channel lasts.
+fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClient>) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
     let mut sessions = [protocol::Session::default(); 2];
+    let mut channels = Vec::from(clients);
+    channels.extend(staging.as_ref().map(|staging| staging.channel));
     loop {
-        let Some(ready) = wait_any(&clients, FOREVER)
-            .ok()
-            .filter(|&ready| ready < clients.len())
-        else {
+        let Ok(ready) = wait_any(&channels, FOREVER) else {
             return 0;
         };
+        if ready == clients.len() {
+            if let Some(client) = &mut staging
+                && !client.answer(&mut request)
+            {
+                let _ = close(client.channel);
+                staging = None;
+                channels.truncate(clients.len());
+            }
+            continue;
+        }
+        if ready >= clients.len() {
+            return 0;
+        }
         #[expect(
             clippy::indexing_slicing,
             reason = "ready is below clients.len(), and there is a session per client"
