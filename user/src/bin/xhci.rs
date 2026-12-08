@@ -12,9 +12,9 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_hid::{
-    BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage, capacity,
-    command_block, command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed,
-    read_command, write_command,
+    BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
+    capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
+    hub_ports, port_speed, pressed, read_command, write_command,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -59,6 +59,11 @@ const CONNECTED: u32 = 1;
 const PORT_ENABLED: u32 = 1 << 1;
 const PORT_RESET: u32 = 1 << 4;
 const RESET_DONE: u32 = 1 << 21;
+const PORT_POWERED: u32 = 1 << 9;
+/// How long a root port takes to see a device once it has power.
+const SETTLE_MS: u64 = 200;
+/// How long a device may take to recover after its port is reset (USB 2.0, 7.1.7.5).
+const RECOVERY_MS: u64 = 10;
 const CHANGES: u32 = 0x7f << 17;
 const LEGACY: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1 << 16;
@@ -100,6 +105,11 @@ const LINK: u32 = 6;
 const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
+const EVALUATE_CONTEXT: u32 = 13;
+/// The speeds a port reports for a full-speed and a high-speed device; the
+/// faster ones are above them.
+const FULL_SPEED: u32 = 1;
+const HIGH_SPEED: u32 = 3;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_EVENT: u32 = 33;
 const CYCLE: u32 = 1;
@@ -518,7 +528,8 @@ impl Controller {
     fn expect(&mut self, kind: u32, slot: u32, endpoint: u32) -> Result<Trb, Error> {
         let limit = deadline(LIMIT);
         loop {
-            if let Some(event) = self.event()? {
+            let next = self.event()?;
+            if let Some(event) = next {
                 let found = event.kind();
                 let mine = found == kind
                     && (kind == COMMAND_EVENT
@@ -533,12 +544,13 @@ impl Controller {
                 if found == TRANSFER_EVENT && self.stashed.len() < MAX_STASHED {
                     self.stashed.push(event);
                 }
-                continue;
             }
             if clock() >= limit {
                 return Err(Error::TimedOut);
             }
-            self.idle(deadline(PAUSE));
+            if next.is_none() {
+                self.idle(deadline(PAUSE));
+            }
         }
     }
 
@@ -549,6 +561,27 @@ impl Controller {
         self.expect(COMMAND_EVENT, 0, 0).map(Trb::slot)
     }
 
+    /// Powers every root port the reset left off, as a controller with port
+    /// power control does, and gives devices time to show up.
+    fn power_ports(&mut self) {
+        for port in 0..self.ports {
+            let at = self.port_at(port);
+            if self.registers.read(at) & PORT_POWERED == 0 {
+                self.set_port(at, PORT_POWERED);
+            }
+        }
+        sleep(SETTLE_MS);
+    }
+
+    /// Sets `bits` in the port status and control register at `at`, keeping
+    /// its other bits but writing the enable and change bits as 0, since a 1
+    /// there would disable the port or clear a change not named in `bits`.
+    fn set_port(&mut self, at: usize, bits: u32) {
+        let state = self.registers.read(at);
+        self.registers
+            .write(at, state & !(PORT_ENABLED | CHANGES) | bits);
+    }
+
     fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
         let at = self.port_at(port);
         let state = self.registers.read(at);
@@ -556,13 +589,12 @@ impl Controller {
             return Ok(None);
         }
         if state & PORT_ENABLED == 0 {
-            self.registers
-                .write(at, state & !(PORT_ENABLED | CHANGES) | PORT_RESET);
+            self.set_port(at, PORT_RESET);
             wait(None, LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
+            sleep(RECOVERY_MS);
         }
         let state = self.registers.read(at);
-        self.registers
-            .write(at, state & !(PORT_ENABLED | CHANGES) | RESET_DONE);
+        self.set_port(at, RESET_DONE);
         Ok((state & PORT_ENABLED != 0).then_some(state >> 10 & 0xf))
     }
 
@@ -607,7 +639,7 @@ impl Controller {
             &memory.physical.to_le_bytes(),
         )?;
         let packet = match place.speed {
-            3 => 64,
+            HIGH_SPEED => 64,
             4.. => 512,
             _ => 8,
         };
@@ -637,8 +669,14 @@ impl Controller {
         Ok(index)
     }
 
+    /// Runs a control request on `device`, reading up to `length` bytes into
+    /// the data buffer, cleared first so a short reply leaves no bytes of an
+    /// earlier one there.
     fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
         let stage = if length > 0 { IN_DATA } else { 0 };
+        if length > 0 {
+            put(&mut self.memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
+        }
         let buffer = self.physical(DATA_AT);
         let entry = self.device_mut(device)?;
         let (memory, ring) = (&mut entry.memory, &mut entry.control);
@@ -663,6 +701,32 @@ impl Controller {
         let slot = entry.slot;
         self.doorbell(slot, 1);
         self.expect(TRANSFER_EVENT, slot, 1).map(drop)
+    }
+
+    /// Reads the largest packet a full-speed `device`'s control endpoint
+    /// takes, which can be 8 to 64 bytes, from the first 8 bytes of its
+    /// device descriptor, and tells the controller when it is not the 8
+    /// assumed so far: a longer reply would be taken as babble.
+    fn learn_packet_size(&mut self, device: usize) -> Result<(), Error> {
+        self.request(device, GET_DESCRIPTOR | DEVICE << 16, 8)?;
+        let head = self.memory.read::<8>(DATA_AT).ok_or(Error::BadAddress)?;
+        let packet = control_packet(&head).ok_or(Error::NotFound)?;
+        if packet == 8 {
+            return Ok(());
+        }
+        let slot = self.device(device)?.slot;
+        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.context(0, &[(1, 0b10)])?;
+        self.context(
+            2,
+            &[(1, endpoint_info(CONTROL_ENDPOINT, u32::from(packet)))],
+        )?;
+        self.command(Trb::command(
+            self.physical(INPUT_AT),
+            EVALUATE_CONTEXT,
+            slot,
+        ))
+        .map(drop)
     }
 
     fn descriptors(
@@ -715,6 +779,9 @@ impl Controller {
 
     fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
         let device = self.address(place)?;
+        if place.speed == FULL_SPEED {
+            self.learn_packet_size(device)?;
+        }
         let (identity, configuration) = self.descriptors(device)?;
         let mut line = Text::<96>::new();
         let _ = write!(line, "xhci ");
@@ -772,7 +839,7 @@ impl Controller {
             0,
         )?;
         let entry = self.device_mut(device)?;
-        if entry.place.speed == 3 {
+        if entry.place.speed == HIGH_SPEED {
             entry.place.translator |= u32::from(think) << 16;
         }
         self.endpoints(device, (HUB_SLOT, u32::from(ports)), &[])?;
@@ -817,9 +884,9 @@ impl Controller {
         for change in [RESET_CHANGE, CONNECTION_CHANGE] {
             self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
         }
-        sleep(PAUSE);
+        sleep(RECOVERY_MS);
         let speed = port_speed(status);
-        let translator = if parent.speed == 3 && speed < 3 {
+        let translator = if parent.speed == HIGH_SPEED && speed < HIGH_SPEED {
             self.device(device)?.slot | u32::from(port) << 8
         } else {
             parent.translator & 0xffff
@@ -845,7 +912,7 @@ impl Controller {
         self.request(device, SET_IDLE | interface, 0)?;
         let speed = self.device(device)?.place.speed;
         let target = endpoint_target(found.endpoint, true);
-        let interval = if speed >= 3 {
+        let interval = if speed >= HIGH_SPEED {
             u32::from(found.interval.clamp(1, 16)).saturating_sub(1)
         } else {
             (u32::from(found.interval.max(1)) * 8).ilog2()
@@ -944,7 +1011,8 @@ impl Controller {
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when
-    /// `inward`, and goes to it otherwise.
+    /// `inward`, and goes to it otherwise. `AccessDenied` means the device
+    /// refused the command.
     fn scsi(
         &mut self,
         device: usize,
@@ -972,8 +1040,10 @@ impl Controller {
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
             .ok_or(Error::BadAddress)?;
-        if command_status(tag, &status) != Some(0) {
-            return Err(Error::BadAddress);
+        match command_status(tag, &status) {
+            Some(Outcome::Passed { residue: 0 }) => {}
+            Some(Outcome::Failed) => return Err(Error::AccessDenied),
+            _ => return Err(Error::BadAddress),
         }
         if !inward || self.memory.read_into(BULK_AT, data) {
             Ok(())
@@ -1030,7 +1100,12 @@ impl Controller {
             self.acknowledge();
             let lines = [self.line, zone.as_ref().map(|served| served.client)];
             let lines: Vec<u64> = lines.into_iter().flatten().collect();
-            let _ = wait_any(&lines, FOREVER);
+            let until = if self.line.is_some() {
+                FOREVER
+            } else {
+                deadline(PAUSE)
+            };
+            let _ = wait_any(&lines, until);
         }
     }
 
@@ -1133,12 +1208,19 @@ impl Disk for StickDisk<'_> {
             .scsi(device, targets, &command, (data, !write))
     }
 
+    /// Asks the stick to write out its cache. A stick that refuses has no
+    /// cache to write out, as many do not, so its refusal counts as done.
     fn flush(&mut self) -> Result<(), Error> {
         let Stick {
             device, targets, ..
         } = self.stick;
-        self.controller
+        match self
+            .controller
             .scsi(device, targets, &SYNCHRONIZE_CACHE, (&mut [], false))
+        {
+            Err(Error::AccessDenied) => Ok(()),
+            done => done,
+        }
     }
 }
 
@@ -1226,10 +1308,16 @@ fn main(argument: u64) -> u64 {
         }
     };
     say(format_args!("xhci ok ports={}", controller.ports));
+    controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
-        let Ok(Some(speed)) = controller.reset(port) else {
-            continue;
+        let speed = match controller.reset(port) {
+            Ok(Some(speed)) => speed,
+            Ok(None) => continue,
+            Err(error) => {
+                say(format_args!("xhci port={root} reset failed: {error:?}"));
+                continue;
+            }
         };
         let place = Place {
             root,

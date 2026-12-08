@@ -332,9 +332,21 @@ Space separated. Unknown options are reported and ignored.
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
-| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone (see [Self-test](#self-test)) |
+| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
 
 ## Self-test
+
+The `selftest` option boots in test mode, which is for diagnosing a machine
+and the kernel, not for using the system. The kernel writes `adkos: test
+mode, not secure: for diagnosis only; disks and accounts stay closed` right
+after the boot's origin, and starts no disk driver, `files` or `users`, so no
+disk, account or key is opened; each disk controller's decoding and bus
+mastering are turned off. The shell says the same, then waits until
+`selftest` writes to a channel the kernel gave both (the shell's handle 7)
+or ends, and only then says `shell ready, type help`; its argument is 1 in
+test mode. Commands that need the disk or the accounts fail. Since `files`
+does not start, a base slot on trial is not confirmed: the boot spends one of
+its tries (see [base slots](#base-slots-ab)).
 
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
@@ -385,8 +397,8 @@ zone refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
-failures and `report saved`, and then reads the report back from the
-stick's image.
+failures, `report saved` and then `shell ready`, checks that `files` and
+`users` never ran, and reads the report back from the stick's image.
 
 ## Boot screen
 
@@ -992,8 +1004,15 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands the first xHCI controller (class 0x0c03, BAR 0) to `xhci`
-as an uncached register handle, with DMA, its MSI-X vector and the same
+The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
+to `xhci`: the first that the IOMMU can isolate once the disks and the
+network device are, or else the first whose registers it can claim. Functions
+past a gap in a device's functions count here, because a chipset often puts
+its USB and SATA controllers in one group that cannot be split, while the
+CPU's own USB controller isolates and often follows a missing function. EHCI,
+OHCI and UHCI controllers get no driver, so their registers are reserved like
+those of any function no driver takes. The controller
+comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
 both without knowing where they come from. The driver:
 
@@ -1001,8 +1020,15 @@ both without knowing where they come from. The driver:
   resets it, sets up to eight device slots, the device context array (with scratchpad
   buffers when the controller asks for them), a 64-entry command ring and one
   event ring segment on interrupter 0, and starts it with interrupts on;
-- resets every connected port that is not yet enabled, then enables a slot
-  and addresses the device with its port speed;
+- powers every root port the reset left off (controllers with port power
+  control) and waits 200 ms for devices to show up;
+- resets every connected port that is not yet enabled, waits the 10 ms
+  reset recovery of USB 2.0, then enables a slot and addresses the device
+  with its port speed; for a full-speed device it reads the first 8 bytes of
+  the device descriptor and, when the control endpoint takes larger packets
+  (16, 32 or 64 bytes), tells the controller with Evaluate Context, since a
+  longer reply would otherwise end as babble; any other size, which USB 2.0
+  does not allow, leaves the device unused (`libs/hid`, tested on the host);
 - reads the configuration descriptor and looks for a HID boot keyboard
   interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
   sets the configuration, the boot protocol and idle rate 0, and configures
@@ -1011,7 +1037,8 @@ both without knowing where they come from. The driver:
   key that was not down in the previous one (US layout with shift, and the
   arrows, home, end and delete as VT sequences, as `input` sends them).
 
-It sleeps on its interrupt between events. The `types_on_a_usb_keyboard`
+It sleeps on its interrupt between events, or polls every 10 ms when it
+was given none. The `types_on_a_usb_keyboard`
 scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
 types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
 key` and the shell's echo of the line.
