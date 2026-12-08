@@ -65,6 +65,12 @@ microcode ([hardware target](docs/FOUNDATIONS.md#hardware-target)). Without an
 IOMMU no driver gets DMA, so disks, network and USB do not work; without a TPM
 the disk still opens with its password alone, until roadmap item 11 refuses it.
 
+A normal boot keeps every security rule with no exception, even if that leaves
+some hardware unused. The `selftest` boot option is test mode, for diagnosis
+only: it warns that it is not secure, opens no disk or account, relaxes the DMA
+rules to run on more machines and reports which devices needed it
+([self-test](docs/boot.md#self-test)).
+
 It is early work. It has only been run in QEMU, never on a physical machine,
 and it still carries the limits listed under
 [Known debt](docs/debt.md#known-debt). See the
