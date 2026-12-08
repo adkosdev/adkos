@@ -336,13 +336,10 @@ impl Tpm {
     /// TPM would refuse it too, and the refusal must not read as a changed
     /// TPM, which the recovery code seals the disk to again.
     fn release(&mut self, blob: &[u8], auth: &[u8]) -> Result<[u8; SECRET], Failure> {
-        let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
+        let sealed = adkos_tpm::unpin(blob)
+            .filter(|sealed| sealed.format != Format::Key)
+            .ok_or("corrupt seal")?;
         self.no_options(sealed.profile.hash)?;
-        let auth = if sealed.format == Format::WithoutAuth {
-            &[][..]
-        } else {
-            auth
-        };
         let primary = self.primary(sealed.profile)?;
         let secret = if sealed.pinned == primary.name {
             self.release_object(&primary, &sealed, auth)
@@ -476,7 +473,7 @@ impl Tpm {
             profile,
             &object?,
             &primary.name,
-            Format::WithAuth,
+            Format::Key,
         ))
     }
 
@@ -827,11 +824,7 @@ impl Tpm {
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
         let fresh = &Self::nonce(hash)?;
-        let release = if sealed.format.requires_release() {
-            Some(self.release_values()?)
-        } else {
-            None
-        };
+        let release = self.release_values()?;
         let session = self.start_session(primary, hash, SessionKind::Policy)?;
         let handle = session.handle;
         let session = adkos_tpm::with_auth(&session, auth);
@@ -856,8 +849,7 @@ impl Tpm {
     }
 
     /// Runs in the policy session `handle` the policy of a seal of `format`:
-    /// its PCRs, the `release` values the index holds, when it requires
-    /// them, and its auth value, then for [`Format::Either`] `PolicyOR`
+    /// its PCRs, the `release` values the index holds and its auth value, then for [`Format::Either`] `PolicyOR`
     /// over its branches, which holds for the branch of the values the
     /// index holds. A branch that does not hold answers `locked` before the
     /// auth value is checked, so it never counts towards the lockout.
@@ -866,12 +858,10 @@ impl Tpm {
         handle: u32,
         hash: Hash,
         format: Format<'_>,
-        release: Option<(u64, u64)>,
+        release: (u64, u64),
     ) -> Result<(), Failure> {
-        self.policy_command(&adkos_tpm::policy_pcr(handle, hash, format))?;
-        if let Some(values) = release {
-            self.policy_command(&adkos_tpm::policy_release(handle, values))?;
-        }
+        self.policy_command(&adkos_tpm::policy_pcr(handle, hash))?;
+        self.policy_command(&adkos_tpm::policy_release(handle, release))?;
         self.policy_command(&adkos_tpm::policy_auth_value(handle))?;
         let Format::Either(branches) = format else {
             return Ok(());
@@ -1447,12 +1437,14 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
-        let needs_secret =
-            adkos_tpm::unpin(sealed).is_some_and(|blob| blob.format != Format::WithoutAuth);
-        let machine = if needs_secret {
-            self.ready(sealed).and(Err(PENDING))
-        } else {
+        if older_format(sealed, slot_header) {
+            refuse_files(&request);
+            return self.finish(Disk::Failed, Err("older disk format: install again"));
+        }
+        let machine = if sealed.is_empty() {
             self.release(sealed, &[])
+        } else {
+            self.ready(sealed).and(Err(PENDING))
         };
         let resealable = replaceable
             && matches!(machine, Err("locked" | "tpm key changed"))
@@ -1978,9 +1970,6 @@ impl Service {
         let writer = slots::authentic_writer(slot_header, key)?;
         let tpm = self.tpm.as_mut()?;
         let format = adkos_tpm::unpin(sealed)?.format;
-        if !format.requires_release() {
-            return None;
-        }
         let index = tpm.release_values().ok()?;
         let loader = loader_release()?;
         let values = (index.0.max(loader.0), index.1.max(loader.1));
@@ -2582,6 +2571,19 @@ fn refuse_files(request: &wire::Header) {
 /// The volume key that `typed` opens: as the disk password or a server's
 /// secret, with the TPM's secret when the header holds one, or as the
 /// recovery code when it parses as one.
+/// Whether a volume header was made in a format the installer replaced: a
+/// seal without an auth value or the release index (which [`adkos_tpm::unpin`]
+/// does not read), a seal whose header does not record the release index's
+/// writer, or a boot record of one digest of PCRs 4 and 7 together. Such a
+/// disk is not converted; the machine is installed again.
+fn older_format(sealed: &[u8], slot_header: &[u8]) -> bool {
+    let old_seal = !sealed.is_empty()
+        && (adkos_tpm::unpin(sealed).is_none() || slots::recorded_writer(slot_header).is_none());
+    let old_record = slots::recorded_boot(slot_header)
+        .is_some_and(|record| adkos_tpm::recorded_manager(record).is_none());
+    old_seal || old_record
+}
+
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
     let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
     let code = slots::parse_code(typed.as_bytes());

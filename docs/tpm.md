@@ -122,9 +122,8 @@ sealed from now on, as far as the TPM allows:
    random auth value that it forgets, so that no one can reset the count.
    The recovery slot does not use the machine secret, so the recovery code
    still opens the disk, without releasing the secret that boot. A disk
-   sealed before keeps its seal without an auth value, since a format is
-   not converted in place, so it stays open to this attack until it is made
-   again ([Known debt](debt.md)).
+   sealed before seals had an auth value is refused and installed again
+   ([installer](installer.md#disks-made-before-the-installer)).
 3. **The boot counter was read without a session,** so a device answering for
    the TPM could give an older value. *Done:* it is read through a salted
    HMAC session to the primary the seal pins, and `users` checks the response
