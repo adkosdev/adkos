@@ -235,6 +235,11 @@ const SCENARIOS: [(&str, Check); 33] = [
     }),
 ];
 
+/// The name of every boot scenario.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    SCENARIOS.iter().map(|(name, _)| *name)
+}
+
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
 /// (`tool` is true) is missing or too old.
 #[derive(Debug)]
