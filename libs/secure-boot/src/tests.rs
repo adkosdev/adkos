@@ -6,7 +6,7 @@ use adkos_crypto::sha256;
 
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
-    hash_list, image_digest, sign, staging,
+    hash_list, image_digest, measured, sign, staging,
 };
 
 const OPTIONAL: usize = 0x58;
@@ -553,4 +553,96 @@ fn staging_refuses_hostile_headers() {
     assert_eq!(staging::newest([&past_half, &[]], STAGING_LEN), None);
     let wrong_half = staging::newest([&[0; 512], &staged.header], STAGING_LEN);
     assert_eq!(wrong_half, None);
+}
+
+/// A PCR, an event type and digests, each an algorithm and the byte it
+/// repeats.
+type Event<'a> = (u32, u32, &'a [(u16, u8)]);
+
+/// A crypto-agile event log: the `TCG_PCClientPCREvent` that starts it,
+/// then one `TCG_PCR_EVENT2` for each event given.
+fn event_log(events: &[Event<'_>]) -> Vec<u8> {
+    let mut log = std::vec![0; 28];
+    log.extend_from_slice(&2u32.to_le_bytes());
+    log.extend_from_slice(&[7, 7]);
+    for (pcr, kind, digests) in events {
+        log.extend_from_slice(&pcr.to_le_bytes());
+        log.extend_from_slice(&kind.to_le_bytes());
+        log.extend_from_slice(&u32::try_from(digests.len()).unwrap().to_le_bytes());
+        for &(id, byte) in *digests {
+            let size = adkos_bootinfo::digest_size(id).unwrap();
+            log.extend_from_slice(&id.to_le_bytes());
+            log.extend(core::iter::repeat_n(byte, size));
+        }
+        log.extend_from_slice(&3u32.to_le_bytes());
+        log.extend_from_slice(b"app");
+    }
+    log
+}
+
+const APPLICATION: u32 = 0x8000_0003;
+const SHA1: u16 = 0x0004;
+const SHA256: u16 = 0x000b;
+
+#[test]
+fn the_measured_loader_is_the_last_application_in_pcr_4() {
+    let log = event_log(&[
+        (4, APPLICATION, &[(SHA1, 1), (SHA256, 2)]),
+        (7, APPLICATION, &[(SHA256, 3)]),
+        (4, 0x8000_0007, &[(SHA256, 4)]),
+        (4, APPLICATION, &[(SHA1, 5), (SHA256, 6)]),
+        (5, 0x0000_0004, &[(SHA256, 7)]),
+    ]);
+    assert_eq!(measured::last_application(&log), Some([6; 32]));
+}
+
+#[test]
+fn no_loader_is_measured_without_a_sha256_application_or_a_whole_log() {
+    assert_eq!(measured::last_application(&event_log(&[])), None);
+    let other = event_log(&[(7, APPLICATION, &[(SHA256, 3)])]);
+    assert_eq!(measured::last_application(&other), None);
+    let sha1_only = event_log(&[(4, APPLICATION, &[(SHA1, 1)])]);
+    assert_eq!(measured::last_application(&sha1_only), None);
+    let log = event_log(&[(4, APPLICATION, &[(SHA256, 2)])]);
+    assert_eq!(measured::last_application(&log[..log.len() - 1]), None);
+    assert_eq!(measured::last_application(&[]), None);
+}
+
+#[test]
+fn a_loader_passes_only_when_its_authenticode_hash_was_measured() {
+    let loader = image();
+    let hash = authenticode_sha256(&loader).unwrap();
+    let mut log = event_log(&[(4, APPLICATION, &[(SHA256, 0)])]);
+    let digest_at = log.len() - 7 - 32;
+    log[digest_at..digest_at + 32].copy_from_slice(&hash);
+    assert_eq!(measured::check(&log, &loader), Ok(()));
+    let other = event_log(&[(4, APPLICATION, &[(SHA256, 9)])]);
+    assert_eq!(
+        measured::check(&other, &loader),
+        Err("not the one measured")
+    );
+    assert_eq!(
+        measured::check(&log, b"MZ not an image"),
+        Err("not an image")
+    );
+    assert_eq!(measured::check(&log, &[]), Err("none"));
+    assert_eq!(measured::check(&[], &loader), Err("none"));
+}
+
+#[test]
+fn a_damaged_event_log_never_panics() {
+    let log = event_log(&[
+        (4, APPLICATION, &[(SHA1, 1), (SHA256, 2)]),
+        (7, 0x8000_0007, &[(SHA256, 3)]),
+    ]);
+    for len in 0..log.len() {
+        let _ = measured::last_application(&log[..len]);
+    }
+    for at in 0..log.len() {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut damaged = log.clone();
+            damaged[at] = byte;
+            let _ = measured::last_application(&damaged);
+        }
+    }
 }

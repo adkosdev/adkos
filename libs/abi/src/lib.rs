@@ -40,7 +40,7 @@ pub mod call {
     pub const PRESSURE: u64 = 24;
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
-    /// Copies bytes of the boot log from an offset; see `adkos_user::read_log`.
+    /// Copies bytes of a boot record from an offset; see `adkos_user::read_record`.
     pub const READ: u64 = 27;
 }
 

@@ -41,6 +41,7 @@ pub struct Handoff {
     release: Release,
     secure_boot: SecureBoot,
     event_log: Span,
+    loader: Span,
     takeover: Takeover,
 }
 
@@ -136,6 +137,7 @@ pub fn prepare(
         release: verified.release,
         secure_boot: firmware.secure_boot(),
         event_log,
+        loader: span(offset, verified.loader),
         takeover,
     })
 }
@@ -249,6 +251,7 @@ impl Handoff {
             release,
             secure_boot,
             event_log,
+            loader,
             takeover,
         } = self;
         let map = match firmware.exit_boot_services(map) {
@@ -279,6 +282,7 @@ impl Handoff {
         info.release = release;
         info.secure_boot = secure_boot;
         info.event_log = event_log;
+        info.loader = loader;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

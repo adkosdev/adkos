@@ -124,6 +124,7 @@ version = "0.1.0"
 name = "adkos-secure-boot"
 version = "0.1.0"
 dependencies = [
+ "adkos-bootinfo",
  "adkos-crypto",
 ]
 
@@ -163,9 +164,10 @@ dependencies = [
 
 [[package]]
 name = "adkos-user"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "adkos-abi",
+ "adkos-bootinfo",
  "adkos-console",
  "adkos-crypto",
  "adkos-fs",

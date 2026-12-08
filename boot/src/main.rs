@@ -217,6 +217,7 @@ struct Verified {
     kernel: &'static [u8],
     initrd: &'static [u8],
     keys: &'static [u8],
+    loader: &'static [u8],
     base_slot: u64,
     release: Release,
 }
@@ -276,6 +277,7 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         kernel: image.kernel,
         initrd: image.initrd,
         keys,
+        loader: image.loader,
         base_slot: image.token,
         release,
     })
@@ -305,7 +307,7 @@ struct Image {
     kernel: &'static [u8],
     initrd: &'static [u8],
     /// The loader the release was signed with: in a slot, the copy it holds;
-    /// on the ESP, the file the firmware starts.
+    /// on the ESP, the file at the removable-media path.
     loader: &'static [u8],
     release: &'static [u8; RELEASE],
     signature: &'static [u8; adkos_sign::SIGNATURE],

@@ -113,7 +113,18 @@ pub enum Object {
     Registers { base: u64, size: u64 },
     Process { id: usize },
     Pressure { id: u32, serial: u64 },
-    Log,
+    Record(Record),
+}
+
+/// A record the kernel keeps from boot, read through `read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    /// The boot log of the `selftest` option.
+    BootLog,
+    /// The loader's copy of the TPM event log.
+    EventLog,
+    /// The loader the release signature covers.
+    Loader,
 }
 
 #[derive(Debug, Clone)]
@@ -387,6 +398,7 @@ pub struct System {
     release: Option<adkos_bootinfo::Release>,
     secure_boot: Option<adkos_bootinfo::SecureBoot>,
     event_log: &'static [u8],
+    loader: &'static [u8],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -425,6 +437,7 @@ impl System {
             release: None,
             secure_boot: None,
             event_log: &[],
+            loader: &[],
         }
     }
 
@@ -573,15 +586,18 @@ impl System {
         self.release = release;
     }
 
-    /// Keeps the firmware's Secure Boot state and the TPM event log, which
-    /// `sys/secureboot` shows.
+    /// Keeps the firmware's Secure Boot state, which `sys/secureboot`
+    /// shows, and the TPM event log and the loader the release signature
+    /// covers, which `read` gives.
     pub const fn keep_secure_boot(
         &mut self,
         state: Option<adkos_bootinfo::SecureBoot>,
         event_log: &'static [u8],
+        loader: &'static [u8],
     ) {
         self.secure_boot = state;
         self.event_log = event_log;
+        self.loader = loader;
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {

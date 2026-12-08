@@ -4,7 +4,8 @@
 //! self-signed certificate and the signature appended to an image
 //! ([`SecureBootKey`], [`image_digest`]), and the authenticated writes of
 //! `PK`, `KEK` and `db` ([`Update`], holding the signature lists that
-//! [`certificate_list`] and [`hash_list`] make). The crate holds no private
+//! [`certificate_list`] and [`hash_list`] make), and the loader the
+//! firmware measured ([`measured`]). The crate holds no private
 //! key: it hands out each SHA-256 digest for the TPM to sign and builds the
 //! result around the signature.
 //!
@@ -27,6 +28,7 @@ pub use sign::{RSA_SIZE, SecureBootKey, image_digest};
 pub use variable::{ATTRIBUTES, Time, Update, Variable, certificate_list, hash_list};
 
 mod der;
+pub mod measured;
 mod sign;
 pub mod staging;
 mod variable;

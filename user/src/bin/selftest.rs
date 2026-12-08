@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault};
-use adkos_user::{Error, MAX_MESSAGE, clock, read_log, screen, sleep, write};
+use adkos_user::{Error, MAX_MESSAGE, clock, read_record, screen, sleep, write};
 
 adkos_user::entry!(main);
 
@@ -141,7 +141,7 @@ impl Disk for Stick {
 fn read_all() -> Result<Vec<u8>, Error> {
     let (mut log, mut chunk) = (Vec::new(), [0; MAX_MESSAGE]);
     loop {
-        let read = read_log(LOG, log.len() as u64, &mut chunk)?;
+        let read = read_record(LOG, log.len() as u64, &mut chunk)?;
         if read == 0 {
             return Ok(log);
         }

@@ -141,6 +141,9 @@ pub struct Boot<'a> {
     pub secure_boot: Option<adkos_bootinfo::SecureBoot>,
     /// The loader's copy of the TPM event log; empty without one.
     pub event_log: &'static [u8],
+    /// The loader the release signature covers; empty if the loader did
+    /// not pass it.
+    pub loader: &'static [u8],
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -651,7 +654,7 @@ fn start_drivers(
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
-        system.keep_secure_boot(boot.secure_boot, boot.event_log);
+        system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -779,10 +782,10 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 /// when there is a display, the shell's text channel to it, in that order.
 /// Returns the zone's end of the channel, for `xhci` to serve.
 fn grant_selftest(system: &mut process::System, text: Option<process::Object>) -> process::Object {
-    use process::{Object, Rights};
+    use process::{Object, Record, Rights};
     let [reports, zone] = system.channel();
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
-    system.grant(SELFTEST, Object::Log, Rights::READ);
+    system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
     system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
@@ -807,7 +810,7 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
 }
 
 fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Object {
-    use process::{Object, Rights};
+    use process::{Object, Record, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
@@ -822,6 +825,8 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Obj
         };
         system.grant(USERS, registers, Rights::MAP);
         system.grant(USERS, Object::Namespace, Rights::READ);
+        system.grant(USERS, Object::Record(Record::EventLog), Rights::READ);
+        system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
     }
     storage
 }
@@ -1564,6 +1569,7 @@ mod tests {
                     setup_mode: 0,
                 }),
                 event_log: &[],
+                loader: &[],
             },
         )
     }
@@ -1585,6 +1591,7 @@ mod tests {
                 release: None,
                 secure_boot: None,
                 event_log: &[],
+                loader: &[],
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
