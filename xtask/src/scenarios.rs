@@ -10,7 +10,7 @@ use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
-use crate::qemu::{self, Machine, Screen, Session};
+use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
@@ -625,10 +625,11 @@ fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize
     if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
-    session.sees(&format!("{disk} ok sectors=2048 first=adkfs"))?;
+    session.sees(&format!("{disk} ok sectors=2048 first=adkos-crypt3"))?;
+    opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no encrypted=no") {
+    if !mounted.ends_with(" recovered=no blocks=2032 formatted=no encrypted=yes") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -1017,6 +1018,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
     session.sees("adkos: process 17 says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
@@ -1145,7 +1147,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci hub port=5 ports=8")?;
     session.sees("adkos: process 17 says xhci keyboard port=5.1")?;
     session.sees(&format!(
-        "adkos: process 17 says xhci storage port=5.2 blocks={} first=adkfs...",
+        "adkos: process 17 says xhci storage port=5.2 blocks={} first=adkos.cr",
         qemu::SCRATCH_SECTORS
     ))?;
     session.sees("adkos: process 9 says shell ready")?;
@@ -1266,9 +1268,6 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
         _ => Err(format!("no TPM event log in {line:?}").into()),
     }
 }
-
-/// The first user's password, which also opens the disk.
-const DISK_PASSWORD: &str = "hunter42";
 
 /// Answers the first boot's questions on a new encrypted disk: a password
 /// too weak for the disk is refused, then `ana` is created with
@@ -1496,10 +1495,21 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 
-/// Types `secret` at the boot prompt of a locked disk.
+/// What the shell asks when the disk is locked.
+const LOCKED_PROMPT: &str = "adkos: process 9 says disk locked: type its password or recovery code";
+
+/// Types `secret` at the next boot prompt of a locked disk.
 fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
-    session.expect("adkos: process 9 says disk locked: type its password or recovery code")?;
+    session.expect(LOCKED_PROMPT)?;
     session.type_serial(&format!("{secret}\r"))?;
+    Ok(())
+}
+
+/// Types [`DISK_PASSWORD`] at the boot prompt of the encrypted scratch disk
+/// `cargo xtask` writes, which may already have shown.
+fn opens_the_scratch_disk(session: &mut Session) -> Result {
+    session.sees(LOCKED_PROMPT)?;
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
     Ok(())
 }
 
@@ -1758,16 +1768,16 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     Ok(())
 }
 
-/// On a disk without encryption nobody can create an account; filling the
-/// volume must not stop failed passwords being counted.
+/// Only the disk's password or recovery code creates an account; filling
+/// the volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("do /user/eve create\rhunter2\rhunter2\rhunter2\r")?;
-    session.expect(
-        "adkos: process 9 says error: only the owner, with the disk password or recovery code",
-    )?;
+    session.expect("adkos: process 9 says to create eve, the disk password or recovery code:")?;
+    session.expect("adkos: process 9 says error: wrong password")?;
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
     }
@@ -1820,6 +1830,7 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
         if version == 2 && signer == new {
             session.expect("adkos-boot: kernel and initrd signatures verified")?;
             session.expect("adkos: drivers started")?;
+            opens_the_scratch_disk(&mut session)?;
             session.sees("adkos: process 9 says shell ready")?;
             session.type_serial("run /bin/hello\r")?;
             session.expect("adkos: audit process 9 loaded an unsigned program")?;
@@ -1886,7 +1897,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
             .kept_disk()
     };
     let disk = machine().disk();
-    qemu::plain_installed_disk(esp)?;
+    qemu::encrypted_installed_disk(esp)?;
     fs::copy(&disk, &other)?;
     build::sign_release(esp, &seed, (1, 0))?;
     let old = slots::image(esp)?;
@@ -1930,6 +1941,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let mut session = machine().boot()?;
     session.expect("adkos-boot: base version=2 floor=2")?;
     session.expect("adkos-boot: slot 2 confirmed")?;
+    opens_the_scratch_disk(&mut session)?;
     session.expect("files ok")?;
     session.reject("files confirmed")?;
     drop(session);

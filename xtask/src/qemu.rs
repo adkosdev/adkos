@@ -22,6 +22,11 @@ const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 pub const ROOT_PORT: &str = "pcie-root-port,id=rp1,chassis=1";
 const FILE_CHUNK: usize = 32 * 1024;
+/// The password that opens the scratch disk's encrypted volume, and that
+/// the scenarios which set up a disk give its first user.
+pub const DISK_PASSWORD: &str = "hunter42";
+/// The label `files` derives a volume's seal key under.
+const SEAL_LABEL: &[u8] = b"adkos volume seal";
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
@@ -868,7 +873,8 @@ impl Drop for Session {
 
 /// Writes the scratch disk: on an installed machine, an installed disk
 /// whose data partition is marked for `files` to format encrypted;
-/// otherwise a whole disk holding a plain volume with the signed programs.
+/// otherwise a whole disk holding an encrypted volume with the signed
+/// programs.
 pub fn scratch_disk(esp: &Path, installed: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
     if installed {
@@ -876,7 +882,7 @@ pub fn scratch_disk(esp: &Path, installed: bool) -> Result<PathBuf> {
         volume[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
         crate::slots::write_installed_disk(&path, esp, &volume)?;
     } else {
-        fs::write(&path, plain_volume(esp)?)?;
+        fs::write(&path, encrypted_volume(esp)?)?;
     }
     Ok(path)
 }
@@ -888,9 +894,75 @@ pub fn plain_installed_disk(esp: &Path) -> Result {
     crate::slots::write_installed_disk(&path, esp, &plain_volume(esp)?)
 }
 
-/// A plain volume holding `/bin/hello` signed, and `/bin/bad` whose
-/// signature does not match.
+/// Writes an installed disk whose data partition holds the encrypted volume
+/// of [`encrypted_volume`], in place of the scratch disk.
+pub fn encrypted_installed_disk(esp: &Path) -> Result {
+    let path = sibling(esp, "scratch.img");
+    crate::slots::write_installed_disk(&path, esp, &encrypted_volume(esp)?)
+}
+
+/// A plain volume holding the signed programs of [`add_programs`].
 fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
+    let mut disk = Disk(vec![[0; adkos_fs::BLOCK]; SCRATCH_SECTORS]);
+    let mut volume = adkos_fs::Fs::format(&mut disk, SCRATCH_SECTORS as u64).map_err(fs_error)?;
+    add_programs(&mut volume, esp)?;
+    Ok(disk.0.concat())
+}
+
+/// An encrypted volume holding the signed programs of [`add_programs`], as
+/// `users` and `files` set one up on a machine without a TPM: a header area
+/// whose slots open the volume key with [`DISK_PASSWORD`] or a random
+/// recovery code, then the volume, sealed and encrypted under that key, with
+/// boot epoch 0.
+fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
+    let key = crate::build::random::<{ adkos_vault::KEY }>()?;
+    let area = adkos_vault::area::new(&volume_header(&key)?).ok_or("volume header too large")?;
+    let device = Encrypted {
+        disk: Disk(vec![
+            [0; adkos_fs::BLOCK];
+            SCRATCH_SECTORS - adkos_vault::area::SECTORS
+        ]),
+        cipher: adkos_crypto::Xts::new(&key),
+    };
+    let blocks = u64::try_from(device.disk.0.len())?;
+    let directory_key = crate::build::random()?;
+    let mut volume = adkos_fs::Fs::format_sealed(device, blocks, directory_key, seal_key(&key))
+        .map_err(fs_error)?;
+    volume.set_epoch(0).map_err(fs_error)?;
+    add_programs(&mut volume, esp)?;
+    Ok([&area[..], &volume.device_mut().disk.0.concat()].concat())
+}
+
+/// The header of [`encrypted_volume`]: no seal, as without a TPM, and a
+/// slot for [`DISK_PASSWORD`] and one for a recovery code nobody keeps.
+fn volume_header(key: &adkos_vault::Key) -> Result<Vec<u8>> {
+    use adkos_vault::volume::{self, Factor};
+    let code = crate::build::random::<{ volume::CODE }>()?;
+    let slot = |factor, secret: &[u8]| -> Result<Vec<u8>> {
+        let random = crate::build::random()?;
+        let slot = volume::slot(factor, secret, &[], &random, key, adkos_vault::COST);
+        Ok(slot.ok_or("cannot make a volume slot")?)
+    };
+    let slots = [
+        slot(Factor::Pin, DISK_PASSWORD.as_bytes())?,
+        slot(Factor::Recovery, &code)?,
+    ];
+    let encoded = volume::encode(key, &slots).ok_or("cannot encode the volume slots")?;
+    Ok(volume::pack(&[], &encoded).ok_or("volume header too large")?)
+}
+
+/// The key that authenticates the blocks of a volume with `key`, derived as
+/// `files` derives it.
+fn seal_key(key: &adkos_vault::Key) -> [u8; adkos_fs::SEAL_KEY] {
+    let derived = adkos_crypto::derive(key, SEAL_LABEL, b"");
+    let mut seal = [0; adkos_fs::SEAL_KEY];
+    seal.copy_from_slice(&derived[..adkos_fs::SEAL_KEY]);
+    seal
+}
+
+/// Adds `/bin/hello` signed, and `/bin/bad` whose signature does not match,
+/// to `volume`.
+fn add_programs<D: adkos_fs::Device>(volume: &mut adkos_fs::Fs<D>, esp: &Path) -> Result {
     let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;
     let program = adkos_initrd::files(&initrd)
         .find_map(|file| file.ok().filter(|file| file.name == SCRATCH_PROGRAM))
@@ -901,8 +973,6 @@ fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
     if let Some(byte) = tampered.last_mut() {
         *byte ^= 1;
     }
-    let mut disk = Disk(vec![[0; adkos_fs::BLOCK]; SCRATCH_SECTORS]);
-    let mut volume = adkos_fs::Fs::format(&mut disk, SCRATCH_SECTORS as u64).map_err(fs_error)?;
     volume
         .create("/bin", adkos_fs::Kind::Directory)
         .map_err(fs_error)?;
@@ -920,7 +990,34 @@ fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
             volume.write_at(inode, offset, chunk).map_err(fs_error)?;
         }
     }
-    Ok(disk.0.concat())
+    Ok(())
+}
+
+/// The blocks of a volume, encrypted with XTS under the volume block's
+/// number as `files` encrypts them.
+struct Encrypted {
+    disk: Disk,
+    cipher: adkos_crypto::Xts,
+}
+
+impl adkos_fs::Device for Encrypted {
+    fn read(&mut self, block: u64, data: &mut [u8; adkos_fs::BLOCK]) -> bool {
+        let read = (&mut self.disk).read(block, data);
+        if read {
+            self.cipher.decrypt(block, data);
+        }
+        read
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; adkos_fs::BLOCK]) -> bool {
+        let mut sealed = *data;
+        self.cipher.encrypt(block, &mut sealed);
+        (&mut self.disk).write(block, &sealed)
+    }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 struct Disk(Vec<[u8; adkos_fs::BLOCK]>);

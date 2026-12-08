@@ -257,10 +257,11 @@ a program signature. A bad signature, or a kernel built without a key,
 answers `AccessDenied` and writes `adkos: audit process N loaded an unsigned
 program`.
 
-`cargo xtask` builds each QEMU scratch disk as adkfs with `/bin/hello`, its
+`cargo xtask` builds each QEMU scratch disk as an encrypted adkfs volume, as
+`files` and `users` set one up without a TPM, holding `/bin/hello`, its
 signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
-signature. The scenarios run both: the first prints its greeting and exits,
-the second is refused and audited.
+signature. The scenarios type the disk password at boot and run both: the
+first prints its greeting and exits, the second is refused and audited.
 
 Not covered yet: per-user keys, and a TPM counter for the list version.
 
@@ -1185,7 +1186,8 @@ does not decode answers with a common status code, and `files` goes on
 serving.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
-block drivers must report and `files` must format the scratch disk.
+block drivers must report and, once the scenario types the disk password,
+`files` must mount the encrypted volume on it.
 
 `files` also holds a channel to `users`. Paths whose first component is
 `users` are served only to `users`, and `users` gets nothing else; any other
@@ -1593,7 +1595,8 @@ one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
 `do` on a user is echoed only up to its action, so a password typed after it,
 or in its place, by mistake is not shown. Creating a user prints its recovery key once;
-`recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
+`recover` uses it to set a new password. Every boot scenario without a TPM types the scratch disk's password and
+expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in
 CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
