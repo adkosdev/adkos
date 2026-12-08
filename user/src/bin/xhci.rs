@@ -602,13 +602,15 @@ impl Controller {
                     .write(at, state & !(PORT_ENABLED | CHANGES) | PORT_POWERED);
             }
         }
-        sleep(SETTLE_MS);
-        for port in 0..self.ports {
-            let state = self.registers.read(self.port_at(port));
-            say(format_args!(
-                "xhci port={} state={state:#010x}",
-                port.saturating_add(1)
-            ));
+        for pause in [SETTLE_MS, 1300] {
+            sleep(pause);
+            for port in 0..self.ports {
+                let state = self.registers.read(self.port_at(port));
+                say(format_args!(
+                    "xhci port={} state={state:#010x}",
+                    port.saturating_add(1)
+                ));
+            }
         }
     }
 
