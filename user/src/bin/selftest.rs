@@ -112,6 +112,7 @@ fn usb_line(line: &[u8]) -> Option<&[u8]> {
         b"adkos: dma refused",
         b"adkos: registers refused",
         b"adkos: iommu",
+        b"adkos: boot path",
     ]
     .iter()
     .any(|prefix| line.starts_with(prefix));

@@ -150,6 +150,12 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
+    if let Some(path) = options
+        .clone()
+        .find_map(|option| option.strip_prefix("bootpath="))
+    {
+        writeln!(platform, "adkos: boot path {path}")?;
+    }
     let selftest = selftest(boot.command_line);
     let summary = MemorySummary::of(boot.memory);
     writeln!(

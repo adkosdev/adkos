@@ -197,6 +197,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
         measure_options(&firmware, command_line)?;
+        let command_line = with_boot_path(&firmware, command_line);
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
     match prepared {
@@ -471,6 +472,32 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         physical,
         slide,
     })
+}
+
+/// Diagnostic: appends `bootpath=` and the nodes of the boot device's path.
+fn with_boot_path(firmware: &Firmware, line: &'static [u8]) -> &'static [u8] {
+    let mut text = alloc::vec::Vec::from(line.trim_ascii_end());
+    text.extend_from_slice(b" bootpath=");
+    let path = firmware.boot_path().unwrap_or(&[]);
+    let mut at = 0_usize;
+    while let Some(header) = path.get(at..at + 4) {
+        let len = usize::from(u16::from_le_bytes([header[2], header[3]]));
+        let Some(data) = path.get(at + 4..at + len.max(4)) else {
+            break;
+        };
+        let mut node = alloc::string::String::new();
+        let _ = match (header[0], header[1], data) {
+            (1, 1, [function, device, ..]) => write!(node, "p{device:02x}.{function}/"),
+            (3, 5, [port, interface, ..]) => write!(node, "u{port}.{interface}/"),
+            (kind, subtype, _) => write!(node, "{kind}-{subtype}/"),
+        };
+        text.extend_from_slice(node.as_bytes());
+        if len < 4 {
+            break;
+        }
+        at += len;
+    }
+    alloc::vec::Vec::leak(text)
 }
 
 fn read_optional(firmware: &Firmware, path: &str) -> Result<&'static [u8], Status> {
