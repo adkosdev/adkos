@@ -1,0 +1,14 @@
+title: "[Show] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Booted adkos on real hardware, wrote a capsule, found something odd?
+        Show it here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did
+      description: Screenshots, logs or a link are welcome. Leave out private details such as host names, IP addresses or local paths.
+    validations:
+      required: true
