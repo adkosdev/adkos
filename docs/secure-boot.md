@@ -140,10 +140,13 @@ authority for both loaders.
    is the same for x86-64 and AArch64. Done: on every boot with Secure
    Boot off, once its key is ready and the loader is the one measured,
    `users` has the TPM sign the loader and the writes (`enrol::payloads`:
-   `db` holds the certificate and the option ROMs of PCR 2, each write
-   stamped 2026-01-01, which setup mode accepts since it holds no older
-   value) and writes them to the staging partition, which `files` serves
-   it alone (`users secure boot staged generation=N`).
+   `db` holds the certificate and the option ROMs of PCR 2, those drivers
+   whose device path is a PCI card's ROM, never a file; each write is
+   stamped 2026-01-01, later than any value firmware has once the owner
+   clears all its keys, see Known debt) and writes them to the staging
+   partition, which `files` serves it alone, sharing no memory with it.
+   A boot that finds them staged already writes nothing
+   (`users secure boot staged generation=N`).
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and

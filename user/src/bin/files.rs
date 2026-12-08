@@ -148,7 +148,8 @@ type Staging = Window<Served>;
 
 /// Confirms a trial base slot and narrows `disk` to its data partition,
 /// when the disk holds a GPT ([installer](../../../docs/installer.md));
-/// answers its staging partition, if it has one.
+/// answers its staging partition, when it has one beside the data
+/// partition, which no other partition overlaps.
 fn prepare(disk: &mut Disk, token: u64) -> Option<Staging> {
     let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
     let sectors = disk.len;
@@ -157,9 +158,8 @@ fn prepare(disk: &mut Disk, token: u64) -> Option<Staging> {
     if confirm(&mut table, &mut whole, token).is_err() {
         let _ = write(CONSOLE, b"files cannot confirm the base slot");
     }
-    if let Some(data) = table.sole(adkos_gpt::DATA) {
-        (disk.start, disk.len) = (data.first, blocks(data));
-    }
+    let data = table.sole(adkos_gpt::DATA)?;
+    (disk.start, disk.len) = (data.first, blocks(data));
     let staging = table.sole(adkos_gpt::STAGING)?;
     let served = Served {
         client: Rc::clone(&disk.client),
@@ -530,7 +530,7 @@ fn main(argument: u64) -> u64 {
             }
             let staging = staging.map(|disk| StagingClient {
                 channel: staging_channel,
-                server: block::Server::new(staging_channel),
+                server: block::Server::inline(staging_channel),
                 disk,
             });
             serve(fs, [SHELL, users], staging)
@@ -678,6 +678,7 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2], mut staging: Option<StagingClien
             if let Some(client) = &mut staging
                 && !client.answer(&mut request)
             {
+                let _ = close(client.channel);
                 staging = None;
                 channels.truncate(clients.len());
             }

@@ -454,8 +454,15 @@ fn staging_alternates_copies_and_halves() {
     disk.apply(&second, &[], true);
     let newest = disk.newest().unwrap();
     assert_eq!((newest.copy, newest.generation), (1, 1));
-    assert_eq!(newest.entries, second.entries);
+    assert_eq!(
+        (second.generation, newest.entries.clone()),
+        (1, second.entries)
+    );
     assert!(disk.whole());
+    assert!(newest.holds_all(&payloads));
+    assert!(!newest.holds_all(&payloads[..1]));
+    assert!(!newest.holds_all(&[(Kind::Database, b"db"), (Kind::PlatformKey, b"pK")]));
+    assert!(!newest.holds_all(&[(Kind::PlatformKey, b"db"), (Kind::Database, b"pk")]));
 
     let third = staging::stage(Some(&newest), STAGING_LEN, &[]).unwrap();
     assert_eq!((third.copy, third.entries.len()), (0, 0));
@@ -561,12 +568,18 @@ fn staging_refuses_hostile_headers() {
 type Event<'a> = (u32, u32, &'a [(u16, u8)]);
 
 /// A crypto-agile event log: the `TCG_PCClientPCREvent` that starts it,
-/// then one `TCG_PCR_EVENT2` for each event given.
+/// then one `TCG_PCR_EVENT2` for each event given, with `app` as its data.
 fn event_log(events: &[Event<'_>]) -> Vec<u8> {
+    let with_data: Vec<_> = events.iter().map(|&event| (event, &b"app"[..])).collect();
+    event_log_with(&with_data)
+}
+
+/// A crypto-agile event log of events with their data.
+fn event_log_with(events: &[(Event<'_>, &[u8])]) -> Vec<u8> {
     let mut log = std::vec![0; 28];
     log.extend_from_slice(&2u32.to_le_bytes());
     log.extend_from_slice(&[7, 7]);
-    for (pcr, kind, digests) in events {
+    for ((pcr, kind, digests), data) in events {
         log.extend_from_slice(&pcr.to_le_bytes());
         log.extend_from_slice(&kind.to_le_bytes());
         log.extend_from_slice(&u32::try_from(digests.len()).unwrap().to_le_bytes());
@@ -575,10 +588,24 @@ fn event_log(events: &[Event<'_>]) -> Vec<u8> {
             log.extend_from_slice(&id.to_le_bytes());
             log.extend(core::iter::repeat_n(byte, size));
         }
-        log.extend_from_slice(&3u32.to_le_bytes());
-        log.extend_from_slice(b"app");
+        log.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        log.extend_from_slice(data);
     }
     log
+}
+
+/// A `UEFI_IMAGE_LOAD_EVENT` whose device path holds `nodes`, each a type
+/// and subtype with two bytes of its own, then the end node.
+fn image_load(nodes: &[[u8; 2]]) -> Vec<u8> {
+    let mut path = Vec::new();
+    for [kind, subtype] in nodes {
+        path.extend_from_slice(&[*kind, *subtype, 6, 0, 0, 0]);
+    }
+    path.extend_from_slice(&[0x7f, 0xff, 4, 0]);
+    let mut data = std::vec![0; 24];
+    data.extend_from_slice(&u64::try_from(path.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&path);
+    data
 }
 
 const APPLICATION: u32 = 0x8000_0003;
@@ -650,23 +677,35 @@ fn a_damaged_event_log_never_panics() {
 
 const DRIVER: u32 = 0x8000_0004;
 
+const ACPI: [u8; 2] = [2, 1];
+const PCI: [u8; 2] = [1, 1];
+const ROM_OFFSET: [u8; 2] = [4, 8];
+const FILE_PATH: [u8; 2] = [4, 4];
+
 #[test]
-fn option_roms_are_the_drivers_measured_into_pcr_2() {
-    let log = event_log(&[
-        (2, DRIVER, &[(SHA1, 1), (SHA256, 2)]),
-        (2, DRIVER, &[(SHA1, 3)]),
-        (4, DRIVER, &[(SHA256, 4)]),
-        (2, APPLICATION, &[(SHA256, 5)]),
-        (2, DRIVER, &[(SHA256, 6)]),
+fn option_roms_are_the_drivers_loaded_from_a_cards_rom_into_pcr_2() {
+    let rom = image_load(&[ACPI, PCI, ROM_OFFSET]);
+    let file = image_load(&[ACPI, PCI, FILE_PATH]);
+    let log = event_log_with(&[
+        ((2, DRIVER, &[(SHA1, 1), (SHA256, 2)]), &rom),
+        ((2, DRIVER, &[(SHA1, 3)]), &rom),
+        ((4, DRIVER, &[(SHA256, 4)]), &rom),
+        ((2, APPLICATION, &[(SHA256, 5)]), &rom),
+        ((2, DRIVER, &[(SHA256, 6)]), &file),
+        ((2, DRIVER, &[(SHA256, 7)]), &image_load(&[PCI])),
+        ((2, 0x8000_0005, &[(SHA256, 8)]), &rom),
+        ((2, DRIVER, &[(SHA256, 2)]), &rom),
+        ((2, DRIVER, &[(SHA256, 9)]), b"short"),
     ]);
-    assert_eq!(measured::option_roms(&log), [[2; 32], [6; 32]]);
+    assert_eq!(measured::option_roms(&log), [[2; 32], [8; 32]]);
     assert!(measured::option_roms(&log[..log.len() - 1]).is_empty());
 }
 
 #[test]
 fn enrolment_signs_the_loader_then_db_kek_and_pk_in_that_order() {
     let loader = unsigned_image();
-    let log = event_log(&[(2, DRIVER, &[(SHA256, 6)])]);
+    let rom = image_load(&[PCI, ROM_OFFSET]);
+    let log = event_log_with(&[((2, DRIVER, &[(SHA256, 6)]), &rom)]);
     let mut digests = Vec::new();
     let payloads = enrol::payloads(&key(), &[0x5a; RSA_SIZE], (&loader, &log), |digest| {
         digests.push(*digest);

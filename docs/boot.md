@@ -145,7 +145,7 @@ payload, is not passed (today's is about 0.3 MiB). The kernel gives
 `users`, and no one else, a handle to read each of the log and the loader.
 Once its Secure Boot key is ready, `users` checks that the loader's
 Authenticode hash is the last application the firmware measured into PCR 4
-(`users loader measured`), so it signs only the loader that is running
+before it signs it, so it signs only the loader that is running
 ([secure-boot.md](secure-boot.md)).
 All of it is plain UEFI, so it works
 the same on x86-64 and AArch64 firmware.

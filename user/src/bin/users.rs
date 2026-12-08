@@ -2436,9 +2436,11 @@ fn measured_loader() -> Result<(Vec<u8>, Vec<u8>), Failure> {
 
 /// Writes `payloads` to the staging partition as `staging::stage` plans
 /// it, payloads first and the header last, each followed by a flush, and
-/// answers the new generation.
+/// answers the generation that holds them: the newest, unchanged, when it
+/// already does, as on every boot after the first with the same key and
+/// loader.
 fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> {
-    let disk = block::Client::open(STAGING).map_err(|_| "no staging")?;
+    let disk = block::Client::inline(STAGING);
     let sectors = disk.sectors().ok_or("no staging")?;
     let len = sectors
         .checked_mul(SECTOR_BYTES)
@@ -2455,7 +2457,10 @@ fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> 
         .iter()
         .map(|(kind, bytes)| (*kind, bytes.as_slice()))
         .collect();
-    let staged = staging::stage(newest.as_ref(), len, &planned).ok_or("staging too small")?;
+    if let Some(newest) = newest.as_ref().filter(|newest| newest.holds_all(&planned)) {
+        return Ok(newest.generation);
+    }
+    let staged = staging::stage(newest.as_ref(), len, &planned).ok_or("staging refused")?;
     for (entry, (_, payload)) in staged.entries.iter().zip(&planned) {
         write_sectors(&disk, entry.offset, payload)?;
     }
@@ -2466,7 +2471,7 @@ fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> 
     if !disk.flush() {
         return Err("staging unwritable");
     }
-    Ok(newest.map_or(0, |header| header.generation.saturating_add(1)))
+    Ok(staged.generation)
 }
 
 /// Writes `bytes` from the sector at byte `offset`, the last sector padded
