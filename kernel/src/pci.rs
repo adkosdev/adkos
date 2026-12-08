@@ -53,6 +53,7 @@ const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
 pub const USB_CLASS: u16 = 0x0c03;
+const XHCI_INTERFACE: u32 = 0x30;
 
 const fn address(pci: &Pci, offset: u8) -> u32 {
     ENABLE
@@ -143,6 +144,12 @@ pub fn enumerate(platform: &mut impl Platform, past_gaps: bool) -> Vec<Pci> {
     let mut found = Vec::new();
     each_function(platform, past_gaps, |_, pci| found.push(pci));
     found
+}
+
+/// Whether `pci` is a USB controller with the xHCI programming interface,
+/// rather than an EHCI, OHCI or UHCI one that no driver speaks.
+pub fn is_xhci(platform: &mut impl Platform, pci: &Pci) -> bool {
+    pci.class == USB_CLASS && read(platform, pci, CLASS) >> 8 & 0xff == XHCI_INTERFACE
 }
 
 /// Turns bus mastering off on every PCI endpoint the firmware left it on, so that no device

@@ -288,6 +288,19 @@ the shared check once instead of every scenario.
 - Planned: key exchange with X25519 and ML-KEM-768, with TLS in item 9 of
   the [roadmap](roadmap.md#roadmap).
 
+## Test mode
+
+- Test mode starts no disk driver, `files` or `users`, turns every undriven
+  disk off, and its shell waits for the report; a normal boot starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+  `scenario shows_every_check_in_selftest`.
+- Only test mode relaxes the DMA rules, and the report names each device
+  that gets DMA only through it; there a machine without an IOMMU saves its
+  report:
+  `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
+  `scenario saves_the_report_without_an_iommu_in_test_mode`.
+
 ## Proofs and fuzzing
 
 - The handle table, rings, the wire decoder and the `adkfs` journal are

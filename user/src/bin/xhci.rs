@@ -13,8 +13,8 @@ use core::fmt::Write;
 
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
-    capacity, command_block, command_status, find_keyboard, find_storage, hub_ports, port_speed,
-    pressed, read_command, write_command,
+    capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
+    hub_ports, port_speed, pressed, read_command, write_command,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -110,8 +110,10 @@ const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
-/// The speed a root port reports for a full-speed device.
+/// The speeds a port reports for a full-speed and a high-speed device; the
+/// faster ones are above them.
 const FULL_SPEED: u32 = 1;
+const HIGH_SPEED: u32 = 3;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_EVENT: u32 = 33;
 const CYCLE: u32 = 1;
@@ -286,9 +288,6 @@ struct Controller {
     devices: Vec<Device>,
     stashed: Vec<Trb>,
     tag: u32,
-    /// The completion code of the last failed transfer, or the status of a
-    /// command the device refused, for the failure line.
-    failed_code: u32,
 }
 
 fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
@@ -404,7 +403,6 @@ impl Controller {
             devices: Vec::new(),
             stashed: Vec::new(),
             tag: 0,
-            failed_code: 0,
         };
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
@@ -559,7 +557,8 @@ impl Controller {
     fn expect(&mut self, kind: u32, slot: u32, endpoint: u32) -> Result<Trb, Error> {
         let limit = deadline(LIMIT);
         loop {
-            if let Some(event) = self.event()? {
+            let next = self.event()?;
+            if let Some(event) = next {
                 let found = event.kind();
                 let mine = found == kind
                     && (kind == COMMAND_EVENT
@@ -568,19 +567,19 @@ impl Controller {
                     return if event.succeeded() {
                         Ok(event)
                     } else {
-                        self.failed_code = event.status >> 24;
                         Err(Error::BadAddress)
                     };
                 }
                 if found == TRANSFER_EVENT && self.stashed.len() < MAX_STASHED {
                     self.stashed.push(event);
                 }
-                continue;
             }
             if clock() >= limit {
                 return Err(Error::TimedOut);
             }
-            self.idle(deadline(PAUSE));
+            if next.is_none() {
+                self.idle(deadline(PAUSE));
+            }
         }
     }
 
@@ -596,22 +595,20 @@ impl Controller {
     fn power_ports(&mut self) {
         for port in 0..self.ports {
             let at = self.port_at(port);
-            let state = self.registers.read(at);
-            if state & PORT_POWERED == 0 {
-                self.registers
-                    .write(at, state & !(PORT_ENABLED | CHANGES) | PORT_POWERED);
+            if self.registers.read(at) & PORT_POWERED == 0 {
+                self.set_port(at, PORT_POWERED);
             }
         }
-        for pause in [SETTLE_MS, 1300] {
-            sleep(pause);
-            for port in 0..self.ports {
-                let state = self.registers.read(self.port_at(port));
-                say(format_args!(
-                    "xhci port={} state={state:#010x}",
-                    port.saturating_add(1)
-                ));
-            }
-        }
+        sleep(SETTLE_MS);
+    }
+
+    /// Sets `bits` in the port status and control register at `at`, keeping
+    /// its other bits but writing the enable and change bits as 0, since a 1
+    /// there would disable the port or clear a change not named in `bits`.
+    fn set_port(&mut self, at: usize, bits: u32) {
+        let state = self.registers.read(at);
+        self.registers
+            .write(at, state & !(PORT_ENABLED | CHANGES) | bits);
     }
 
     fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
@@ -621,13 +618,12 @@ impl Controller {
             return Ok(None);
         }
         if state & PORT_ENABLED == 0 {
-            self.registers
-                .write(at, state & !(PORT_ENABLED | CHANGES) | PORT_RESET);
+            self.set_port(at, PORT_RESET);
             wait(None, LIMIT, || self.registers.read(at) & RESET_DONE != 0)?;
+            sleep(RECOVERY_MS);
         }
         let state = self.registers.read(at);
-        self.registers
-            .write(at, state & !(PORT_ENABLED | CHANGES) | RESET_DONE);
+        self.set_port(at, RESET_DONE);
         Ok((state & PORT_ENABLED != 0).then_some(state >> 10 & 0xf))
     }
 
@@ -672,7 +668,7 @@ impl Controller {
             &memory.physical.to_le_bytes(),
         )?;
         let packet = match place.speed {
-            3 => 64,
+            HIGH_SPEED => 64,
             4.. => 512,
             _ => 8,
         };
@@ -702,8 +698,14 @@ impl Controller {
         Ok(index)
     }
 
+    /// Runs a control request on `device`, reading up to `length` bytes into
+    /// the data buffer, cleared first so a short reply leaves no bytes of an
+    /// earlier one there.
     fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
         let stage = if length > 0 { IN_DATA } else { 0 };
+        if length > 0 {
+            put(&mut self.memory, DATA_AT, &[0; DESCRIPTORS as usize])?;
+        }
         let buffer = self.physical(DATA_AT);
         let entry = self.device_mut(device)?;
         let (memory, ring) = (&mut entry.memory, &mut entry.control);
@@ -736,12 +738,10 @@ impl Controller {
     /// assumed so far: a longer reply would be taken as babble.
     fn learn_packet_size(&mut self, device: usize) -> Result<(), Error> {
         self.request(device, GET_DESCRIPTOR | DEVICE << 16, 8)?;
-        let [.., packet] = self.memory.read::<8>(DATA_AT).ok_or(Error::BadAddress)?;
+        let head = self.memory.read::<8>(DATA_AT).ok_or(Error::BadAddress)?;
+        let packet = control_packet(&head).ok_or(Error::NotFound)?;
         if packet == 8 {
             return Ok(());
-        }
-        if ![16, 32, 64].contains(&packet) {
-            return Err(Error::BadAddress);
         }
         let slot = self.device(device)?.slot;
         put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
@@ -807,27 +807,11 @@ impl Controller {
     }
 
     fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
-        self.failed_code = 0;
-        let device = self.address(place).inspect_err(|error| {
-            say(format_args!(
-                "xhci address failed: {error:?} code={}",
-                self.failed_code
-            ));
-        })?;
+        let device = self.address(place)?;
         if place.speed == FULL_SPEED {
-            self.learn_packet_size(device).inspect_err(|error| {
-                say(format_args!(
-                    "xhci packet size failed: {error:?} code={}",
-                    self.failed_code
-                ));
-            })?;
+            self.learn_packet_size(device)?;
         }
-        let (identity, configuration) = self.descriptors(device).inspect_err(|error| {
-            say(format_args!(
-                "xhci descriptors failed: {error:?} code={}",
-                self.failed_code
-            ));
-        })?;
+        let (identity, configuration) = self.descriptors(device)?;
         let mut line = Text::<96>::new();
         let _ = write!(line, "xhci ");
         if identity[4] == HUB {
@@ -908,7 +892,7 @@ impl Controller {
             0,
         )?;
         let entry = self.device_mut(device)?;
-        if entry.place.speed == 3 {
+        if entry.place.speed == HIGH_SPEED {
             entry.place.translator |= u32::from(think) << 16;
         }
         self.endpoints(device, (HUB_SLOT, u32::from(ports)), &[])?;
@@ -953,9 +937,9 @@ impl Controller {
         for change in [RESET_CHANGE, CONNECTION_CHANGE] {
             self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
         }
-        sleep(PAUSE);
+        sleep(RECOVERY_MS);
         let speed = port_speed(status);
-        let translator = if parent.speed == 3 && speed < 3 {
+        let translator = if parent.speed == HIGH_SPEED && speed < HIGH_SPEED {
             self.device(device)?.slot | u32::from(port) << 8
         } else {
             parent.translator & 0xffff
@@ -981,7 +965,7 @@ impl Controller {
         self.request(device, SET_IDLE | interface, 0)?;
         let speed = self.device(device)?.place.speed;
         let target = endpoint_target(found.endpoint, true);
-        let interval = if speed >= 3 {
+        let interval = if speed >= HIGH_SPEED {
             u32::from(found.interval.clamp(1, 16)).saturating_sub(1)
         } else {
             (u32::from(found.interval.max(1)) * 8).ilog2()
@@ -1089,64 +1073,35 @@ impl Controller {
         command: &[u8],
         (data, inward): (&mut [u8], bool),
     ) -> Result<(), Error> {
-        self.failed_code = 0;
-        let result = self.run_scsi(device, (output, input), command, (data, inward));
-        if let Err((stage, error)) = result {
-            say(format_args!(
-                "xhci scsi {:#04x} failed at {stage}: {error:?} code={}",
-                command.first().copied().unwrap_or(0),
-                self.failed_code
-            ));
-        }
-        result.map_err(|(_, error)| error)
-    }
-
-    /// Runs `scsi`'s three stages, naming the one that failed.
-    fn run_scsi(
-        &mut self,
-        device: usize,
-        (output, input): (u32, u32),
-        command: &[u8],
-        (data, inward): (&mut [u8], bool),
-    ) -> Result<(), (&'static str, Error)> {
         if data.len() > PAGE {
-            return Err(("size", Error::NoMemory));
+            return Err(Error::NoMemory);
         }
         self.tag = self.tag.wrapping_add(1);
         let tag = self.tag;
-        let at = |stage| move |error| (stage, error);
-        let block = command_block(tag, data.len() as u32, inward, command)
-            .ok_or(("command", Error::BadAddress))?;
-        put(&mut self.memory, BLOCK_AT, &block).map_err(at("command"))?;
-        self.bulk(device, output, BLOCK_AT, BLOCK)
-            .map_err(at("command"))?;
+        let block =
+            command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
+        put(&mut self.memory, BLOCK_AT, &block)?;
+        self.bulk(device, output, BLOCK_AT, BLOCK)?;
         if !data.is_empty() && inward {
-            self.bulk(device, input, BULK_AT, data.len())
-                .map_err(at("data"))?;
+            self.bulk(device, input, BULK_AT, data.len())?;
         } else if !data.is_empty() {
-            put(&mut self.memory, BULK_AT, data).map_err(at("data"))?;
-            self.bulk(device, output, BULK_AT, data.len())
-                .map_err(at("data"))?;
+            put(&mut self.memory, BULK_AT, data)?;
+            self.bulk(device, output, BULK_AT, data.len())?;
         }
-        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)
-            .map_err(at("status"))?;
+        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
         let status = self
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
-            .ok_or(("status", Error::BadAddress))?;
+            .ok_or(Error::BadAddress)?;
         match command_status(tag, &status) {
             Some(Outcome::Passed { residue: 0 }) => {}
-            Some(Outcome::Passed { residue }) => {
-                self.failed_code = residue;
-                return Err(("device", Error::BadAddress));
-            }
-            Some(Outcome::Failed) => return Err(("device", Error::AccessDenied)),
-            None => return Err(("status", Error::BadAddress)),
+            Some(Outcome::Failed) => return Err(Error::AccessDenied),
+            _ => return Err(Error::BadAddress),
         }
         if !inward || self.memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
-            Err(("data", Error::BadAddress))
+            Err(Error::BadAddress)
         }
     }
 
@@ -1418,11 +1373,7 @@ fn main(argument: u64) -> u64 {
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
         let speed = match controller.reset(port) {
-            Ok(Some(speed)) => {
-                say(format_args!("xhci port={root} speed={speed}"));
-                sleep(RECOVERY_MS);
-                speed
-            }
+            Ok(Some(speed)) => speed,
             Ok(None) => continue,
             Err(error) => {
                 say(format_args!("xhci port={root} reset failed: {error:?}"));

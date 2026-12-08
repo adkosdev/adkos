@@ -187,6 +187,14 @@ impl Platform for Machine {
         iommu::allows_dma(pci)
     }
 
+    fn relax_dma(&mut self) {
+        iommu::relax();
+    }
+
+    fn only_relaxed(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::only_relaxed(pci)
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16

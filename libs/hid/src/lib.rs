@@ -229,7 +229,8 @@ pub enum Outcome {
 }
 
 /// The outcome in `status`, or `None` when it is not the wrapper for
-/// command `tag` or reports a phase error.
+/// command `tag` or its result is neither passed nor failed (a phase error
+/// or a reserved value).
 #[must_use]
 pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<Outcome> {
     let [s0, s1, s2, s3, t0, t1, t2, t3, r0, r1, r2, r3, result] = *status;
@@ -283,6 +284,15 @@ pub fn hub_ports(descriptor: &[u8]) -> Option<(u8, u8, u8)> {
         }
         _ => None,
     }
+}
+
+/// The largest packet a full-speed device's control endpoint takes, from the
+/// first 8 bytes of its device descriptor: 8, 16, 32 or 64 bytes, the only
+/// sizes USB 2.0 allows it.
+#[must_use]
+pub fn control_packet(head: &[u8; 8]) -> Option<u8> {
+    let [.., packet] = *head;
+    matches!(packet, 8 | 16 | 32 | 64).then_some(packet)
 }
 
 #[must_use]

@@ -1059,11 +1059,6 @@ impl Firmware {
         }
     }
 
-    /// The device path of the partition the loader was started from.
-    pub fn boot_path(&self) -> Option<&'static [u8]> {
-        self.device_path(self.image_device().ok()?)
-    }
-
     /// The whole disk the loader was started from: the one whose device path
     /// begins the path of the partition holding the loader's image.
     pub fn boot_disk(&self) -> Option<BlockDisk> {

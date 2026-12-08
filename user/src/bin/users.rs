@@ -46,6 +46,8 @@ const RELEASED: &[u8] = b"adkos users released the machine secret";
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
 /// The Secure Boot key's blob; a dot keeps it apart from every account name.
 const SIGNING_KEY: &str = "/users/.secure-boot";
+/// The label the Secure Boot key's auth value is derived with, from the
+/// volume key, so the volume stores no secret for it.
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
 /// The Secure Boot key's self-signed certificate, in DER.
 const SIGNING_CERTIFICATE: &str = "/users/.secure-boot-certificate";
@@ -53,6 +55,10 @@ const SEAL_AUTH: &[u8] = b"adkos seal auth";
 /// Why a locked disk's machine secret is not released yet: its seal needs the
 /// disk secret, which is not typed yet.
 const PENDING: Failure = "pending";
+/// Why a reseal cannot keep the release index an old seal requires: this
+/// TPM does not hold it, as a new or cleared TPM, a deleted index, or one
+/// defined again for another writer.
+const NOT_HELD: Failure = "release index not held";
 const SECRET: usize = 32;
 const PATIENCE: u64 = 10_000;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
@@ -553,6 +559,44 @@ impl Tpm {
         })
     }
 
+    /// The values the release index written with `writer` holds, read
+    /// through an HMAC session salted to the storage primary the old seal
+    /// `sealed` pins, so the answer comes from the TPM that seal was made
+    /// in. [`NOT_HELD`] when this TPM's primary is another one (a new or
+    /// cleared TPM), the index is missing, or the TPM refuses the read as
+    /// one of an index another writer defined; any other failure, such as a
+    /// busy TPM, is answered as it is, so the caller can try again.
+    fn writer_release(&mut self, sealed: &[u8], writer: &[u8]) -> Result<(u64, u64), Failure> {
+        let sealed = adkos_tpm::unpin(sealed).ok_or("corrupt seal")?;
+        let primary = self.primary(sealed.profile)?;
+        let read = if sealed.pinned == primary.name {
+            self.read_writer_release(&primary, writer)
+        } else {
+            Err(NOT_HELD)
+        };
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        read
+    }
+
+    fn read_writer_release(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        writer: &[u8],
+    ) -> Result<(u64, u64), Failure> {
+        let hash = adkos_tpm::RELEASE_HASH;
+        let fresh = Self::nonce(hash)?;
+        let session = self.start_session(primary, hash, SessionKind::Hmac)?;
+        let read = self
+            .call(&adkos_tpm::read_release(writer, &session, &fresh))
+            .and_then(|answer| {
+                adkos_tpm::release_values(&answer, &session, &fresh).map_err(read_refusal)
+            });
+        if read.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session.handle));
+        }
+        read
+    }
+
     /// Defines the release index again, written only with the Secure Boot
     /// key `blob` used with `key_auth`, and writes `values` to it; answers
     /// the key's name, which a seal to the index requires.
@@ -1043,6 +1087,35 @@ struct Built {
     auth: [u8; SECRET],
 }
 
+/// A new machine secret, its sealed blob (empty without a TPM), and the
+/// name of the Secure Boot key that writes the release index the seal
+/// requires.
+struct Seal {
+    machine: [u8; SECRET],
+    sealed: Vec<u8>,
+    writer: Option<Vec<u8>>,
+}
+
+/// A seal a reseal replaces, with the name of the Secure Boot key its
+/// header records as the release index's writer.
+struct OldSeal<'a> {
+    sealed: &'a [u8],
+    writer: &'a [u8],
+}
+
+/// The Secure Boot key that writes the release index, by its name, and
+/// the values the index holds.
+struct Writer {
+    name: Vec<u8>,
+    values: (u64, u64),
+}
+
+/// A volume key and the recovery code that opened it.
+struct Opened {
+    key: Key,
+    code: [u8; slots::CODE],
+}
+
 /// A volume sealed again to a changed TPM: the server's new secret, if any,
 /// the new machine secret with its sealed blob, the new header, and the boot
 /// counter with whether the volume adopts it.
@@ -1069,9 +1142,13 @@ struct Service {
     /// The primary of the seal the TPM released or made this boot, which
     /// authenticates the boot counter.
     pinned: Option<Pinned>,
-    /// The Secure Boot key made with a new seal, kept once the volume is
-    /// mounted.
+    /// The Secure Boot key's blob made with a new seal, kept once the
+    /// volume is mounted.
     signing_key: Option<Vec<u8>>,
+    /// The Secure Boot key's auth value, derived from the volume key once
+    /// `users` holds it, or from a plain volume's machine secret (see
+    /// [`signing_auth`]); the volume key itself is not kept.
+    signing_auth: Option<[u8; 32]>,
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
@@ -1155,20 +1232,24 @@ impl Service {
     }
 
     /// The machine secret of a volume that is not encrypted, sealed in
-    /// `/users/machine`.
+    /// `/users/machine`. Such a volume has no key, so the Secure Boot key's
+    /// auth value is derived from the machine secret instead.
     fn plain_machine(&mut self) -> Result<[u8; SECRET], Failure> {
         self.files.directory(ROOT)?;
         let sealed = match self.files.read(MACHINE) {
             Ok(sealed) => sealed,
             Err("not found") => {
-                let (_, fresh) = self.fresh(&[])?;
-                self.files.write(MACHINE, &fresh)?;
-                fresh
+                let machine = self.new_machine_secret()?;
+                self.signing_auth = Some(signing_auth(&machine));
+                let fresh = self.fresh(machine, &[], None)?;
+                self.files.write(MACHINE, &fresh.sealed)?;
+                fresh.sealed
             }
             Err(failure) => return Err(failure),
         };
         let secret = self.release(&sealed, &[])?;
         self.cap(&sealed, &[])?;
+        self.signing_auth = Some(signing_auth(&secret));
         Ok(secret)
     }
 
@@ -1202,10 +1283,18 @@ impl Service {
     /// Keeps the Secure Boot key made when the disk was sealed, checks that
     /// this TPM loads it, makes its certificate when it has none yet, and
     /// tells the console a fingerprint of the key. Its auth value is
-    /// derived from the machine secret, so only a boot that released the
-    /// secret can sign. Answers the key's blob and modulus once it is ready.
+    /// derived from the volume key, which a reseal keeps, so the key
+    /// outlives the machine secret on an encrypted volume. Answers the key's blob and modulus once
+    /// it is ready.
+    ///
+    /// The key is used only on a boot the TPM released the machine secret
+    /// to, the measured boot the seal requires: whoever opens the volume
+    /// can derive the auth value, so this gate is what keeps a boot opened
+    /// with the recovery code alone, which the seal did not match, from
+    /// certifying with the key or staging an enrolment.
     fn prepare_signing_key(&mut self) -> Option<(Vec<u8>, [u8; MODULUS])> {
-        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+        let (Ok(_), Some(tpm), Some(auth)) = (&self.machine, &mut self.tpm, self.signing_auth)
+        else {
             return None;
         };
         let kept = match self.signing_key.take() {
@@ -1216,9 +1305,7 @@ impl Service {
         if let Some(Raise { writer, values }) = self.raise.take() {
             let raised = match &blob {
                 Ok(blob) => match adkos_tpm::unpin(blob) {
-                    Some(key) if key.name == writer => {
-                        tpm.raise_release(blob, &signing_auth(machine), values, true)
-                    }
+                    Some(key) if key.name == writer => tpm.raise_release(blob, &auth, values, true),
                     _ => Err("not the release writer"),
                 },
                 Err(failure) => Err(*failure),
@@ -1227,7 +1314,7 @@ impl Service {
         }
         let prepared = blob.and_then(|blob| {
             let modulus = tpm.load_signing_key(&blob)?;
-            certify(&self.files, tpm, (&blob, &signing_auth(machine)), modulus)?;
+            certify(&self.files, tpm, (&blob, &auth), modulus)?;
             Ok((blob, modulus))
         });
         let mut line = Text::<96>::new();
@@ -1261,12 +1348,15 @@ impl Service {
     /// is off and the loader is the one the firmware measured. The event
     /// log is only the loader's copy, but the key signs only after the TPM
     /// released the machine secret to this boot's PCR 4, so a log that
-    /// names another loader cannot get that one signed.
+    /// names another loader cannot get that one signed. The gate on the
+    /// released machine secret is that check: the key's auth value comes
+    /// from the volume key, which the recovery code opens on any boot.
     fn enrolment(
         &mut self,
         (blob, modulus): &(Vec<u8>, [u8; MODULUS]),
     ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
-        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+        let (Ok(_), Some(tpm), Some(auth)) = (&self.machine, &mut self.tpm, self.signing_auth)
+        else {
             return Err("no key");
         };
         if sys_field("sys/secureboot", "enabled") != Some(0) {
@@ -1278,7 +1368,6 @@ impl Service {
         let certified = key
             .certificate_signature(&certificate)
             .ok_or("no certificate")?;
-        let auth = signing_auth(machine);
         let sign = |digest: &[u8; 32]| tpm.sign(blob, &auth, digest);
         enrol::payloads(&key, &certified, (&loader, &log), sign).map_err(|refusal| match refusal {
             enrol::Refusal::Sign(failure) => failure,
@@ -1415,9 +1504,11 @@ impl Service {
     /// `pin` (with the TPM when there is one) and one for the recovery `code`.
     fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
         let auth = seal_auth(pin);
-        let (machine, sealed) = self.fresh(&auth)?;
         let key = self.random::<KEY>()?;
-        let header = self.volume_header(&key, pin, code, &machine, &sealed)?;
+        self.signing_auth = Some(signing_auth(&key));
+        let machine = self.new_machine_secret()?;
+        let seal = self.fresh(machine, &auth, None)?;
+        let header = self.volume_header(&key, pin, code, &seal)?;
         let epoch = match (&mut self.tpm, &self.pinned) {
             (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
             (Some(_), None) => return Err("counter unreadable"),
@@ -1427,26 +1518,25 @@ impl Service {
             key,
             header,
             epoch,
-            machine,
-            sealed,
+            machine: seal.machine,
+            sealed: seal.sealed,
             auth,
         })
     }
 
-    /// The header of the volume with `key`: the `sealed` machine secret, a
-    /// slot for `pin` with `machine` (with the TPM when there is one), one
-    /// for the recovery `code` and, with a TPM, the record of this boot and
-    /// the name of the Secure Boot key [`Self::fresh`] made, which writes
-    /// the release index.
+    /// The header of the volume with `key`: the machine secret's `seal`, a
+    /// slot for `pin` with the machine secret (with the TPM when there is
+    /// one), one for the recovery `code` and, with a TPM, the record of this
+    /// boot and the name of the Secure Boot key that writes the release
+    /// index the seal requires.
     fn volume_header(
         &mut self,
         key: &Key,
         pin: &[u8],
         code: &[u8; slots::CODE],
-        machine: &[u8; SECRET],
-        sealed: &[u8],
+        seal: &Seal,
     ) -> Result<Vec<u8>, Failure> {
-        let boot = self.boot_record(sealed)?;
+        let boot = self.boot_record(&seal.sealed)?;
         let factor = if self.tpm.is_some() {
             Factor::TpmPin
         } else {
@@ -1454,7 +1544,7 @@ impl Service {
         };
         let random = self.random::<WRAP_RANDOM>()?;
         let pin_slot =
-            slots::slot(factor, pin, machine, &random, key, COST).ok_or("weak password")?;
+            slots::slot(factor, pin, &seal.machine, &random, key, COST).ok_or("weak password")?;
         let random = self.random::<WRAP_RANDOM>()?;
         let code_slot =
             slots::slot(Factor::Recovery, code, &[], &random, key, COST).ok_or("no memory")?;
@@ -1462,11 +1552,11 @@ impl Service {
         if let Some(boot) = boot {
             slot_list.push(slots::boot_slot(&boot).ok_or("no memory")?);
         }
-        if let Some(key) = self.signing_key.as_deref().and_then(adkos_tpm::unpin) {
-            slot_list.push(slots::writer_slot(&key.name).ok_or("no memory")?);
+        if let Some(writer) = &seal.writer {
+            slot_list.push(slots::writer_slot(writer).ok_or("no memory")?);
         }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
-        slots::pack(sealed, &slot_header).ok_or("too large")
+        slots::pack(&seal.sealed, &slot_header).ok_or("too large")
     }
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
@@ -1494,24 +1584,17 @@ impl Service {
         let opened = if !server && !slots::strong_pin(password.as_bytes()) {
             Err("weak password")
         } else {
-            self.open_by_code(&locked, code)
+            self.open_reseal(&locked, code)
         };
-        let opened = opened.and_then(|(key, code)| {
-            let (_, header) = slots::unpack(&locked.header).ok_or("tampered")?;
-            if self.same_boot(slots::authentic_boot(header, &key)) {
-                Ok((key, code))
-            } else {
-                Err("tampered")
-            }
-        });
-        let (key, code) = match opened {
+        let (opened, old) = match opened {
             Ok(opened) => opened,
             Err(failure) => {
                 self.disk = Disk::Locked(locked);
                 return Err(failure);
             }
         };
-        let resealed = match self.resealed_volume(&key, &code, server, password) {
+        self.signing_auth = Some(signing_auth(&opened.key));
+        let resealed = match self.resealed_volume(&opened, old, server, password) {
             Ok(resealed) => resealed,
             Err(failure) => {
                 refuse_files(&locked.request);
@@ -1519,7 +1602,7 @@ impl Service {
             }
         };
         let response = volume::OpenResponse::default()
-            .with_key(wire::Bytes(&key))
+            .with_key(wire::Bytes(&opened.key))
             .with_epoch(resealed.epoch)
             .with_header(wire::Bytes(&resealed.header))
             .with_adopt(resealed.adopt);
@@ -1533,22 +1616,44 @@ impl Service {
         Ok(Answer::Resealed(resealed.secret.unwrap_or_default()))
     }
 
-    /// A new machine secret and the header of the volume with `key` sealed
-    /// to it, with the recovery `code` and `password` or a new server
-    /// secret, and the boot counter: the one the TPM holds, or a new one the
-    /// volume adopts.
+    /// Opens the locked disk with the recovery code `typed` for a reseal,
+    /// on the boot its header records; answers the volume key and the code,
+    /// and the seal the reseal replaces with the writer the header records,
+    /// if any.
+    fn open_reseal<'l>(
+        &mut self,
+        locked: &'l Locked,
+        typed: &str,
+    ) -> Result<(Opened, Option<OldSeal<'l>>), Failure> {
+        let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+        let opened = self.open_by_code(header, typed)?;
+        if !self.same_boot(slots::authentic_boot(header, &opened.key)) {
+            return Err("tampered");
+        }
+        let old =
+            slots::authentic_writer(header, &opened.key).map(|writer| OldSeal { sealed, writer });
+        Ok((opened, old))
+    }
+
+    /// A new machine secret and the header of the volume `opened` sealed to
+    /// it, with the recovery code and `password` or a new server secret,
+    /// and the boot counter: the one the TPM holds, or a new one the volume
+    /// adopts. The seal keeps the release index the `old` seal's writer
+    /// writes, and so the Secure Boot key in the volume, while this TPM
+    /// holds that index.
     fn resealed_volume(
         &mut self,
-        key: &Key,
-        code: &[u8; slots::CODE],
+        opened: &Opened,
+        old: Option<OldSeal<'_>>,
         server: bool,
         password: &str,
     ) -> Result<Resealed, Failure> {
         let secret = self.server_secret(server)?;
         let pin = secret.as_deref().unwrap_or(password);
         let auth = seal_auth(pin.as_bytes());
-        let (machine, sealed) = self.fresh(&auth)?;
-        let header = self.volume_header(key, pin.as_bytes(), code, &machine, &sealed)?;
+        let machine = self.new_machine_secret()?;
+        let seal = self.fresh(machine, &auth, old)?;
+        let header = self.volume_header(&opened.key, pin.as_bytes(), &opened.code, &seal)?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
         let (epoch, adopt) = match tpm.epoch(pinned) {
@@ -1558,27 +1663,23 @@ impl Service {
         Ok(Resealed {
             secret,
             auth,
-            machine,
-            sealed,
+            machine: seal.machine,
+            sealed: seal.sealed,
             header,
             epoch,
             adopt,
         })
     }
 
-    /// The volume key and the recovery code that opens it, as `typed`; wrong
-    /// attempts are delayed as at the disk prompt.
-    fn open_by_code(
-        &mut self,
-        locked: &Locked,
-        typed: &str,
-    ) -> Result<(Key, [u8; slots::CODE]), Failure> {
+    /// The volume key and the recovery code that opens it from the slot
+    /// `header`, as `typed`; wrong attempts are delayed as at the disk
+    /// prompt.
+    fn open_by_code(&mut self, header: &[u8], typed: &str) -> Result<Opened, Failure> {
         if waiting(self.disk_attempts) {
             return Err("too many attempts, wait");
         }
-        let (_, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         let opened = slots::parse_code(typed.as_bytes()).and_then(|code| {
-            slots::open(header, Factor::Recovery, &code, &[], COST).map(|key| (key, code))
+            slots::open(header, Factor::Recovery, &code, &[], COST).map(|key| Opened { key, code })
         });
         let Some(opened) = opened else {
             self.disk_attempts = (self.disk_attempts.0.saturating_add(1), clock());
@@ -1685,6 +1786,7 @@ impl Service {
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
     fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
+        self.signing_auth = Some(signing_auth(key));
         let raised = self.raised_header(locked, key, auth);
         let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
@@ -1802,29 +1904,83 @@ impl Service {
         epoch.map(drop)
     }
 
-    /// A new machine secret sealed with `auth`: a new Secure Boot key, kept
-    /// until the volume is mounted, writes the release index the values the
-    /// loader enforced, and the seal requires them (see
-    /// [TPM hardening](../../../docs/tpm.md#rollback)).
-    fn fresh(&mut self, auth: &[u8]) -> Result<([u8; SECRET], Vec<u8>), Failure> {
+    /// A new machine secret for a seal: random with a TPM, and all zeros
+    /// without one, where nothing seals it.
+    fn new_machine_secret(&mut self) -> Result<[u8; SECRET], Failure> {
         if self.tpm.is_none() {
-            return Ok(([0; SECRET], Vec::new()));
+            return Ok([0; SECRET]);
         }
-        let values = loader_release().ok_or("release unknown")?;
-        let secret = self.random::<SECRET>()?;
-        let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let boot = tpm.sealable()?;
-        let key_auth = signing_auth(&secret);
-        let key = tpm.create_signing_key(&key_auth)?;
-        let writer = tpm.define_release(&key, &key_auth, values)?;
-        let release = adkos_tpm::Requirement {
-            writer: &writer,
-            values,
+        self.random::<SECRET>()
+    }
+
+    /// The `machine` secret sealed with `auth` to the release index (see
+    /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
+    /// seal's writer writes, as it stands, when this TPM holds it, or else
+    /// one a [new writer](Self::new_writer) writes.
+    fn fresh(
+        &mut self,
+        machine: [u8; SECRET],
+        auth: &[u8],
+        old: Option<OldSeal<'_>>,
+    ) -> Result<Seal, Failure> {
+        let Some(tpm) = self.tpm.as_mut() else {
+            return Ok(Seal {
+                machine,
+                sealed: Vec::new(),
+                writer: None,
+            });
         };
-        let sealed = tpm.seal(&secret, auth, &boot, release)?;
+        let boot = tpm.sealable()?;
+        let kept = match old {
+            Some(old) => self.kept_writer(&old)?,
+            None => None,
+        };
+        let writer = match kept {
+            Some(kept) => kept,
+            None => self.new_writer()?,
+        };
+        let release = adkos_tpm::Requirement {
+            writer: &writer.name,
+            values: writer.values,
+        };
+        let tpm = self.tpm.as_mut().ok_or("gone")?;
+        let sealed = tpm.seal(&machine, auth, &boot, release)?;
         self.pinned = Pinned::of(&sealed);
-        self.signing_key = Some(key);
-        Ok((secret, sealed))
+        Ok(Seal {
+            machine,
+            sealed,
+            writer: Some(writer.name),
+        })
+    }
+
+    /// The writer the `old` seal's header records and the values its
+    /// release index holds, while this TPM holds that index; `None` when it
+    /// does not (see [`Tpm::writer_release`]), so a new writer replaces it.
+    /// Any other failure is answered, so the reseal fails and can be tried
+    /// again rather than drop the key the firmware may trust.
+    fn kept_writer(&mut self, old: &OldSeal<'_>) -> Result<Option<Writer>, Failure> {
+        let tpm = self.tpm.as_mut().ok_or("gone")?;
+        match tpm.writer_release(old.sealed, old.writer) {
+            Ok(values) => Ok(Some(Writer {
+                name: Vec::from(old.writer),
+                values,
+            })),
+            Err(NOT_HELD) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// A new Secure Boot key, whose auth value is derived from the volume
+    /// key, kept until the volume is mounted; it defines the release index
+    /// again and writes it the values the loader enforced.
+    fn new_writer(&mut self) -> Result<Writer, Failure> {
+        let values = loader_release().ok_or("release unknown")?;
+        let auth = self.signing_auth.ok_or("no signing auth")?;
+        let tpm = self.tpm.as_mut().ok_or("gone")?;
+        let blob = tpm.create_signing_key(&auth)?;
+        let name = tpm.define_release(&blob, &auth, values)?;
+        self.signing_key = Some(blob);
+        Ok(Writer { name, values })
     }
 
     /// Whether the TPM can release `sealed` once its auth value is known; a
@@ -2396,9 +2552,17 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
     tag
 }
 
+/// The Secure Boot key's auth value, derived from `secret`: the volume
+/// key, or the machine secret of a volume that has no key.
+fn signing_auth(secret: &[u8]) -> [u8; 32] {
+    let mut auth = [0; 32];
+    auth.copy_from_slice(&adkos_crypto::derive(secret, SIGNING_AUTH, b"")[..32]);
+    auth
+}
+
 /// Makes the self-signed certificate of the Secure Boot key `blob`, used
-/// with `key_auth`, unless the kept one is already this key's: a new seal
-/// makes a new key.
+/// with `key_auth`, unless the kept one is already this key's: a seal with
+/// no release writer it can keep makes a new key.
 fn certify(
     files: &Files,
     tpm: &mut Tpm,
@@ -2510,11 +2674,16 @@ fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
     report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
 }
 
-/// The Secure Boot key's auth value, derived from the `machine` secret.
-fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
-    let mut auth = [0; 32];
-    auth.copy_from_slice(&adkos_crypto::derive(machine, SIGNING_AUTH, b"")[..32]);
-    auth
+/// Why the TPM refused to read the release index for a writer:
+/// [`NOT_HELD`] when the index is missing or the session's HMAC, which
+/// covers the index's name and so its writer, does not match, as for an
+/// index another writer defined; any other code is a plain refusal.
+fn read_refusal(code: u32) -> Failure {
+    if adkos_tpm::index_missing(code) || adkos_tpm::refused_auth(code) {
+        NOT_HELD
+    } else {
+        "refused"
+    }
 }
 
 /// The key list version and security floor the loader enforced, from the
@@ -2594,6 +2763,7 @@ fn main(tpm: u64) -> u64 {
         machine: Err("starting"),
         pinned: None,
         signing_key: None,
+        signing_auth: None,
         raise: None,
         disk: Disk::None,
         disk_attempts: (0, 0),

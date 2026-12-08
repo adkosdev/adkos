@@ -82,13 +82,10 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
-        let Some(physical) = u32::try_from(pages)
+        let physical = u32::try_from(pages)
             .ok()
             .and_then(crate::allocate_contiguous)
-        else {
-            let _ = writeln!(self.output, "adkos: audit dma no run of {pages} free pages");
-            return Err(false);
-        };
+            .ok_or(false)?;
         let Some(address) = self.map_physical(
             physical,
             pages.saturating_mul(PAGE),
