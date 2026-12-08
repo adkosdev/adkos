@@ -32,8 +32,6 @@ const STORAGE: u32 = 0x0003_0472;
 /// `fixedTPM` and `fixedParent`: a sealed object released only through its
 /// policy, whose wrong auth values count towards the TPM's lockout.
 const SEALED: u32 = 0x0000_0012;
-/// The same with `noDA`, as objects were sealed before they had an auth value.
-const SEALED_WITHOUT_AUTH: u32 = 0x0000_0412;
 const RSA: u16 = 0x0001;
 const RSASSA: u16 = 0x0014;
 /// `fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, `userWithAuth`, `noDA`
@@ -96,8 +94,6 @@ pub const SEALED_PCRS: [u32; 6] = [
     RELEASE_PCR,
     PCR,
 ];
-/// The PCRs of a seal made before seals required the release index.
-const PREVIOUS_PCRS: [u32; 5] = [BOOT_MANAGER, SECURE_BOOT, MEASURED, OPTIONS, PCR];
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 /// The NV index of the boot counter that sealed volumes record as their epoch.
@@ -395,6 +391,20 @@ pub fn recorded_manager(record: &[u8]) -> Option<(Hash, &[u8])> {
     (secure.len() == hash.size()).then_some((hash, manager))
 }
 
+/// Whether a volume header holding the seal `sealed`, the release index
+/// `writer` and the boot `record` it records was made in a format the
+/// installer replaced: a seal recorded without its writer, as every seal
+/// without an auth value or the release index was, or a boot record that
+/// [`recorded_manager`] does not read. Such a disk is not converted; the
+/// machine is installed again. A seal that does not parse is not counted:
+/// it may be damaged, and the recovery code still opens the disk.
+#[must_use]
+pub fn older_header(sealed: &[u8], writer: Option<&[u8]>, record: Option<&[u8]>) -> bool {
+    let old_seal = !sealed.is_empty() && writer.is_none();
+    let old_record = record.is_some_and(|record| recorded_manager(record).is_none());
+    old_seal || old_record
+}
+
 #[must_use]
 pub fn startup() -> Vec<u8> {
     Command::new(false, 0x144).u16(CLEAR).finish()
@@ -685,17 +695,13 @@ fn start_session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash, kind: u8)
         .finish()
 }
 
-/// `PolicyPCR` on the PCRs a seal of `format` is bound to.
+/// `PolicyPCR` on [`SEALED_PCRS`].
 #[must_use]
-pub fn policy_pcr(session: u32, hash: Hash, format: Format<'_>) -> Vec<u8> {
-    let pcrs: &[u32] = match format {
-        Format::Release | Format::Either(_) => &SEALED_PCRS,
-        Format::WithoutAuth | Format::WithAuth => &PREVIOUS_PCRS,
-    };
+pub fn policy_pcr(session: u32, hash: Hash) -> Vec<u8> {
     Command::new(false, POLICY_PCR)
         .u32(session)
         .u16(0)
-        .bytes(&selection_of(hash, pcrs))
+        .bytes(&selection_of(hash, &SEALED_PCRS))
         .finish()
 }
 
@@ -1445,7 +1451,7 @@ pub fn pin(profile: Profile, object: &[u8], name: &[u8], format: Format<'_>) -> 
         .bytes(object)
         .sized(name);
     match format {
-        Format::WithoutAuth | Format::WithAuth => blob.0,
+        Format::Key => blob.0,
         Format::Release => blob.u8(RELEASE_FORMAT).0,
         Format::Either(branches) => blob.u8(EITHER_FORMAT).bytes(&branches.concat()).0,
     }
@@ -1456,16 +1462,16 @@ const RELEASE_FORMAT: u8 = 1;
 /// The byte that precedes the branches of a seal made during a raise.
 const EITHER_FORMAT: u8 = 2;
 
-/// What a sealed blob's policy holds besides its PCRs, by the format it was
-/// sealed in. The format is read from the blob, which anyone who can write
-/// the disk can change; a changed format or branch only makes the TPM's
-/// policy fail.
+/// What a blob holds: a Secure Boot key, or a seal and what its policy
+/// holds besides its PCRs. The format is read from the blob, which anyone
+/// who can write the disk can change; a changed format or branch only makes
+/// the TPM's policy fail. Seals made in older formats, without an auth
+/// value or the release index, are not read: such a disk is installed
+/// again (see `docs/installer.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format<'a> {
-    /// Before seals had an auth value: released with an empty one.
-    WithoutAuth,
-    /// The auth value, before seals required the release index.
-    WithAuth,
+    /// A Secure Boot key, used with its auth value alone.
+    Key,
     /// The auth value and the release index (see [`policy`]).
     Release,
     /// Sealed during a raise of the release index: [`policy`] with the
@@ -1473,14 +1479,6 @@ pub enum Format<'a> {
     /// `PolicyOR` (see [`ReleasePolicy`]), and the digests of both, in
     /// that order, which [`policy_or`] names on release.
     Either([&'a [u8]; 2]),
-}
-
-impl Format<'_> {
-    /// Whether the seal requires the release index.
-    #[must_use]
-    pub const fn requires_release(self) -> bool {
-        matches!(self, Self::Release | Self::Either(_))
-    }
 }
 
 /// A sealed blob, or a Secure Boot key's, read back: its profile, the object
@@ -1501,21 +1499,15 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
     let aes = reader.u16().filter(|bits| matches!(bits, 128 | 256))?;
     let (object, public) = reader.object()?;
     let attributes = Reader(public.get(4..)?).u32()?;
-    let with_auth = match attributes {
-        SEALED | SIGNING => true,
-        SEALED_WITHOUT_AUTH => false,
-        _ => return None,
-    };
     let pinned = reader.sized().filter(|pinned| {
         pinned.split_first_chunk().is_some_and(|(id, digest)| {
             *id == hash.id().to_be_bytes() && digest.len() == hash.size()
         })
     })?;
-    let format = match (reader.0, with_auth) {
-        ([], false) => Format::WithoutAuth,
-        ([], true) => Format::WithAuth,
-        ([RELEASE_FORMAT], true) if attributes == SEALED => Format::Release,
-        ([EITHER_FORMAT, branches @ ..], true) if attributes == SEALED => {
+    let format = match (reader.0, attributes) {
+        ([], SIGNING) => Format::Key,
+        ([RELEASE_FORMAT], SEALED) => Format::Release,
+        ([EITHER_FORMAT, branches @ ..], SEALED) => {
             Format::Either(either_branches(branches, hash)?)
         }
         _ => return None,
