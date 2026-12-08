@@ -76,7 +76,11 @@ const BULK_STATUS_AT: usize = 4 * PAGE + 1088;
 const BULK_AT: usize = 5 * PAGE;
 const SCRATCH_AT: usize = 6 * PAGE;
 const BASE_PAGES: u64 = 7;
-const MAX_SCRATCH: usize = 16;
+/// The most scratchpad pages taken, the entries of the one-page array that
+/// lists them; the specification allows up to 1023.
+const MAX_SCRATCH: usize = PAGE / 8;
+/// The pages of one scratchpad allocation, the most one DMA mapping holds.
+const SCRATCH_CHUNK: usize = 16;
 const MAX_DEVICES: u32 = 8;
 const MAX_DEPTH: u32 = 5;
 const DEVICE_PAGES: u64 = 2;
@@ -262,7 +266,7 @@ struct Device {
 struct Controller {
     registers: Registers,
     memory: Dma,
-    scratch: Option<Dma>,
+    scratch: Vec<Dma>,
     operational: usize,
     runtime: usize,
     doorbells: usize,
@@ -287,6 +291,22 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
 /// The physical address of offset `at` in `memory`.
 const fn bus_address(memory: &Dma, at: usize) -> u64 {
     memory.physical.saturating_add(at as u64)
+}
+
+/// The `pages` scratchpad pages the controller asks for, in allocations of
+/// at most [`SCRATCH_CHUNK`] pages.
+fn scratchpad(pages: usize) -> Result<Vec<Dma>, Error> {
+    if pages > MAX_SCRATCH {
+        return Err(Error::NoMemory);
+    }
+    let mut buffers = Vec::new();
+    let mut left = pages;
+    while left > 0 {
+        let chunk = left.min(SCRATCH_CHUNK);
+        buffers.push(Dma::allocate(MEMORY, chunk as u64)?);
+        left = left.saturating_sub(chunk);
+    }
+    Ok(buffers)
 }
 
 fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
@@ -334,18 +354,12 @@ impl Controller {
         let features = registers.read(FEATURES);
         let scratch = registers.read(SCRATCHPADS);
         let scratch = ((scratch >> 21 & 0x1f) | (scratch >> 27 & 0x1f) << 5) as usize;
-        if scratch > MAX_SCRATCH {
-            return Err(Error::NoMemory).step("scratchpad");
-        }
         let extended = ((features >> 16) as usize).saturating_mul(4);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
         let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
-        let buffers = match scratch {
-            0 => None,
-            pages => Some(Dma::allocate(MEMORY, pages as u64).step("scratchpad")?),
-        };
+        let buffers = scratchpad(scratch).step("scratchpad")?;
         let mut controller = Self {
             operational,
             runtime: (registers.read(RUNTIME) & !0x1f) as usize,
@@ -358,7 +372,7 @@ impl Controller {
             ports: (structure >> 24) as usize,
             registers,
             memory,
-            scratch: None,
+            scratch: Vec::new(),
             commands: Ring::new(COMMANDS_AT),
             events: Ring::new(EVENTS_AT),
             line: interrupts.then_some(INTERRUPT),
@@ -367,7 +381,7 @@ impl Controller {
             tag: 0,
         };
         controller
-            .start((structure & 0xff).min(MAX_DEVICES), buffers.as_ref())
+            .start((structure & 0xff).min(MAX_DEVICES), &buffers)
             .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)
@@ -417,7 +431,7 @@ impl Controller {
         self.registers.write(offset.saturating_add(4), high);
     }
 
-    fn start(&mut self, slots: u32, scratch: Option<&Dma>) -> Result<(), Error> {
+    fn start(&mut self, slots: u32, scratch: &[Dma]) -> Result<(), Error> {
         self.operational(COMMAND, 0);
         wait(None, LIMIT, || self.status() & HALTED != 0)?;
         self.operational(COMMAND, RESET);
@@ -425,14 +439,15 @@ impl Controller {
             self.registers.read(self.operational_at(COMMAND)) & RESET == 0
                 && self.status() & NOT_READY == 0
         })?;
-        if let Some(buffers) = scratch {
-            for (index, page) in (0..buffers.len).step_by(PAGE).enumerate() {
+        if !scratch.is_empty() {
+            let pages = scratch.iter().flat_map(|buffer| {
+                (0..buffer.len)
+                    .step_by(PAGE)
+                    .map(|page| bus_address(buffer, page))
+            });
+            for (index, page) in pages.enumerate() {
                 let entry = SCRATCH_AT.saturating_add(index.saturating_mul(8));
-                put(
-                    &mut self.memory,
-                    entry,
-                    &bus_address(buffers, page).to_le_bytes(),
-                )?;
+                put(&mut self.memory, entry, &page.to_le_bytes())?;
             }
             let array = self.physical(SCRATCH_AT);
             put(&mut self.memory, SLOTS_AT, &array.to_le_bytes())?;
