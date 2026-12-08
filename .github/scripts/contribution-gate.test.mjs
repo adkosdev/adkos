@@ -6,6 +6,7 @@ import {
   closingComment,
   isExternal,
   problems,
+  restClient,
   run,
   whatAndWhy,
 } from "./contribution-gate.mjs";
@@ -104,38 +105,32 @@ test("the comment lists every problem", () => {
   assert.match(comment, /^- Second\.$/m);
 });
 
-function fakeGithub(fields, permission, files) {
+function fakeApi(fields, permission, files) {
   const calls = [];
-  const record = (name, data) => async (args) => {
-    calls.push([name, args]);
-    return { data };
+  const answers = {
+    [`GET ${BASE}`]: pr(fields),
+    [`GET /repos/owner/repo/collaborators/someone/permission`]: { permission },
+    [`GET ${BASE}/files?per_page=100`]: files,
   };
-  const github = {
-    paginate: async () => files,
-    rest: {
-      pulls: { get: record("get", pr(fields)), listFiles: null, update: record("update") },
-      repos: { getCollaboratorPermissionLevel: record("permission", { permission }) },
-      issues: { createComment: record("comment") },
-    },
+  const api = async (method, path, body) => {
+    calls.push([method, path, body]);
+    return answers[`${method} ${path}`] ?? {};
   };
-  return { github, calls };
+  return { api, calls };
 }
 
-const context = {
-  repo: { owner: "owner", repo: "repo" },
-  serverUrl: "https://github.com",
-  payload: { pull_request: { number: 7 } },
-};
+const BASE = "/repos/owner/repo/pulls/7";
+const target = { repository: "owner/repo", number: 7, serverUrl: "https://github.com" };
 
 function actions(calls) {
-  return calls.map(([name]) => name).filter((name) => name === "comment" || name === "update");
+  return calls.filter(([method]) => method !== "GET").map(([method, path]) => `${method} ${path}`);
 }
 
 test("run comments on and closes a pull request that misses the minimum", async () => {
-  const { github, calls } = fakeGithub({ body: "" }, "read", []);
-  await run({ github, context });
-  assert.deepEqual(actions(calls), ["comment", "update"]);
-  assert.deepEqual(calls.at(-1)[1], { owner: "owner", repo: "repo", pull_number: 7, state: "closed" });
+  const { api, calls } = fakeApi({ body: "" }, "read", []);
+  await run({ api, ...target });
+  assert.deepEqual(actions(calls), ["POST /repos/owner/repo/issues/7/comments", `PATCH ${BASE}`]);
+  assert.deepEqual(calls.at(-1)[2], { state: "closed" });
 });
 
 test("run leaves closed, draft and maintainers' pull requests alone", async () => {
@@ -144,8 +139,26 @@ test("run leaves closed, draft and maintainers' pull requests alone", async () =
     [{ body: "", draft: true }, "read"],
     [{ body: "" }, "admin"],
   ]) {
-    const { github, calls } = fakeGithub(fields, permission, []);
-    await run({ github, context });
+    const { api, calls } = fakeApi(fields, permission, []);
+    await run({ api, ...target });
     assert.deepEqual(actions(calls), []);
+  }
+});
+
+test("the REST client sends the token and fails on an error status", async () => {
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    sent.push([url, options]);
+    return { ok: url.endsWith("/ok"), status: 404, json: async () => ({ done: true }) };
+  };
+  try {
+    const api = restClient("https://api.example", "secret");
+    assert.deepEqual(await api("PATCH", "/ok", { state: "closed" }), { done: true });
+    assert.equal(sent[0][1].headers.authorization, "Bearer secret");
+    assert.equal(sent[0][1].body, '{"state":"closed"}');
+    await assert.rejects(api("GET", "/missing"), /GET \/missing: 404/);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
