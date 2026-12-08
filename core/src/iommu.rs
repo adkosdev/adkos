@@ -68,6 +68,11 @@ struct State {
     present: bool,
     remapping: bool,
     isolated: Vec<u16>,
+    /// Test mode: DMA without an IOMMU or interrupt remapping, and for every
+    /// device of a group the hardware cannot split.
+    relaxed: bool,
+    /// Devices isolated only because test mode relaxed the group rule.
+    shared: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
 }
@@ -80,6 +85,8 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     present: false,
     remapping: false,
     isolated: Vec::new(),
+    relaxed: false,
+    shared: Vec::new(),
     tables: Vec::new(),
 });
 
@@ -289,6 +296,8 @@ pub fn isolate(pci: &Pci) -> bool {
         lost,
         topology,
         isolated,
+        relaxed,
+        shared,
         ..
     } = &mut *IOMMU.lock();
     let source = source(pci);
@@ -297,7 +306,12 @@ pub fn isolate(pci: &Pci) -> bool {
     };
     let topology = topology.get_or_insert_with(self::topology);
     if !topology.alone(source, isolated) {
-        return false;
+        if !*relaxed {
+            return false;
+        }
+        if !shared.contains(&source) {
+            shared.push(source);
+        }
     }
     let aliases = if engine.takes_aliases() {
         topology::aliases(source, &topology.bridges)
@@ -350,10 +364,30 @@ pub fn mark_present(parsed: bool) {
 
 /// A device gets DMA only behind an IOMMU, in a domain of its own and while
 /// interrupts are remapped, since its writes could otherwise reach any memory
-/// or inject any interrupt.
+/// or inject any interrupt. Test mode alone ([`relax`]) drops the last rule,
+/// and gives DMA to every device on a machine without an IOMMU.
+/// Whether `pci` would get no DMA in a normal boot, and gets it only
+/// because test mode relaxed the rules.
+pub fn only_relaxed(pci: &Pci) -> bool {
+    let state = IOMMU.lock();
+    state.relaxed && (!state.present || !state.remapping || state.shared.contains(&source(pci)))
+}
+
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
-    state.present && state.remapping && state.isolated.contains(&source(pci))
+    if !state.present {
+        return state.relaxed;
+    }
+    (state.remapping || state.relaxed) && state.isolated.contains(&source(pci))
+}
+
+/// Test mode only, for diagnosing machines the base does not support: lets
+/// a device have DMA without an IOMMU or without interrupt remapping, and
+/// isolates every device of a group the hardware cannot split, each in a
+/// domain of its own, though they may then reach each other. A device whose
+/// bridge alias another device's domain already holds still gets none.
+pub fn relax() {
+    IOMMU.lock().relaxed = true;
 }
 
 /// Runs `action` on the engine and unit that serve `pci`, if any, under the IOMMU lock.

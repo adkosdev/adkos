@@ -28,10 +28,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_kernel::Message;
 use adkos_kernel::process::System;
-use adkos_kernel::{
-    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Message, Platform, Work,
-};
+use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -189,6 +188,14 @@ impl Platform for Machine {
         iommu::allows_dma(pci)
     }
 
+    fn relax_dma(&mut self) {
+        iommu::relax();
+    }
+
+    fn only_relaxed(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::only_relaxed(pci)
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
@@ -231,17 +238,14 @@ impl Platform for Machine {
             return None;
         }
         let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
-        let Message {
-            address,
-            data,
-            interrupt,
-        } = arch::claim_message(pci, owner)?;
+        let message = arch::claim_message(pci, owner)?;
+        let (address, data) = (message.address, message.data);
         let words = [address as u32, (address >> 32) as u32, data, 0];
         for (index, word) in words.into_iter().enumerate() {
             // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
             unsafe { entry.add(index).write_volatile(word) };
         }
-        Some(interrupt)
+        Some(message.interrupt)
     }
 
     fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<Message> {

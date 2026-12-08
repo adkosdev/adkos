@@ -348,6 +348,18 @@ test mode. Commands that need the disk or the accounts fail. Since `files`
 does not start, a base slot on trial is not confirmed: the boot spends one of
 its tries (see [base slots](#base-slots-ab)).
 
+To reach machines the base does not support, test mode alone relaxes the
+DMA rules (`iommu::relax`, before any driven device is isolated): a driven
+device gets DMA on a machine without an IOMMU, where its addresses are
+physical ones, and behind an IOMMU without interrupt remapping; and every
+device of a group the hardware cannot split is isolated, each in a domain of
+its own, though they may reach each other without the IOMMU, unless a bridge
+alias of it already belongs to another device's domain. Each device that
+gets DMA only through this is logged as `adkos: dma only in test mode for
+<bus>:<device>.<function>`, so the report shows what a normal boot would
+refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
+QEMU without an IOMMU and expects that line and the report saved.
+
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
 `memory`, `heap`, `threads`, `user-mode` and, with `stress` or `selftest`,
@@ -1144,29 +1156,33 @@ Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
-shell. On a disk with a GPT that holds exactly one data partition, overlapping no
-other ([installer](installer.md)), `files` serves that partition alone, and
+shell. On a disk with a GPT that holds exactly one data partition, overlapping
+no other ([installer](installer.md)), `files` serves that partition alone, and
 otherwise the whole disk. When that disk also holds exactly one staging
-partition, `files` serves it to `users`, and to no one else, over the
-`block` protocol as a disk of its own (`adkos_serve::block::Window`), so
-`users` reaches nothing outside it. It mounts the first disk with a file system, and
-formats one only when the first sector it serves starts with `adkos-scratch`,
-so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
-[wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
+partition, `files` serves it to `users`, and to no one else, over the `block`
+protocol as a disk of its own (`adkos_serve::block::Window`), so `users`
+reaches nothing outside it. It serves it while it waits for `users` to answer
+for the volume too (`protocol::ask_beside`), as `users` reads what it staged
+before it offers a reseal ([Secure Boot](secure-boot.md#enrolment)). It mounts
+the first disk with a file system, and formats one only when the first sector
+it serves starts with `adkos-scratch`, so a real disk is never written by
+accident. It serves the `file` protocol of `idl/file.adl` over the [wire
+format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
 `rename`, `write` and `map`, each with a path relative to `/file`. `list`
 answers a page of at most twelve entries from a given index, and whether more
-follow, so a directory of any size is listed in pages; a file lists as
-itself. `get` answers up to 3 KiB of content from an offset, so larger files
-are read in pieces. `write` takes an offset, at most the file's size, and up
-to 3 KiB to write there, so larger files are written in pieces. `map` takes
-a handle to shared memory the reader made, and so pays for, lent with the
-write right; `files` writes the file into it through `fill`, as far as it
-fits, closes the handle and answers with the file's size, so a reader whose
-memory was too small asks again with enough (up to 1 MiB, 256 shared pages).
-The copy is a snapshot: later writes do not change it. The shell forwards
-`map`, with the handle, for files lent from `/file` only. A failure answers with the `Failure` code
-of the file system error, which the shell prints by name; a request that does
-not decode answers with a common status code, and `files` goes on serving.
+follow, so a directory of any size is listed in pages; a file lists as itself.
+`get` answers up to 3 KiB of content from an offset, so larger files are read
+in pieces. `write` takes an offset, at most the file's size, and up to 3 KiB
+to write there, so larger files are written in pieces. `map` takes a handle to
+shared memory the reader made, and so pays for, lent with the write right;
+`files` writes the file into it through `fill`, as far as it fits, closes the
+handle and answers with the file's size, so a reader whose memory was too
+small asks again with enough (up to 1 MiB, 256 shared pages). The copy is a
+snapshot: later writes do not change it. The shell forwards `map`, with the
+handle, for files lent from `/file` only. A failure answers with the `Failure`
+code of the file system error, which the shell prints by name; a request that
+does not decode answers with a common status code, and `files` goes on
+serving.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
@@ -1479,10 +1495,15 @@ While `files` waits for its answer, `users` serves the shell, which asks
   changed (a new or cleared TPM, whose primary has another name, or whose
   PCRs no longer match), the disk is in the current format and this boot is
   the one the seal recorded, `start` answers `reseal` to whatever is typed.
-  Each seal records a hash of PCRs 4 and 7 in the header, authenticated with
-  the volume key; `users` compares it with the current values before it
-  offers, and again after the recovery code opens the key, so a new loader,
-  other firmware or a forged record never leads to a new seal. The shell
+  Each seal records the bank and the values of PCRs 4 and 7 in the header,
+  authenticated with the volume key; `users` compares them with the current
+  values before it offers, and again after the recovery code opens the key,
+  so a new loader, other firmware or a forged record never leads to a new
+  seal. The one exception is the first boot after enrolling the machine's
+  own Secure Boot key: PCR 4 must still match, and the TPM-checked event
+  log must show Secure Boot on with that key's certificate as `PK`
+  ([Secure Boot](secure-boot.md#enrolment)). A record made before PCR 4 was
+  kept apart has another length and never matches. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
   twice, or nothing for a server, and sends them with `reseal`. `users` opens

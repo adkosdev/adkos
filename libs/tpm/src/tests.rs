@@ -706,17 +706,26 @@ fn hashes_name_their_digests() {
 }
 
 #[test]
-fn a_boot_record_names_its_bank() {
+fn a_boot_record_keeps_the_loader_apart() {
     let record = boot_record(Hash::Sha384, &[1; 48], &[2; 48]);
-    assert_eq!(record.len(), 2 + 48);
-    assert_eq!(record_hash(&record), Some(Hash::Sha384));
-    assert_ne!(record, boot_record(Hash::Sha384, &[1; 48], &[3; 48]));
+    assert_eq!(record.len(), 2 + 2 * 48);
     assert_eq!(
-        record_hash(&boot_record(Hash::Sha256, &[1; 32], &[2; 32])),
-        Some(Hash::Sha256)
+        recorded_manager(&record),
+        Some((Hash::Sha384, &[1; 48][..]))
     );
-    assert_eq!(record_hash(&[0]), None);
-    assert_eq!(record_hash(&[0, 1]), None);
+    assert_ne!(record, boot_record(Hash::Sha384, &[1; 48], &[3; 48]));
+    let record = boot_record(Hash::Sha256, &[1; 32], &[2; 32]);
+    assert_eq!(
+        recorded_manager(&record),
+        Some((Hash::Sha256, &[1; 32][..]))
+    );
+    let digest_of_both = [&record[..2], &[3; 32]].concat();
+    assert_eq!(recorded_manager(&digest_of_both), None);
+    assert_eq!(recorded_manager(&record[..record.len() - 1]), None);
+    assert_eq!(recorded_manager(&[record.clone(), vec![0]].concat()), None);
+    assert_eq!(recorded_manager(&[0]), None);
+    assert_eq!(recorded_manager(&[0, 1]), None);
+    assert!(!names_signing_key(&[], &[0x5a; MODULUS]));
 }
 
 /// `TPM2_Create` of a Secure Boot key through the session of
@@ -769,6 +778,31 @@ fn a_secure_boot_key_is_rsa_2048_signing_with_its_auth_value_alone() {
     assert_eq!(signing_modulus(&object(&decrypts), Hash::Sha256), None);
     let trailing = [&object(&public)[..], &[0]].concat();
     assert_eq!(signing_modulus(&trailing, Hash::Sha256), None);
+}
+
+#[test]
+fn a_secure_boot_keys_name_follows_from_its_modulus() {
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let public = [&signing_template(hash)[..], &hex("0100"), &[0x5a; MODULUS]].concat();
+        let object = [
+            &hex("0003010203")[..],
+            &u16::try_from(public.len()).unwrap().to_be_bytes(),
+            &public,
+        ]
+        .concat();
+        let pinned = [&hash.id().to_be_bytes()[..], &vec![7; hash.size()]].concat();
+        let blob = pin(Profile { hash, aes: 128 }, &object, &pinned, false);
+        let key = unpin(&blob).unwrap();
+        assert!(names_signing_key(&key.name, &[0x5a; MODULUS]));
+        assert!(!names_signing_key(&key.name, &[0x5b; MODULUS]));
+        assert!(!names_signing_key(
+            &key.name[..key.name.len() - 1],
+            &[0x5a; MODULUS]
+        ));
+        let mut other_bank = key.name.clone();
+        other_bank[1] = if hash == Hash::Sha256 { 0x0c } else { 0x0b };
+        assert!(!names_signing_key(&other_bank, &[0x5a; MODULUS]));
+    }
 }
 
 fn test_session(hash: Hash) -> Session {
