@@ -48,30 +48,51 @@ the key list version, then the floor, each a big-endian `u64`.
   (`TPM_EO_EQ` over all 16 bytes). Together they mean that the values the
   loader enforced are the ones the TPM holds: a loader misled on the bus
   measures other values and fails `PolicyPCR`, and a copy of an older
-  header, sealed to older values, fails `PolicyNV` once the index has
-  risen, since no one but the machine can write it, and it only rises. A
-  check of "at least" the sealed values would hold for every older seal and
-  stop nothing. To raise the index, `users` first seals the machine secret
-  to the new values (PCR 14 as the loader will extend it), `files` writes
-  the new header as a reseal does, and only then does `users` write the
-  index; a power loss between the two leaves a seal the next boot cannot
-  open, which the recovery code seals again. Someone who deletes the index
-  with the owner hierarchy (whose auth is empty) can define it again, but
-  never write it: an index that was never written fails `PolicyNV`, so the
-  TPM refuses the secret, as it does when the index is deleted and not
-  defined again. A seal at setup or after a new TPM makes a new Secure Boot
-  key and defines the index again for it; a reseal with the recovery code
-  keeps the key the header records when the TPM's storage primary is the
-  one the old seal pins and the TPM holds the index written with that key,
-  and seals to the index as it stands. That is how the enrolled key
-  survives the reseal on the first boot with Secure Boot on, the one boot a
-  changed PCR 7 may seal again, and only when the event log the TPM's PCR 7
-  vouches for shows that key's certificate as `PK`
-  ([Secure Boot](secure-boot.md#enrolment)). Whoever holds the owner hierarchy's
-  empty auth can delete the index, and the next boot then needs the
-  recovery code, which seals the disk again with a new key and leaves the
-  accounts bound to the old machine secret unavailable; after enrolment the
-  key the firmware trusts is then lost, and enrolment is done again in
+  header, sealed to older values, fails `PolicyNV` once the index has risen,
+  since no one but the machine can write it, and it only rises. A check of
+  "at least" the sealed values would hold for every older seal and stop
+  nothing. To raise the index, `users` first seals the machine secret again,
+  `files` writes the new header as a reseal does, and only then does `users`
+  write the index. That seal opens under either the values the index holds
+  or the new ones: its policy is `PolicyOR` over two branches, each the
+  whole policy above (`PolicyPCR` with PCR 14 as the loader extends it from
+  those values, `PolicyNV` requiring exactly them, `PolicyAuthValue`), one
+  with the held values and one with the new values. The blob records both
+  branch digests (its format byte is 2). To release it, `users` reads the
+  index, runs the branch of the values it holds and ends with `PolicyOR`
+  naming both, so a power loss or a failure between the header and the index
+  write leaves a seal the next boot still opens with the password alone, and
+  the raise is done again. Rollback protection is unchanged: once the index
+  holds the new values, the branch of the held values never holds again,
+  since `PolicyNV` compares against what the index holds now and the index
+  only rises; a seal of older values is refused as before. A branch that
+  does not hold is refused at `PolicyOR`, before the TPM checks the auth
+  value, so it never counts towards the lockout, and a typed password still
+  reaches the TPM once. When the disk opens with the index already at the
+  new values, `users` seals the machine secret again to the index as it
+  stands with one branch, and `files` stores that header, so the format byte
+  is 1 again and the previous release reads the volume
+  ([naming](naming.md#on-disk-and-signed-formats)). A raise that fails on
+  every boot (the Secure Boot key's blob missing, a key that is not the
+  index's writer, or a device on the TPM bus failing the write) leaves the
+  index at the held values, so the seal keeps opening under them, and the
+  console shows only `users release kept reason=...`. Someone who deletes
+  the index with the owner hierarchy (whose auth is empty) can define it
+  again, but never write it: an index that was never written fails
+  `PolicyNV`, so the TPM refuses the secret, as it does when the index is
+  deleted and not defined again. A seal at setup or after a new TPM makes a
+  new Secure Boot key and defines the index again for it; a reseal with the
+  recovery code keeps the key the header records when the TPM's storage
+  primary is the one the old seal pins and the TPM holds the index written
+  with that key, and seals to the index as it stands. That is how the
+  enrolled key survives the reseal on the first boot with Secure Boot on,
+  the one boot a changed PCR 7 may seal again, and only when the event log
+  the TPM's PCR 7 vouches for shows that key's certificate as `PK`
+  ([Secure Boot](secure-boot.md#enrolment)). Whoever holds the owner
+  hierarchy's empty auth can delete the index, and the next boot then needs
+  the recovery code, which seals the disk again with a new key and leaves
+  the accounts bound to the old machine secret unavailable; after enrolment
+  the key the firmware trusts is then lost, and enrolment is done again in
   setup mode.
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when

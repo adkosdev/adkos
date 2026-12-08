@@ -1243,13 +1243,22 @@ The loader also extends PCR 14 with the TPM's release index (see
 extend it with the values `users` writes to the index when it seals, and
 requires the index to hold exactly those values (`PolicyNV`), so `users`
 reads the index before it unseals. When the loader enforced higher values
-(an update raised them), `users` seals the machine secret to them as the
+(an update raised them), `users` seals the machine secret again as the
 disk opens, has `files` store that header, and raises the index once the
 volume is mounted (`users release raised keys=1 floor=1`); the
 `keeps_users_sealed_with_a_crb_tpm` scenario signs a release with floor 1,
 expects that line, and expects the disk to open with the TPM on the next
-boot; adkos boots without shim, which uses PCR
-14 for its own keys.
+boot. That seal opens under either the values the index holds or the
+raised ones (`PolicyOR`, see [TPM hardening](tpm.md#rollback)), so a raise
+cut short after `files` stored the header still opens with the password
+alone, and the raise is done again; the same scenario then signs a release
+with floor 2, stops the machine as soon as `files replaced the volume
+header`, and expects the next boot to open with the password and raise the
+index, and the boot after to open with the raised values. That boot seals
+the header again to the raised values alone, so the previous release reads
+it, and the scenario expects `files` to replace the header once more, and
+not on the boot after. adkos boots without shim, which uses PCR 14 for its
+own keys.
 `users` also refuses to seal when PCR 4 or 12 is still zero, as on firmware
 that measured nothing: another system could reach the same values. A new
 loader, or firmware that starts other applications before it, changes PCR

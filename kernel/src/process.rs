@@ -107,7 +107,7 @@ pub enum Object {
     Namespace,
     Dma,
     Pci(Pci),
-    Interrupt { vector: u8 },
+    Interrupt { number: u32 },
     Memory { id: usize },
     Launcher,
     Registers { base: u64, size: u64 },
@@ -218,7 +218,7 @@ pub trait UserAccess {
     fn clock(&mut self) -> u64;
     /// Feeds the pool from the machine's sources (`random::Pool::harvest`).
     fn entropy(&mut self, pool: &mut crate::random::Pool);
-    fn interrupted(&mut self, vector: u8) -> bool;
+    fn interrupted(&mut self, interrupt: u32) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
