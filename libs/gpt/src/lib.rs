@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod device_path;
+pub mod installed;
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
