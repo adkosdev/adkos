@@ -1089,9 +1089,12 @@ write end of the key channel that `input` uses, so the shell reads keys from
 both without knowing where they come from. The driver:
 
 - takes the controller from the firmware (USB legacy support capability),
-  resets it, sets up to eight device slots, the device context array (with scratchpad
-  buffers when the controller asks for them), a 64-entry command ring and one
-  event ring segment on interrupter 0, and starts it with interrupts on;
+  resets it, sets up to eight device slots, the device context array (with the
+  scratchpad pages the controller asks for in HCSPARAMS2, 4 KiB each, listed
+  in a one-page array and so at most 512; a controller that asks for more, or
+  that asks for any without taking 4 KiB pages, is refused), a 64-entry
+  command ring and one event ring segment on interrupter 0, and starts it
+  with interrupts on;
 - powers every root port the reset left off (controllers with port power
   control) and waits 200 ms for devices to show up;
 - resets every connected port that is not yet enabled, waits the 10 ms
