@@ -1,8 +1,9 @@
 # Installer
 
 How a machine gets adkos on its disk, and the disk layout every machine then
-shares. This is a design: nothing here is built yet. It is the first part
-of item 10 of the [roadmap](roadmap.md), done ahead of the rest because the
+shares. This is a design, built in the steps of the order of work below. It
+is the first part of item 10 of the [roadmap](roadmap.md), done ahead of the
+rest because the
 critical rows of [Known debt](debt.md#known-debt) on the boot chain, the
 release index and the TPM bus close only on disks it made. The screens of
 the normal and advanced installation, the device phrase and server profiles
@@ -115,7 +116,12 @@ current format, and `users` stages Secure Boot on every boot with it off.
 
 Disks made by `cargo xtask` before this (sealed in older formats, or plain)
 are not converted: the boot that finds one says it is not supported and
-stops, and the machine is installed again. Converting them in place would be
+stops, and the machine is installed again. For a sealed disk this is done:
+a seal without an auth value or the release index, a seal whose header
+does not record the release index's writer, or a header holding a boot
+record of one digest of PCRs 4 and 7, makes `users` refuse the volume
+(`users unavailable reason=older disk format: install again`), and the
+disk is left as it is. Converting them in place would be
 code kept only for test disks, against the rule that nothing is added that
 has to be removed later.
 
@@ -150,4 +156,6 @@ Each step is a small pull request with its own scenario.
    password alone and raises the index, and the boot after seals to the
    raised values alone again; see
    [TPM hardening](tpm.md#rollback)).
-7. The installer program, and refusing plain volumes and old seals.
+7. The installer program, and refusing plain volumes and old seals (old
+   seals and boot records done: `users` refuses them, see
+   [Disks made before the installer](#disks-made-before-the-installer)).

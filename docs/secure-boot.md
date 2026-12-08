@@ -160,9 +160,9 @@ staging dropped, is still accepted for the reseal, while `PK` and `KEK`
 must still be the current key. Refusing it would need monotonic state, such
 as a TPM counter ([Known debt](debt.md#known-debt)). Predicting PCR 7 from
 the event log, so no code is needed, comes later. A reseal keeps the Secure
-Boot key when the header records the key that writes the release index, the
-TPM's storage primary is the one the old seal pins, and this TPM still
-holds that index: it seals the new machine secret to the index as it
+Boot key, which the header records as the release index's writer, when the
+TPM's storage primary is the one the old seal pins and this TPM still holds
+that index: it seals the new machine secret to the index as it
 stands, and the new header records the same key, so the enrolled key keeps
 signing and keeps raising the index. Only a new or cleared TPM, or a
 deleted index, gets a new key. So the reseal on the first boot after

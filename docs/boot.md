@@ -1378,23 +1378,17 @@ leaves room for. `users` sends a command again when the TPM answers
 `TPM_RC_RETRY`, as it may while it records a failure. A recovery code typed
 at the disk prompt opens its slot without the TPM, so on that boot the
 machine secret stays sealed and the accounts unavailable (`users
-unavailable reason=opened by recovery code`). A seal made before seals
-required the release index (its blob lacks the final format byte), and one
-made before seals had an auth value, are released as before, without the
-index and, for the older, with no auth value, and are not converted in
-place, as [names](naming.md) asks of every format: a copy of the old header
-would still unseal the same machine secret, and a previous release could no
-longer read it. They get the release index and the auth value only when
-they are made again. User files
-stay behind their passwords. Blobs sealed before pinning, or before the
-profile was recorded, are refused as a corrupt seal and left on disk: only an
-earlier release opens them. An encrypted disk with such a blob still opens
-with its recovery code (the shell asks for it as for a changed TPM, `tpm
-changed, type the recovery code`), and its accounts, bound to the old machine
-secret, stay unavailable (`users unavailable reason=corrupt seal`). On such a
-machine the data is copied off under the earlier release; after the update the
-machine is set up from scratch, which seals a new machine secret, and
-the old volume is not opened again. The session's ECDH
+unavailable reason=opened by recovery code`). A volume header made before the
+installer, whose seal has no auth value or no release index, does not
+record the release index's writer, or holds a boot record of one digest of
+PCRs 4 and 7, is refused and left as it is (`users unavailable
+reason=older disk format: install again`): it is not converted in place, as
+[names](naming.md) asks of every format, and the machine is installed again
+([installer](installer.md#disks-made-before-the-installer)). A seal that
+does not parse is refused as a corrupt seal; the disk still opens with its
+recovery code (the shell asks for it as for a changed TPM, `tpm changed,
+type the recovery code`), and its accounts, bound to the machine secret it
+held, stay unavailable (`users unavailable reason=corrupt seal`). The session's ECDH
 secret comes from the kernel's generator, which without `RDSEED` and `RDRAND`
 waits for timing jitter (see Clock and entropy). Sealing goes through a
 salted HMAC session of the same kind with the decrypt attribute, so the new
