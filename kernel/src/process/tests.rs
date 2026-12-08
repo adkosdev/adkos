@@ -303,8 +303,7 @@ fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
 #[test]
 fn reads_the_event_log_and_the_loader_through_their_own_handles() {
     let (mut system, mut user) = system();
-    system.keep_secure_boot(None, b"tcg events");
-    system.keep_loader(b"MZ loader");
+    system.keep_secure_boot(None, b"tcg events", b"MZ loader");
     let log = system
         .grant(A, Object::Record(Record::EventLog), Rights::READ)
         .unwrap();
@@ -858,7 +857,7 @@ fn the_namespace_answers_records_by_path() {
         enabled: 1,
         setup_mode: 0,
     };
-    system.keep_secure_boot(Some(state), b"log");
+    system.keep_secure_boot(Some(state), b"log", b"");
     let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
     let mut query = |path: &str| {
         user.memory.insert(0x2000, path.as_bytes().to_vec());

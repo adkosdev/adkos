@@ -188,8 +188,7 @@ fn random_system_calls_never_panic_or_leak() {
         );
         system.grant(id, Object::Console, Rights::ALL);
     }
-    system.keep_secure_boot(None, b"tcg events");
-    system.keep_loader(b"MZ loader");
+    system.keep_secure_boot(None, b"tcg events", b"MZ loader");
     let [one, other] = system.channel();
     system.grant(a, one, Rights::ALL);
     system.grant(b, other, Rights::ALL);
