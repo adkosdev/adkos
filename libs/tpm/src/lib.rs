@@ -391,6 +391,20 @@ pub fn recorded_manager(record: &[u8]) -> Option<(Hash, &[u8])> {
     (secure.len() == hash.size()).then_some((hash, manager))
 }
 
+/// Whether a volume header holding the seal `sealed`, the release index
+/// `writer` and the boot `record` it records was made in a format the
+/// installer replaced: a seal recorded without its writer, as every seal
+/// without an auth value or the release index was, or a boot record that
+/// [`recorded_manager`] does not read. Such a disk is not converted; the
+/// machine is installed again. A seal that does not parse is not counted:
+/// it may be damaged, and the recovery code still opens the disk.
+#[must_use]
+pub fn older_header(sealed: &[u8], writer: Option<&[u8]>, record: Option<&[u8]>) -> bool {
+    let old_seal = !sealed.is_empty() && writer.is_none();
+    let old_record = record.is_some_and(|record| recorded_manager(record).is_none());
+    old_seal || old_record
+}
+
 #[must_use]
 pub fn startup() -> Vec<u8> {
     Command::new(false, 0x144).u16(CLEAR).finish()

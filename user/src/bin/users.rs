@@ -357,7 +357,9 @@ impl Tpm {
     /// without its auth value: it parses, the boot has no options and the
     /// TPM's primary is the one it pins.
     fn ready(&mut self, blob: &[u8]) -> Result<(), Failure> {
-        let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
+        let sealed = adkos_tpm::unpin(blob)
+            .filter(|sealed| sealed.format != Format::Key)
+            .ok_or("corrupt seal")?;
         self.no_options(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
         let _ = self.call(&adkos_tpm::flush(primary.handle));
@@ -849,9 +851,9 @@ impl Tpm {
     }
 
     /// Runs in the policy session `handle` the policy of a seal of `format`:
-    /// its PCRs, the `release` values the index holds and its auth value, then for [`Format::Either`] `PolicyOR`
-    /// over its branches, which holds for the branch of the values the
-    /// index holds. A branch that does not hold answers `locked` before the
+    /// its PCRs, the `release` values the index holds and its auth value,
+    /// then for [`Format::Either`] `PolicyOR` over its branches, which holds
+    /// for the branch of the values the index holds. A branch that does not hold answers `locked` before the
     /// auth value is checked, so it never counts towards the lockout.
     fn satisfy(
         &mut self,
@@ -1437,7 +1439,11 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
-        if older_format(sealed, slot_header) {
+        let (writer, boot) = (
+            slots::recorded_writer(slot_header),
+            slots::recorded_boot(slot_header),
+        );
+        if adkos_tpm::older_header(sealed, writer, boot) {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("older disk format: install again"));
         }
@@ -1448,11 +1454,7 @@ impl Service {
         };
         let resealable = replaceable
             && matches!(machine, Err("locked" | "tpm key changed"))
-            && self.may_reseal(
-                slots::recorded_boot(slot_header),
-                slots::recorded_writer(slot_header),
-                None,
-            );
+            && writer.is_some_and(|writer| self.may_reseal(boot, writer, None));
         self.disk = Disk::Locked(Locked {
             request,
             header: Vec::from(header),
@@ -1480,7 +1482,7 @@ impl Service {
     fn may_reseal(
         &mut self,
         recorded: Option<&[u8]>,
-        writer: Option<&[u8]>,
+        writer: &[u8],
         staging_key: Option<&[u8]>,
     ) -> bool {
         self.same_boot(recorded) || self.boot_under_staged_keys(recorded, writer, staging_key)
@@ -1512,12 +1514,11 @@ impl Service {
     fn boot_under_staged_keys(
         &mut self,
         recorded: Option<&[u8]>,
-        writer: Option<&[u8]>,
+        writer: &[u8],
         staging_key: Option<&[u8]>,
     ) -> bool {
         let recorded = recorded.and_then(adkos_tpm::recorded_manager);
-        let (Some(tpm), Some((hash, loader)), Some(writer)) = (self.tpm.as_mut(), recorded, writer)
-        else {
+        let (Some(tpm), Some((hash, loader))) = (self.tpm.as_mut(), recorded) else {
             return false;
         };
         let same_loader = sys_field("sys/secureboot", "enabled") == Some(1)
@@ -1683,10 +1684,9 @@ impl Service {
     /// Boot is no reason, since sealing to it would hand the secret to
     /// whatever now runs first; the one exception is Secure Boot turned on
     /// under exactly the keys the machine staged to enrol its own (see
-    /// [`Self::boot_under_staged_keys`]). A seal that is corrupt or from an
-    /// earlier release is not one either, so whoever can write the disk
-    /// cannot make the owner seal it again and drop every account's machine
-    /// binding.
+    /// [`Self::boot_under_staged_keys`]). A corrupt seal is not one either,
+    /// so whoever can write the disk cannot make the owner seal it again and
+    /// drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) if locked.resealable => locked,
@@ -1733,23 +1733,21 @@ impl Service {
 
     /// Opens the locked disk with the recovery code `typed` for a reseal,
     /// on the boot its header records; answers the volume key and the code,
-    /// and the seal the reseal replaces with the writer the header records,
-    /// if any.
+    /// and the seal the reseal replaces with the writer the header records.
     fn open_reseal<'l>(
         &mut self,
         locked: &'l Locked,
         typed: &str,
-    ) -> Result<(Opened, Option<OldSeal<'l>>), Failure> {
+    ) -> Result<(Opened, OldSeal<'l>), Failure> {
         let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         let opened = self.open_by_code(header, typed)?;
-        let writer = slots::authentic_writer(header, &opened.key);
+        let writer = slots::authentic_writer(header, &opened.key).ok_or("tampered")?;
         let staging_key = staging_key(&opened.key);
         let boot = slots::authentic_boot(header, &opened.key);
         if !self.may_reseal(boot, writer, Some(&staging_key)) {
             return Err("tampered");
         }
-        let old = writer.map(|writer| OldSeal { sealed, writer });
-        Ok((opened, old))
+        Ok((opened, OldSeal { sealed, writer }))
     }
 
     /// A new machine secret and the header of the volume `opened` sealed to
@@ -1761,7 +1759,7 @@ impl Service {
     fn resealed_volume(
         &mut self,
         opened: &Opened,
-        old: Option<OldSeal<'_>>,
+        old: OldSeal<'_>,
         server: bool,
         password: &str,
     ) -> Result<Resealed, Failure> {
@@ -1769,7 +1767,7 @@ impl Service {
         let pin = secret.as_deref().unwrap_or(password);
         let auth = seal_auth(pin.as_bytes());
         let machine = self.new_machine_secret()?;
-        let seal = self.fresh(machine, &auth, old)?;
+        let seal = self.fresh(machine, &auth, Some(old))?;
         let header = self.volume_header(&opened.key, pin.as_bytes(), &opened.code, &seal)?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
@@ -1887,11 +1885,9 @@ impl Service {
             Ok(machine) => locked.machine = Ok(machine),
             Err("locked")
                 if locked.replaceable
-                    && self.may_reseal(
-                        slots::recorded_boot(header),
-                        slots::recorded_writer(header),
-                        None,
-                    ) =>
+                    && slots::recorded_writer(header).is_some_and(|writer| {
+                        self.may_reseal(slots::recorded_boot(header), writer, None)
+                    }) =>
             {
                 locked.resealable = true;
                 return Err("reseal");
@@ -2571,19 +2567,6 @@ fn refuse_files(request: &wire::Header) {
 /// The volume key that `typed` opens: as the disk password or a server's
 /// secret, with the TPM's secret when the header holds one, or as the
 /// recovery code when it parses as one.
-/// Whether a volume header was made in a format the installer replaced: a
-/// seal without an auth value or the release index (which [`adkos_tpm::unpin`]
-/// does not read), a seal whose header does not record the release index's
-/// writer, or a boot record of one digest of PCRs 4 and 7 together. Such a
-/// disk is not converted; the machine is installed again.
-fn older_format(sealed: &[u8], slot_header: &[u8]) -> bool {
-    let old_seal = !sealed.is_empty()
-        && (adkos_tpm::unpin(sealed).is_none() || slots::recorded_writer(slot_header).is_none());
-    let old_record = slots::recorded_boot(slot_header)
-        .is_some_and(|record| adkos_tpm::recorded_manager(record).is_none());
-    old_seal || old_record
-}
-
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
     let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
     let code = slots::parse_code(typed.as_bytes());

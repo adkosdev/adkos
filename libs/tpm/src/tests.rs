@@ -640,9 +640,9 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     );
     for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
         let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
-        let blob = pin(profile, &object, &name, Format::Key);
+        let seal_before_index = pin(profile, &object, &name, Format::Key);
         let released = pin(profile, &object, &name, Format::Release);
-        assert_eq!(released, [&blob[..], &[1]].concat());
+        assert_eq!(released, [&seal_before_index[..], &[1]].concat());
         assert_eq!(
             unpin(&released),
             Some(Sealed {
@@ -653,10 +653,10 @@ fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
                 format: Format::Release,
             })
         );
-        assert_eq!(unpin(&blob), None, "a seal of the format before the index");
-        assert_eq!(unpin(&[&blob[..], &[2]].concat()), None);
+        assert_eq!(unpin(&seal_before_index), None);
+        assert_eq!(unpin(&[&seal_before_index[..], &[2]].concat()), None);
         assert_eq!(unpin(&released[..released.len() - 1]), None);
-        assert_eq!(unpin(&[&blob[..], &[0]].concat()), None);
+        assert_eq!(unpin(&[&seal_before_index[..], &[0]].concat()), None);
         assert_eq!(unpin(&released[4..]), None);
     }
     let name = [&[0, 0x0b][..], &[9; 32]].concat();
@@ -815,6 +815,19 @@ fn a_boot_record_keeps_the_loader_apart() {
     assert!(!names_signing_key(&[], &[0x5a; MODULUS]));
 }
 
+#[test]
+fn headers_of_the_formats_before_the_installer_are_older() {
+    let record = boot_record(Hash::Sha256, &[1; 32], &[2; 32]);
+    let digest_of_both = [&record[..2], &[3; 32]].concat();
+    let writer = Some(&[4; 34][..]);
+    assert!(!older_header(&[5], writer, Some(&record)));
+    assert!(!older_header(b"a damaged seal", writer, Some(&record)));
+    assert!(!older_header(&[], None, None), "a machine without a TPM");
+    assert!(older_header(&[5], None, Some(&record)));
+    assert!(older_header(&[5], writer, Some(&digest_of_both)));
+    assert!(older_header(&[], None, Some(&digest_of_both)));
+}
+
 /// `TPM2_Create` of a Secure Boot key through the session of
 /// [`test_session`], computed apart from this crate with Python's `hmac` and
 /// `hashlib` from TPM 2.0 part 1 (`KDFa`, XOR parameter encryption, cpHash).
@@ -896,6 +909,13 @@ fn a_secure_boot_keys_name_follows_from_its_modulus() {
             Format::Either([&vec![1; hash.size()], &vec![2; hash.size()]]),
         );
         assert_eq!(unpin(&either), None);
+        let release = pin(
+            Profile { hash, aes: 128 },
+            &object,
+            &pinned,
+            Format::Release,
+        );
+        assert_eq!(unpin(&release), None);
     }
 }
 

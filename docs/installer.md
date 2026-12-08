@@ -157,4 +157,5 @@ Each step is a small pull request with its own scenario.
    raised values alone again; see
    [TPM hardening](tpm.md#rollback)).
 7. The installer program, and refusing plain volumes and old seals (old
-   seals and boot records done: `users` refuses them, see below).
+   seals and boot records done: `users` refuses them, see
+   [Disks made before the installer](#disks-made-before-the-installer)).
