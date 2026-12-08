@@ -219,13 +219,32 @@ pub fn command_block(tag: u32, length: u32, inward: bool, command: &[u8]) -> Opt
     Some(block)
 }
 
+/// What a device said about a command in its bulk-only status wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The command ran; `residue` bytes of its data were not moved.
+    Passed { residue: u32 },
+    /// The device refused or could not run the command.
+    Failed,
+}
+
+/// The outcome in `status`, or `None` when it is not the wrapper for
+/// command `tag` or its result is neither passed nor failed (a phase error
+/// or a reserved value).
 #[must_use]
-pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<u32> {
+pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<Outcome> {
     let [s0, s1, s2, s3, t0, t1, t2, t3, r0, r1, r2, r3, result] = *status;
     let signature = u32::from_le_bytes([s0, s1, s2, s3]);
-    let residue = u32::from_le_bytes([r0, r1, r2, r3]);
-    (signature == STATUS_SIGNATURE && u32::from_le_bytes([t0, t1, t2, t3]) == tag && result == 0)
-        .then_some(residue)
+    if signature != STATUS_SIGNATURE || u32::from_le_bytes([t0, t1, t2, t3]) != tag {
+        return None;
+    }
+    match result {
+        0 => Some(Outcome::Passed {
+            residue: u32::from_le_bytes([r0, r1, r2, r3]),
+        }),
+        1 => Some(Outcome::Failed),
+        _ => None,
+    }
 }
 
 #[must_use]
