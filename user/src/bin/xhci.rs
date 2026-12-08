@@ -12,9 +12,9 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_hid::{
-    BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage, capacity,
-    command_block, command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed,
-    read_command, write_command,
+    BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
+    capacity, command_block, command_status, find_keyboard, find_storage, hub_ports, port_speed,
+    pressed, read_command, write_command,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -944,7 +944,8 @@ impl Controller {
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when
-    /// `inward`, and goes to it otherwise.
+    /// `inward`, and goes to it otherwise. `AccessDenied` means the device
+    /// refused the command.
     fn scsi(
         &mut self,
         device: usize,
@@ -972,8 +973,10 @@ impl Controller {
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
             .ok_or(Error::BadAddress)?;
-        if command_status(tag, &status) != Some(0) {
-            return Err(Error::BadAddress);
+        match command_status(tag, &status) {
+            Some(Outcome::Passed { residue: 0 }) => {}
+            Some(Outcome::Failed) => return Err(Error::AccessDenied),
+            _ => return Err(Error::BadAddress),
         }
         if !inward || self.memory.read_into(BULK_AT, data) {
             Ok(())
@@ -1133,12 +1136,19 @@ impl Disk for StickDisk<'_> {
             .scsi(device, targets, &command, (data, !write))
     }
 
+    /// Asks the stick to write out its cache. A stick that refuses has no
+    /// cache to write out, as many do not, so its refusal counts as done.
     fn flush(&mut self) -> Result<(), Error> {
         let Stick {
             device, targets, ..
         } = self.stick;
-        self.controller
+        match self
+            .controller
             .scsi(device, targets, &SYNCHRONIZE_CACHE, (&mut [], false))
+        {
+            Err(Error::AccessDenied) => Ok(()),
+            done => done,
+        }
     }
 }
 
