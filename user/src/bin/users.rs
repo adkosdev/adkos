@@ -9,10 +9,11 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_proto::account::Request;
+use adkos_secure_boot::{enrol, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, Registers, Text, account, channel, clock, close, entropy, file, protocol,
-    sleep, volume, wait_any, write,
+    FOREVER, MAX_MESSAGE, Registers, Text, account, block, channel, clock, close, entropy, file,
+    protocol, sleep, volume, wait_any, write,
 };
 use adkos_vault::attempts::{self, Attempts};
 use adkos_vault::volume::{self as slots, Factor};
@@ -30,10 +31,15 @@ const TPM: u64 = 3;
 /// The kernel's records, granted with the TPM, for the release values the
 /// loader enforced.
 const NAMESPACE: u64 = 4;
+/// A sector of the staging partition, in bytes.
+const SECTOR_BYTES: u64 = block::SECTOR as u64;
 /// The loader's copy of the TPM event log, granted with the TPM.
 const EVENT_LOG: u64 = 5;
 /// The loader the release signature covers, granted with the TPM.
 const LOADER: u64 = 6;
+/// The staging partition, served by `files` as a disk of its own; granted
+/// with the TPM.
+const STAGING: u64 = 7;
 const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
@@ -1075,9 +1081,6 @@ struct Service {
     /// The Secure Boot key made with a new seal, kept once the volume is
     /// mounted.
     signing_key: Option<Vec<u8>>,
-    /// The running loader, once it is the one the firmware measured: what
-    /// Secure Boot signs.
-    loader: Result<Vec<u8>, Failure>,
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
@@ -1200,8 +1203,8 @@ impl Service {
             Err(failure) => write!(line, "users unavailable reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        if self.prepare_signing_key() {
-            self.check_loader();
+        if let Some(key) = self.prepare_signing_key() {
+            self.stage_enrolment(&key);
         }
     }
 
@@ -1209,10 +1212,10 @@ impl Service {
     /// this TPM loads it, makes its certificate when it has none yet, and
     /// tells the console a fingerprint of the key. Its auth value is
     /// derived from the machine secret, so only a boot that released the
-    /// secret can sign. Answers whether the key is ready.
-    fn prepare_signing_key(&mut self) -> bool {
+    /// secret can sign. Answers the key's blob and modulus once it is ready.
+    fn prepare_signing_key(&mut self) -> Option<(Vec<u8>, [u8; MODULUS])> {
         let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
-            return false;
+            return None;
         };
         let kept = match self.signing_key.take() {
             Some(blob) => self.files.write(SIGNING_KEY, &blob),
@@ -1234,34 +1237,62 @@ impl Service {
         let prepared = blob.and_then(|blob| {
             let modulus = tpm.load_signing_key(&blob)?;
             certify(&self.files, tpm, (&blob, &signing_auth(machine)), modulus)?;
-            Ok(modulus)
+            Ok((blob, modulus))
         });
         let mut line = Text::<96>::new();
-        let _ = match prepared {
-            Ok(modulus) => {
-                let fingerprint = fingerprint(&modulus);
+        let _ = match &prepared {
+            Ok((_, modulus)) => {
+                let fingerprint = fingerprint(modulus);
                 let fingerprint = core::str::from_utf8(fingerprint.as_bytes()).unwrap_or_default();
                 write!(line, "users secure boot key {fingerprint} certified")
             }
             Err(failure) => write!(line, "users secure boot key unavailable reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        prepared.is_ok()
+        prepared.ok()
     }
 
-    /// Keeps the running loader once it is the one the firmware measured,
-    /// for the Secure Boot key to sign, and tells the console whether it
-    /// is. The event log is only the loader's copy, but the key is ready
-    /// only after the TPM released the machine secret to this boot's PCR 4,
-    /// so a log that names another loader cannot get it signed.
-    fn check_loader(&mut self) {
-        self.loader = measured_loader();
+    /// Stages what enrols the Secure Boot key whose blob and modulus are
+    /// `key`, while Secure Boot is off, and tells the console how it went.
+    fn stage_enrolment(&mut self, key: &(Vec<u8>, [u8; MODULUS])) {
+        let staged = self
+            .enrolment(key)
+            .and_then(|payloads| write_staging(&payloads));
         let mut line = Text::<96>::new();
-        let _ = match &self.loader {
-            Ok(_) => write!(line, "users loader measured"),
-            Err(failure) => write!(line, "users loader unmeasured reason={failure}"),
+        let _ = match staged {
+            Ok(generation) => write!(line, "users secure boot staged generation={generation}"),
+            Err(failure) => write!(line, "users secure boot not staged reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+    }
+
+    /// The payloads that enrol `key`, signed by the TPM, once Secure Boot
+    /// is off and the loader is the one the firmware measured. The event
+    /// log is only the loader's copy, but the key signs only after the TPM
+    /// released the machine secret to this boot's PCR 4, so a log that
+    /// names another loader cannot get that one signed.
+    fn enrolment(
+        &mut self,
+        (blob, modulus): &(Vec<u8>, [u8; MODULUS]),
+    ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
+        let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
+            return Err("no key");
+        };
+        if sys_field("sys/secureboot", "enabled") != Some(0) {
+            return Err("secure boot not off");
+        }
+        let (loader, log) = measured_loader()?;
+        let key = adkos_secure_boot::SecureBootKey::new(*modulus);
+        let certificate = self.files.read(SIGNING_CERTIFICATE)?;
+        let certified = key
+            .certificate_signature(&certificate)
+            .ok_or("no certificate")?;
+        let auth = signing_auth(machine);
+        let sign = |digest: &[u8; 32]| tpm.sign(blob, &auth, digest);
+        enrol::payloads(&key, &certified, (&loader, &log), sign).map_err(|refusal| match refusal {
+            enrol::Refusal::Sign(failure) => failure,
+            enrol::Refusal::Unsignable => "loader unsignable",
+        })
     }
 
     /// Keeps an `open` request waiting for the shell, with the TPM's secret
@@ -2392,14 +2423,68 @@ fn certify(
     files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
 }
 
-/// The loader the release signature covers, once its Authenticode hash
-/// is the application the firmware last measured into PCR 4: the loader
-/// running now, so a copy signed for Secure Boot keeps this boot's PCR 4.
-fn measured_loader() -> Result<Vec<u8>, Failure> {
+/// The loader the release signature covers and the TPM event log, once
+/// the loader's Authenticode hash is the application the firmware last
+/// measured into PCR 4: the loader running now, so a copy signed for
+/// Secure Boot keeps this boot's PCR 4.
+fn measured_loader() -> Result<(Vec<u8>, Vec<u8>), Failure> {
     let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG)?;
     let loader = read_whole(LOADER, adkos_bootinfo::MAX_LOADER)?;
     adkos_secure_boot::measured::check(&log, &loader)?;
-    Ok(loader)
+    Ok((loader, log))
+}
+
+/// Writes `payloads` to the staging partition as `staging::stage` plans
+/// it, payloads first and the header last, each followed by a flush, and
+/// answers the new generation.
+fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> {
+    let disk = block::Client::open(STAGING).map_err(|_| "no staging")?;
+    let sectors = disk.sectors().ok_or("no staging")?;
+    let len = sectors
+        .checked_mul(SECTOR_BYTES)
+        .ok_or("staging too large")?;
+    let mut copies = [[0; staging::SECTOR]; 2];
+    for (copy, offset) in copies.iter_mut().zip(staging::COPY_OFFSETS) {
+        if !disk.transfer(false, offset / SECTOR_BYTES, copy) {
+            return Err("staging unreadable");
+        }
+    }
+    let [first, second] = &copies;
+    let newest = staging::newest([first, second], len);
+    let planned: Vec<_> = payloads
+        .iter()
+        .map(|(kind, bytes)| (*kind, bytes.as_slice()))
+        .collect();
+    let staged = staging::stage(newest.as_ref(), len, &planned).ok_or("staging too small")?;
+    for (entry, (_, payload)) in staged.entries.iter().zip(&planned) {
+        write_sectors(&disk, entry.offset, payload)?;
+    }
+    if !disk.flush() {
+        return Err("staging unwritable");
+    }
+    write_sectors(&disk, staged.header_offset, &staged.header)?;
+    if !disk.flush() {
+        return Err("staging unwritable");
+    }
+    Ok(newest.map_or(0, |header| header.generation.saturating_add(1)))
+}
+
+/// Writes `bytes` from the sector at byte `offset`, the last sector padded
+/// with zeros.
+fn write_sectors(disk: &block::Client, offset: u64, bytes: &[u8]) -> Result<(), Failure> {
+    let mut chunk = [0; block::MAX_SECTORS * block::SECTOR];
+    let mut sector = offset / SECTOR_BYTES;
+    for piece in bytes.chunks(chunk.len()) {
+        let used = piece.len().next_multiple_of(block::SECTOR);
+        let (data, padding) = chunk.split_at_mut(piece.len());
+        data.copy_from_slice(piece);
+        padding.fill(0);
+        if !disk.transfer(true, sector, chunk.get_mut(..used).unwrap_or_default()) {
+            return Err("staging unwritable");
+        }
+        sector = sector.saturating_add(block::MAX_SECTORS as u64);
+    }
+    Ok(())
 }
 
 /// The whole boot record on `handle`, refused past `limit` bytes.
@@ -2439,17 +2524,22 @@ fn signing_auth(machine: &[u8; SECRET]) -> [u8; 32] {
 /// The key list version and security floor the loader enforced, from the
 /// kernel's `sys/release` record.
 fn loader_release() -> Option<(u64, u64)> {
+    Some((
+        sys_field("sys/release", "keys")?,
+        sys_field("sys/release", "floor")?,
+    ))
+}
+
+/// The number in `field` of the kernel's record at `path`.
+fn sys_field(path: &str, field: &str) -> Option<u64> {
     let mut reply = [0; adkos_user::MAX_MESSAGE];
-    let record = adkos_user::query(NAMESPACE, "sys/release", &mut reply).ok()?;
-    let record = core::str::from_utf8(record).ok()?;
-    let value = |field: &str| {
-        record
-            .split_ascii_whitespace()
-            .find_map(|pair| pair.strip_prefix(field)?.strip_prefix('='))?
-            .parse()
-            .ok()
-    };
-    Some((value("keys")?, value("floor")?))
+    let record = adkos_user::query(NAMESPACE, path, &mut reply).ok()?;
+    core::str::from_utf8(record)
+        .ok()?
+        .split_ascii_whitespace()
+        .find_map(|pair| pair.strip_prefix(field)?.strip_prefix('='))?
+        .parse()
+        .ok()
 }
 
 /// The first eight bytes of the SHA-256 of `modulus`, in hex: enough for a
@@ -2508,7 +2598,6 @@ fn main(tpm: u64) -> u64 {
         machine: Err("starting"),
         pinned: None,
         signing_key: None,
-        loader: Err("not checked"),
         raise: None,
         disk: Disk::None,
         disk_attempts: (0, 0),

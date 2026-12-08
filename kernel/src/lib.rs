@@ -660,7 +660,7 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let storage = users(system, tpm);
+        let [storage, staging] = users(system, tpm);
         let text = display.map(|display| screen(system, display));
         let reports = selftest.then(|| grant_selftest(system, text));
         for &function in &functions {
@@ -690,6 +690,7 @@ fn start_drivers(
             }
         }
         system.grant(FILES, storage, both);
+        system.grant(FILES, staging, both);
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);
         }
@@ -816,12 +817,16 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
 
-fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Object {
+/// Grants `users` its handles and answers the ends of its channels that
+/// `files` serves: the file system, and the staging partition, which only
+/// a machine with a TPM uses.
+fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> [process::Object; 2] {
     use process::{Object, Record, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
     system.grant(SHELL, shell_accounts, both);
     let [vault, storage] = system.channel();
+    let [stager, staging] = system.channel();
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
@@ -834,8 +839,9 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Obj
         system.grant(USERS, Object::Namespace, Rights::READ);
         system.grant(USERS, Object::Record(Record::EventLog), Rights::READ);
         system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
+        system.grant(USERS, stager, both);
     }
-    storage
+    [storage, staging]
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's

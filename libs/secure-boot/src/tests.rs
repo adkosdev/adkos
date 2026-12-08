@@ -4,6 +4,7 @@ use std::vec::Vec;
 
 use adkos_crypto::sha256;
 
+use super::enrol::{self, Refusal};
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
     hash_list, image_digest, measured, sign, staging,
@@ -645,4 +646,58 @@ fn a_damaged_event_log_never_panics() {
             let _ = measured::last_application(&damaged);
         }
     }
+}
+
+const DRIVER: u32 = 0x8000_0004;
+
+#[test]
+fn option_roms_are_the_drivers_measured_into_pcr_2() {
+    let log = event_log(&[
+        (2, DRIVER, &[(SHA1, 1), (SHA256, 2)]),
+        (2, DRIVER, &[(SHA1, 3)]),
+        (4, DRIVER, &[(SHA256, 4)]),
+        (2, APPLICATION, &[(SHA256, 5)]),
+        (2, DRIVER, &[(SHA256, 6)]),
+    ]);
+    assert_eq!(measured::option_roms(&log), [[2; 32], [6; 32]]);
+    assert!(measured::option_roms(&log[..log.len() - 1]).is_empty());
+}
+
+#[test]
+fn enrolment_signs_the_loader_then_db_kek_and_pk_in_that_order() {
+    let loader = unsigned_image();
+    let log = event_log(&[(2, DRIVER, &[(SHA256, 6)])]);
+    let mut digests = Vec::new();
+    let payloads = enrol::payloads(&key(), &[0x5a; RSA_SIZE], (&loader, &log), |digest| {
+        digests.push(*digest);
+        Ok::<_, ()>([0xa5; RSA_SIZE])
+    })
+    .unwrap();
+    let kinds: Vec<_> = payloads.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            staging::Kind::SignedLoader,
+            staging::Kind::Database,
+            staging::Kind::KeyExchangeKey,
+            staging::Kind::PlatformKey
+        ]
+    );
+    assert_eq!(Some(payloads[0].1.clone()), sign(&loader));
+    assert_eq!(digests.len(), 4);
+    assert_eq!(digests[0], image_digest(&loader).unwrap());
+    let rom = hash_list(&[[6; 32]]).unwrap();
+    assert!(payloads[1].1.ends_with(&rom));
+    assert!(!payloads[2].1.ends_with(&rom));
+    assert_eq!(payloads[2].1.len(), payloads[3].1.len());
+}
+
+#[test]
+fn enrolment_stops_at_a_signing_failure_or_an_unsignable_loader() {
+    let sign = |_: &[u8; 32]| Err::<[u8; RSA_SIZE], _>("tpm");
+    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&unsigned_image(), &[]), sign);
+    assert_eq!(refused, Err(Refusal::Sign("tpm")));
+    let sign = |_: &[u8; 32]| Ok::<_, ()>([0; RSA_SIZE]);
+    let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), sign);
+    assert_eq!(refused, Err(Refusal::Unsignable));
 }

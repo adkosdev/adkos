@@ -1,12 +1,18 @@
 //! The loader the firmware measured, from the TPM event log in the TCG2
 //! crypto-agile format (TCG PC Client Platform Firmware Profile, 10.2).
 
+use alloc::vec::Vec;
+
 use adkos_bootinfo::{digest_size, event_size};
 
 /// The register the firmware measures every UEFI application into.
 const APPLICATION_PCR: u32 = 4;
 /// `EV_EFI_BOOT_SERVICES_APPLICATION`.
 const APPLICATION: u32 = 0x8000_0003;
+/// The register the firmware measures option ROMs into.
+const OPTION_ROM_PCR: u32 = 2;
+/// `EV_EFI_BOOT_SERVICES_DRIVER`.
+const DRIVER: u32 = 0x8000_0004;
 /// `TPM_ALG_SHA256`.
 const SHA256: u16 = 0x000b;
 /// Where an entry's digests start: after its register, type and count.
@@ -33,17 +39,43 @@ pub fn check(log: &[u8], loader: &[u8]) -> Result<(), &'static str> {
 /// cannot be read.
 #[must_use]
 pub fn last_application(log: &[u8]) -> Option<[u8; 32]> {
-    let mut at = event_size(reader(log, 0), true)?;
     let mut last = None;
+    each_event(log, |pcr, kind, digest| {
+        if (pcr, kind) == (APPLICATION_PCR, APPLICATION) {
+            last = Some(digest);
+        }
+    })?;
+    last.flatten()
+}
+
+/// The SHA-256 digests of the UEFI drivers the firmware measured into
+/// PCR 2 in `log`: the option ROMs of cards such as a graphics card, which
+/// `db` must hold for them to run. Empty when an entry cannot be read.
+#[must_use]
+pub fn option_roms(log: &[u8]) -> Vec<[u8; 32]> {
+    let mut roms = Vec::new();
+    let read = each_event(log, |pcr, kind, digest| {
+        if let (OPTION_ROM_PCR, DRIVER, Some(digest)) = (pcr, kind, digest) {
+            roms.push(digest);
+        }
+    });
+    if read.is_none() {
+        roms.clear();
+    }
+    roms
+}
+
+/// Calls `found` with the register, type and SHA-256 digest, if any, of
+/// each `TCG_PCR_EVENT2` in `log`; `None` when an entry cannot be read.
+fn each_event(log: &[u8], mut found: impl FnMut(u32, u32, Option<[u8; 32]>)) -> Option<()> {
+    let mut at = event_size(reader(log, 0), true)?;
     while at < log.len() {
         let size = event_size(reader(log, at), false)?;
         let event = log.get(at..at.checked_add(size)?)?;
-        if word(event, 0)? == APPLICATION_PCR && word(event, 4)? == APPLICATION {
-            last = Some(sha256_digest(event)?);
-        }
+        found(word(event, 0)?, word(event, 4)?, sha256_digest(event));
         at = at.checked_add(size)?;
     }
-    last
+    Some(())
 }
 
 /// Reads `len` bytes at `offset` from the entry at `start` of `log`.

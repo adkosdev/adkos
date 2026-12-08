@@ -129,15 +129,21 @@ authority for both loaders.
    already has a certificate table or does not end on 8 bytes is refused
    before the TPM signs, so the signed copy keeps its hash. The PE checksum
    is left as it was, since UEFI does not check it. `users` has the TPM
-   sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md));
-   signing the loader comes next. It also builds the authenticated writes
+   sign the certificate (`TPM2_Sign`) and keeps it ([boot](boot.md)).
+   It also builds the authenticated writes
    of `PK`, `KEK` and `db` (`EFI_VARIABLE_AUTHENTICATION_2`, time-based,
    with a detached PKCS #7 `SignedData` and no signed attributes, as
    `sign-efi-sig-list` makes them): an X.509 signature list for the
    certificate and a SHA-256 list for option ROM hashes, each entry owned
    by adkos's GUID, with `Update::digest` for the TPM to sign; a time
    stamp outside `EFI_TIME`'s ranges or an empty list is refused. All of it
-   is the same for x86-64 and AArch64.
+   is the same for x86-64 and AArch64. Done: on every boot with Secure
+   Boot off, once its key is ready and the loader is the one measured,
+   `users` has the TPM sign the loader and the writes (`enrol::payloads`:
+   `db` holds the certificate and the option ROMs of PCR 2, each write
+   stamped 2026-01-01, which setup mode accepts since it holds no older
+   value) and writes them to the staging partition, which `files` serves
+   it alone (`users secure boot staged generation=N`).
 4. The loader swapping in the signed copy and setting the variables in
    setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
    checks that a second boot runs the signed loader with Secure Boot on, and
