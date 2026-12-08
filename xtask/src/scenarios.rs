@@ -1768,8 +1768,8 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     Ok(())
 }
 
-/// Only the disk's password or recovery code creates an account; filling
-/// the volume must not stop failed passwords being counted.
+/// Creating an account with a wrong disk secret is refused; filling the
+/// volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     opens_the_scratch_disk(&mut session)?;

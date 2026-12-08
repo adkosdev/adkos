@@ -1596,7 +1596,8 @@ one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
 `do` on a user is echoed only up to its action, so a password typed after it,
 or in its place, by mistake is not shown. Creating a user prints its recovery key once;
-`recover` uses it to set a new password. Every boot scenario without a TPM types the scratch disk's password and
+`recover` uses it to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
+password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in

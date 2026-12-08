@@ -559,8 +559,7 @@ const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
     let weight = |id| match id {
         SHELL => 8,
-        FILES => 4,
-        USERS => 4,
+        FILES | USERS => 4,
         _ => 1,
     };
     let quota = |id| process::Quota {

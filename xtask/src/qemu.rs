@@ -26,7 +26,6 @@ const FILE_CHUNK: usize = 32 * 1024;
 /// the scenarios which set up a disk give its first user.
 pub const DISK_PASSWORD: &str = "hunter42";
 /// The label `files` derives a volume's seal key under.
-const SEAL_LABEL: &[u8] = b"adkos volume seal";
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
@@ -926,8 +925,13 @@ fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
     };
     let blocks = u64::try_from(device.disk.0.len())?;
     let directory_key = crate::build::random()?;
-    let mut volume = adkos_fs::Fs::format_sealed(device, blocks, directory_key, seal_key(&key))
-        .map_err(fs_error)?;
+    let mut volume = adkos_fs::Fs::format_sealed(
+        device,
+        blocks,
+        directory_key,
+        adkos_vault::volume::block_seal_key(&key),
+    )
+    .map_err(fs_error)?;
     volume.set_epoch(0).map_err(fs_error)?;
     add_programs(&mut volume, esp)?;
     Ok([&area[..], &volume.device_mut().disk.0.concat()].concat())
@@ -949,15 +953,6 @@ fn volume_header(key: &adkos_vault::Key) -> Result<Vec<u8>> {
     ];
     let encoded = volume::encode(key, &slots).ok_or("cannot encode the volume slots")?;
     Ok(volume::pack(&[], &encoded).ok_or("volume header too large")?)
-}
-
-/// The key that authenticates the blocks of a volume with `key`, derived as
-/// `files` derives it.
-fn seal_key(key: &adkos_vault::Key) -> [u8; adkos_fs::SEAL_KEY] {
-    let derived = adkos_crypto::derive(key, SEAL_LABEL, b"");
-    let mut seal = [0; adkos_fs::SEAL_KEY];
-    seal.copy_from_slice(&derived[..adkos_fs::SEAL_KEY]);
-    seal
 }
 
 /// Adds `/bin/hello` signed, and `/bin/bad` whose signature does not match,

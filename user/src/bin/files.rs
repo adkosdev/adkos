@@ -9,13 +9,14 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
-use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS, SEAL_KEY};
+use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS};
 use adkos_proto::file::{self, Request};
 use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside};
 use adkos_user::{FOREVER, MAX_MESSAGE, Text, block, close, fill, volume, wait, wait_any, write};
 use adkos_vault::area::{self, Kind};
+use adkos_vault::volume::block_seal_key;
 use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
@@ -26,7 +27,6 @@ const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 const _: () = assert!(area::SECTOR == BLOCK);
 const KEY: usize = 64;
-const SEAL: &[u8] = b"adkos volume seal";
 
 /// The part of a disk `files` serves: the whole disk, or the data
 /// partition of an installed one. Blocks count from `start`, and none at or
@@ -461,7 +461,7 @@ fn mount_encrypted(
         cipher: Some(Xts::new(&answer.key)),
         first,
     };
-    let mounted = Fs::mount_sealed(volume, seal_key(&answer.key));
+    let mounted = Fs::mount_sealed(volume, block_seal_key(&answer.key));
     if matches!(mounted, Err(Error::Denied)) {
         let _ = write(
             CONSOLE,
@@ -526,18 +526,9 @@ fn format_encrypted(
     let mut directory_key = [0; 16];
     adkos_user::entropy(&mut directory_key).ok()?;
     let blocks = sectors.saturating_sub(first).min(MAX_BLOCKS);
-    let mut fs = Fs::format_sealed(volume, blocks, directory_key, seal_key(&key)).ok()?;
+    let mut fs = Fs::format_sealed(volume, blocks, directory_key, block_seal_key(&key)).ok()?;
     fs.set_epoch(epoch).ok()?;
     Some(fs)
-}
-
-/// The key that authenticates the blocks of an encrypted volume, kept apart
-/// from the key that encrypts them.
-fn seal_key(key: &[u8; KEY]) -> [u8; SEAL_KEY] {
-    let derived = adkos_crypto::derive(key, SEAL, b"");
-    let mut seal = [0; SEAL_KEY];
-    seal.copy_from_slice(&derived[..SEAL_KEY]);
-    seal
 }
 
 fn main(argument: u64) -> u64 {

@@ -28,6 +28,9 @@ const SEALED_LEN: usize = 2;
 const VERSION: u8 = 1;
 const SLOT_HEADER: usize = 4;
 const MAC_LABEL: &[u8] = b"adkos slot header";
+const BLOCK_SEAL_LABEL: &[u8] = b"adkos volume seal";
+/// The length of [`block_seal_key`].
+pub const BLOCK_SEAL_KEY: usize = 32;
 /// The kind of the slot that records the boot the TPM secret was sealed to.
 /// It wraps no key, so readers that do not know it skip it like any unknown
 /// kind.
@@ -403,6 +406,16 @@ pub fn unpack(header: &[u8]) -> Option<(&[u8], &[u8])> {
     }
     let (&len, rest) = header.split_first_chunk::<SEALED_LEN>()?;
     rest.split_at_checked(usize::from(u16::from_le_bytes(len)))
+}
+
+/// The key that authenticates the blocks of a volume opened with `key`,
+/// kept apart from the key that encrypts them.
+#[must_use]
+pub fn block_seal_key(key: &Key) -> [u8; BLOCK_SEAL_KEY] {
+    let derived = derive(key, BLOCK_SEAL_LABEL, b"");
+    let mut seal = [0; BLOCK_SEAL_KEY];
+    seal.copy_from_slice(&derived[..BLOCK_SEAL_KEY]);
+    seal
 }
 
 #[cfg(test)]
