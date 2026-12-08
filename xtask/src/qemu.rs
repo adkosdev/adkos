@@ -723,6 +723,17 @@ impl Session {
         Ok(())
     }
 
+    /// The reply of the QEMU monitor to `command`, which never reaches the
+    /// guest's console.
+    pub fn monitor(&self, command: &str) -> Result<String> {
+        let mut monitor = UnixStream::connect(&self.monitor)?;
+        monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
+        writeln!(monitor, "{command}")?;
+        let mut reply = Vec::new();
+        let _ = monitor.read_to_end(&mut reply);
+        Ok(String::from_utf8_lossy(&reply).into_owned())
+    }
+
     pub fn screen(&self) -> Result<Screen> {
         let path = self.monitor.with_extension("ppm");
         let _ = fs::remove_file(&path);

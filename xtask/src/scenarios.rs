@@ -494,7 +494,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
-    session.expect("adkos: check page-tables ok")?;
+    checks_kernel_page_tables(&mut session)?;
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
@@ -1868,10 +1868,10 @@ fn moves_programs_on_every_boot(esp: &Path) -> Result {
 }
 
 /// The code and stack of process 1 as the kernel reports them, keeping
-/// their `code=` and `stack=` prefixes, after checking that each of the
-/// three runs of process 4, which the kernel restarts twice, had its own
-/// stack.
-fn layouts(esp: &Path) -> Result<[String; 2]> {
+/// their `code=` and `stack=` prefixes, and the kernel's physical window as
+/// the QEMU monitor shows it, after checking that each of the three runs of
+/// process 4, which the kernel restarts twice, had its own stack.
+fn layouts(esp: &Path) -> Result<[String; 3]> {
     let mut session = Machine::new(esp.to_path_buf())
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
@@ -1887,7 +1887,31 @@ fn layouts(esp: &Path) -> Result<[String; 2]> {
         return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
     }
     let line = session.sees("adkos: process 1 code=")?;
-    Ok([field(&line, "code=")?, field(&line, "stack=")?])
+    let window = physical_window(&session.monitor("info tlb")?)?;
+    Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
+}
+
+/// The kernel's own checks of its page tables: a process's tables free
+/// what they held, and KASLR left the relocated data read only.
+fn checks_kernel_page_tables(session: &mut Session) -> Result {
+    session.expect("adkos: check page-tables ok")?;
+    session.expect("adkos: check relocations read-only ok")?;
+    Ok(())
+}
+
+/// The kernel address that maps physical address 0, the start of the
+/// physical window, in the page tables `info tlb` lists, as `window=`.
+fn physical_window(tlb: &str) -> Result<String> {
+    tlb.lines()
+        .find_map(|line| {
+            let (virtual_address, rest) = line.split_once(": ")?;
+            let physical = rest.split_whitespace().next()?;
+            let virtual_address = u64::from_str_radix(virtual_address.trim(), 16).ok()?;
+            let kernel_half = virtual_address & (1 << 47) != 0;
+            (kernel_half && u64::from_str_radix(physical, 16).ok()? == 0)
+                .then(|| format!("window={virtual_address:#x}"))
+        })
+        .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
 /// The first word of `line` that starts with `name`.

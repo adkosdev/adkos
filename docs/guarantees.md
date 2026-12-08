@@ -52,8 +52,12 @@ the shared check once instead of every scenario.
 - The first program started at boot gets new code and stack addresses on
   each boot, and a program the kernel restarts gets a new stack on each run:
   `scenario moves_programs_on_every_boot`.
-- Not tested: that the loader also slides the physical window and maps the
-  relocations read only, a row of [Known debt](debt.md#known-debt).
+- The loader puts the physical window at a new address on each boot, read
+  from the page tables through the QEMU monitor, so the guest prints none:
+  `scenario moves_programs_on_every_boot`.
+- The data the loader relocated is mapped read only, for the kernel too
+  (CR0.WP), checked at boot through the running page tables:
+  `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 
 ## Process and device isolation
 

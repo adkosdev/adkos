@@ -44,6 +44,8 @@ const NOT_PRESENT: u64 = 0;
 const HUGE: u64 = 1 << 7;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+/// CR0.WP: read-only pages are read-only for the kernel too.
+const WRITE_PROTECT: u64 = 1 << 16;
 const UNCACHED: u64 = 0b11 << 3;
 const NO_EXECUTE: u64 = 1 << 63;
 const EFER: u32 = 0xc000_0080;
@@ -114,6 +116,24 @@ pub fn protections() -> [(&'static str, bool); 4] {
         ("smap", cr4 & CR4_SMAP != 0),
         ("umip", cr4 & CR4_UMIP != 0),
     ]
+}
+
+/// Whether the running page tables map every page from `start` to `end`
+/// and the kernel itself cannot write any of them.
+pub fn read_only(start: u64, end: u64) -> bool {
+    let cr0: u64;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
+    let first = start & !(PAGE - 1);
+    cr0 & WRITE_PROTECT != 0
+        && start < end
+        && (first..end).step_by(PAGE as usize).all(|page| {
+            entry(root_table(), page, 0, false, || None).is_some_and(|entry| {
+                // SAFETY: `entry` returns a valid entry of the running page tables.
+                let entry = unsafe { *entry };
+                entry & (PRESENT | WRITABLE) == PRESENT
+            })
+        })
 }
 
 /// Gives the kernel root a table for every upper-half entry, so every root
