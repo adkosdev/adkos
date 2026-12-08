@@ -1,0 +1,346 @@
+# Guarantees and their tests
+
+Part of the [foundations](FOUNDATIONS.md). Every bullet of the
+[security model](FOUNDATIONS.md#security-model) links to one entry here, and
+each entry lists its claims with the tests that show them. `cargo xtask
+guarantees`, part of `ci-fast`, fails when a bullet links to no entry, an
+entry is linked from no bullet, a test named here does not exist, or a claim
+names no test without saying why.
+
+A test is named in one of three ways:
+
+- `path::function`: a host unit test (`#[test]`, property tests included) or
+  a Kani proof (`#[kani::proof]`) in that file, or a check function of
+  `xtask/src/scenarios.rs` that a boot scenario runs;
+- `scenario name`: a boot scenario in QEMU, from `xtask/src/scenarios.rs`;
+- `fuzz name`: a fuzz target in `fuzz/fuzz_targets/`.
+
+A claim with no test starts with `Planned:` and links to the roadmap or to
+its row of [Known debt](debt.md#known-debt), or with `Not tested:` and links
+to its row of Known debt. An entry needs at least one tested claim, unless
+every claim in it is planned. Where the tests run (`ci-fast`, `ci-full`,
+`nightly`) is in [what each tool covers](FOUNDATIONS.md#what-each-tool-covers).
+
+Every boot scenario that starts the base (`scenario boots_to_kernel_with_128_mib`
+and the others that call `xtask/src/scenarios.rs::boots_with`) also runs the
+kernel's own checks of user mode and the shell's commands, so a claim names
+the shared check once instead of every scenario.
+
+## No page writable and executable
+
+- The kernel's code is read only and its data never runs:
+  `scenario kernel_code_is_read_only`, `scenario kernel_data_is_not_executable`.
+- A CPU without the no-execute bit does not boot:
+  `scenario refuses_a_cpu_without_no_execute`.
+- A program image with a segment both writable and executable is refused:
+  `libs/elf/src/tests.rs::rejects_segments_that_are_both_writable_and_executable`.
+- A program that writes to its own code is killed with a page fault:
+  `xtask/src/scenarios.rs::boots_with`,
+  `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`.
+
+## Address space layout randomization
+
+- The loader places the kernel at a random address on a CPU with a hardware
+  generator: `xtask/src/scenarios.rs::loads_kernel`.
+- The kernel's heap, stacks and register pages slide by whole 2 MiB steps
+  inside their room:
+  `libs/bootinfo/src/lib.rs::slides_are_aligned_and_stay_inside_the_room`,
+  `libs/bootinfo/src/proofs.rs::slides_are_aligned_and_stay_inside_the_room`.
+- No two programs started at boot share a code or stack address:
+  `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
+  `xtask/src/scenarios.rs::boots_with`.
+- Not tested: that a program's addresses differ between boots or runs, and
+  that the loader also slides the physical window and maps the relocations
+  read only, a row of [Known debt](debt.md#known-debt).
+
+## Process and device isolation
+
+- A program cannot read the kernel, run privileged instructions or reach
+  user pages from the kernel by mistake:
+  `xtask/src/scenarios.rs::boots_with`,
+  `scenario isolates_user_mode_with_smep_smap_and_umip`,
+  `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A handle is used only with the rights it holds, a copy never widens them
+  and an expired handle is revoked:
+  `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
+  `kernel/src/process/proofs.rs::duplicate_never_widens_rights_or_passes_the_limit`,
+  `kernel/src/process/proofs.rs::expire_removes_exactly_the_handles_past_their_deadline`,
+  `kernel/src/process/tests.rs::duplicates_only_narrow_rights_and_denials_are_audited`,
+  `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
+  `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
+  `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- No ambient authority: a program gets only the handles it is given, a bad
+  handle, address or call is an error, and devices are reached only through
+  their rights:
+  `kernel/src/process/tests.rs::launched_programs_receive_the_handles_they_are_given`,
+  `kernel/src/process/tests.rs::bad_handles_addresses_calls_and_objects_are_errors`,
+  `kernel/src/process/tests.rs::devices_are_reached_only_through_their_rights`,
+  `kernel/src/process/tests.rs::reads_the_boot_log_only_through_a_log_handle_with_the_read_right`,
+  `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`.
+- Bus mastering is off on every endpoint but those that need it:
+  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
+  `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- Every IOMMU unit blocks DMA from the loader on, and a device reaches only
+  the pages mapped for it:
+  `xtask/src/scenarios.rs::isolation_holds`,
+  `libs/iommu/src/tests.rs::an_enabled_unit_blocks_devices_until_they_are_attached`,
+  `libs/iommu/src/tests.rs::devices_reach_only_the_pages_mapped_for_them`,
+  `libs/iommu/src/amd/tests.rs::devices_are_blocked_until_attached_and_reach_only_their_pages`,
+  `libs/iommu/src/amd/tests.rs::an_adopted_unit_that_stops_answering_keeps_blocking`,
+  `user/src/tests.rs::dma_stays_inside_its_pages`,
+  `scenario isolates_device_dma_with_an_iommu`,
+  `scenario isolates_device_dma_with_an_amd_iommu`.
+- Only a device isolated by an IOMMU with interrupt remapping gets DMA:
+  `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
+  `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
+  `libs/iommu/src/tests.rs::interrupts_are_remapped_through_the_invalidation_queue`,
+  `scenario refuses_dma_without_interrupt_remapping`,
+  `scenario refuses_dma_without_an_iommu`,
+  `scenario stops_on_a_pci_segment_other_than_0`.
+- Every invalidation completes before a frame is reused, and a domain that
+  cannot be cleared keeps its frames:
+  `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
+  `libs/iommu/src/tests.rs::an_invalidation_the_unit_did_not_perform_is_an_error`,
+  `libs/iommu/src/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
+  `libs/iommu/src/amd/tests.rs::a_domain_that_cannot_be_cleared_keeps_its_tables`,
+  `libs/iommu/src/tests.rs::clearing_a_domain_cuts_its_device_off_and_frees_its_tables`.
+- No device gets address translation services:
+  `libs/iommu/src/tests.rs::context_entries_accept_untranslated_requests_only`,
+  `libs/iommu/src/amd/tests.rs::device_entries_leave_ats_off`.
+- ACS is turned on wherever it is offered, devices that can reach each other
+  without the IOMMU share a group, and only one device of a group gets DMA:
+  `kernel/src/topology/tests.rs::acs_isolation_is_turned_on_where_a_function_offers_it`,
+  `kernel/src/topology/tests.rs::without_acs_devices_behind_one_root_slot_share_a_group`,
+  `kernel/src/topology/tests.rs::a_root_port_without_acs_reaches_what_is_below_the_other_ports_of_its_slot`,
+  `kernel/src/topology/tests.rs::a_function_without_acs_beside_an_upstream_port_reaches_what_is_below_it`,
+  `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
+  `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
+
+## Transient execution mitigations
+
+- Each CPU gets the mitigations its identification and microcode call for:
+  `kernel/src/speculation.rs::a_recent_intel_cpu_gets_enhanced_ibrs_bhi_ibpb_and_verw`,
+  `kernel/src/speculation.rs::an_old_intel_cpu_without_enhanced_ibrs_sets_ibrs_on_entry`,
+  `kernel/src/speculation.rs::amd_cpus_open_to_retbleed_or_srso_get_ibpb_on_every_entry`,
+  `kernel/src/speculation.rs::an_amd_cpu_open_to_tsa_clears_buffers_with_verw`,
+  `kernel/src/speculation.rs::only_intel_cpus_without_rdcl_no_isolate_page_tables`,
+  `scenario isolates_kernel_page_tables_on_intel`.
+- System call numbers and handle indices are masked against Spectre v1:
+  `kernel/src/speculation.rs::indexes_inside_the_bound_are_kept_and_the_rest_refused`.
+- SMT siblings stay offline:
+  `kernel/src/cores.rs::with_two_threads_per_core_only_the_first_of_each_starts`,
+  `kernel/src/cores.rs::the_boot_processors_sibling_stays_off_whichever_thread_boots`,
+  `scenario keeps_smt_siblings_offline`.
+- No program runs on a CPU that would leave the kernel open to it:
+  `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
+  `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
+
+## Hardware control-flow protection
+
+- Planned: CET shadow stacks and indirect branch tracking, pointer
+  authentication and branch target identification, items 12 and 26 of the
+  [roadmap](roadmap.md#roadmap).
+
+## Time protection
+
+- Planned: a partitioned last-level cache and core state flushed between
+  domains of different trust, item 17 of the [roadmap](roadmap.md#roadmap).
+
+## Randomness
+
+- The kernel's generator hands out nothing until a CPU generator delivered
+  or jitter alone is credited with 256 bits, and never repeats:
+  `kernel/src/random.rs::a_cpu_generator_seeds_at_once_and_output_never_repeats`,
+  `kernel/src/random.rs::jitter_alone_seeds_only_once_credited_with_256_bits`,
+  `kernel/src/random.rs::a_stuck_counter_never_yields_output`,
+  `kernel/src/random.rs::known_cpu_words_never_expose_a_partial_jitter_batch`,
+  `kernel/src/process/tests.rs::entropy_blocks_without_a_strong_source`.
+- Every source changes the output, so no single one is trusted:
+  `kernel/src/random.rs::every_source_changes_the_output`,
+  `kernel/src/random.rs::keystream_matches_rfc_8439`.
+- Not tested: `users` mixing the TPM's `GetRandom` into what it draws, a row
+  of [Known debt](debt.md#known-debt).
+
+## Secrets as kernel objects
+
+- Planned: keys as kernel objects behind a key service, a row of
+  [Known debt](debt.md#known-debt).
+
+## Signed and measured boot
+
+- The loader runs only images whose hybrid signature verifies, and both
+  halves must verify:
+  `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
+  `libs/sign/src/tests.rs::hybrid_keys_and_signatures_interoperate`,
+  `xtask/src/scenarios.rs::loads_kernel`, `scenario rejects_tampered_initrd`,
+  `scenario rejects_truncated_kernel`, `scenario rejects_kernel_that_is_not_elf`.
+- The root key adds SLH-DSA, and its key list carries purposes and
+  revocations:
+  `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`,
+  `libs/keys/src/tests.rs::only_lists_signed_by_the_root_are_accepted`,
+  `libs/keys/src/tests.rs::lists_without_a_whole_root_signature_are_refused`,
+  `libs/keys/src/tests.rs::keys_have_purposes_and_revoked_keys_never_count`,
+  `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
+  `scenario rotates_and_revokes_signing_keys`.
+- No version below the highest security floor seen boots, and the release
+  index is written only with the machine's writer key:
+  `libs/keys/src/tests.rs::raise_records_only_newer_values_and_fails_when_it_cannot`,
+  `libs/tpm/src/tests.rs::the_release_index_is_written_only_with_the_writer_key`,
+  `libs/tpm/src/tests.rs::the_release_index_is_read_and_measured_as_the_loader_does`,
+  `scenario enforces_the_base_security_floor`,
+  `xtask/src/scenarios.rs::raises_the_release_index`.
+- Programs are signed too, and an unsigned one is refused:
+  `xtask/src/scenarios.rs::runs_programs`,
+  `kernel/src/process/tests.rs::signed_programs_load_and_others_are_refused_and_audited`.
+- The key list version and the security floor seen are kept across boots,
+  so an older list or release is refused later:
+  `scenario rotates_and_revokes_signing_keys`,
+  `scenario enforces_the_base_security_floor`.
+- The loader measures its root key and the release index into the TPM:
+  `scenario keeps_users_encrypted_with_a_tpm`.
+
+## Encrypted users and disks
+
+- A user key needs the password, the machine secret sealed in the TPM and
+  the account's name:
+  `libs/vault/src/tests.rs::the_user_key_needs_the_password_the_machine_secret_and_the_name`,
+  `scenario keeps_users_encrypted_with_a_tpm`,
+  `scenario keeps_users_sealed_with_a_crb_tpm`.
+- The machine secret is sealed to the loader, the Secure Boot state, the
+  boot options, the root key and the release index, so another loader or
+  options cannot release it:
+  `libs/tpm/src/tests.rs::the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_15_reset`,
+  `libs/tpm/src/tests.rs::the_seal_policy_requires_exactly_the_release_values`,
+  `xtask/src/scenarios.rs::keeps_the_seal_from_another_loader_and_options`.
+- Each file has its own key, and a changed or moved file fails to open:
+  `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
+- A password can change, and the old one stops opening the account:
+  `scenario keeps_users_encrypted_with_a_tpm`.
+- A server's generated secret opens its disk but does not prove the owner:
+  `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
+- Not tested: erasing a file destroys its key, a row of
+  [Known debt](debt.md#known-debt).
+- The disk opens only with the TPM and a typed secret, or the recovery code,
+  never with the TPM alone or a weak secret:
+  `libs/vault/src/volume/tests.rs::the_pin_slot_needs_both_the_pin_and_the_tpm`,
+  `libs/vault/src/volume/tests.rs::no_slot_opens_with_the_tpm_alone_or_a_weak_pin`,
+  `libs/vault/src/volume/tests.rs::the_recovery_code_opens_without_the_tpm`,
+  `libs/vault/src/volume/tests.rs::a_changed_header_opens_nothing`,
+  `xtask/src/scenarios.rs::reboots_with_the_same_and_a_new_tpm`.
+- The volume is encrypted with AES-256-XTS and its blocks are authenticated
+  against changes, moves and older copies:
+  `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
+  `libs/fs/src/tests.rs::a_sealed_volume_keeps_its_files_and_needs_its_key`,
+  `libs/fs/src/tests.rs::a_changed_block_fails_to_read`,
+  `libs/fs/src/tests.rs::a_moved_block_fails_to_read`,
+  `libs/fs/src/tests.rs::an_older_block_or_tree_node_fails_to_read`,
+  `xtask/src/scenarios.rs::refuses_a_plain_disk_in_place_of_the_encrypted_one`.
+- Planned: Adiantum on CPUs without AES instructions, a row of
+  [Known debt](debt.md#known-debt).
+
+## Cryptography
+
+- Signatures pair ML-DSA-65 with Ed25519 and both must verify; the root of
+  trust adds SLH-DSA:
+  `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
+  `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`.
+- The primitives that stay ours match official vectors:
+  `libs/sign/src/tests.rs::ed25519_matches_rfc_8032`,
+  `libs/sign/src/tests.rs::sha384_matches_the_nist_examples`,
+  `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
+  `libs/crypto/src/tests.rs::argon2id_matches_the_reference_implementation`,
+  `libs/crypto/src/p256/tests.rs::agrees_with_rfc_5903`,
+  `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
+- AES, the sealing AEAD, tag comparison, HMAC, the hashes, P-256 and
+  Ed25519 signing take the same time for every secret input:
+  `libs/crypto/tests/timing.rs::the_key_schedule_takes_the_same_time_for_every_key`,
+  `libs/crypto/tests/timing.rs::sector_encryption_takes_the_same_time_for_every_key`,
+  `libs/crypto/tests/timing.rs::sealing_takes_the_same_time_for_every_cipher_key`,
+  `libs/crypto/tests/timing.rs::tags_compare_in_the_same_time_wherever_they_differ`,
+  `libs/crypto/tests/timing.rs::hmac_takes_the_same_time_for_every_key`,
+  `libs/crypto/tests/timing.rs::hashes_take_the_same_time_for_every_secret`,
+  `libs/crypto/tests/timing.rs::p256_keys_take_the_same_time_for_every_secret`,
+  `libs/crypto/tests/timing.rs::ed25519_signs_in_the_same_time_for_every_seed`.
+- Not tested: the timing of Argon2id, ML-DSA and SLH-DSA signing, a row of
+  [Known debt](debt.md#known-debt).
+- Users, files and disks use 256-bit symmetric keys:
+  `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
+  `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
+  `libs/crypto/src/tests.rs::sealed_data_opens_only_unchanged_with_the_same_key`.
+- Planned: 256-bit tags for sealed `adkfs` volumes, and AES-256 and SHA-384
+  on every TPM, the post-quantum row of [Known debt](debt.md#known-debt).
+- The TPM is never the only guard of a key, and its seal records the bank
+  and cipher it used:
+  `libs/vault/src/volume/tests.rs::no_slot_opens_with_the_tpm_alone_or_a_weak_pin`,
+  `libs/tpm/src/tests.rs::sealed_blobs_carry_their_profile_and_the_pinned_name`,
+  `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
+- Planned: key exchange with X25519 and ML-KEM-768, with TLS in item 9 of
+  the [roadmap](roadmap.md#roadmap).
+
+## Proofs and fuzzing
+
+- The handle table, rings, the wire decoder and the `adkfs` journal are
+  proved for bounded inputs:
+  `kernel/src/process/proofs.rs::contains_is_the_subset_relation`,
+  `kernel/src/process/proofs.rs::close_frees_only_the_named_slot_and_it_is_reused`,
+  `kernel/src/process/proofs.rs::memory_is_freed_once_after_its_last_reference`,
+  `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
+  `libs/wire/src/proofs.rs::hostile_handles_never_break_the_decoder`,
+  `libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal`.
+- Parsers, rings and services are fuzzed:
+  `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
+  `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
+  `fuzz dns_answer`.
+
+## Identity and sessions
+
+- An account's files are reached only through the session `users` answers
+  while it is unlocked, and the machine's own files not at all:
+  `scenario keeps_users_encrypted_with_a_tpm`.
+- Planned: a user as a random ID with a key pair, a session service outside
+  the shell and a portable volume per user, the identity row of
+  [Known debt](debt.md#known-debt).
+
+## Powerbox
+
+- A program started with a file reaches that file only, and one started
+  without gets none: `xtask/src/scenarios.rs::runs_programs`,
+  `kernel/src/process/tests.rs::launched_programs_receive_the_handles_they_are_given`.
+
+## Administration without root
+
+- Planned: administration as a capability asked for through the trusted
+  path, and the device phrase of [authority](authority.md), item 10 of the
+  [roadmap](roadmap.md#roadmap).
+
+## Protection classes
+
+- Each class has its own key, and "only while unlocked" files close on lock
+  while "after first unlock" files stay:
+  `libs/vault/src/tests.rs::classes_have_their_own_keys_and_recovery_codes_are_grouped_hex`,
+  `scenario keeps_users_encrypted_with_a_tpm`,
+  `scenario keeps_users_sealed_with_a_crb_tpm`.
+
+## Password attempts and unlock factors
+
+- Wrong passwords make each account wait longer, without locking out
+  another, also on a full volume:
+  `libs/vault/src/attempts/tests.rs::the_delay_starts_at_the_last_free_attempt_and_doubles_up_to_an_hour`,
+  `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
+  `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
+  `scenario throttles_passwords_on_a_full_volume`.
+- The TPM's lockout counts wrong disk secrets, and it is reached through
+  salted, encrypted sessions:
+  `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,
+  `libs/tpm/src/tests.rs::the_salt_session_key_and_mask_match_the_specification`,
+  `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
+- A recovery key resets the password and binds the account to a new machine
+  secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
+- Planned: FIDO2 keys and passkeys, a row of [Known debt](debt.md#known-debt).
+
+## Key service
+
+- Planned: keys that never leave the key service, a row of
+  [Known debt](debt.md#known-debt).
+- Planned: one key per device signed by the user's root key, item 18 of the
+  [roadmap](roadmap.md#roadmap).

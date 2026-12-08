@@ -7,6 +7,7 @@
 
 mod build;
 mod fat;
+mod guarantees;
 mod idl;
 mod qemu;
 mod scenarios;
@@ -40,6 +41,9 @@ commands:
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+  guarantees fail if a guarantee of the security model has no entry in
+             docs/guarantees.md, or an entry names a test that does not exist
+             or has no test
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -59,7 +63,8 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, size, lint, deny, unused, vet and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+             unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -117,6 +122,7 @@ fn execute(args: &[String]) -> Result {
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
+        Some("guarantees") => guarantees::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -160,6 +166,7 @@ fn execute(args: &[String]) -> Result {
 fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
+    guarantees::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;

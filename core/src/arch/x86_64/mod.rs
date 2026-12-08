@@ -3,6 +3,7 @@ mod context;
 mod entry;
 mod gdt;
 mod interrupts;
+mod ioapic;
 mod isolation;
 mod port;
 mod serial;
@@ -22,6 +23,7 @@ pub use apic::{
 };
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
+pub use ioapic::{chipset_registers, keep_routing, route_legacy};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{left_open as speculation_left_open, report_line as speculation};
@@ -341,6 +343,52 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
         unsafe { *entry = frame | PRESENT | WRITABLE | NO_EXECUTE };
     }
     true
+}
+
+/// A plain load, which compiles to one instruction and calls nothing, so
+/// KASAN can read its own state without checking it.
+#[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
+#[inline(always)]
+pub fn plain_load(cell: &AtomicU64) -> u64 {
+    let value;
+    // SAFETY: an aligned 8-byte load of a live static; x86 makes it atomic.
+    unsafe {
+        asm!("mov {value}, qword ptr [{cell}]", cell = in(reg) &raw const *cell, value = out(reg) value, options(nostack, readonly, preserves_flags));
+    }
+    value
+}
+
+/// The current stack pointer.
+#[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
+#[inline(always)]
+pub fn stack_pointer() -> u64 {
+    let rsp: u64;
+    // SAFETY: reads the stack pointer only.
+    unsafe { asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
+    rsp
+}
+
+/// The current frame pointer. KASAN builds keep frame pointers, and each
+/// frame starts with the caller's frame pointer and then its return address.
+#[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
+#[inline(always)]
+pub fn frame_pointer() -> u64 {
+    let rbp: u64;
+    // SAFETY: reads the frame pointer register only.
+    unsafe { asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack, preserves_flags)) };
+    rbp
 }
 
 /// Maps `physical` read-only at `virtual_address`, unless something is mapped there.
