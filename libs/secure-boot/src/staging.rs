@@ -4,18 +4,23 @@
 //!
 //! It starts with two copies of a header, one sector each at
 //! [`COPY_OFFSETS`]: the magic, a generation, the entries (kind, byte offset
-//! in the partition, length and SHA-384 of each payload) and a SHA-384 of
-//! all that. Each copy owns 4 KiB, so writing one never touches the other,
+//! in the partition, length and SHA-384 of each payload), a SHA-384 of all
+//! that, and a MAC of it under a key only `users` holds (see [`stage`]).
+//! Each copy owns 4 KiB, so writing one never touches the other,
 //! even on a disk of 4 KiB sectors. The rest is split in two halves, one for
 //! each copy, so a writer puts the payloads in the half of the older copy,
 //! flushes, then writes that copy's header: a power loss at any point
 //! leaves the newer copy and its half whole.
+//!
+//! The partition lies outside the encrypted volume, so anyone with the disk
+//! can write it. The loader needs no MAC, as the firmware checks every
+//! signature; `users` checks it before it trusts what it staged.
 
 use alloc::vec::Vec;
 
-use adkos_crypto::sha384;
+use adkos_crypto::{TAG, hmac, sha384, tags_match};
 
-pub const MAGIC: &[u8; 14] = b"adkos-stage-1\0";
+pub const MAGIC: &[u8; 14] = b"adkos-stage-2\0";
 pub const SECTOR: usize = 512;
 /// The bytes each header copy owns, of which its header fills the first
 /// [`SECTOR`].
@@ -34,7 +39,7 @@ const GENERATION: usize = 4;
 const ENTRY: usize = 1 + 8 + 4 + DIGEST;
 const DIGEST: usize = 48;
 const BODY: usize = MAGIC.len() + GENERATION + 1 + MAX_ENTRIES * ENTRY;
-const _: () = assert!(BODY + DIGEST <= SECTOR && SECTOR as u64 == SECTOR_BYTES);
+const _: () = assert!(BODY + DIGEST + TAG <= SECTOR && SECTOR as u64 == SECTOR_BYTES);
 
 /// What a payload is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,13 +90,14 @@ impl Entry {
     }
 }
 
-/// A header copy that decodes: which copy it is (0 or 1), its generation
-/// and its entries.
+/// A header copy that decodes: which copy it is (0 or 1), its generation,
+/// its entries and the MAC it carries, not yet checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub copy: usize,
     pub generation: u32,
     pub entries: Vec<Entry>,
+    pub mac: [u8; TAG],
 }
 
 /// The header with the highest generation among `copies`, the [`SECTOR`]
@@ -129,6 +135,22 @@ impl Header {
                 .zip(payloads)
                 .all(|(entry, (kind, payload))| entry.kind == *kind && entry.holds(payload))
     }
+
+    /// Whether the header's MAC is the one `key` gives its generation and
+    /// entries, which name each payload by its digest: whether whoever
+    /// holds `key` staged it.
+    #[must_use]
+    pub fn is_authentic(&self, key: &[u8]) -> bool {
+        body(self.generation, &self.entries)
+            .and_then(|body| mac(key, &body))
+            .is_some_and(|mac| tags_match(&mac, &self.mac))
+    }
+
+    /// The entry of the payload of `kind`, when there is one.
+    #[must_use]
+    pub fn entry(&self, kind: Kind) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.kind == kind)
+    }
 }
 
 /// A staging plan from [`stage`]: write each payload at its entry's offset,
@@ -145,11 +167,16 @@ pub struct Staged {
 /// What to write to stage `payloads` in a partition of `len` bytes whose
 /// newest header, from [`newest`], is `newest`: the other copy, one
 /// generation on, with the payloads one after another in its half, each
-/// from a sector. `None` when there are more than [`MAX_ENTRIES`], two share
+/// from a sector, and a header whose MAC is under `key`. `None` when there are more than [`MAX_ENTRIES`], two share
 /// a kind, one is longer than [`MAX_PAYLOAD`], they do not fit in the half,
 /// or the generation would wrap.
 #[must_use]
-pub fn stage(newest: Option<&Header>, len: u64, payloads: &[(Kind, &[u8])]) -> Option<Staged> {
+pub fn stage(
+    newest: Option<&Header>,
+    len: u64,
+    payloads: &[(Kind, &[u8])],
+    key: &[u8],
+) -> Option<Staged> {
     if payloads.len() > MAX_ENTRIES || repeats_a_kind(payloads, |(kind, _)| *kind) {
         return None;
     }
@@ -162,7 +189,7 @@ pub fn stage(newest: Option<&Header>, len: u64, payloads: &[(Kind, &[u8])]) -> O
         copy,
         generation,
         header_offset: *COPY_OFFSETS.get(copy)?,
-        header: encode(generation, &entries)?,
+        header: encode(generation, &entries, key)?,
         entries,
     })
 }
@@ -211,7 +238,14 @@ fn half(len: u64, copy: usize) -> Option<(u64, u64)> {
     Some((start, start.checked_add(size)?))
 }
 
-fn encode(generation: u32, entries: &[Entry]) -> Option<[u8; SECTOR]> {
+/// The header's MAC of `body` under `key`: HMAC-SHA512 cut to [`TAG`]
+/// bytes.
+fn mac(key: &[u8], body: &[u8]) -> Option<[u8; TAG]> {
+    hmac(key, &[body]).first_chunk().copied()
+}
+
+/// The header's body: the magic, `generation` and `entries`, padded.
+fn body(generation: u32, entries: &[Entry]) -> Option<Vec<u8>> {
     let mut body = Vec::with_capacity(BODY);
     body.extend_from_slice(MAGIC);
     body.extend_from_slice(&generation.to_le_bytes());
@@ -223,18 +257,27 @@ fn encode(generation: u32, entries: &[Entry]) -> Option<[u8; SECTOR]> {
         body.extend_from_slice(&entry.digest);
     }
     body.resize(BODY, 0);
+    Some(body)
+}
+
+fn encode(generation: u32, entries: &[Entry], key: &[u8]) -> Option<[u8; SECTOR]> {
+    let body = body(generation, entries)?;
     let mut sector = [0; SECTOR];
     let (head, tail) = sector.split_at_mut(BODY);
     head.copy_from_slice(&body);
-    tail.get_mut(..DIGEST)?.copy_from_slice(&sha384(&body));
+    let (digest, rest) = tail.split_at_mut(DIGEST);
+    digest.copy_from_slice(&sha384(&body));
+    rest.get_mut(..TAG)?.copy_from_slice(&mac(key, &body)?);
     Some(sector)
 }
 
 fn decode(copy: usize, bytes: &[u8], (start, end): (u64, u64)) -> Option<Header> {
     let (body, rest) = bytes.split_at_checked(BODY)?;
-    if rest.get(..DIGEST)? != sha384(body) {
+    let (digest, rest) = rest.split_at_checked(DIGEST)?;
+    if digest != sha384(body) {
         return None;
     }
+    let mac = *rest.first_chunk::<TAG>()?;
     let rest = body.strip_prefix(MAGIC)?;
     let (generation, rest) = rest.split_first_chunk::<GENERATION>()?;
     let (&count, mut rest) = rest.split_first()?;
@@ -263,6 +306,7 @@ fn decode(copy: usize, bytes: &[u8], (start, end): (u64, u64)) -> Option<Header>
         copy,
         generation: u32::from_le_bytes(*generation),
         entries,
+        mac,
     })
 }
 

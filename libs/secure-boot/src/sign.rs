@@ -64,14 +64,17 @@ impl SecureBootKey {
     }
 
     /// The key whose certificate, as [`Self::certificate`] makes it, is
-    /// exactly `certificate`; it does not check the signature itself.
+    /// exactly `certificate`: the modulus is read out of it and the
+    /// certificate made again around it, whatever signature it carries,
+    /// which is not checked.
     #[must_use]
-    pub fn certified_by(certificate: &[u8]) -> Option<Self> {
+    pub fn from_certificate(certificate: &[u8]) -> Option<Self> {
         let key = Self::new(crate::der::rsa_modulus(certificate)?);
         key.certificate_signature(certificate)?;
         Some(key)
     }
 
+    /// The key's RSA-2048 modulus, big-endian.
     #[must_use]
     pub const fn modulus(&self) -> &[u8; RSA_SIZE] {
         &self.modulus

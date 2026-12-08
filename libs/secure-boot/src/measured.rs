@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use adkos_bootinfo::{digest_size, event_size};
 use adkos_crypto::sha256;
 
-use crate::SecureBootKey;
 use crate::variable::{GLOBAL_VARIABLE, listed_certificate};
+use crate::{SecureBootKey, Variable};
 
 /// The register the firmware measures every UEFI application into.
 const APPLICATION_PCR: u32 = 4;
@@ -33,8 +33,10 @@ const END_NODE: [u8; 2] = [0x7f, 0xff];
 const SECURE_BOOT_PCR: u32 = 7;
 /// `EV_NO_ACTION`: an entry that extends no register.
 const NO_ACTION: u32 = 3;
-/// `EV_EFI_VARIABLE_DRIVER_CONFIG`: the value of a Secure Boot variable.
-const VARIABLE_CONFIG: u32 = 0x8000_0001;
+/// The data of `EV_SEPARATOR`, which ends the Secure Boot configuration
+/// in PCR 7: the measurements that follow name only where an image's
+/// certificate came from (TCG PC Client Platform Firmware Profile, PCR 7).
+const SEPARATOR_DATA: [u8; 4] = [0; 4];
 /// Where a `UEFI_VARIABLE_DATA` gives the length of the variable's name,
 /// in UTF-16 units, and of its value, after the vendor GUID, and where the
 /// name starts.
@@ -98,49 +100,96 @@ pub fn option_roms(log: &[u8]) -> Vec<[u8; 32]> {
     roms
 }
 
-/// The key whose certificate is `PK`, when `log` shows the firmware
-/// measured Secure Boot on and `PK` exactly the signature list that holds
-/// that certificate alone, as enrolment writes it. The log is only the
-/// loader's copy, so it counts only as far as the TPM vouches for it: its
-/// PCR 7 entries, extended in order from zero in the SHA-256 bank, must
-/// give `pcr7`, the TPM's SHA-256 PCR 7, and the entries of `SecureBoot`
-/// and `PK` must hold the data their digest covers. `None` otherwise, or
-/// when either variable is measured other than once.
-#[must_use]
-pub fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Option<SecureBootKey> {
-    let state = secure_boot_state(log, pcr7)?;
-    if state.secure_boot? != [1] {
-        return None;
-    }
-    SecureBootKey::certified_by(listed_certificate(state.platform_key?)?)
+/// The values of `db` and `KEK` that `users` staged for enrolment, each
+/// what the staged authenticated write sets.
+#[derive(Debug, Clone, Copy)]
+pub struct StagedKeys<'a> {
+    pub database: &'a [u8],
+    pub exchange_key: &'a [u8],
 }
 
-/// The values of `SecureBoot` and `PK` the firmware measured into PCR 7.
+/// The key whose certificate is `PK`, when `log` shows the firmware
+/// measured Secure Boot on under exactly the keys enrolment set: `PK` and
+/// `KEK` each the signature list that holds that certificate alone, `KEK`
+/// and `db` the values `staged` holds. `dbx` is not read: with `db` ours,
+/// it can only refuse more.
+///
+/// The log is only the loader's copy, so it counts only as far as the TPM
+/// vouches for it: its PCR 7 entries, extended in order from zero in the
+/// SHA-256 bank, must give `pcr7`, the TPM's SHA-256 PCR 7, and each of
+/// them must hold the data its digest covers, whatever type it claims, as
+/// the type is not measured. Then every variable the firmware measured is
+/// read whatever its type, so a program the firmware ran later can add
+/// entries but never hide one: `SecureBoot`, `PK`, `KEK` and `db` must each
+/// be measured once before the separator, and only `db`, which names where
+/// an image's certificate came from, may follow it. `None` otherwise.
+#[must_use]
+pub fn enrolled_key(log: &[u8], pcr7: &[u8], staged: &StagedKeys<'_>) -> Option<SecureBootKey> {
+    let state = secure_boot_state(log, pcr7)?;
+    let platform_key = state.platform_key?;
+    let exchange_key = state.exchange_key?;
+    let enrolled = state.secure_boot? == [1]
+        && exchange_key == platform_key
+        && exchange_key == staged.exchange_key
+        && state.database? == staged.database;
+    if !enrolled {
+        return None;
+    }
+    SecureBootKey::from_certificate(listed_certificate(platform_key)?)
+}
+
+/// The variables of the Secure Boot state that [`enrolled_key`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Noted {
+    SecureBoot,
+    PlatformKey,
+    ExchangeKey,
+    Database,
+}
+
+/// The values of the variables the firmware measured into PCR 7 before
+/// its separator, and whether the separator came.
 #[derive(Default)]
 struct SecureBootState<'a> {
     secure_boot: Option<&'a [u8]>,
     platform_key: Option<&'a [u8]>,
+    exchange_key: Option<&'a [u8]>,
+    database: Option<&'a [u8]>,
+    separated: bool,
 }
 
 impl<'a> SecureBootState<'a> {
-    /// Notes the value in `data`, a `UEFI_VARIABLE_DATA` measured with
-    /// `digest`, when the variable is `SecureBoot` or `PK`; false when it
-    /// is one of them but `digest` does not cover `data` or the variable
-    /// was noted already.
-    fn note(&mut self, data: &'a [u8], digest: &[u8; 32]) -> bool {
-        let (noted, value) = if let Some(value) = global_value(data, "SecureBoot") {
-            (&mut self.secure_boot, value)
-        } else if let Some(value) = global_value(data, "PK") {
-            (&mut self.platform_key, value)
-        } else {
+    /// Notes `data`, the data of an entry that extends PCR 7: the
+    /// separator, or the value of a variable in [`Noted`]. False when the
+    /// variable was noted already, or follows the separator and is not
+    /// `db`.
+    fn note(&mut self, data: &'a [u8]) -> bool {
+        if data == SEPARATOR_DATA {
+            self.separated = true;
+            return true;
+        }
+        let Some((variable, value)) = noted_value(data) else {
             return true;
         };
-        sha256(data) == *digest && noted.replace(value).is_none()
+        if self.separated {
+            return variable == Noted::Database;
+        }
+        self.slot(variable).replace(value).is_none()
+    }
+
+    fn slot(&mut self, variable: Noted) -> &mut Option<&'a [u8]> {
+        match variable {
+            Noted::SecureBoot => &mut self.secure_boot,
+            Noted::PlatformKey => &mut self.platform_key,
+            Noted::ExchangeKey => &mut self.exchange_key,
+            Noted::Database => &mut self.database,
+        }
     }
 }
 
 /// The Secure Boot state in `log`, once its PCR 7 entries replay to
-/// `pcr7` in the SHA-256 bank (see [`enrolled_key`]).
+/// `pcr7` in the SHA-256 bank and each holds the data its digest covers
+/// (see [`enrolled_key`]).
 fn secure_boot_state<'a>(log: &'a [u8], pcr7: &[u8]) -> Option<SecureBootState<'a>> {
     let mut replayed = [0; 32];
     let mut state = SecureBootState::default();
@@ -154,23 +203,38 @@ fn secure_boot_state<'a>(log: &'a [u8], pcr7: &[u8]) -> Option<SecureBootState<'
             return;
         };
         replayed = sha256(&[replayed, digest].concat());
-        if event.kind == VARIABLE_CONFIG {
-            trusted &= state.note(event.data, &digest);
-        }
+        trusted &= sha256(event.data) == digest && state.note(event.data);
     })?;
-    (trusted && replayed[..] == *pcr7).then_some(state)
+    (trusted && state.separated && replayed[..] == *pcr7).then_some(state)
+}
+
+/// The variable in [`Noted`] that `data`, a `UEFI_VARIABLE_DATA`, holds,
+/// and its value.
+fn noted_value(data: &[u8]) -> Option<(Noted, &[u8])> {
+    [
+        (Noted::SecureBoot, ("SecureBoot", GLOBAL_VARIABLE)),
+        (Noted::PlatformKey, Variable::PlatformKey.name_and_vendor()),
+        (
+            Noted::ExchangeKey,
+            Variable::KeyExchangeKey.name_and_vendor(),
+        ),
+        (Noted::Database, Variable::Database.name_and_vendor()),
+    ]
+    .into_iter()
+    .find_map(|(variable, (name, vendor))| {
+        variable_value(data, name, &vendor).map(|value| (variable, value))
+    })
 }
 
 /// The value in `data`, a `UEFI_VARIABLE_DATA`, when it is the one of the
-/// variable `name` under `EFI_GLOBAL_VARIABLE` and its lengths account for
-/// every byte of `data`.
-fn global_value<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
-    let vendor = data.first_chunk::<16>()?;
+/// variable `name` under `vendor` and its lengths account for every byte
+/// of `data`.
+fn variable_value<'a>(data: &'a [u8], name: &str, vendor: &[u8; 16]) -> Option<&'a [u8]> {
     let name_len = length(data, NAME_LENGTH_AT)?.checked_mul(2)?;
     let value_at = NAME_AT.checked_add(name_len)?;
     let value_end = value_at.checked_add(length(data, VALUE_LENGTH_AT)?)?;
     let encoded: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let named = *vendor == GLOBAL_VARIABLE && data.get(NAME_AT..value_at)? == encoded;
+    let named = data.first_chunk::<16>()? == vendor && data.get(NAME_AT..value_at)? == encoded;
     (named && value_end == data.len())
         .then(|| data.get(value_at..))
         .flatten()

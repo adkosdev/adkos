@@ -49,6 +49,9 @@ const SIGNING_KEY: &str = "/users/.secure-boot";
 /// The label the Secure Boot key's auth value is derived with, from the
 /// volume key, so the volume stores no secret for it.
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
+/// The label the key that authenticates the staging header is derived
+/// with, from the volume key.
+const STAGING_KEY: &[u8] = b"adkos staging";
 /// The Secure Boot key's self-signed certificate, in DER.
 const SIGNING_CERTIFICATE: &str = "/users/.secure-boot-certificate";
 const SEAL_AUTH: &[u8] = b"adkos seal auth";
@@ -746,13 +749,13 @@ impl Tpm {
     }
 
     /// The modulus of the Secure Boot key whose certificate the event log
-    /// shows as `PK`, with Secure Boot on, once the log's PCR 7 entries
-    /// replay to this TPM's SHA-256 PCR 7 (see
+    /// shows as `PK`, with Secure Boot on under `staged`, once the log's
+    /// PCR 7 entries replay to this TPM's SHA-256 PCR 7 (see
     /// [`measured::enrolled_key`]).
-    fn enrolled_key(&mut self) -> Option<[u8; MODULUS]> {
+    fn enrolled_key(&mut self, staged: &measured::StagedKeys<'_>) -> Option<[u8; MODULUS]> {
         let [_, secure, ..] = self.pcrs(Hash::Sha256).ok()?;
         let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG).ok()?;
-        measured::enrolled_key(&log, &secure).map(|key| *key.modulus())
+        measured::enrolled_key(&log, &secure, staged).map(|key| *key.modulus())
     }
 
     fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
@@ -1160,6 +1163,9 @@ struct Service {
     /// `users` holds it, or from a plain volume's machine secret (see
     /// [`signing_auth`]); the volume key itself is not kept.
     signing_auth: Option<[u8; 32]>,
+    /// The key that authenticates what `users` stages, derived with
+    /// [`Self::signing_auth`] (see [`staging_key`]).
+    staging_key: Option<[u8; 64]>,
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
@@ -1251,7 +1257,7 @@ impl Service {
             Ok(sealed) => sealed,
             Err("not found") => {
                 let machine = self.new_machine_secret()?;
-                self.signing_auth = Some(signing_auth(&machine));
+                self.derive_keys(&machine);
                 let fresh = self.fresh(machine, &[], None)?;
                 self.files.write(MACHINE, &fresh.sealed)?;
                 fresh.sealed
@@ -1260,8 +1266,16 @@ impl Service {
         };
         let secret = self.release(&sealed, &[])?;
         self.cap(&sealed, &[])?;
-        self.signing_auth = Some(signing_auth(&secret));
+        self.derive_keys(&secret);
         Ok(secret)
+    }
+
+    /// Derives the Secure Boot key's auth value and the staging key from
+    /// `secret`: the volume key, or the machine secret of a volume that has
+    /// no key.
+    fn derive_keys(&mut self, secret: &[u8]) {
+        self.signing_auth = Some(signing_auth(secret));
+        self.staging_key = Some(staging_key(secret));
     }
 
     fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure> {
@@ -1344,9 +1358,10 @@ impl Service {
     /// Stages what enrols the Secure Boot key whose blob and modulus are
     /// `key`, while Secure Boot is off, and tells the console how it went.
     fn stage_enrolment(&mut self, key: &(Vec<u8>, [u8; MODULUS])) {
+        let staging_key = self.staging_key.ok_or("no staging key");
         let staged = self
             .enrolment(key)
-            .and_then(|payloads| write_staging(&payloads));
+            .and_then(|payloads| write_staging(&payloads, &staging_key?));
         let mut line = Text::<96>::new();
         let _ = match staged {
             Ok(generation) => write!(line, "users secure boot staged generation={generation}"),
@@ -1406,6 +1421,7 @@ impl Service {
             && self.may_reseal(
                 slots::recorded_boot(slot_header),
                 slots::recorded_writer(slot_header),
+                None,
             );
         self.disk = Disk::Locked(Locked {
             request,
@@ -1428,10 +1444,16 @@ impl Service {
 
     /// Whether this boot may seal the disk again, by the boot `recorded`
     /// in its header and the release index's `writer` the header names:
-    /// the boot it records, or the first boot after enrolling the writer
-    /// (see [`Self::enrolment_boot`]).
-    fn may_reseal(&mut self, recorded: Option<&[u8]>, writer: Option<&[u8]>) -> bool {
-        self.same_boot(recorded) || self.enrolment_boot(recorded, writer)
+    /// the boot it records, or a boot under exactly the keys enrolling the
+    /// writer staged (see [`Self::boot_under_staged_keys`]), whose staging
+    /// header must be authentic under `staging_key` when it is given.
+    fn may_reseal(
+        &mut self,
+        recorded: Option<&[u8]>,
+        writer: Option<&[u8]>,
+        staging_key: Option<&[u8]>,
+    ) -> bool {
+        self.same_boot(recorded) || self.boot_under_staged_keys(recorded, writer, staging_key)
     }
 
     /// Whether this boot is the one `recorded`, by its own bank.
@@ -1447,24 +1469,41 @@ impl Service {
         }
     }
 
-    /// Whether this is the first boot after the machine enrolled its own
-    /// Secure Boot key, the one named `writer`: the loader is the one in
-    /// the boot `recorded` (PCR 4), the kernel saw Secure Boot on, and the
-    /// event log, which the TPM's PCR 7 vouches for, shows Secure Boot on
-    /// with that key's certificate as `PK`. Clearing the keys and enrolling
-    /// changed PCR 7, so the seal does not open; any other change of PCR 7,
-    /// such as Secure Boot off or someone else's `PK`, never seals again.
-    fn enrolment_boot(&mut self, recorded: Option<&[u8]>, writer: Option<&[u8]>) -> bool {
+    /// Whether this boot runs under exactly the Secure Boot keys the
+    /// machine staged to enrol its own key, the one named `writer`, as the
+    /// first boot after enrolment does: the loader is the one in the boot
+    /// `recorded` (PCR 4), the kernel saw Secure Boot on, and the event
+    /// log, which the TPM's PCR 7 vouches for, shows Secure Boot on with
+    /// that key's certificate as `PK` and `KEK`, and `db` and `KEK` as the
+    /// staging partition holds them, authentic under `staging_key` when it
+    /// is given. Clearing the keys and enrolling changed PCR 7, so the seal
+    /// does not open; any other change of PCR 7, such as Secure Boot off or
+    /// other keys, never seals again.
+    fn boot_under_staged_keys(
+        &mut self,
+        recorded: Option<&[u8]>,
+        writer: Option<&[u8]>,
+        staging_key: Option<&[u8]>,
+    ) -> bool {
         let recorded = recorded.and_then(adkos_tpm::recorded_manager);
         let (Some(tpm), Some((hash, loader)), Some(writer)) = (self.tpm.as_mut(), recorded, writer)
         else {
             return false;
         };
-        sys_field("sys/secureboot", "enabled") == Some(1)
-            && tpm.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader)
-            && tpm
-                .enrolled_key()
-                .is_some_and(|modulus| adkos_tpm::names_signing_key(writer, &modulus))
+        let same_loader = sys_field("sys/secureboot", "enabled") == Some(1)
+            && tpm.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader);
+        if !same_loader {
+            return false;
+        }
+        let Ok((database, exchange_key)) = staged_keys(staging_key) else {
+            return false;
+        };
+        let staged = measured::StagedKeys {
+            database: &database,
+            exchange_key: &exchange_key,
+        };
+        tpm.enrolled_key(&staged)
+            .is_some_and(|modulus| adkos_tpm::names_signing_key(writer, &modulus))
     }
 
     fn disk_state(&self) -> account::Disk {
@@ -1548,7 +1587,7 @@ impl Service {
     fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
         let auth = seal_auth(pin);
         let key = self.random::<KEY>()?;
-        self.signing_auth = Some(signing_auth(&key));
+        self.derive_keys(&key);
         let machine = self.new_machine_secret()?;
         let seal = self.fresh(machine, &auth, None)?;
         let header = self.volume_header(&key, pin, code, &seal)?;
@@ -1613,7 +1652,8 @@ impl Service {
     /// loader, a program the firmware runs before it, or a change of Secure
     /// Boot is no reason, since sealing to it would hand the secret to
     /// whatever now runs first; the one exception is Secure Boot turned on
-    /// with the machine's own key (see [`Self::enrolment_boot`]). A seal
+    /// under exactly the keys the machine staged to enrol its own (see
+    /// [`Self::boot_under_staged_keys`]). A seal
     /// that is corrupt or from an earlier release is not one either, so
     /// whoever can write the disk cannot make the owner seal it again and
     /// drop every account's machine binding.
@@ -1638,7 +1678,7 @@ impl Service {
                 return Err(failure);
             }
         };
-        self.signing_auth = Some(signing_auth(&opened.key));
+        self.derive_keys(&opened.key);
         let resealed = match self.resealed_volume(&opened, old, server, password) {
             Ok(resealed) => resealed,
             Err(failure) => {
@@ -1673,7 +1713,9 @@ impl Service {
         let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         let opened = self.open_by_code(header, typed)?;
         let writer = slots::authentic_writer(header, &opened.key);
-        if !self.may_reseal(slots::authentic_boot(header, &opened.key), writer) {
+        let staging_key = staging_key(&opened.key);
+        let boot = slots::authentic_boot(header, &opened.key);
+        if !self.may_reseal(boot, writer, Some(&staging_key)) {
             return Err("tampered");
         }
         let old = writer.map(|writer| OldSeal { sealed, writer });
@@ -1818,6 +1860,7 @@ impl Service {
                     && self.may_reseal(
                         slots::recorded_boot(header),
                         slots::recorded_writer(header),
+                        None,
                     ) =>
             {
                 locked.resealable = true;
@@ -1837,7 +1880,7 @@ impl Service {
     /// [`Locked::resealable`]), is not checked against the counter, and its
     /// accounts stay unavailable.
     fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
-        self.signing_auth = Some(signing_auth(key));
+        self.derive_keys(key);
         let raised = self.raised_header(locked, key, auth);
         let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
@@ -2611,6 +2654,13 @@ fn signing_auth(secret: &[u8]) -> [u8; 32] {
     auth
 }
 
+/// The key that authenticates the staging header, derived from `secret`
+/// as [`signing_auth`] is: the partition lies outside the volume, so only
+/// whoever opened the volume can stage what a reseal trusts.
+fn staging_key(secret: &[u8]) -> [u8; 64] {
+    adkos_crypto::derive(secret, STAGING_KEY, b"")
+}
+
 /// Makes the self-signed certificate of the Secure Boot key `blob`, used
 /// with `key_auth`, unless the kept one is already this key's: a seal with
 /// no release writer it can keep makes a new key.
@@ -2640,12 +2690,8 @@ fn measured_loader() -> Result<(Vec<u8>, Vec<u8>), Failure> {
     Ok((loader, log))
 }
 
-/// Writes `payloads` to the staging partition as `staging::stage` plans
-/// it, payloads first and the header last, each followed by a flush, and
-/// answers the generation that holds them: the newest, unchanged, when it
-/// already does, as on every boot after the first with the same key and
-/// loader.
-fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> {
+/// The staging partition, its length in bytes and its newest header.
+fn open_staging() -> Result<(block::Client, u64, Option<staging::Header>), Failure> {
     let disk = block::Client::inline(STAGING);
     let sectors = disk.sectors().ok_or("no staging")?;
     let len = sectors
@@ -2659,14 +2705,26 @@ fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> 
     }
     let [first, second] = &copies;
     let newest = staging::newest([first, second], len);
+    Ok((disk, len, newest))
+}
+
+/// Writes `payloads` to the staging partition as `staging::stage` plans
+/// it, under `key`, payloads first and the header last, each followed by a
+/// flush, and answers the generation that holds them: the newest,
+/// unchanged, when it already does under `key`, as on every boot after the
+/// first with the same key and loader.
+fn write_staging(payloads: &[(staging::Kind, Vec<u8>)], key: &[u8]) -> Result<u32, Failure> {
+    let (disk, len, newest) = open_staging()?;
     let planned: Vec<_> = payloads
         .iter()
         .map(|(kind, bytes)| (*kind, bytes.as_slice()))
         .collect();
-    if let Some(newest) = newest.as_ref().filter(|newest| newest.holds_all(&planned)) {
+    let holds_all =
+        |newest: &&staging::Header| newest.holds_all(&planned) && newest.is_authentic(key);
+    if let Some(newest) = newest.as_ref().filter(holds_all) {
         return Ok(newest.generation);
     }
-    let staged = staging::stage(newest.as_ref(), len, &planned).ok_or("staging refused")?;
+    let staged = staging::stage(newest.as_ref(), len, &planned, key).ok_or("staging refused")?;
     for (entry, (_, payload)) in staged.entries.iter().zip(&planned) {
         write_sectors(&disk, entry.offset, payload)?;
     }
@@ -2678,6 +2736,55 @@ fn write_staging(payloads: &[(staging::Kind, Vec<u8>)]) -> Result<u32, Failure> 
         return Err("staging unwritable");
     }
     Ok(staged.generation)
+}
+
+/// The values of `db` and `KEK` that the newest staging header's writes
+/// set, once each payload is the one its entry names and, given `key`, the
+/// header is the one `users` staged under it.
+fn staged_keys(key: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let (disk, _, newest) = open_staging()?;
+    let header = newest.ok_or("nothing staged")?;
+    if key.is_some_and(|key| !header.is_authentic(key)) {
+        return Err("staging forged");
+    }
+    let value = |kind| {
+        let entry = header.entry(kind).ok_or("staging incomplete")?;
+        let write = read_payload(&disk, entry)?;
+        enrol::written_value(&write)
+            .map(Vec::from)
+            .ok_or("staging damaged")
+    };
+    Ok((
+        value(staging::Kind::Database)?,
+        value(staging::Kind::KeyExchangeKey)?,
+    ))
+}
+
+/// The payload `entry` names, read from the staging `disk`. A payload
+/// longer than the event log is refused unread: the firmware measures the
+/// value it sets into the log, so such a one could never match.
+fn read_payload(disk: &block::Client, entry: &staging::Entry) -> Result<Vec<u8>, Failure> {
+    let len = usize::try_from(entry.len).map_err(|_| "staging damaged")?;
+    if len > adkos_bootinfo::MAX_EVENT_LOG {
+        return Err("staging too large");
+    }
+    let mut bytes = alloc::vec![0; len.next_multiple_of(block::SECTOR)];
+    let first = entry.offset / SECTOR_BYTES;
+    let sectors = (first..).step_by(block::MAX_SECTORS);
+    for (chunk, sector) in bytes
+        .chunks_mut(block::MAX_SECTORS * block::SECTOR)
+        .zip(sectors)
+    {
+        if !disk.transfer(false, sector, chunk) {
+            return Err("staging unreadable");
+        }
+    }
+    bytes.truncate(len);
+    if entry.holds(&bytes) {
+        Ok(bytes)
+    } else {
+        Err("staging damaged")
+    }
 }
 
 /// Writes `bytes` from the sector at byte `offset`, the last sector padded
@@ -2815,6 +2922,7 @@ fn main(tpm: u64) -> u64 {
         pinned: None,
         signing_key: None,
         signing_auth: None,
+        staging_key: None,
         raise: None,
         disk: Disk::None,
         disk_attempts: (0, 0),

@@ -48,9 +48,11 @@ on the ESP is ever signed.
 The staging partition is how the running system, which cannot write the ESP
 or set firmware variables, hands work to the loader. It holds two copies of
 a small header, as the volume header area does, so a power loss in a write
-leaves the older copy whole. A header has a magic (`adkos-stage-1`), a
-generation, a list of up to four entries (kind, offset, length, SHA-384)
-and a SHA-384 over all that. The copies are one sector each, at bytes 0 and
+leaves the older copy whole. A header has a magic (`adkos-stage-2`), a
+generation, a list of up to four entries (kind, offset, length, SHA-384),
+a SHA-384 over all that and a 32-byte MAC of it (HMAC-SHA512, cut short)
+under a key `users` derives from the volume key, so only whoever opened
+the volume can stage what `users` later trusts. The copies are one sector each, at bytes 0 and
 4096, so writing one never touches the other even on a disk of 4 KiB
 sectors. The rest of the partition, from byte 8192, is split in two halves,
 one for each copy: a writer puts the payloads in the half of the older
@@ -83,8 +85,10 @@ until setup mode ends. Each payload is read into pages of its own, since
 the loader's heap is 64 KiB. Only an installed disk has a staging
 partition, so the install media's loader, which hashes its own file to
 boot the ESP files, is never signed in place.
-The staging partition is never trusted for anything else:
-the firmware checks every signature in it.
+The loader does not read the MAC, which it has no key for: the firmware
+checks every signature in the partition. `users` checks it before it
+trusts what it staged ([Secure Boot](secure-boot.md#enrolment)); the
+partition is never trusted for anything else.
 
 ## The installer
 

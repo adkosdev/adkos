@@ -1110,7 +1110,10 @@ other ([installer](installer.md)), `files` serves that partition alone, and
 otherwise the whole disk. When that disk also holds exactly one staging
 partition, `files` serves it to `users`, and to no one else, over the
 `block` protocol as a disk of its own (`adkos_serve::block::Window`), so
-`users` reaches nothing outside it. It mounts the first disk with a file system, and
+`users` reaches nothing outside it. It serves it while it waits for `users`
+to answer for the volume too (`protocol::ask_beside`), as `users` reads what
+it staged before it offers a reseal
+([Secure Boot](secure-boot.md#enrolment)). It mounts the first disk with a file system, and
 formats one only when the first sector it serves starts with `adkos-scratch`,
 so a real disk is never written by accident. It serves the `file` protocol of `idl/file.adl` over the
 [wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
