@@ -1208,17 +1208,22 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-Each time `users` seals a new machine secret, when the disk is set up or
-sealed again to a new TPM, it creates the machine's
-[Secure Boot](secure-boot.md) key: an RSA-2048 key that signs with RSASSA and
-SHA-256, under the storage primary of the seal's profile, whose only
-authorization is a value derived from the new machine secret and which does
-not count towards the TPM's lockout. With it, `users` defines the TPM's
-release index again, written only with this key, writes the key list version
-and floor the loader enforced (read from `/sys/release`), and then seals.
-Once the volume is mounted it keeps the key's blob, pinned to that primary
-as a sealed blob is, in `/users/.secure-boot` (no account name has a dot),
-and on every boot checks that the TPM loads it. `users` prints a
+When `users` seals the disk to a TPM that does not hold its key yet, at
+setup or when the disk is sealed again to a new or cleared TPM, it creates
+the machine's [Secure Boot](secure-boot.md) key: an RSA-2048 key that signs
+with RSASSA and SHA-256, under the storage primary of the seal's profile,
+whose only authorization is a random 32-byte value and which does not count
+towards the TPM's lockout. With it, `users` defines the TPM's release index
+again, written only with this key, writes the key list version and floor the
+loader enforced (read from `/sys/release`), and then seals. Once the volume
+is mounted it keeps the key's blob, pinned to that primary as a sealed blob
+is, in `/users/.secure-boot` (no account name has a dot), and its auth value
+in `/users/.secure-boot-auth`, and on every boot checks that the TPM loads
+it. A reseal with the recovery code on a TPM that still holds the release
+index written with the key the header records (read through a salted HMAC
+session, whose answer only the TPM can make) keeps that key: it seals the
+new machine secret to the values the index holds and records the same key in
+the new header. `users` prints a
 fingerprint of it, the first eight bytes of the SHA-256 of its modulus
 (`users secure boot key 0123456789abcdef certified`), and the TPM scenarios
 check that it stays the same on the same TPM and changes with a new one.
@@ -1229,8 +1234,8 @@ written; the signature is taken only with the TPM's HMAC over its answer)
 and `users` keeps it there; a new key gets a new certificate. A kept
 certificate is checked to be byte for byte this key's, not its signature,
 since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
-RSA key; it happens on every new seal, at setup and when the disk is sealed
-to a new TPM.
+RSA key; it happens at setup and when the disk is sealed to a new or
+cleared TPM.
 
 Each sealed blob records a profile: the hash of its PCR bank, policy, session
 and names, and the AES key size of the storage primary that wraps it. When
