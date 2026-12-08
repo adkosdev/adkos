@@ -71,9 +71,13 @@ Everything else is automatic.
 2. When the firmware is in setup mode, the loader, still in boot services,
    replaces itself on the ESP with the signed copy, then sets `db`, `KEK`
    and `PK`, in that order. Setting `PK` ends setup mode. The variables are
-   signed, so the loader only passes them on. The copy is written beside
-   the old loader and swapped in, so a power loss at any point leaves a
-   loader that boots.
+   signed, so the loader only passes them on. The signed copy is the old
+   file with a certificate table appended, so the loader writes the table
+   after itself, then the entry that names it, and a power loss between
+   the two leaves a loader that boots in setup mode
+   ([installer](installer.md#staging)). Whoever controls `users` chooses
+   the keys it stages, as it already holds the machine secret; the loader
+   only checks that they name one certificate.
 3. From then on the firmware runs only a loader this machine signed.
 
 `db` holds our certificate. When the event log shows option ROMs (drivers in
@@ -148,9 +152,9 @@ authority for both loaders.
    A boot that finds them staged already writes nothing
    (`users secure boot staged generation=N`).
 4. The loader swapping in the signed copy and setting the variables in
-   setup mode. A scenario boots OVMF's Secure Boot firmware in setup mode,
-   checks that a second boot runs the signed loader with Secure Boot on, and
-   that an unsigned loader is refused.
+   setup mode. Done: a scenario boots OVMF's Secure Boot firmware in setup
+   mode, checks that a later boot runs the signed loader with Secure Boot
+   on, and that an unsigned loader is refused.
 5. The reseal after enrolment, and the reseal before a loader update.
 
 Two steps need parts of the [roadmap](roadmap.md) that do not exist yet: the

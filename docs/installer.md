@@ -67,12 +67,23 @@ kinds:
 - **`db`, `KEK`, `PK`**: the authenticated writes that enrol the machine's
   key ([Secure Boot](secure-boot.md#enrolment)).
 
-The loader reads it only when it has work to do: in setup mode it checks
-that the signed loader has its own Authenticode hash, writes it beside
-itself on the ESP, renames it over itself, then sets `db`, `KEK` and `PK`
-in that order. A power loss leaves either the old loader or the new one,
-both of which boot, and the variables are set again on the next boot until
-setup mode ends. The staging partition is never trusted for anything else:
+The loader reads it only when it has work to do: in setup mode
+(`boot/src/enrol.rs`) it checks that `KEK` and `PK` hold one certificate
+and `db` starts with it, and that the signed loader is its own image, read
+by its own headers, with nothing changed but a certificate table after the
+image and the table's entry (`enrol::in_place`). It writes the table and
+flushes, then the 8-byte entry and flushes, then sets `db`, `KEK` and
+`PK`, in that order, skipping `db` or `KEK` when it already holds the
+value. FAT cannot rename a file over another, so the loader changes in
+place: a power loss between the writes leaves the old image with part of
+the table after it, which boots while Secure Boot is not enforced and is
+written over on the next boot; such a boot changes PCR 4, so it needs the
+disk recovery code once. The variables are set again on the next boot
+until setup mode ends. Each payload is read into pages of its own, since
+the loader's heap is 64 KiB. Only an installed disk has a staging
+partition, so the install media's loader, which hashes its own file to
+boot the ESP files, is never signed in place.
+The staging partition is never trusted for anything else:
 the firmware checks every signature in it.
 
 ## The installer
@@ -115,8 +126,10 @@ Each step is a small pull request with its own scenario.
 3. `adkos-slot-2` with the loader (done: the release signature covers it),
    and `users` staging the signed loader and variable writes (done:
    `files` serves `users` the staging partition alone).
-4. The loader applying staging in setup mode; a scenario on OVMF's Secure
-   Boot firmware enrols, then runs only the signed loader.
+4. The loader applying staging in setup mode (done: the
+   `enrols_its_own_secure_boot_key_with_a_tpm` scenario on OVMF's Secure
+   Boot firmware stages, enrols, boots the signed loader with Secure Boot
+   on, and sees the unsigned loader refused).
 5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).
 6. A raise cut short by a power loss falls back to the previous header
    copy, which `files` keeps.

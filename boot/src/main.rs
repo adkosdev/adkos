@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod arena;
+mod enrol;
 mod handoff;
 mod iommu;
 mod release;
@@ -189,6 +190,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     firmware.use_native_mode();
+    enrol::apply(&firmware);
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
     let prepared = verified(&firmware).and_then(|verified| {
         let kernel = load_kernel(&firmware, verified.kernel)?;
