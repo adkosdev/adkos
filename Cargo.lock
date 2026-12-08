@@ -20,6 +20,7 @@ dependencies = [
  "adkos-gpt",
  "adkos-iommu",
  "adkos-keys",
+ "adkos-secure-boot",
  "adkos-sign",
 ]
 

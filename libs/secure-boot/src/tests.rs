@@ -740,3 +740,80 @@ fn enrolment_stops_at_a_signing_failure_or_an_unsignable_loader() {
     let refused = enrol::payloads(&key(), &[0; RSA_SIZE], (&image(), &[]), sign);
     assert_eq!(refused, Err(Refusal::Unsignable));
 }
+
+#[test]
+fn a_loader_becomes_its_signed_copy_in_place_tail_first() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let plan = enrol::in_place(&own, &signed).unwrap();
+    assert_eq!((plan.tail_at, plan.tail), (own.len(), &signed[own.len()..]));
+    let mut file = own.clone();
+    file.extend_from_slice(plan.tail);
+    file[plan.directory_at..plan.directory_at + 8].copy_from_slice(plan.directory);
+    assert_eq!(file, signed);
+    assert_eq!(authenticode_sha256(&signed), authenticode_sha256(&own));
+}
+
+#[test]
+fn an_interrupted_or_earlier_signature_is_written_over() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let entry = enrol::in_place(&own, &signed).unwrap().directory_at;
+    for torn in [own.len() + 8, signed.len() - 1] {
+        let mut file = signed[..torn].to_vec();
+        file[torn - 4..].fill(0xee);
+        file[entry..entry + 8].fill(0);
+        let plan = enrol::in_place(&file, &signed).unwrap();
+        assert_eq!((plan.tail_at, plan.tail), (own.len(), &signed[own.len()..]));
+    }
+    let other = SecureBootKey::new([0xcd; RSA_SIZE])
+        .signed_image(&own, &[1; RSA_SIZE], &[2; RSA_SIZE])
+        .unwrap();
+    assert!(enrol::in_place(&other, &signed).is_some());
+    assert!(enrol::in_place(&signed, &signed).is_some());
+}
+
+#[test]
+fn a_staged_copy_that_changes_the_loader_is_refused() {
+    let own = unsigned_image();
+    let signed = sign(&own).unwrap();
+    let entry = enrol::in_place(&own, &signed).unwrap().directory_at;
+    let mut changed = own.clone();
+    changed[0x200] ^= 1;
+    assert_eq!(enrol::in_place(&changed, &signed), None);
+    assert_eq!(enrol::in_place(&own, &own), None);
+    assert_eq!(enrol::in_place(&own[..own.len() - 8], &signed), None);
+
+    let mut overlapping = own.clone();
+    let size = u32::try_from(own.len() + 64).unwrap();
+    overlapping[entry..entry + 8].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+    overlapping[entry + 4..entry + 8].copy_from_slice(&size.to_le_bytes());
+    overlapping.extend_from_slice(&[0xff; 64]);
+    assert_eq!(enrol::in_place(&own, &overlapping), None);
+
+    let mut not_a_table = signed.clone();
+    not_a_table[own.len() + 6] ^= 1;
+    assert_eq!(enrol::in_place(&own, &not_a_table), None);
+    let mut short = signed.clone();
+    short.pop();
+    assert_eq!(enrol::in_place(&own, &short), None);
+
+    let mut many_sections = signed.clone();
+    let coff = u32::from_le_bytes(signed[0x3c..0x40].try_into().unwrap()) as usize + 4;
+    many_sections[coff + 2..coff + 4].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(enrol::in_place(&own, &many_sections), None);
+}
+
+#[test]
+fn the_written_value_follows_the_time_and_certificate() {
+    let update = Update {
+        variable: Variable::PlatformKey,
+        time: crate::ENROLMENT_TIME,
+        value: std::vec![1, 2, 3],
+    };
+    let write = key()
+        .authenticated_update(&update, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
+    assert_eq!(enrol::written_value(&write[..17]), None);
+}
