@@ -230,7 +230,7 @@ impl Platform for Machine {
         }
         let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
         let vector = arch::claim_vector(owner)?;
-        let address = iommu::message_address(pci, vector)?;
+        let address = arch::device_message_address(pci, vector)?;
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
         for (index, word) in words.into_iter().enumerate() {
             // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
@@ -241,7 +241,7 @@ impl Platform for Machine {
 
     fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<(u64, u8)> {
         let vector = arch::claim_vector(owner)?;
-        Some((iommu::message_address(pci, vector)?, vector))
+        Some((arch::device_message_address(pci, vector)?, vector))
     }
 
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
@@ -353,20 +353,9 @@ fn discover(
         None => "none",
     };
     let _ = writeln!(machine, "adkos: tpm {interface}");
-    let (mut units, mut started) = (0_usize, 0_usize);
-    let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
-        units = units.saturating_add(1);
-        started = started.saturating_add(usize::from(iommu::start(&unit)));
-    });
-    let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
-        units = units.saturating_add(1);
-        started = started.saturating_add(usize::from(iommu::start_amd(&unit, memory)));
-    });
-    if [intel, amd].iter().any(|found| *found != Ok(false)) {
-        iommu::mark_present(intel.is_ok() && amd.is_ok());
-    }
+    let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
-        iommu::start_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+        arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);

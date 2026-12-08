@@ -85,7 +85,7 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         if route.level {
             low |= LEVEL;
         }
-        let entry = crate::iommu::io_apic_entry(controller.id, vector, route.level)?;
+        let entry = super::iommu::io_apic_entry(controller.id, vector, route.level)?;
         let high = if entry == 0 {
             destination << 24
         } else {
