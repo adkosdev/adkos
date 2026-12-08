@@ -1853,32 +1853,47 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
     }
 }
 
-/// User ASLR: the first program started at boot gets a new code and a new
-/// stack address on each boot.
+/// User ASLR: the first program started at boot gets new code and stack
+/// addresses on each boot, and a program the kernel restarts gets a new
+/// stack on each run.
 fn moves_programs_on_every_boot(esp: &Path) -> Result {
-    let first = program_layout(esp)?;
-    let second = program_layout(esp)?;
-    for (before, after) in first.iter().zip(&second) {
-        if before == after {
-            return Err(format!("two boots placed process 1 at {before}").into());
-        }
+    let first = layouts(esp)?;
+    let second = layouts(esp)?;
+    if let Some(same) = first.iter().find(|address| second.contains(address)) {
+        return Err(format!("two boots placed process 1 at {same}").into());
     }
     Ok(())
 }
 
-/// The code and stack addresses of process 1, as the kernel reports them.
-fn program_layout(esp: &Path) -> Result<[String; 2]> {
+/// The code and stack of process 1 as the kernel reports them, keeping
+/// their `code=` and `stack=` prefixes, after checking that each of the
+/// three runs of process 4, which the kernel restarts twice, had its own
+/// stack.
+fn layouts(esp: &Path) -> Result<[String; 2]> {
     let mut session = Machine::new(esp.to_path_buf())
+        .memory(128)
         .option("-cpu", PROTECTED_CPU)
         .boot()?;
-    let line = session.expect("adkos: process 1 code=")?;
-    let field = |name: &str| {
-        line.split_whitespace()
-            .find(|word| word.starts_with(name))
-            .map(str::to_owned)
-            .ok_or_else(|| format!("no {name} in {line:?}"))
-    };
-    Ok([field("code=")?, field("stack=")?])
+    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    let mut stacks = session
+        .saw_all("adkos: process 4 ")
+        .filter_map(|line| field(line, "stack=").ok())
+        .collect::<Vec<_>>();
+    stacks.sort_unstable();
+    stacks.dedup();
+    if stacks.len() != 3 {
+        return Err(format!("the three runs of process 4 had the stacks {stacks:?}").into());
+    }
+    let line = session.sees("adkos: process 1 code=")?;
+    Ok([field(&line, "code=")?, field(&line, "stack=")?])
+}
+
+/// The first word of `line` that starts with `name`.
+fn field(line: &str, name: &str) -> Result<String> {
+    line.split_whitespace()
+        .find(|word| word.starts_with(name))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("no {name} in {line:?}").into())
 }
 
 fn available_kib(report: &str) -> Option<u64> {
