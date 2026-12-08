@@ -187,7 +187,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
