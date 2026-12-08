@@ -102,7 +102,7 @@ jobs:
           ADKOS_REQUIRE_TOOLS: "1"
 
   # Only this profile builds the kernel with sanitizer instrumentation, so
-  # only it shows a change that the loader or KASAN cannot take.
+  # only it shows a change that breaks the loading or the boot of that image.
   kasan:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

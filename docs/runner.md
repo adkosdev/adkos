@@ -28,8 +28,8 @@ Markdown-only change.
 
 On pull requests, `ci-full` runs only the boot scenarios, and none when the
 pull request changes only Markdown files (`*.md`); lint and host tests are
-`ci-fast`'s. Coverage, Miri, Loom, timing, fuzzing and Kani run once, in the
-merge queue, on the exact tree that lands on `main`, so a merge gets no
+`ci-fast`'s. The scenarios under KASAN, coverage, Miri, Loom, timing, fuzzing
+and Kani run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 25 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
