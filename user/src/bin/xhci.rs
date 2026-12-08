@@ -109,6 +109,9 @@ const LINK: u32 = 6;
 const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
+const EVALUATE_CONTEXT: u32 = 13;
+/// The speed a root port reports for a full-speed device.
+const FULL_SPEED: u32 = 1;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_EVENT: u32 = 33;
 const CYCLE: u32 = 1;
@@ -725,6 +728,34 @@ impl Controller {
         self.expect(TRANSFER_EVENT, slot, 1).map(drop)
     }
 
+    /// Reads the largest packet a full-speed `device`'s control endpoint
+    /// takes, which can be 8 to 64 bytes, from the first 8 bytes of its
+    /// device descriptor, and tells the controller when it is not the 8
+    /// assumed so far: a longer reply would be taken as babble.
+    fn learn_packet_size(&mut self, device: usize) -> Result<(), Error> {
+        self.request(device, GET_DESCRIPTOR | DEVICE << 16, 8)?;
+        let [.., packet] = self.memory.read::<8>(DATA_AT).ok_or(Error::BadAddress)?;
+        if packet == 8 {
+            return Ok(());
+        }
+        if ![16, 32, 64].contains(&packet) {
+            return Err(Error::BadAddress);
+        }
+        let slot = self.device(device)?.slot;
+        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.context(0, &[(1, 0b10)])?;
+        self.context(
+            2,
+            &[(1, endpoint_info(CONTROL_ENDPOINT, u32::from(packet)))],
+        )?;
+        self.command(Trb::command(
+            self.physical(INPUT_AT),
+            EVALUATE_CONTEXT,
+            slot,
+        ))
+        .map(drop)
+    }
+
     fn descriptors(
         &mut self,
         device: usize,
@@ -781,6 +812,14 @@ impl Controller {
                 self.failed_code
             ));
         })?;
+        if place.speed == FULL_SPEED {
+            self.learn_packet_size(device).inspect_err(|error| {
+                say(format_args!(
+                    "xhci packet size failed: {error:?} code={}",
+                    self.failed_code
+                ));
+            })?;
+        }
         let (identity, configuration) = self.descriptors(device).inspect_err(|error| {
             say(format_args!(
                 "xhci descriptors failed: {error:?} code={}",
