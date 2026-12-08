@@ -1,0 +1,45 @@
+# Closes a pull request from outside the project that misses the minimum in
+# CONTRIBUTING.md. See docs/runner.md.
+#
+# `pull_request_target` runs the workflow and the script as they are on the
+# base branch, never the pull request's code, which is not checked out. The
+# token may only comment on and close pull requests.
+name: contribution-gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: contribution-gate-${{ github.event.pull_request.number }}
+
+jobs:
+  gate:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const gate = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/contribution-gate.mjs`);
+            const pr = context.payload.pull_request;
+            if (pr.state !== "open" || !gate.isExternal(pr)) return;
+            const files = pr.changed_files > gate.MAX_CHANGED_FILES ? [] :
+              await github.paginate(github.rest.pulls.listFiles,
+                { ...context.repo, pull_number: pr.number, per_page: 100 });
+            const found = gate.problems(pr, files);
+            if (found.length === 0) return;
+            const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/${pr.base.ref}/CONTRIBUTING.md`;
+            await github.rest.issues.createComment(
+              { ...context.repo, issue_number: pr.number, body: gate.closingComment(found, url) });
+            await github.rest.pulls.update(
+              { ...context.repo, pull_number: pr.number, state: "closed" });

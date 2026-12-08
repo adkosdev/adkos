@@ -4,6 +4,7 @@
 
 ## How it was checked
 
+- [ ] One goal, small, with its own documentation updated
 - [ ] `cargo xtask ci-fast` passes
 - [ ] `cargo xtask test` passes (boot scenarios in QEMU), if the change touches the kernel, drivers or services
 - [ ] New limits or shortcuts are recorded in Known debt

@@ -25,6 +25,7 @@ jobs:
           persist-credentials: false
           # The base branch, for the public API check.
           fetch-depth: 0
+      - run: node --test .github/scripts/*.test.mjs
       - uses: ./.github/actions/setup
         with:
           # The cache of ci-full's `checks` job, which runs the same command.

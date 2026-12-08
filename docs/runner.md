@@ -13,9 +13,10 @@ the mitigations themselves are exercised only on runners that have them.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
+| `contribution-gate` | a pull request from outside the project is opened, edited, pushed to or marked ready | `.github/scripts/contribution-gate.mjs` | seconds |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
@@ -63,3 +64,11 @@ request could run its own code on that machine.
   from outside collaborators and from pull requests from forks.
 - The workflows only read the repository (`permissions: contents: read`), keep
   no credentials in the checkout and use no secrets.
+- `contribution-gate` is the one exception: it may comment on and close pull
+  requests. It runs on `pull_request_target`, so it needs no approval and
+  runs the workflow and script from the base branch; it reads the pull
+  request through the API and never checks out its code. It skips owners,
+  members, collaborators, bots and drafts, and closes any other pull request
+  that leaves the template's "What and why" empty, changes more than 500
+  lines (lock files and `supply-chain/` aside) or 50 files, or touches
+  `.github/`, with a comment that lists what it missed.
