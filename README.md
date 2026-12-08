@@ -65,8 +65,16 @@ microcode ([hardware target](docs/FOUNDATIONS.md#hardware-target)). Without an
 IOMMU no driver gets DMA, so disks, network and USB do not work; without a TPM
 the disk still opens with its password alone, until roadmap item 11 refuses it.
 
-It is early work. It has only been run in QEMU, never on a physical machine,
-and it still carries the limits listed under
+A normal boot keeps every security rule with no exception, even if that leaves
+some hardware unused. The `selftest` boot option is test mode, for diagnosis
+only: it warns that it is not secure, opens no disk or account, relaxes the DMA
+rules to run on more machines and reports which devices needed it
+([self-test](docs/boot.md#self-test)).
+
+It is early work. It has booted in QEMU and on three physical machines (a
+laptop, a tower and a mini PC), with screen and keyboard; on the laptop and the
+tower test mode passes its six checks and saves the report to a USB stick, and
+the mini PC's USB is still pending. It still carries the limits listed under
 [Known debt](docs/debt.md#known-debt). See the
 [roadmap](docs/roadmap.md#roadmap) for what is done and what comes next.
 
@@ -100,7 +108,8 @@ What that means for you:
 - **It has never had an external audit.** The security design is real, but
   nobody outside the project has reviewed it. Do not use adkos to protect
   anything that matters.
-- **It has only been run in QEMU.** It has never booted on physical hardware.
+- **It has been tried on little hardware.** Mostly QEMU and three physical
+  machines.
 - **Its debt is public.** Known shortcuts and limits are listed in
   [Known debt](docs/debt.md#known-debt), and the list is kept current.
 
