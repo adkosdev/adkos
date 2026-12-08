@@ -299,15 +299,29 @@ const fn bus_address(memory: &Dma, at: usize) -> u64 {
 /// The `pages` scratchpad pages the controller asks for, in allocations of
 /// at most [`SCRATCH_CHUNK`] pages.
 fn scratchpad(pages: usize) -> Result<Vec<Dma>, Error> {
-    if pages > MAX_SCRATCH {
-        return Err(Error::NoMemory);
-    }
     let mut buffers = Vec::new();
     let mut left = pages;
-    while left > 0 {
-        let chunk = left.min(SCRATCH_CHUNK);
-        buffers.push(Dma::allocate(MEMORY, chunk as u64)?);
-        left = left.saturating_sub(chunk);
+    let result = if pages > MAX_SCRATCH {
+        Err(Error::NoMemory)
+    } else {
+        loop {
+            if left == 0 {
+                break Ok(());
+            }
+            let chunk = left.min(SCRATCH_CHUNK);
+            match Dma::allocate(MEMORY, chunk as u64) {
+                Ok(buffer) => buffers.push(buffer),
+                Err(error) => break Err(error),
+            }
+            left = left.saturating_sub(chunk);
+        }
+    };
+    if let Err(error) = result {
+        say(format_args!(
+            "xhci scratchpad pages={pages} taken={}: {error:?}",
+            pages.saturating_sub(left)
+        ));
+        return Err(error);
     }
     Ok(buffers)
 }
