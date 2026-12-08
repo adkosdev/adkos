@@ -113,7 +113,8 @@ Each step is a small pull request with its own scenario.
    with one), and the loader finding its slots (done), staging and data
    partition on its own disk.
 3. `adkos-slot-2` with the loader (done: the release signature covers it),
-   and `users` staging the signed loader and variable writes.
+   and `users` staging the signed loader and variable writes (done:
+   `files` serves `users` the staging partition alone).
 4. The loader applying staging in setup mode; a scenario on OVMF's Secure
    Boot firmware enrols, then runs only the signed loader.
 5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).

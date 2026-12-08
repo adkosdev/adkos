@@ -117,11 +117,26 @@ pub fn newest(copies: [&[u8]; 2], len: u64) -> Option<Header> {
     newest
 }
 
+impl Header {
+    /// Whether this header already holds `payloads`, of the same kinds in
+    /// the same order: staging them again would write the same bytes.
+    #[must_use]
+    pub fn holds_all(&self, payloads: &[(Kind, &[u8])]) -> bool {
+        self.entries.len() == payloads.len()
+            && self
+                .entries
+                .iter()
+                .zip(payloads)
+                .all(|(entry, (kind, payload))| entry.kind == *kind && entry.holds(payload))
+    }
+}
+
 /// A staging plan from [`stage`]: write each payload at its entry's offset,
 /// flush, then write `header` at `header_offset` and flush.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
     pub copy: usize,
+    pub generation: u32,
     pub header_offset: u64,
     pub header: [u8; SECTOR],
     pub entries: Vec<Entry>,
@@ -145,6 +160,7 @@ pub fn stage(newest: Option<&Header>, len: u64, payloads: &[(Kind, &[u8])]) -> O
     let entries = place(payloads, half(len, copy)?)?;
     Some(Staged {
         copy,
+        generation,
         header_offset: *COPY_OFFSETS.get(copy)?,
         header: encode(generation, &entries)?,
         entries,
