@@ -546,6 +546,12 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         "failed"
     };
     let _ = writeln!(machine, "adkos: check page-tables {checked}");
+    let checked = if relocations_read_only() {
+        "ok"
+    } else {
+        "failed"
+    };
+    let _ = writeln!(machine, "adkos: check relocations read-only {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
@@ -575,4 +581,17 @@ fn slice<T>(span: Span) -> &'static [T] {
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let _ = writeln!(Serial::com1(), "adkos: panic: {info}");
     halt()
+}
+
+/// Whether the data the loader relocated, from `__relro_start` to
+/// `__relro_end`, is now mapped read only, as KASLR promises.
+fn relocations_read_only() -> bool {
+    unsafe extern "C" {
+        static __relro_start: u8;
+        static __relro_end: u8;
+    }
+    arch::read_only(
+        &raw const __relro_start as usize as u64,
+        &raw const __relro_end as usize as u64,
+    )
 }

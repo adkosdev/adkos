@@ -31,12 +31,16 @@ SECTIONS
     .hash : { *(.hash) } :rodata
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn .rela.*) } :rodata
-    .data.rel.ro : ALIGN(4K) { *(.data.rel.ro .data.rel.ro.*) *(.got .got.*) } :relro :protected
+    .data.rel.ro : ALIGN(4K) {
+        __relro_start = .;
+        *(.data.rel.ro .data.rel.ro.*) *(.got .got.*)
+    } :relro :protected
     .dynamic : { *(.dynamic) } :relro :protected :dynamic
     .init_array : ALIGN(8) {
         __init_array_start = .;
         KEEP(*(.init_array .init_array.*))
         __init_array_end = .;
+        __relro_end = .;
     } :relro :protected
     .user_entry_data : ALIGN(4K) {
         __user_entry_data_start = .;

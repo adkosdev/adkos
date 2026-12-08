@@ -282,7 +282,14 @@ them each region stays at its base, and the time stamp counter is never used
 for them.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
-register pages before its first allocation.
+register pages before its first allocation. The loader maps the data it
+relocated (`__relro_start` to `__relro_end`, the image's `PT_GNU_RELRO`) read
+only and refuses a kernel with a relocation anywhere else. At boot
+`adkos: check relocations read-only ok` says the running page tables still
+map it read only through the image, with CR0.WP on so the kernel cannot write
+it there either; the physical window still maps the same frames writable, a
+row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
+tables through the QEMU monitor.
 
 ## Boot information (`libs/bootinfo`)
 
