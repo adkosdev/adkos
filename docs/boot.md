@@ -622,7 +622,8 @@ kernel stack of the next thread on every switch.
   kernel splits the memory free at boot, less its 8 MiB reserve and the
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
-  runs, 4 for `files`, 2 for `users` and 1 for every other service. A
+  runs, 4 for `files` and for `users`, whose Argon2id unlock of the disk
+  must fit on a machine of 128 MiB, and 1 for every other service. A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its shared memory stays
