@@ -32,8 +32,8 @@ const MAC_LABEL: &[u8] = b"adkos slot header";
 /// It wraps no key, so readers that do not know it skip it like any unknown
 /// kind.
 const BOOT: u8 = 6;
-/// The longest boot record: a hash identifier and a SHA-512 digest.
-pub const MAX_BOOT: usize = 2 + 64;
+/// The longest boot record: a hash identifier and two SHA-512 PCR values.
+pub const MAX_BOOT: usize = 2 + 2 * 64;
 /// The kind of the slot that records the name of the key that writes the
 /// TPM's release index, which raising the index needs before the volume is
 /// mounted. Like [`BOOT`], it wraps no key.
@@ -157,6 +157,13 @@ fn record_slot(kind: u8, record: &[u8], max: usize) -> Option<Vec<u8>> {
 #[must_use]
 pub fn recorded_boot(header: &[u8]) -> Option<&[u8]> {
     recorded(header, BOOT)
+}
+
+/// The release index's writer recorded in `header`, unauthenticated: use
+/// it only to choose what to ask for.
+#[must_use]
+pub fn recorded_writer(header: &[u8]) -> Option<&[u8]> {
+    recorded(header, WRITER)
 }
 
 fn recorded(header: &[u8], kind: u8) -> Option<&[u8]> {

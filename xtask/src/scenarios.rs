@@ -1524,15 +1524,23 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut first = machine().boot()?;
     first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
     first.sees("adkos: secure-boot off")?;
-    sets_up_the_disk(&mut first)?;
-    signing_key(&mut first)?;
+    let (_, code) = sets_up_the_disk(&mut first)?;
+    let key = signing_key(&mut first)?;
     drop(first);
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
     drop(second);
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
+    reseals_after_enrolment(&mut third, &code, &key)?;
     drop(third);
+    let mut fourth = machine().kept_disk().boot()?;
+    opens_the_disk(&mut fourth, DISK_PASSWORD)?;
+    fourth.expect("adkos: process 9 says disk open")?;
+    if certified_key(&mut fourth)? != key {
+        return Err("the enrolled secure boot key changed".into());
+    }
+    drop(fourth);
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
     let mut unsigned = machine().kept_disk().boot()?;
@@ -1540,11 +1548,35 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     unsigned.reject("adkos-boot:")
 }
 
+/// On the first boot after enrolment, Secure Boot changed PCR 7, so the
+/// disk password is answered by the recovery prompt; the recovery code
+/// and the password seal the disk to this boot, and the enrolled Secure
+/// Boot key, the one with the fingerprint `key`, is kept.
+fn reseals_after_enrolment(session: &mut Session, code: &str, key: &str) -> Result {
+    opens_the_disk(session, DISK_PASSWORD)?;
+    session.expect(RESEAL_PROMPT)?;
+    session.type_serial(&format!("{code}\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says disk open and sealed again")?;
+    session.sees("adkos: process 14 says files replaced the volume header")?;
+    if certified_key(session)? != key {
+        return Err("the reseal after enrolment made a new secure boot key".into());
+    }
+    Ok(())
+}
+
 /// The fingerprint of the Secure Boot key `users` reports once the disk is
 /// open, after the TPM signed its certificate, and then that `users`
 /// staged the key's enrolment: Secure Boot is off, and the loader passed
 /// in the boot information is the one the firmware measured.
 fn signing_key(session: &mut Session) -> Result<String> {
+    let fingerprint = certified_key(session)?;
+    session.sees("adkos: process 18 says users secure boot staged generation=")?;
+    Ok(fingerprint)
+}
+
+/// The fingerprint of the Secure Boot key `users` reports once the disk is
+/// open, after the TPM signed its certificate.
+fn certified_key(session: &mut Session) -> Result<String> {
     let line = session.sees("adkos: process 18 says users secure boot key ")?;
     let fingerprint = line
         .trim_end()
@@ -1554,7 +1586,6 @@ fn signing_key(session: &mut Session) -> Result<String> {
     if fingerprint.len() != 16 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(format!("no secure boot key: {line}").into());
     }
-    session.sees("adkos: process 18 says users secure boot staged generation=")?;
     Ok(fingerprint.to_owned())
 }
 

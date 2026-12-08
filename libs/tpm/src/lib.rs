@@ -313,19 +313,24 @@ pub fn release_pcr(hash: Hash, (version, floor): (u64, u64)) -> Vec<u8> {
     hash.digest(&[&vec![0; hash.size()][..], &event].concat())
 }
 
-/// A record of a measured boot: the identifier of the `hash` bank and a
-/// digest of the loader the firmware ran (PCR 4, `manager`) and the Secure
-/// Boot state (PCR 7, `secure`) there.
+/// A record of a measured boot: the identifier of the `hash` bank and the
+/// values there of PCR 4, the loader the firmware ran (`manager`), and of
+/// PCR 7, the Secure Boot state (`secure`). They are kept apart so that
+/// the loader can be compared alone (see [`recorded_manager`]).
 #[must_use]
 pub fn boot_record(hash: Hash, manager: &[u8], secure: &[u8]) -> Vec<u8> {
-    let digest = hash.digest(&[manager, secure].concat());
-    [&hash.id().to_be_bytes()[..], &digest].concat()
+    [&hash.id().to_be_bytes()[..], manager, secure].concat()
 }
 
-/// The bank a [`boot_record`] was made in.
+/// The bank a [`boot_record`] was made in and the PCR 4 value it holds;
+/// `None` for a record of another length, such as one made before PCR 4
+/// was kept apart.
 #[must_use]
-pub fn record_hash(record: &[u8]) -> Option<Hash> {
-    Hash::from_id(u16::from_be_bytes(*record.first_chunk()?))
+pub fn recorded_manager(record: &[u8]) -> Option<(Hash, &[u8])> {
+    let (id, values) = record.split_first_chunk::<2>()?;
+    let hash = Hash::from_id(u16::from_be_bytes(*id))?;
+    let (manager, secure) = values.split_at_checked(hash.size())?;
+    (secure.len() == hash.size()).then_some((hash, manager))
 }
 
 #[must_use]
@@ -558,6 +563,19 @@ pub fn signing_modulus(object: &[u8], hash: Hash) -> Option<[u8; MODULUS]> {
     let mut unique = Reader(public.strip_prefix(&signing_template(hash)[..])?);
     let modulus = unique.sized()?.try_into().ok()?;
     (reader.0.is_empty() && unique.0.is_empty()).then_some(modulus)
+}
+
+/// Whether `key_name`, such as the release index's writer, is the name of
+/// the Secure Boot key with `modulus` that [`create_signing_key`] makes,
+/// named with the hash `key_name` starts with.
+#[must_use]
+pub fn names_signing_key(key_name: &[u8], modulus: &[u8; MODULUS]) -> bool {
+    let hash = key_name
+        .first_chunk()
+        .and_then(|id| Hash::from_id(u16::from_be_bytes(*id)));
+    hash.is_some_and(|hash| {
+        name(hash, &Command(signing_template(hash)).sized(modulus).0) == key_name
+    })
 }
 
 #[must_use]

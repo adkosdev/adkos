@@ -63,7 +63,11 @@ the key list version, then the floor, each a big-endian `u64`.
   key and defines the index again for it; a reseal with the recovery code
   keeps the key the header records when the TPM's storage primary is the
   one the old seal pins and the TPM holds the index written with that key,
-  and seals to the index as it stands. Whoever holds the owner hierarchy's
+  and seals to the index as it stands. That is how the enrolled key
+  survives the reseal on the first boot with Secure Boot on, the one boot a
+  changed PCR 7 may seal again, and only when the event log the TPM's PCR 7
+  vouches for shows that key's certificate as `PK`
+  ([Secure Boot](secure-boot.md#enrolment)). Whoever holds the owner hierarchy's
   empty auth can delete the index, and the next boot then needs the
   recovery code, which seals the disk again with a new key and leaves the
   accounts bound to the old machine secret unavailable; after enrolment the

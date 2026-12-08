@@ -48,13 +48,40 @@ pub fn wait_message(
     Ok((header, body, received))
 }
 
+/// A channel a caller keeps answering while it waits for a reply, as
+/// `files` serves `users` the staging partition while `users` decides on
+/// the volume.
+pub trait Beside {
+    fn channel(&self) -> u64;
+    /// Answers the message waiting on [`Beside::channel`]; false once the
+    /// channel failed, which ends the serving.
+    fn serve(&mut self) -> bool;
+}
+
 /// Sends a request with transaction [`CALL`] and waits for its reply.
 pub fn call(
     channel: u64,
     encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
     buffer: &mut [u8; MAX_MESSAGE],
 ) -> Result<(Header, &[u8], Option<u64>), Error> {
+    call_beside(channel, encode, buffer, None)
+}
+
+/// Like [`call`], serving `beside` until the reply comes.
+fn call_beside<'b>(
+    channel: u64,
+    encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+    beside: Option<&mut dyn Beside>,
+) -> Result<(Header, &'b [u8], Option<u64>), Error> {
     send_with(channel, encode)?;
+    if let Some(beside) = beside {
+        while super::wait_any(&[channel, beside.channel()], super::FOREVER)? == 1 {
+            if !beside.serve() {
+                break;
+            }
+        }
+    }
     let (header, body, handle) = wait_message(channel, buffer)?;
     if header.transaction != CALL || !matches!(header.kind, Kind::Response | Kind::Error) {
         if let Some(handle) = handle {
@@ -100,7 +127,20 @@ pub fn ask<'b, T: Wire<'b>, F>(
     level: u32,
     failure: fn(u32) -> Option<F>,
 ) -> Result<T, Fault<F>> {
-    let (header, body, handle) = call(channel, encode, buffer).map_err(Fault::Channel)?;
+    ask_beside(channel, encode, (buffer, slot), level, failure, None)
+}
+
+/// Like [`ask`], serving `beside` until the answer comes.
+pub fn ask_beside<'b, T: Wire<'b>, F>(
+    channel: u64,
+    encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+    level: u32,
+    failure: fn(u32) -> Option<F>,
+    beside: Option<&mut dyn Beside>,
+) -> Result<T, Fault<F>> {
+    let (header, body, handle) =
+        call_beside(channel, encode, buffer, beside).map_err(Fault::Channel)?;
     *slot = handle.unwrap_or_default();
     let slot: &'b u64 = slot;
     let handles = if handle.is_some() {

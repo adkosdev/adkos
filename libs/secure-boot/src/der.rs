@@ -1,5 +1,6 @@
 //! The few DER encodings (ITU-T X.690) a certificate and an Authenticode
-//! signature need. Each function returns one whole element.
+//! signature need. Each function returns one whole element, except
+//! [`rsa_modulus`], which reads one back out of a certificate.
 
 use alloc::vec::Vec;
 
@@ -14,6 +15,10 @@ const UTC_TIME: u8 = 0x17;
 const GENERALIZED_TIME: u8 = 0x18;
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
+/// The fields of a `TBSCertificate` before its `subjectPublicKeyInfo`:
+/// version, serial number, signature algorithm, issuer, validity and
+/// subject.
+const FIELDS_BEFORE_PUBLIC_KEY: usize = 6;
 
 /// A context-specific constructed tag, `[n]`, as an explicit wrapper or
 /// an implicit `SET` or `SEQUENCE`.
@@ -136,4 +141,48 @@ pub fn utc_time(text: &str) -> Vec<u8> {
 /// A `GeneralizedTime`, from its text.
 pub fn generalized_time(text: &str) -> Vec<u8> {
     element(GENERALIZED_TIME, text.as_bytes())
+}
+
+/// The RSA-2048 modulus in `certificate`, read from its
+/// `subjectPublicKeyInfo`, the seventh field of its `TBSCertificate`; the
+/// rest of the certificate is not checked. `None` when the elements on the
+/// way do not parse or the modulus is not 256 bytes.
+pub fn rsa_modulus(certificate: &[u8]) -> Option<[u8; 256]> {
+    let (certificate, _) = read(certificate, SEQUENCE)?;
+    let (mut fields, _) = read(certificate, SEQUENCE)?;
+    for _ in 0..FIELDS_BEFORE_PUBLIC_KEY {
+        fields = skip(fields)?;
+    }
+    let (public_key, _) = read(fields, SEQUENCE)?;
+    let (bits, _) = read(skip(public_key)?, BIT_STRING)?;
+    let (rsa_public_key, _) = read(bits.strip_prefix(&[0])?, SEQUENCE)?;
+    let (modulus, _) = read(rsa_public_key, INTEGER)?;
+    modulus.strip_prefix(&[0])?.try_into().ok()
+}
+
+/// What follows the first element of `bytes`, whatever its tag.
+fn skip(bytes: &[u8]) -> Option<&[u8]> {
+    let tag = *bytes.first()?;
+    read(bytes, tag).map(|(_, rest)| rest)
+}
+
+/// The content of the first element of `bytes` when its tag is `tag`, and
+/// what follows the element. Lengths of up to two bytes are read, enough
+/// for a certificate.
+fn read(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let rest = bytes.strip_prefix(&[tag])?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = match first {
+        0..=0x7f => (usize::from(first), rest),
+        0x81 => {
+            let (&len, rest) = rest.split_first()?;
+            (usize::from(len), rest)
+        }
+        0x82 => {
+            let (len, rest) = rest.split_first_chunk::<2>()?;
+            (usize::from(u16::from_be_bytes(*len)), rest)
+        }
+        _ => return None,
+    };
+    rest.split_at_checked(len)
 }

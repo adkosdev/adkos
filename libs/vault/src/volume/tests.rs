@@ -249,11 +249,12 @@ fn the_boot_record_is_authenticated_with_the_header() {
     assert_eq!(authentic_boot(&forged, &KEY), None);
     let without = encode(&KEY, &[code]).unwrap();
     assert_eq!(authentic_boot(&without, &KEY), None);
+    assert!(boot_slot(&[0; MAX_BOOT]).is_some());
     assert_eq!(boot_slot(&[0; MAX_BOOT + 1]), None);
 }
 
 #[test]
-fn the_release_writer_is_read_only_from_an_authentic_header() {
+fn the_release_writer_is_authentic_only_under_the_volume_key() {
     let random = [7; super::WRAP_RANDOM];
     let code = slot(
         Factor::Recovery,
@@ -273,6 +274,12 @@ fn the_release_writer_is_read_only_from_an_authentic_header() {
     );
     assert_eq!(authentic_boot(&header, &KEY), Some(&b"\x00\x0bdigest"[..]));
     assert_eq!(authentic_writer(&header, &[9; crate::KEY]), None);
+    assert_eq!(recorded_writer(&header), Some(&b"\x00\x0bwriter"[..]));
+    let mut forged = header.clone();
+    let at = forged.len() - TAG - 1;
+    forged[at] ^= 1;
+    assert_ne!(recorded_writer(&forged), recorded_writer(&header));
+    assert_eq!(authentic_writer(&forged, &KEY), None);
     assert_eq!(factors(&header), [Factor::Recovery]);
     let without = encode(&KEY, &[code]).unwrap();
     assert_eq!(authentic_writer(&without, &KEY), None);

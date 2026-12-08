@@ -61,6 +61,10 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Every cut or damaged byte of a log or certificate is tried on the host;
+/// Miri, thousands of times slower, tries one in this many.
+const MIRI_STRIDE: usize = if cfg!(miri) { 61 } else { 1 };
+
 #[test]
 fn the_hash_skips_the_checksum_and_the_certificates_and_orders_sections() {
     let image = image();
@@ -366,6 +370,8 @@ fn an_authenticated_update_puts_the_signed_data_between_time_and_value() {
 }
 
 const STAGING_LEN: u64 = 64 * 1024;
+/// The key `users` derives from the volume key to authenticate staging.
+const STAGING_KEY: &[u8] = &[0x42; 64];
 /// Where a header's checksum starts: magic, generation, count and four
 /// entries.
 const STAGING_BODY: usize = 14 + 4 + 1 + 4 * 61;
@@ -432,7 +438,13 @@ fn staging_alternates_copies_and_halves() {
     use staging::Kind;
     let mut disk = Disk::new();
     assert_eq!(disk.newest(), None);
-    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"loader")]).unwrap();
+    let first = staging::stage(
+        None,
+        STAGING_LEN,
+        &[(Kind::SignedLoader, b"loader")],
+        STAGING_KEY,
+    )
+    .unwrap();
     assert_eq!((first.copy, first.header_offset), (0, 0));
     assert_eq!(first.entries[0].offset, staging::PAYLOADS);
     disk.apply(&first, &[b"loader"], true);
@@ -442,7 +454,7 @@ fn staging_alternates_copies_and_halves() {
     assert!(!newest.entries[0].holds(b"loadex"));
 
     let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
-    let second = staging::stage(Some(&newest), STAGING_LEN, &payloads).unwrap();
+    let second = staging::stage(Some(&newest), STAGING_LEN, &payloads, STAGING_KEY).unwrap();
     let half = staging::PAYLOADS + (STAGING_LEN - staging::PAYLOADS) / 2;
     assert_eq!((second.copy, second.header_offset), (1, 4096));
     let offsets: Vec<u64> = second.entries.iter().map(|entry| entry.offset).collect();
@@ -464,7 +476,7 @@ fn staging_alternates_copies_and_halves() {
     assert!(!newest.holds_all(&[(Kind::Database, b"db"), (Kind::PlatformKey, b"pK")]));
     assert!(!newest.holds_all(&[(Kind::PlatformKey, b"db"), (Kind::Database, b"pk")]));
 
-    let third = staging::stage(Some(&newest), STAGING_LEN, &[]).unwrap();
+    let third = staging::stage(Some(&newest), STAGING_LEN, &[], STAGING_KEY).unwrap();
     assert_eq!((third.copy, third.entries.len()), (0, 0));
 }
 
@@ -472,12 +484,19 @@ fn staging_alternates_copies_and_halves() {
 fn staging_survives_a_torn_header() {
     use staging::Kind;
     let mut disk = Disk::new();
-    let first = staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, b"old")]).unwrap();
+    let first = staging::stage(
+        None,
+        STAGING_LEN,
+        &[(Kind::SignedLoader, b"old")],
+        STAGING_KEY,
+    )
+    .unwrap();
     disk.apply(&first, &[b"old"], true);
     let second = staging::stage(
         disk.newest().as_ref(),
         STAGING_LEN,
         &[(Kind::SignedLoader, b"new")],
+        STAGING_KEY,
     )
     .unwrap();
     disk.apply(&second, &[b"new"], false);
@@ -492,17 +511,25 @@ fn staging_refuses_bad_plans() {
     use staging::Kind;
     let big = std::vec![0; usize::try_from(STAGING_LEN).unwrap() / 2];
     assert_eq!(
-        staging::stage(None, STAGING_LEN, &[(Kind::SignedLoader, &big)]),
+        staging::stage(
+            None,
+            STAGING_LEN,
+            &[(Kind::SignedLoader, &big)],
+            STAGING_KEY
+        ),
         None
     );
     let huge = std::vec![0; usize::try_from(staging::MAX_PAYLOAD).unwrap() + 1];
     assert_eq!(
-        staging::stage(None, u64::MAX, &[(Kind::SignedLoader, &huge)]),
+        staging::stage(None, u64::MAX, &[(Kind::SignedLoader, &huge)], STAGING_KEY),
         None
     );
-    assert_eq!(staging::stage(None, staging::PAYLOADS - 1, &[]), None);
+    assert_eq!(
+        staging::stage(None, staging::PAYLOADS - 1, &[], STAGING_KEY),
+        None
+    );
     let twice: [(Kind, &[u8]); 2] = [(Kind::Database, b"a"), (Kind::Database, b"b")];
-    assert_eq!(staging::stage(None, STAGING_LEN, &twice), None);
+    assert_eq!(staging::stage(None, STAGING_LEN, &twice, STAGING_KEY), None);
     let five: [(Kind, &[u8]); 5] = [
         (Kind::SignedLoader, b"a"),
         (Kind::Database, b"b"),
@@ -510,20 +537,24 @@ fn staging_refuses_bad_plans() {
         (Kind::PlatformKey, b"d"),
         (Kind::SignedLoader, b"e"),
     ];
-    assert_eq!(staging::stage(None, STAGING_LEN, &five), None);
+    assert_eq!(staging::stage(None, STAGING_LEN, &five, STAGING_KEY), None);
     let last = staging::Header {
         copy: 0,
         generation: u32::MAX,
         entries: Vec::new(),
+        mac: [0; 32],
     };
-    assert_eq!(staging::stage(Some(&last), STAGING_LEN, &[]), None);
+    assert_eq!(
+        staging::stage(Some(&last), STAGING_LEN, &[], STAGING_KEY),
+        None
+    );
 }
 
 #[test]
 fn staging_refuses_hostile_headers() {
     use staging::Kind;
     let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
-    let staged = staging::stage(None, STAGING_LEN, &payloads).unwrap();
+    let staged = staging::stage(None, STAGING_LEN, &payloads, STAGING_KEY).unwrap();
     let mut disk = Disk::new();
     disk.write(0, &staged.header);
     assert!(disk.newest().is_some());
@@ -561,6 +592,62 @@ fn staging_refuses_hostile_headers() {
     assert_eq!(staging::newest([&past_half, &[]], STAGING_LEN), None);
     let wrong_half = staging::newest([&[0; 512], &staged.header], STAGING_LEN);
     assert_eq!(wrong_half, None);
+}
+
+#[test]
+fn only_the_staging_key_authenticates_a_header() {
+    use staging::Kind;
+    let payloads: [(Kind, &[u8]); 2] = [(Kind::Database, b"db"), (Kind::PlatformKey, b"pk")];
+    let staged = staging::stage(None, STAGING_LEN, &payloads, STAGING_KEY).unwrap();
+    let mut disk = Disk::new();
+    disk.write(0, &staged.header);
+    let header = disk.newest().unwrap();
+    assert!(header.is_authentic(STAGING_KEY));
+    assert!(!header.is_authentic(&[0x43; 64]));
+    assert_eq!(header.entry(Kind::PlatformKey), Some(&staged.entries[1]));
+    assert_eq!(header.entry(Kind::KeyExchangeKey), None);
+
+    let other_db = forge(&staged.header, |body| {
+        let digest = adkos_crypto::sha384(b"DB");
+        body[14 + 4 + 1 + 13..14 + 4 + 1 + 61].copy_from_slice(&digest);
+    });
+    let forged = staging::newest([&other_db, &[0; 512]], STAGING_LEN).unwrap();
+    assert!(forged.holds_all(&[(Kind::Database, b"DB"), (Kind::PlatformKey, b"pk")]));
+    assert!(!forged.is_authentic(STAGING_KEY));
+    let mut wrong_mac = staged.header;
+    wrong_mac[STAGING_BODY + 48] ^= 1;
+    let damaged = staging::newest([&wrong_mac, &[0; 512]], STAGING_LEN).unwrap();
+    assert!(!damaged.is_authentic(STAGING_KEY));
+}
+
+/// Someone with the disk forges the other copy with the last generation:
+/// staging still goes on from the newest header under the key.
+#[test]
+fn a_forged_newest_header_cannot_stop_staging() {
+    use staging::Kind;
+    let loader: [(Kind, &[u8]); 1] = [(Kind::SignedLoader, b"loader")];
+    let mut disk = Disk::new();
+    let first = staging::stage(None, STAGING_LEN, &loader, STAGING_KEY).unwrap();
+    disk.apply(&first, &[b"loader"], true);
+    let second = staging::stage(disk.newest().as_ref(), STAGING_LEN, &loader, STAGING_KEY);
+    let last = forge(&second.unwrap().header, |body| body[14..18].fill(0xff));
+    disk.write(staging::COPY_OFFSETS[1], &last);
+    let forged = disk.newest().unwrap();
+    assert_eq!(forged.generation, u32::MAX);
+    assert_eq!(
+        staging::stage(Some(&forged), STAGING_LEN, &loader, STAGING_KEY),
+        None
+    );
+
+    let copies = staging::COPY_OFFSETS.map(|offset| disk.read(offset, staging::SECTOR));
+    let newest = staging::newest_authentic(copies, STAGING_LEN, STAGING_KEY).unwrap();
+    assert_eq!((newest.copy, newest.generation), (0, 0));
+    let next = staging::stage(Some(&newest), STAGING_LEN, &loader, STAGING_KEY).unwrap();
+    assert_eq!((next.copy, next.generation), (1, 1));
+    assert_eq!(
+        staging::newest_authentic(copies, STAGING_LEN, &[0x43; 64]),
+        None
+    );
 }
 
 /// A PCR, an event type and digests, each an algorithm and the byte it
@@ -816,4 +903,331 @@ fn the_written_value_follows_the_time_and_certificate() {
         .unwrap();
     assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
     assert_eq!(enrol::written_value(&write[..17]), None);
+}
+
+#[test]
+fn a_keys_certificate_gives_the_key_back() {
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(der::rsa_modulus(&certificate), Some([0xab; RSA_SIZE]));
+    let certified = SecureBootKey::from_certificate(&certificate).unwrap();
+    assert_eq!(certified.modulus(), &[0xab; RSA_SIZE]);
+    let mut changed = certificate.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(SecureBootKey::from_certificate(&changed).is_some());
+    let at = certificate.len() / 2;
+    changed[at] ^= 1;
+    assert!(SecureBootKey::from_certificate(&changed).is_none());
+    for len in (0..certificate.len()).step_by(MIRI_STRIDE) {
+        assert!(SecureBootKey::from_certificate(&certificate[..len]).is_none());
+    }
+    assert!(SecureBootKey::from_certificate(&[0x30, 0x84, 0, 0, 0, 1, 0]).is_none());
+}
+
+#[test]
+fn a_listed_certificate_is_the_one_list_that_holds_it_alone() {
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    let list = certificate_list(&certificate).unwrap();
+    assert_eq!(
+        crate::variable::listed_certificate(&list),
+        Some(&certificate[..])
+    );
+    let two = [&list[..], &list].concat();
+    assert_eq!(crate::variable::listed_certificate(&two), None);
+    assert_eq!(crate::variable::listed_certificate(&list[1..]), None);
+    let hashes = hash_list(&[[1; 32]]).unwrap();
+    assert_eq!(crate::variable::listed_certificate(&hashes), None);
+    assert_eq!(crate::variable::listed_certificate(&[]), None);
+}
+
+const VARIABLE_CONFIG: u32 = 0x8000_0001;
+const SEPARATOR: u32 = 0x0000_0004;
+const NO_ACTION: u32 = 0x0000_0003;
+const EFI_ACTION: u32 = 0x0000_0007;
+const VARIABLE_AUTHORITY: u32 = 0x8000_00e0;
+const GLOBAL_VARIABLE: &str = "61dfe48bca93d211aa0d00e098032b8c";
+
+/// A `UEFI_VARIABLE_DATA` of the variable `name` under `vendor`.
+fn variable_data(vendor: &[u8], name: &str, value: &[u8]) -> Vec<u8> {
+    let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut data = vendor.to_vec();
+    data.extend_from_slice(&u64::try_from(name.len() / 2).unwrap().to_le_bytes());
+    data.extend_from_slice(&u64::try_from(value.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&name);
+    data.extend_from_slice(value);
+    data
+}
+
+fn global(name: &str, value: &[u8]) -> Vec<u8> {
+    variable_data(&hex(GLOBAL_VARIABLE), name, value)
+}
+
+/// A PCR 7 entry, as a type, its data and the SHA-256 digest it extends.
+type Entry = (u32, Vec<u8>, [u8; 32]);
+
+/// An entry whose digest covers its data, as firmware measures a variable.
+fn measured(kind: u32, data: Vec<u8>) -> Entry {
+    let digest = sha256(&data);
+    (kind, data, digest)
+}
+
+/// A crypto-agile event log of `entries` in PCR 7, with a SHA-1 digest
+/// beside each SHA-256 one, and the SHA-256 PCR 7 they extend to.
+fn pcr7_log(entries: &[Entry]) -> (Vec<u8>, [u8; 32]) {
+    let mut log = event_log(&[]);
+    let mut pcr7 = [0; 32];
+    for (kind, data, digest) in entries {
+        log.extend_from_slice(&7u32.to_le_bytes());
+        log.extend_from_slice(&kind.to_le_bytes());
+        log.extend_from_slice(&2u32.to_le_bytes());
+        log.extend_from_slice(&SHA1.to_le_bytes());
+        log.extend_from_slice(&[0x11; 20]);
+        log.extend_from_slice(&SHA256.to_le_bytes());
+        log.extend_from_slice(digest);
+        log.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        log.extend_from_slice(data);
+        if *kind != NO_ACTION {
+            pcr7 = sha256(&[pcr7, *digest].concat());
+        }
+    }
+    (log, pcr7)
+}
+
+/// What firmware measures into PCR 7 with Secure Boot `on` and `pk` as
+/// both `PK` and `KEK`, and the staged `db`.
+fn secure_boot_entries(on: u8, pk: &[u8]) -> Vec<Entry> {
+    keys_entries(on, pk, pk, &staged_db())
+}
+
+/// What firmware measures into PCR 7 with Secure Boot `on` under `pk`,
+/// `kek` and `db`, then the separator, then where the loader's certificate
+/// came from.
+fn keys_entries(on: u8, pk: &[u8], kek: &[u8], db: &[u8]) -> Vec<Entry> {
+    std::vec![
+        measured(VARIABLE_CONFIG, global("SecureBoot", &[on])),
+        measured(VARIABLE_CONFIG, global("PK", pk)),
+        measured(VARIABLE_CONFIG, global("KEK", kek)),
+        measured(VARIABLE_CONFIG, database(db)),
+        measured(NO_ACTION, b"no action".to_vec()),
+        measured(SEPARATOR, std::vec![0; 4]),
+        measured(VARIABLE_AUTHORITY, database(b"owner and certificate")),
+    ]
+}
+
+/// A `UEFI_VARIABLE_DATA` of `db`.
+fn database(value: &[u8]) -> Vec<u8> {
+    let (name, vendor) = Variable::Database.name_and_vendor();
+    variable_data(&vendor, name, value)
+}
+
+fn enrolled_pk() -> Vec<u8> {
+    certificate_list(&key().certificate(&[0x5a; RSA_SIZE])).unwrap()
+}
+
+/// The `db` enrolment staged: our certificate and an option ROM's hash.
+fn staged_db() -> Vec<u8> {
+    [enrolled_pk(), hash_list(&[[7; 32]]).unwrap()].concat()
+}
+
+/// The enrolled key `log` shows against `pcr7` and what was staged.
+fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Option<SecureBootKey> {
+    let (database, exchange_key) = (staged_db(), enrolled_pk());
+    let staged = measured::StagedKeys {
+        database: &database,
+        exchange_key: &exchange_key,
+    };
+    measured::enrolled_key(log, pcr7, &staged)
+}
+
+fn enrolled(entries: &[Entry]) -> Option<[u8; RSA_SIZE]> {
+    let (log, pcr7) = pcr7_log(entries);
+    enrolled_key(&log, &pcr7).map(|key| *key.modulus())
+}
+
+#[test]
+fn secure_boot_on_with_our_keys_gives_the_enrolled_key() {
+    let entries = secure_boot_entries(1, &enrolled_pk());
+    assert_eq!(enrolled(&entries), Some([0xab; RSA_SIZE]));
+    let (mut log, pcr7) = pcr7_log(&entries);
+    let other = event_log(&[(4, APPLICATION, &[(SHA256, 2)])]);
+    log.extend_from_slice(&other[34..]);
+    assert!(enrolled_key(&log, &pcr7).is_some());
+    let mut action = entries.clone();
+    action.insert(0, measured(EFI_ACTION, b"UEFI Debug Mode".to_vec()));
+    assert_eq!(enrolled(&action), Some([0xab; RSA_SIZE]));
+}
+
+#[test]
+fn secure_boot_off_or_another_pk_gives_no_key() {
+    assert_eq!(enrolled(&secure_boot_entries(0, &enrolled_pk())), None);
+    assert_eq!(enrolled(&secure_boot_entries(2, &enrolled_pk())), None);
+    assert_eq!(enrolled(&secure_boot_entries(1, &[])), None);
+    let mut other = SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]);
+    let another_machine = certificate_list(&other).unwrap();
+    assert_eq!(enrolled(&secure_boot_entries(1, &another_machine)), None);
+    other[20] ^= 1;
+    let foreign = certificate_list(&other).unwrap();
+    assert_eq!(enrolled(&secure_boot_entries(1, &foreign)), None);
+    let two = [enrolled_pk(), enrolled_pk()].concat();
+    assert_eq!(enrolled(&secure_boot_entries(1, &two)), None);
+    let mut entries = secure_boot_entries(1, &enrolled_pk());
+    entries.remove(0);
+    assert_eq!(enrolled(&entries), None);
+    let mut elsewhere = secure_boot_entries(1, &enrolled_pk());
+    elsewhere[0] = measured(VARIABLE_CONFIG, variable_data(&[0; 16], "SecureBoot", &[1]));
+    assert_eq!(enrolled(&elsewhere), None);
+}
+
+/// The audit's first reproducer: someone in setup mode writes their own
+/// `db` and `KEK`, then replays our public `PK` write.
+#[test]
+fn our_pk_under_another_kek_or_db_gives_no_key() {
+    let another =
+        certificate_list(&SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]))
+            .unwrap();
+    let ours = enrolled_pk();
+    assert_eq!(enrolled(&keys_entries(1, &ours, &another, &another)), None);
+    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &another)), None);
+    assert_eq!(
+        enrolled(&keys_entries(1, &ours, &another, &staged_db())),
+        None
+    );
+    let more = [staged_db(), another].concat();
+    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &more)), None);
+    assert_eq!(enrolled(&keys_entries(1, &ours, &ours, &ours)), None);
+    let mut no_db = secure_boot_entries(1, &ours);
+    no_db.remove(3);
+    assert_eq!(enrolled(&no_db), None);
+    let mut no_kek = secure_boot_entries(1, &ours);
+    no_kek.remove(2);
+    assert_eq!(enrolled(&no_kek), None);
+}
+
+/// The audit's second reproducer: a program the firmware ran relabels or
+/// garbles the genuine entries, which say Secure Boot is off under another
+/// key, and extends forged ones that say it is on under ours.
+#[test]
+fn genuine_entries_cannot_be_hidden_behind_forged_ones() {
+    let another =
+        certificate_list(&SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]))
+            .unwrap();
+    let forged = [
+        measured(VARIABLE_CONFIG, global("SecureBoot", &[1])),
+        measured(VARIABLE_CONFIG, global("PK", &enrolled_pk())),
+        measured(VARIABLE_CONFIG, global("KEK", &enrolled_pk())),
+        measured(VARIABLE_CONFIG, database(&staged_db())),
+    ];
+    for genuine in [
+        keys_entries(0, &enrolled_pk(), &enrolled_pk(), &staged_db()),
+        keys_entries(1, &another, &another, &another),
+    ] {
+        let mut relabelled = genuine.clone();
+        for entry in &mut relabelled[..4] {
+            entry.0 = EFI_ACTION;
+        }
+        let mut garbled = genuine.clone();
+        for entry in &mut garbled[..4] {
+            entry.1 = b"garbled".to_vec();
+        }
+        for hidden in [relabelled, garbled] {
+            let before = [&forged[..], &hidden].concat();
+            assert_eq!(enrolled(&before), None);
+            let after = [&hidden[..], &forged].concat();
+            assert_eq!(enrolled(&after), None);
+            let mut within = hidden.clone();
+            within.splice(4..4, forged.iter().cloned());
+            assert_eq!(enrolled(&within), None);
+        }
+    }
+}
+
+/// Genuine entries in a layout the log check does not parse, each name
+/// length counting a trailing NUL, then forged ones that parse.
+#[test]
+fn an_unparsed_variable_before_the_separator_is_refused() {
+    let (db, db_vendor) = Variable::Database.name_and_vendor();
+    let genuine = [
+        global("SecureBoot\0", &[0]),
+        global("PK\0", &enrolled_pk()),
+        global("KEK\0", &enrolled_pk()),
+        variable_data(&db_vendor, &std::format!("{db}\0"), &staged_db()),
+    ];
+    let mut forged = secure_boot_entries(1, &enrolled_pk());
+    for kind in [VARIABLE_CONFIG, EFI_ACTION] {
+        let mut entries: Vec<Entry> = genuine
+            .iter()
+            .map(|data| measured(kind, data.clone()))
+            .collect();
+        entries.extend(forged.iter().cloned());
+        assert_eq!(enrolled(&entries), None);
+    }
+    let dbx = variable_data(&db_vendor, "dbx", b"revoked hashes");
+    forged.insert(4, measured(VARIABLE_CONFIG, dbx));
+    assert_eq!(enrolled(&forged), Some([0xab; RSA_SIZE]));
+}
+
+#[test]
+fn the_configuration_must_end_with_the_separator_and_never_follow_it() {
+    let ours = secure_boot_entries(1, &enrolled_pk());
+    let mut unseparated = ours.clone();
+    unseparated.remove(5);
+    assert_eq!(enrolled(&unseparated), None);
+    let mut error = ours.clone();
+    error[5] = measured(SEPARATOR, std::vec![1, 0, 0, 0]);
+    assert_eq!(enrolled(&error), None);
+    let mut late = ours.clone();
+    let kek = late.remove(2);
+    late.push(kek);
+    assert_eq!(enrolled(&late), None);
+    let mut db_late = ours.clone();
+    let db = db_late.remove(3);
+    db_late.push(db);
+    assert_eq!(enrolled(&db_late), None);
+    let mut early_authority = ours;
+    early_authority.insert(4, measured(VARIABLE_AUTHORITY, database(b"certificate")));
+    assert_eq!(enrolled(&early_authority), None);
+}
+
+#[test]
+fn a_log_the_tpm_does_not_vouch_for_gives_no_key() {
+    let entries = secure_boot_entries(1, &enrolled_pk());
+    let (log, pcr7) = pcr7_log(&entries);
+    let mut other_pcr7 = pcr7;
+    other_pcr7[0] ^= 1;
+    assert!(enrolled_key(&log, &other_pcr7).is_none());
+    assert!(enrolled_key(&log, &pcr7[..31]).is_none());
+    let mut lying = entries.clone();
+    lying[0].1 = global("SecureBoot", &[1]);
+    lying[0].2 = sha256(&global("SecureBoot", &[0]));
+    assert_eq!(enrolled(&lying), None);
+    let mut twice = entries.clone();
+    twice.push(measured(VARIABLE_CONFIG, global("SecureBoot", &[1])));
+    assert_eq!(enrolled(&twice), None);
+    let mut twice_before = entries.clone();
+    twice_before.insert(1, measured(VARIABLE_CONFIG, global("SecureBoot", &[1])));
+    assert_eq!(enrolled(&twice_before), None);
+    let mut unmeasured_action = entries.clone();
+    unmeasured_action[4] = (EFI_ACTION, b"action".to_vec(), [3; 32]);
+    assert_eq!(enrolled(&unmeasured_action), None);
+    let (shown, _) = pcr7_log(&entries[..2]);
+    assert!(enrolled_key(&shown, &pcr7).is_none());
+    let sha1_only = event_log(&[(7, VARIABLE_CONFIG, &[(SHA1, 1)])]);
+    let (_, empty) = pcr7_log(&[]);
+    assert!(enrolled_key(&sha1_only, &empty).is_none());
+    assert!(enrolled_key(&log[..log.len() - 1], &pcr7).is_none());
+    assert!(enrolled_key(&[], &empty).is_none());
+}
+
+#[test]
+fn a_damaged_secure_boot_log_never_panics() {
+    let (log, pcr7) = pcr7_log(&secure_boot_entries(1, &enrolled_pk()));
+    for len in (0..log.len()).step_by(MIRI_STRIDE) {
+        assert!(enrolled_key(&log[..len], &pcr7).is_none());
+    }
+    for at in (0..log.len()).step_by(7 * MIRI_STRIDE) {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut damaged = log.clone();
+            damaged[at] = byte;
+            let _ = enrolled_key(&damaged, &pcr7);
+        }
+    }
 }
