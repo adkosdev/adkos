@@ -272,7 +272,7 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
-| 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, the firmware's cache type |
+| 2 MiB above the device registers | The boot screen: the firmware's framebuffer, up to 64 MiB, until a program maps it | read, write, write-combining |
 | `0xffff_ffff_8000_0000` plus a random 4 KiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
@@ -399,12 +399,12 @@ framebuffer (`core/src/screen.rs`), with the terminal font, from just after
 the frame allocator and the kernel's page tables are ready until a program,
 `display`, maps the framebuffer. A machine without a serial port then shows
 how far the boot got and why it stopped: a CPU refused for its microcode, a
-missing IOMMU, an exception or a panic. The framebuffer is mapped with the
-cache type the firmware gives it, as `display` maps it, and only written,
-since reading it is slow: past the last row, writing goes on at the top, and
-the row after the newest line is cleared as it starts. Drawing never waits:
-text that comes while the screen is being drawn, such as an exception's
-report, reaches only the serial port.
+missing IOMMU, an exception or a panic. The framebuffer is mapped
+write-combining, as `display` maps it, and only written, since reading it is
+slow: past the last row, writing goes on at the top, and the row after the
+newest line is cleared as it starts. Drawing never waits: text that comes
+while the screen is being drawn, such as an exception's report, reaches only
+the serial port.
 
 COM1 is probed through its scratch register when it is configured. A port
 that does not answer, or whose transmitter does not empty within 100,000
@@ -718,10 +718,13 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   BGR framebuffers; anything else is reported as no display) and passes base,
   size, width, height and stride in the boot information. The kernel wraps it
   in a display object: `describe` returns the geometry and `map` maps the
-  framebuffer into the caller at a random address, writable and never
-  executable. Device pages are marked so that tearing a process down never
-  frees them. The `display` program checks the mapping by drawing colour bars
-  and reading them back.
+  framebuffer into the caller at a random address, writable, never
+  executable and write-combining: every CPU loads a page attribute table whose
+  entry 1 is write-combining, as Linux does, since the firmware leaves a
+  framebuffer uncached and drawing a full screen one write at a time is slow.
+  Device pages are marked so that tearing a process down never frees them.
+  The `display` program checks the mapping by drawing colour bars and reading
+  them back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
