@@ -119,7 +119,9 @@ pub fn protections() -> [(&'static str, bool); 4] {
 }
 
 /// Whether the running page tables map every page from `start` to `end`
-/// and the kernel itself cannot write any of them.
+/// and the kernel itself cannot write any of them. It only reads the
+/// tables: an allocator that answers `None` stops the walk at a missing
+/// table instead of adding one.
 pub fn read_only(start: u64, end: u64) -> bool {
     let cr0: u64;
     // SAFETY: reading CR0 has no side effects.

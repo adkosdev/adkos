@@ -1870,7 +1870,9 @@ fn moves_programs_on_every_boot(esp: &Path) -> Result {
 /// The code and stack of process 1 as the kernel reports them, keeping
 /// their `code=` and `stack=` prefixes, and the kernel's physical window as
 /// the QEMU monitor shows it, after checking that each of the three runs of
-/// process 4, which the kernel restarts twice, had its own stack.
+/// process 4, which the kernel restarts twice, had its own stack. The CPU
+/// must not need page table isolation, as the monitor reads the tables of
+/// whatever runs, and a user root then has no physical window.
 fn layouts(esp: &Path) -> Result<[String; 3]> {
     let mut session = Machine::new(esp.to_path_buf())
         .memory(128)
@@ -1891,8 +1893,9 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
     Ok([field(&line, "code=")?, field(&line, "stack=")?, window])
 }
 
-/// The kernel's own checks of its page tables: a process's tables free
-/// what they held, and KASLR left the relocated data read only.
+/// The kernel's own checks of its page tables: a process space adds and
+/// removes tables and gives every frame back, and KASLR left the relocated
+/// data read only.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
@@ -1939,5 +1942,16 @@ mod tests {
         let line = "adkos: memory usable=118272 KiB reclaimable=1024 KiB regions=9";
         assert_eq!(available_kib(line), Some(119_296));
         assert_eq!(available_kib("adkos: idle"), None);
+    }
+
+    #[test]
+    fn the_physical_window_is_the_kernel_address_of_physical_zero() {
+        let tlb = "info tlb\r\n\
+            0000000000400000: 0000000000000000 ----A--U-\r\n\
+            ffffb63440000000: 0000000000000000 X-PDA---W\r\n\
+            ffffb63440200000: 0000000000200000 X-PDA---W\r\n\
+            (qemu) ";
+        assert_eq!(physical_window(tlb).unwrap(), "window=0xffffb63440000000");
+        assert!(physical_window("0000000000400000: 0000000000000000 ----A--U-\r\n").is_err());
     }
 }
