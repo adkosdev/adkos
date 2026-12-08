@@ -25,9 +25,7 @@ pub use apic::{
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
-pub use iommu::{
-    Engine as IommuEngine, device_message_address, start_interrupt_remapping, start_iommus,
-};
+pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping, start_iommus};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{left_open as speculation_left_open, report_line as speculation};

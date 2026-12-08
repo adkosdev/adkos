@@ -168,8 +168,8 @@ impl UserAccess for Access<'_> {
         crate::clock()
     }
 
-    fn interrupted(&mut self, vector: u8) -> bool {
-        arch::take_interrupt(vector)
+    fn interrupted(&mut self, interrupt: u32) -> bool {
+        arch::take_interrupt(interrupt)
     }
 
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {

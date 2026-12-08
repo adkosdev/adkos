@@ -558,18 +558,18 @@ pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8>
     (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some(at)
 }
 
-pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, vector: u8) {
+pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, data: u32) {
     let header = read(platform, pci, at);
     let low = u32::try_from(address & u64::from(u32::MAX)).unwrap_or(0);
     let high = u32::try_from(address >> 32).unwrap_or(0);
     platform.pci_write(self::address(pci, at.saturating_add(4)), low);
-    let data = if header & MSI_WIDE == 0 {
+    let data_at = if header & MSI_WIDE == 0 {
         at.saturating_add(8)
     } else {
         platform.pci_write(self::address(pci, at.saturating_add(8)), high);
         at.saturating_add(12)
     };
-    platform.pci_write(self::address(pci, data), u32::from(vector));
+    platform.pci_write(self::address(pci, data_at), data);
     let command = read_command(platform, pci);
     write_command(platform, pci, command | LEGACY_OFF);
     platform.pci_write(self::address(pci, at), header & !MSI_MULTIPLE | MSI_ENABLE);

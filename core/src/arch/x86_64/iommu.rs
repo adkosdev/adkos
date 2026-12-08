@@ -7,6 +7,7 @@ use adkos_acpi::{AmdUnit, PhysicalMemory, RemappingUnit, ScopeKind};
 use adkos_bootinfo::{MemoryKind, MemoryRegion, covers};
 use adkos_iommu::amd::AmdIommu;
 use adkos_iommu::{Error, Iommu};
+use adkos_kernel::Message;
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::Scope;
 
@@ -269,9 +270,19 @@ pub fn start_interrupt_remapping(mut io_apics: impl Iterator<Item = u8>) -> bool
     })
 }
 
+/// Claims a vector for `owner` and returns the message `pci` sends for it.
+pub fn claim_message(pci: &Pci, owner: u32) -> Option<Message> {
+    let vector = super::claim_vector(owner)?;
+    Some(Message {
+        address: device_message_address(pci, vector)?,
+        data: u32::from(vector),
+        interrupt: u32::from(vector),
+    })
+}
+
 /// The message address `pci` sends `vector` to: a remapping handle when its
 /// unit remaps interrupts, else the local APIC directly.
-pub fn device_message_address(pci: &Pci, vector: u8) -> Option<u64> {
+fn device_message_address(pci: &Pci, vector: u8) -> Option<u64> {
     let source = iommu::source(pci);
     let handle = match iommu::with_domain(pci, |engine, unit| {
         engine.remap(unit, source, vector, false)

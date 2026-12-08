@@ -97,9 +97,9 @@ pub trait Platform: Write {
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
-    fn interrupt(&mut self, table: u64, pci: &process::Pci, owner: u32) -> Option<u8>;
-    fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<(u64, u8)>;
-    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
+    fn interrupt(&mut self, table: u64, pci: &process::Pci, owner: u32) -> Option<u32>;
+    fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<Message>;
+    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
     fn allows_dma(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
@@ -107,6 +107,15 @@ pub trait Platform: Write {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
+}
+
+/// A message interrupt: the device writes `data` to `address`, and the kernel
+/// then reports interrupt `interrupt` to its driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message {
+    pub address: u64,
+    pub data: u32,
+    pub interrupt: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -688,8 +697,8 @@ fn start_drivers(
             }
         }
         system.grant(FILES, storage, both);
-        for &(id, vector) in &interrupts {
-            system.grant(id, Object::Interrupt { vector }, Rights::READ);
+        for &(id, interrupt) in &interrupts {
+            system.grant(id, Object::Interrupt { id: interrupt }, Rights::READ);
         }
         if let Some(reports) = reports.filter(|_| hardware.iter().any(|entry| entry.0 == USB)) {
             system.grant(USB, reports, both);
@@ -958,7 +967,7 @@ fn protect(
     platform: &mut impl Platform,
     hardware: &[Driven],
     functions: &[process::Pci],
-) -> (usize, Vec<(u32, u8)>) {
+) -> (usize, Vec<(u32, u32)>) {
     let mut isolated = 0_usize;
     for (_, _, pci) in hardware {
         if platform.isolate(pci) {
@@ -981,7 +990,7 @@ fn protect(
         .collect();
     for line in LEGACY_LINES {
         match platform.legacy_interrupt(line, INPUT) {
-            Some(vector) => interrupts.push((INPUT, vector)),
+            Some(interrupt) => interrupts.push((INPUT, interrupt)),
             None => break,
         }
     }
@@ -1012,7 +1021,7 @@ fn launch(
     drivers: &[(u32, &str)],
     images: Vec<&'static [u8]>,
     arguments: &[(u32, u64)],
-    interrupts: &[(u32, u8)],
+    interrupts: &[(u32, u32)],
 ) -> Result<(), UserCheckError> {
     for (&(id, _), image) in drivers.iter().zip(images) {
         let argument = arguments.iter().find(|entry| entry.0 == id).map_or_else(
@@ -1026,16 +1035,16 @@ fn launch(
     Ok(())
 }
 
-fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u8> {
+fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u32> {
     if let Some((at, table)) = pci::message_interrupts(platform, pci) {
-        let vector = platform.interrupt(table, pci, owner);
-        pci::finish_message_interrupts(platform, pci, at, vector.is_some());
-        return vector;
+        let interrupt = platform.interrupt(table, pci, owner);
+        pci::finish_message_interrupts(platform, pci, at, interrupt.is_some());
+        return interrupt;
     }
     let at = pci::message_capability(platform, pci)?;
-    let (address, vector) = platform.message(pci, owner)?;
-    pci::enable_message(platform, pci, at, address, vector);
-    Some(vector)
+    let message = platform.message(pci, owner)?;
+    pci::enable_message(platform, pci, at, message.address, message.data);
+    Some(message.interrupt)
 }
 
 fn check_user(
@@ -1493,18 +1502,22 @@ mod tests {
             self.chipset_ports.clone()
         }
 
-        fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u8> {
+        fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
         }
 
-        fn message(&mut self, _: &process::Pci, owner: u32) -> Option<(u64, u8)> {
-            (owner != 0).then_some((0xfee0_0000, 49))
+        fn message(&mut self, _: &process::Pci, owner: u32) -> Option<Message> {
+            (owner != 0).then_some(Message {
+                address: 0xfee0_0000,
+                data: 49,
+                interrupt: 49,
+            })
         }
 
-        fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
+        fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {
             self.legacy.push((line, owner));
-            self.routed.then_some(line.saturating_add(50))
+            self.routed.then_some(u32::from(line).saturating_add(50))
         }
     }
 

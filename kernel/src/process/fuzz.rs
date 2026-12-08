@@ -120,7 +120,7 @@ impl UserAccess for Machine {
             delivers: self.now.is_multiple_of(2),
         });
     }
-    fn interrupted(&mut self, _: u8) -> bool {
+    fn interrupted(&mut self, _: u32) -> bool {
         true
     }
     fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
