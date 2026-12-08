@@ -62,6 +62,8 @@ const RESET_DONE: u32 = 1 << 21;
 const PORT_POWERED: u32 = 1 << 9;
 /// How long a root port takes to see a device once it has power.
 const SETTLE_MS: u64 = 200;
+/// How long a device may take to recover after its port is reset (USB 2.0, 7.1.7.5).
+const RECOVERY_MS: u64 = 10;
 const CHANGES: u32 = 0x7f << 17;
 const LEGACY: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1 << 16;
@@ -772,8 +774,19 @@ impl Controller {
     }
 
     fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
-        let device = self.address(place)?;
-        let (identity, configuration) = self.descriptors(device)?;
+        self.failed_code = 0;
+        let device = self.address(place).inspect_err(|error| {
+            say(format_args!(
+                "xhci address failed: {error:?} code={}",
+                self.failed_code
+            ));
+        })?;
+        let (identity, configuration) = self.descriptors(device).inspect_err(|error| {
+            say(format_args!(
+                "xhci descriptors failed: {error:?} code={}",
+                self.failed_code
+            ));
+        })?;
         let mut line = Text::<96>::new();
         let _ = write!(line, "xhci ");
         if identity[4] == HUB {
@@ -1327,7 +1340,11 @@ fn main(argument: u64) -> u64 {
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
         let speed = match controller.reset(port) {
-            Ok(Some(speed)) => speed,
+            Ok(Some(speed)) => {
+                say(format_args!("xhci port={root} speed={speed}"));
+                sleep(RECOVERY_MS);
+                speed
+            }
             Ok(None) => continue,
             Err(error) => {
                 say(format_args!("xhci port={root} reset failed: {error:?}"));
