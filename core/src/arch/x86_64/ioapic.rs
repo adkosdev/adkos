@@ -1,0 +1,100 @@
+//! The I/O APICs, which carry the interrupts of ISA devices and of PCI
+//! devices without message interrupts, and the chipset registers no device
+//! may claim.
+
+use alloc::vec::Vec;
+use core::ptr::with_exposed_provenance_mut;
+
+use adkos_acpi::Topology;
+
+use crate::sync::SpinLock;
+
+const PAGE: u64 = 4096;
+/// The top of the 32-bit space, which x86 chipsets keep for their own
+/// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
+/// the firmware's flash.
+const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
+const SELECT: usize = 0;
+const WINDOW: usize = 4;
+const VERSION: u32 = 1;
+const REDIRECTIONS: u32 = 0x10;
+const LOW_ACTIVE: u32 = 1 << 13;
+const LEVEL: u32 = 1 << 15;
+
+static ROUTING: SpinLock<Option<Topology>> = SpinLock::new(None);
+
+/// Keeps the I/O APICs and ISA routes the firmware lists for later routing.
+pub fn keep_routing(topology: Topology) {
+    *ROUTING.lock() = Some(topology);
+}
+
+/// The ranges of the local APIC, the I/O APICs and the rest of the chipset.
+pub fn chipset_registers() -> Vec<(u64, u64)> {
+    let mut ranges = Vec::from([(super::local_apic(), PAGE), CHIPSET]);
+    if let Some(topology) = *ROUTING.lock() {
+        let io_apics = topology.controllers.iter().flatten();
+        ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));
+    }
+    ranges
+}
+
+struct IoApic(*mut u32);
+
+impl IoApic {
+    fn read(&self, register: u32) -> u32 {
+        // SAFETY: the pointer is a mapped, uncached I/O APIC register window; the select and window registers are 16 bytes apart.
+        unsafe {
+            self.0.add(SELECT).write_volatile(register);
+            self.0.add(WINDOW).read_volatile()
+        }
+    }
+
+    fn write(&self, register: u32, value: u32) {
+        // SAFETY: as in `read`.
+        unsafe {
+            self.0.add(SELECT).write_volatile(register);
+            self.0.add(WINDOW).write_volatile(value);
+        }
+    }
+}
+
+/// Routes ISA interrupt `line` to a vector `owner` waits on, through the I/O
+/// APIC that serves it and the interrupt remapping table when there is one.
+pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
+    let topology = (*ROUTING.lock())?;
+    let route = *topology.isa.get(usize::from(line))?;
+    for controller in topology.controllers.iter().flatten() {
+        let Some(window) = crate::map_page(controller.address) else {
+            continue;
+        };
+        let apic = IoApic(with_exposed_provenance_mut(window as usize));
+        let entries = (apic.read(VERSION) >> 16 & 0xff).saturating_add(1);
+        let Some(index) = route
+            .gsi
+            .checked_sub(controller.base)
+            .filter(|&index| index < entries)
+        else {
+            continue;
+        };
+        let vector = super::claim_vector(owner)?;
+        let destination = (super::message_address() >> 12 & 0xff) as u32;
+        let mut low = u32::from(vector);
+        if route.low_active {
+            low |= LOW_ACTIVE;
+        }
+        if route.level {
+            low |= LEVEL;
+        }
+        let entry = crate::iommu::io_apic_entry(controller.id, vector, route.level)?;
+        let high = if entry == 0 {
+            destination << 24
+        } else {
+            (entry >> 32) as u32
+        };
+        let redirection = REDIRECTIONS.saturating_add(index.saturating_mul(2));
+        apic.write(redirection.saturating_add(1), high);
+        apic.write(redirection, low | entry as u32);
+        return Some(vector);
+    }
+    None
+}
