@@ -3,7 +3,7 @@ use core::fmt::Write;
 use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
-use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
+use crate::uefi::{Firmware, PAGE_SIZE};
 use crate::{BootError, Console, Image, check};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
@@ -26,7 +26,7 @@ pub fn boot(
     list: &List<'_>,
     kept: u64,
 ) -> Result<Option<(Image, u64)>, BootError> {
-    let buffer = firmware.allocate_pages(MemoryType::LoaderData, TABLE_BUFFER / PAGE_SIZE)?;
+    let buffer = firmware.allocate_pages(TABLE_BUFFER / PAGE_SIZE)?;
     let Some(mut disk) = firmware.boot_disk() else {
         without_slots(firmware, "no whole disk of 512-byte blocks found");
         return Ok(None);
@@ -160,7 +160,7 @@ fn read(
     if u64::try_from(total).map_or(true, |total| total > capacity) {
         return Err(BootError::SlotImage);
     }
-    let image = firmware.allocate_pages(MemoryType::LoaderData, total.div_ceil(PAGE_SIZE))?;
+    let image = firmware.allocate_pages(total.div_ceil(PAGE_SIZE))?;
     let blocks = total
         .checked_next_multiple_of(BLOCK)
         .and_then(|end| image.get_mut(..end))

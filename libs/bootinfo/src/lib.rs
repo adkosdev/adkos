@@ -393,6 +393,49 @@ impl MemoryRegion {
     }
 }
 
+/// Marks the loader's memory among `regions[..len]` that lies in `pages`
+/// pages at `start` as the kernel's and returns the new length. A region it
+/// splits puts the loader's pieces left over in the slots after `len`; when
+/// they run out, the whole region becomes the kernel's, which wastes memory
+/// but never lets the kernel reuse its own pages.
+pub fn claim(regions: &mut [MemoryRegion], len: usize, start: u64, pages: u64) -> usize {
+    let end = start.saturating_add(pages.saturating_mul(PAGE_SIZE));
+    let (room, mut grown) = (regions.len(), len);
+    for index in 0..len {
+        let Some(region) = regions.get_mut(index) else {
+            break;
+        };
+        let whole = *region;
+        let (from, to) = (whole.start.max(start), whole.end().min(end));
+        if whole.kind != MemoryKind::Bootloader || from >= to {
+            continue;
+        }
+        let left = [(whole.start, from), (to, whole.end())]
+            .map(|(low, high)| (low < high).then_some((low, high)));
+        let needed = left.iter().flatten().count();
+        if grown.saturating_add(needed) > room {
+            region.kind = MemoryKind::Kernel;
+            continue;
+        }
+        *region = piece(from, to, MemoryKind::Kernel);
+        for (left_start, left_end) in left.into_iter().flatten() {
+            if let Some(slot) = regions.get_mut(grown) {
+                *slot = piece(left_start, left_end, MemoryKind::Bootloader);
+                grown = grown.saturating_add(1);
+            }
+        }
+    }
+    grown
+}
+
+const fn piece(start: u64, end: u64, kind: MemoryKind) -> MemoryRegion {
+    MemoryRegion {
+        start,
+        pages: end.saturating_sub(start) / PAGE_SIZE,
+        kind,
+    }
+}
+
 pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     regions.sort_unstable_by_key(|region| region.start);
     let mut len: usize = 0;
@@ -487,6 +530,56 @@ mod tests {
 
     const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
         MemoryRegion { start, pages, kind }
+    }
+
+    #[test]
+    fn claim_splits_the_loader_memory_around_the_kernel_pages() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Bootloader),
+            region(0x8000, 2, MemoryKind::Usable),
+            region(0, 0, MemoryKind::Reserved),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = claim(&mut regions, 2, 0x2000, 8);
+        let len = normalize(&mut regions[..len]);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Bootloader),
+                region(0x2000, 6, MemoryKind::Kernel),
+                region(0x8000, 2, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn claim_without_room_gives_the_kernel_the_whole_region() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Bootloader),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        assert_eq!(claim(&mut regions, 1, 0x2000, 2), 1);
+        assert_eq!(regions[0], region(0x0000, 8, MemoryKind::Kernel));
+        let mut regions = [region(0x0000, 8, MemoryKind::Bootloader)];
+        assert_eq!(claim(&mut regions, 1, 0x0000, 8), 1);
+        assert_eq!(regions, [region(0x0000, 8, MemoryKind::Kernel)]);
+    }
+
+    #[test]
+    fn claim_leaves_other_kinds_and_ranges_alone() {
+        let mut regions = [
+            region(0x0000, 2, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Bootloader),
+        ];
+        assert_eq!(claim(&mut regions, 2, 0x0000, 2), 2);
+        assert_eq!(claim(&mut regions, 2, 0x2000, 0), 2);
+        assert_eq!(
+            regions,
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Bootloader),
+            ]
+        );
     }
 
     #[test]

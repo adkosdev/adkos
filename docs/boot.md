@@ -9,8 +9,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    `\adkos\signature` and refuses to go on unless the signature verifies (see
    "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
    no segment may be writable and executable) and copies it to physical pages
-   the firmware picks. Kernel pages get their own UEFI memory type so they are
-   recognised in the final map.
+   the firmware picks. Kernel pages are ordinary loader data, as some
+   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   OS; the loader notes them and marks them as the kernel's in the map it
+   hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
    keeps it on the screen for 60 seconds before it returns to the firmware,
    since many firmwares clear the screen at once with a message of their own
@@ -769,8 +771,8 @@ Until ExitBootServices the firmware alone guards memory from DMA. The loader
 then keeps every IOMMU unit blocking until the kernel takes it over:
 
 - **Before ExitBootServices**, with the kernel and initrd already read, it
-  builds tables for each VT-d unit of segment 0 in pages of the kernel's own
-  memory type, which the kernel never reuses: a root table that lists no
+  builds tables for each VT-d unit of segment 0 in pages it marks as the
+  kernel's, which the kernel never reuses: a root table that lists no
   device, so every device faults, except each device a reserved memory region
   (RMRR) of the DMAR table lists, which is mapped to that region at the
   region's own address, as the firmware needs for an integrated GPU's stolen
