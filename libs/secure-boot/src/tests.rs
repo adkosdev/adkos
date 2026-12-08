@@ -61,6 +61,10 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Every cut or damaged byte of a log or certificate is tried on the host;
+/// Miri, thousands of times slower, tries one in this many.
+const MIRI_STRIDE: usize = if cfg!(miri) { 61 } else { 1 };
+
 #[test]
 fn the_hash_skips_the_checksum_and_the_certificates_and_orders_sections() {
     let image = image();
@@ -913,7 +917,7 @@ fn a_keys_certificate_gives_the_key_back() {
     let at = certificate.len() / 2;
     changed[at] ^= 1;
     assert!(SecureBootKey::from_certificate(&changed).is_none());
-    for len in 0..certificate.len() {
+    for len in (0..certificate.len()).step_by(MIRI_STRIDE) {
         assert!(SecureBootKey::from_certificate(&certificate[..len]).is_none());
     }
     assert!(SecureBootKey::from_certificate(&[0x30, 0x84, 0, 0, 0, 1, 0]).is_none());
@@ -1216,10 +1220,10 @@ fn a_log_the_tpm_does_not_vouch_for_gives_no_key() {
 #[test]
 fn a_damaged_secure_boot_log_never_panics() {
     let (log, pcr7) = pcr7_log(&secure_boot_entries(1, &enrolled_pk()));
-    for len in 0..log.len() {
+    for len in (0..log.len()).step_by(MIRI_STRIDE) {
         assert!(enrolled_key(&log[..len], &pcr7).is_none());
     }
-    for at in (0..log.len()).step_by(7) {
+    for at in (0..log.len()).step_by(7 * MIRI_STRIDE) {
         for byte in [0, 1, 0x7f, 0xff] {
             let mut damaged = log.clone();
             damaged[at] = byte;
