@@ -109,8 +109,8 @@ to install on a disk, it:
 3. asks to restart; on first boot `files` formats the data partition
    encrypted and `users` seals it, as a scratch disk is formatted today.
 
-From then on `files` refuses a plain volume, every seal is made in the
-current format, and `users` stages Secure Boot on every boot with it off.
+`files` never mounts a plain volume, every seal is made in the current
+format, and `users` stages Secure Boot on every boot with it off.
 
 ## Disks made before the installer
 
@@ -121,7 +121,8 @@ a seal without an auth value or the release index, a seal whose header
 does not record the release index's writer, or a header holding a boot
 record of one digest of PCRs 4 and 7, makes `users` refuse the volume
 (`users unavailable reason=older disk format: install again`), and the
-disk is left as it is. Converting them in place would be
+disk is left as it is. A plain disk is skipped (`files found no file
+system`). Converting them in place would be
 code kept only for test disks, against the rule that nothing is added that
 has to be removed later.
 
@@ -165,5 +166,6 @@ Each step is a small pull request with its own scenario.
    raised values alone again; see
    [TPM hardening](tpm.md#rollback)).
 7. The installer program, and refusing plain volumes and old seals (old
-   seals and boot records done: `users` refuses them, see
+   seals, boot records and plain volumes done: `users` refuses the first
+   two and `files` skips the last, see
    [Disks made before the installer](#disks-made-before-the-installer)).

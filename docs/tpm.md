@@ -129,10 +129,9 @@ sealed from now on, as far as the TPM allows:
    HMAC session to the primary the seal pins, and `users` checks the response
    HMAC, which only the TPM can make. While gap 2 is open, an attacker who
    unseals the machine secret can still build a disk header whose seal pins a
-   primary of their own, and answer for it. Such a device can still say that
-   no counter exists, which an error answer cannot prove, so a plain volume
-   is accepted; the installer's rule that every disk is encrypted closes
-   that.
+   primary of their own, and answer for it. Saying that no counter exists
+   gains such a device nothing: every volume is encrypted, so `files` never
+   mounts a plain one.
 
 ## Order of work
 

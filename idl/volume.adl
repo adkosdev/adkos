@@ -10,8 +10,6 @@ protocol volume = 9 @since(0) {
 
     enum Failure : u32 { refused = 1 }
 
-    /// No volume is encrypted.
-    @0 none() -> () ! Failure;
     /// A key for a new volume, and the header to store in it.
     @1 new() -> (key: bytes<KEY>, header: bytes<MAX_HEADER>, epoch: u64) ! Failure;
     /// The key of a volume, from the header stored in it. When `replaceable`,

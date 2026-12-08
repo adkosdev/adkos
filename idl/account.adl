@@ -15,8 +15,6 @@ protocol account = 8 @since(0) {
 
     /// What the encrypted disk needs before the shell starts.
     enum Disk : u8 {
-        /// No disk is encrypted.
-        none = 0,
         /// The encrypted disk is open.
         open = 1,
         /// A new disk waits for `setup`.
@@ -51,9 +49,6 @@ protocol account = 8 @since(0) {
         /// The TPM no longer releases the disk's secret: only the recovery
         /// code opens it.
         tpm_changed = 19,
-        /// Only the machine's owner, with the disk password or the disk
-        /// recovery code, does this; a disk without encryption has no owner.
-        not_owner = 20,
         /// The TPM changed, a new TPM or a new measured boot: the disk
         /// recovery code seals the disk to it again with `reseal`.
         reseal = 21,

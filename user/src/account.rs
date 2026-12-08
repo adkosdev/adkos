@@ -47,7 +47,6 @@ pub const fn reason(failure: Failure) -> &'static str {
         Failure::Unavailable => "unavailable",
         Failure::WeakPassword => "weak password, use eight characters with letters and digits",
         Failure::TpmChanged => "tpm changed, type the recovery code",
-        Failure::NotOwner => "only the owner, with the disk password or recovery code",
         Failure::BootOptions => {
             "boot options keep the tpm secret: remove them or type the recovery code"
         }

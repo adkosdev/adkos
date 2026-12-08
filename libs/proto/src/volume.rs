@@ -61,55 +61,6 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     }
 }
 
-/// No volume is encrypted.
-///
-/// Fails with [`Failure`].
-pub const NONE: u32 = 0;
-
-/// The request of [`NONE`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct NoneRequest;
-
-impl wire::Wire<'_> for NoneRequest {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NoneRequest {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
-/// The response to [`NONE`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[non_exhaustive]
-pub struct NoneResponse;
-
-impl wire::Wire<'_> for NoneResponse {
-    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        Ok(())
-    }
-
-    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
-        Ok(Self)
-    }
-}
-
-#[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for NoneResponse {
-    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        Self
-    }
-}
-
 /// A key for a new volume, and the header to store in it.
 ///
 /// Fails with [`Failure`].
@@ -396,7 +347,6 @@ impl wire::arbitrary::Arbitrary<'_> for AdvanceResponse {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Request<'a> {
-    None(NoneRequest),
     New(NewRequest),
     Open(OpenRequest<'a>),
     Advance(AdvanceRequest),
@@ -407,7 +357,6 @@ impl<'a> Request<'a> {
     #[must_use]
     pub const fn method(&self) -> u32 {
         match self {
-            Self::None(_) => NONE,
             Self::New(_) => NEW,
             Self::Open(_) => OPEN,
             Self::Advance(_) => ADVANCE,
@@ -425,7 +374,6 @@ impl<'a> Request<'a> {
             return Err(wire::Error::Header);
         }
         match header.method {
-            NONE => wire::decode(body, handles, level).map(Self::None),
             NEW => wire::decode(body, handles, level).map(Self::New),
             OPEN => wire::decode(body, handles, level).map(Self::Open),
             ADVANCE => wire::decode(body, handles, level).map(Self::Advance),
@@ -448,7 +396,6 @@ impl<'a> Request<'a> {
             transaction,
         };
         match self {
-            Self::None(body) => wire::message(header, body, level, bytes, handles),
             Self::New(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Advance(body) => wire::message(header, body, level, bytes, handles),
@@ -459,11 +406,10 @@ impl<'a> Request<'a> {
 #[cfg(feature = "arbitrary")]
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
-            1 => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            3 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
-            _ => Self::None(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        match source.pick(&[true, true, true]) {
+            1 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Advance(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -491,8 +437,6 @@ mod tests {
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
             round_trip!(Failure::Refused, level);
-            round_trip!(NoneRequest, level);
-            round_trip!(NoneResponse, level);
             round_trip!(NewRequest, level);
             round_trip!(NewResponse::default(), level);
             round_trip!(OpenRequest::default(), level);
@@ -514,7 +458,6 @@ mod tests {
     #[test]
     fn every_request_decodes_by_its_ordinal() {
         let messages = [
-            Request::None(NoneRequest),
             Request::New(NewRequest),
             Request::Open(OpenRequest::default()),
             Request::Advance(AdvanceRequest),
