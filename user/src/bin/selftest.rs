@@ -5,7 +5,7 @@
 //! quiet it adds the log, without the shell's lines and with network
 //! addresses scrubbed, as a report to
 //! the reports zone of the USB stick, if there is one, and says whether it
-//! did.
+//! did. When it did not, it shows the USB driver's last lines instead.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -13,6 +13,7 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_user::block::{Client, Disk};
@@ -63,16 +64,53 @@ fn main(shell: u64) -> u64 {
         tally.checks, tally.failed
     ));
     show("saving the report");
-    let saved = match save(shell) {
+    let saved = save(shell);
+    show(match &saved {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
         Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
         Err(Saving::Report(Fault::TooLong)) => "report not saved: the log is too long",
         Err(Saving::Report(Fault::Disk)) => "report not saved: the stick failed",
         Err(Saving::Log) => "report not saved: the log could not be read",
-    };
-    show(saved);
+    });
+    if saved.is_err() {
+        show_usb_lines(shell);
+    }
     0
+}
+
+/// The most lines of the USB driver shown when the report cannot be saved.
+const USB_LINES: usize = 12;
+
+/// Shows the last `USB_LINES` lines the USB driver logged, without the
+/// shell's lines and with network addresses scrubbed as in the report, so
+/// a machine whose stick or keyboard is not found says why on its screen.
+fn show_usb_lines(shell: u64) {
+    let Ok(log) = read_all() else {
+        return;
+    };
+    let log = report::scrub(&report::leave_out(&log, shell));
+    let lines: Vec<&[u8]> = log
+        .split(|&byte| byte == b'\n')
+        .filter_map(usb_line)
+        .collect();
+    let first = lines.len().saturating_sub(USB_LINES);
+    for line in lines.iter().skip(first) {
+        show(&String::from_utf8_lossy(line));
+    }
+}
+
+/// What a process wrote on a console line of the log, if it starts with
+/// `xhci `, as every line of the USB driver does. Only the kernel's console
+/// lines count, since the kernel keeps their text to printable ASCII.
+fn usb_line(line: &[u8]) -> Option<&[u8]> {
+    let id_and_text = line.strip_prefix(b"adkos: process ")?;
+    let digits = id_and_text
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let text = id_and_text.get(digits..)?.strip_prefix(b" says ")?;
+    text.starts_with(b"xhci ").then_some(text)
 }
 
 /// Why the report was not saved.

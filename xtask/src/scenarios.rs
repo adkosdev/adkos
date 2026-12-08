@@ -182,6 +182,10 @@ const SCENARIOS: [(&str, Check); 35] = [
         shows_every_check_in_selftest,
     ),
     (
+        "shows_the_usb_lines_when_no_stick_takes_the_report",
+        shows_the_usb_lines_when_no_stick_takes_the_report,
+    ),
+    (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
     ),
@@ -1073,6 +1077,18 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     if !header_ok || !report.contains("adkos: machine QEMU ") || !report.contains("ok   stress") {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());
     }
+    Ok(())
+}
+
+/// A stick without a reports zone keeps the report, so `selftest` shows the
+/// USB driver's lines, which say why.
+fn shows_the_usb_lines_when_no_stick_takes_the_report(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf()).usb_storage();
+    fs::write(machine.disk(), vec![0_u8; 1 << 20])?;
+    let mut session = machine.boot()?;
+    session.sees("adkos: process 19 says report not saved: no stick with a reports zone")?;
+    session.sees("adkos: process 19 says xhci found no reports zone")?;
     Ok(())
 }
 
