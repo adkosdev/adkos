@@ -1582,7 +1582,7 @@ echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
-and counter, destroying their keys, and `rm /user/<name>/<file>` erases one
+and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
 file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
