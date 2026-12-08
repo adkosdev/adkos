@@ -188,9 +188,10 @@ pub fn claim(owner: u32) -> Option<u8> {
     Some(FIRST_DEVICE.saturating_add(slot as u8))
 }
 
-pub fn take(vector: u8) -> bool {
+/// Whether device interrupt `vector` arrived since the last call, clearing it.
+pub fn take(vector: u32) -> bool {
     PENDING
-        .get(usize::from(vector.wrapping_sub(FIRST_DEVICE)))
+        .get(vector.wrapping_sub(u32::from(FIRST_DEVICE)) as usize)
         .is_some_and(|pending| pending.swap(false, Ordering::AcqRel))
 }
 
