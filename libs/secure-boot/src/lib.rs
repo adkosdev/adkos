@@ -5,7 +5,8 @@
 //! ([`SecureBootKey`], [`image_digest`]), and the authenticated writes of
 //! `PK`, `KEK` and `db` ([`Update`], holding the signature lists that
 //! [`certificate_list`] and [`hash_list`] make), and the loader the
-//! firmware measured ([`measured`]). The crate holds no private
+//! firmware measured ([`measured`]), put together in what a machine stages
+//! to enrol its key ([`enrol`]). The crate holds no private
 //! key: it hands out each SHA-256 digest for the TPM to sign and builds the
 //! result around the signature.
 //!
@@ -25,9 +26,12 @@ use alloc::vec::Vec;
 use adkos_crypto::Sha256;
 
 pub use sign::{RSA_SIZE, SecureBootKey, image_digest};
-pub use variable::{ATTRIBUTES, Time, Update, Variable, certificate_list, hash_list};
+pub use variable::{
+    ATTRIBUTES, ENROLMENT_TIME, Time, Update, Variable, certificate_list, hash_list,
+};
 
 mod der;
+pub mod enrol;
 pub mod measured;
 mod sign;
 pub mod staging;

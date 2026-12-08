@@ -91,6 +91,19 @@ impl Variable {
     }
 }
 
+/// The time stamp of every enrolment write, 2026-01-01 00:00:00. The
+/// firmware only asks that a write be later than the value it replaces,
+/// and the loader writes only in setup mode, where there is none, so a
+/// fixed stamp lets the same key stage the same bytes on every boot.
+pub const ENROLMENT_TIME: Time = Time {
+    year: 2026,
+    month: 1,
+    day: 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+};
+
 /// An `EFI_TIME` in UTC, the only fields an authenticated write may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Time {
