@@ -348,6 +348,10 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
 /// A plain load, which compiles to one instruction and calls nothing, so
 /// KASAN can read its own state without checking it.
 #[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
 #[inline(always)]
 pub fn plain_load(cell: &AtomicU64) -> u64 {
     let value;
@@ -360,6 +364,10 @@ pub fn plain_load(cell: &AtomicU64) -> u64 {
 
 /// The current stack pointer.
 #[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
 #[inline(always)]
 pub fn stack_pointer() -> u64 {
     let rsp: u64;
@@ -371,6 +379,10 @@ pub fn stack_pointer() -> u64 {
 /// The current frame pointer. KASAN builds keep frame pointers, and each
 /// frame starts with the caller's frame pointer and then its return address.
 #[cfg(kasan)]
+#[expect(
+    clippy::inline_always,
+    reason = "KASAN's checks must not call into instrumented code"
+)]
 #[inline(always)]
 pub fn frame_pointer() -> u64 {
     let rbp: u64;

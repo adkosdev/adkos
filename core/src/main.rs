@@ -228,7 +228,7 @@ impl Platform for Machine {
         if !table.is_multiple_of(16) {
             return None;
         }
-        let entry = with_exposed_provenance_mut::<u32>(map_page(table)? as usize);
+        let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
         let vector = arch::claim_vector(owner)?;
         let address = iommu::message_address(pci, vector)?;
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
@@ -274,7 +274,7 @@ fn place_registers(random: Option<u64>) {
 
 /// Maps the page of device registers at `physical` and returns the address
 /// of `physical` in it.
-fn map_page(physical: u64) -> Option<u64> {
+fn map_register_page(physical: u64) -> Option<u64> {
     let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
     let end = REGISTERS
         .load(Ordering::Relaxed)

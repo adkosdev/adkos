@@ -7,9 +7,9 @@ use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::Topology;
 
+use super::PAGE;
 use crate::sync::SpinLock;
 
-const PAGE: u64 = 4096;
 /// The top of the 32-bit space, which x86 chipsets keep for their own
 /// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
 /// the firmware's flash.
@@ -64,7 +64,7 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
     let topology = (*ROUTING.lock())?;
     let route = *topology.isa.get(usize::from(line))?;
     for controller in topology.controllers.iter().flatten() {
-        let Some(window) = crate::map_page(controller.address) else {
+        let Some(window) = crate::map_register_page(controller.address) else {
             continue;
         };
         let apic = IoApic(with_exposed_provenance_mut(window as usize));

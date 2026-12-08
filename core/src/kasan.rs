@@ -11,7 +11,7 @@
 //! frees, and a frame freed to the frame allocator is poisoned in the window
 //! until it is handed out again.
 //!
-//! The checks read their state through `read`, never through `core`: `core`
+//! The checks read their state through `arch::plain_load`, never through `core`: `core`
 //! is instrumented too, and its calls would come straight back here.
 
 #![expect(
