@@ -263,7 +263,6 @@ impl Disk for Sparse {
     }
 }
 
-/// Writes both copies of the GPT holding `entries`, and the protective MBR.
 pub fn states(path: &Path) -> Result<Vec<Slot>> {
     let bytes = fs::read(path)?;
     let mut disk = File(

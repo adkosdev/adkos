@@ -4,8 +4,8 @@ use core::ops::Range;
 use std::vec;
 use std::vec::Vec;
 
-use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, seal, table};
-use crate::{BLOCK, Disk, TABLE_BUFFER, Table};
+use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table};
+use crate::{BLOCK, Disk, Header, TABLE_BUFFER, Table};
 
 struct Memory(Vec<u8>);
 
@@ -51,7 +51,7 @@ fn partitions_follow_each_other_on_aligned_starts() {
     let mut entries = [0; TABLE];
     let (starts, blocks) = table(&mut entries, &parts([100, 3000, 3000, 8192, 50])).unwrap();
     assert_eq!(starts, [2048, 4096, 8192, 12288, 20480]);
-    assert_eq!(blocks, 22528 + 33);
+    assert_eq!(blocks, 20480 + 50 + 33);
 }
 
 #[test]
@@ -87,4 +87,62 @@ fn a_disk_too_small_for_its_tables_is_refused() {
     let entries = [0; TABLE];
     let mut disk = memory(40);
     assert_eq!(seal(&mut disk, &entries, [0; 16]), None);
+}
+
+#[test]
+fn a_disk_smaller_than_its_partitions_is_refused() {
+    let mut entries = [0; TABLE];
+    let (_, blocks) = table(&mut entries, &parts([8, 8, 8, 8, 8])).unwrap();
+    let mut disk = memory(blocks - 1);
+    assert_eq!(seal(&mut disk, &entries, [0; 16]), None);
+    assert!(disk.0.iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn the_backup_table_ends_the_disk_and_reads_back_alone() {
+    let mut entries = [0; TABLE];
+    let (starts, blocks) = table(&mut entries, &parts([8, 8, 8, 8, 8])).unwrap();
+    let mut disk = memory(blocks + 1000);
+    seal(&mut disk, &entries, *b"disk-guid-123456").unwrap();
+    let last = blocks + 999;
+    let mut block = [0; BLOCK];
+    assert!(disk.read(last, &mut block));
+    let backup = Header::parse(&block, last).unwrap();
+    assert_eq!(
+        (
+            backup.alternate,
+            backup.entries,
+            backup.first_usable,
+            backup.last_usable
+        ),
+        (1, last - 32, 34, last - 33)
+    );
+    assert!(disk.write(1, &[0; BLOCK]));
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let read = Table::load(&mut disk, &mut buffer).unwrap();
+    assert_eq!(read.partition(4).unwrap().first, starts[4]);
+}
+
+#[test]
+fn the_protective_mbr_covers_the_disk_as_far_as_32_bits_reach() {
+    let mbr = protective_mbr(1000);
+    assert_eq!(
+        &mbr[446..462],
+        &[
+            0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0xe8, 3, 0, 0
+        ]
+    );
+    assert_eq!(&mbr[510..], &[0x55, 0xaa]);
+    let huge = protective_mbr(u64::from(u32::MAX) + 5);
+    assert_eq!(&huge[458..462], &[0xff; 4]);
+}
+
+#[test]
+fn the_data_partition_takes_the_rest_of_the_disk() {
+    let disk = 1 << 20;
+    let data = rest(disk, [100, 3000, 3000, 8192]).unwrap();
+    let mut entries = [0; TABLE];
+    let (_, blocks) = table(&mut entries, &parts([100, 3000, 3000, 8192, data])).unwrap();
+    assert_eq!(blocks, disk);
+    assert_eq!(rest(20480 + 33, [100, 3000, 3000, 8192]), None);
 }
