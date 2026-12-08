@@ -21,7 +21,8 @@ pub const ATTRIBUTES: u32 = 0x01 | 0x02 | 0x04 | 0x20;
 
 const DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
 
-const GLOBAL_VARIABLE: [u8; 16] = guid(
+/// `EFI_GLOBAL_VARIABLE`, the vendor of `PK`, `KEK` and `SecureBoot`.
+pub(crate) const GLOBAL_VARIABLE: [u8; 16] = guid(
     0x8be4_df61,
     0x93ca,
     0x11d2,
@@ -246,6 +247,14 @@ impl SecureBootKey {
 #[must_use]
 pub fn certificate_list(certificate: &[u8]) -> Option<Vec<u8>> {
     signature_list(CERT_X509, &[certificate])
+}
+
+/// The certificate in `list` when `list` is exactly the signature list
+/// [`certificate_list`] makes of it.
+#[must_use]
+pub(crate) fn listed_certificate(list: &[u8]) -> Option<&[u8]> {
+    let certificate = list.get(LIST_HEADER_SIZE.checked_add(OWNER_SIZE)?..)?;
+    (certificate_list(certificate)? == list).then_some(certificate)
 }
 
 /// A signature list of SHA-256 image hashes, as `db` takes images that are

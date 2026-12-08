@@ -130,7 +130,11 @@ Each step is a small pull request with its own scenario.
    `enrols_its_own_secure_boot_key_with_a_tpm` scenario on OVMF's Secure
    Boot firmware stages, enrols, boots the signed loader with Secure Boot
    on, and sees the unsigned loader refused).
-5. The reseal after enrolment ([Secure Boot](secure-boot.md#enrolment)).
+5. The reseal after enrolment (done: on the first boot with Secure Boot
+   on, the `enrols_its_own_secure_boot_key_with_a_tpm` scenario reseals
+   with the recovery code, keeps the enrolled key, and opens the disk with
+   the password alone on the next boot; see
+   [Secure Boot](secure-boot.md#enrolment)).
 6. A raise cut short by a power loss falls back to the previous header
    copy, which `files` keeps.
 7. The installer program, and refusing plain volumes and old seals.

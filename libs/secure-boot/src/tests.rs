@@ -817,3 +817,179 @@ fn the_written_value_follows_the_time_and_certificate() {
     assert_eq!(enrol::written_value(&write), Some(&[1, 2, 3][..]));
     assert_eq!(enrol::written_value(&write[..17]), None);
 }
+
+#[test]
+fn a_keys_certificate_gives_the_key_back() {
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    assert_eq!(der::rsa_modulus(&certificate), Some([0xab; RSA_SIZE]));
+    let certified = SecureBootKey::certified_by(&certificate).unwrap();
+    assert_eq!(certified.modulus(), &[0xab; RSA_SIZE]);
+    let mut changed = certificate.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(SecureBootKey::certified_by(&changed).is_some());
+    let at = certificate.len() / 2;
+    changed[at] ^= 1;
+    assert!(SecureBootKey::certified_by(&changed).is_none());
+    for len in 0..certificate.len() {
+        assert!(SecureBootKey::certified_by(&certificate[..len]).is_none());
+    }
+    assert!(SecureBootKey::certified_by(&[0x30, 0x84, 0, 0, 0, 1, 0]).is_none());
+}
+
+#[test]
+fn a_listed_certificate_is_the_one_list_that_holds_it_alone() {
+    let certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    let list = certificate_list(&certificate).unwrap();
+    assert_eq!(
+        crate::variable::listed_certificate(&list),
+        Some(&certificate[..])
+    );
+    let two = [&list[..], &list].concat();
+    assert_eq!(crate::variable::listed_certificate(&two), None);
+    assert_eq!(crate::variable::listed_certificate(&list[1..]), None);
+    let hashes = hash_list(&[[1; 32]]).unwrap();
+    assert_eq!(crate::variable::listed_certificate(&hashes), None);
+    assert_eq!(crate::variable::listed_certificate(&[]), None);
+}
+
+const VARIABLE_CONFIG: u32 = 0x8000_0001;
+const SEPARATOR: u32 = 0x0000_0004;
+const NO_ACTION: u32 = 0x0000_0003;
+const GLOBAL_VARIABLE: &str = "61dfe48bca93d211aa0d00e098032b8c";
+
+/// A `UEFI_VARIABLE_DATA` of the variable `name` under `vendor`.
+fn variable_data(vendor: &[u8], name: &str, value: &[u8]) -> Vec<u8> {
+    let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut data = vendor.to_vec();
+    data.extend_from_slice(&u64::try_from(name.len() / 2).unwrap().to_le_bytes());
+    data.extend_from_slice(&u64::try_from(value.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&name);
+    data.extend_from_slice(value);
+    data
+}
+
+fn global(name: &str, value: &[u8]) -> Vec<u8> {
+    variable_data(&hex(GLOBAL_VARIABLE), name, value)
+}
+
+/// A PCR 7 entry, as a type, its data and the SHA-256 digest it extends.
+type Entry = (u32, Vec<u8>, [u8; 32]);
+
+/// An entry whose digest covers its data, as firmware measures a variable.
+fn measured(kind: u32, data: Vec<u8>) -> Entry {
+    let digest = sha256(&data);
+    (kind, data, digest)
+}
+
+/// A crypto-agile event log of `entries` in PCR 7, with a SHA-1 digest
+/// beside each SHA-256 one, and the SHA-256 PCR 7 they extend to.
+fn pcr7_log(entries: &[Entry]) -> (Vec<u8>, [u8; 32]) {
+    let mut log = event_log(&[]);
+    let mut pcr7 = [0; 32];
+    for (kind, data, digest) in entries {
+        log.extend_from_slice(&7u32.to_le_bytes());
+        log.extend_from_slice(&kind.to_le_bytes());
+        log.extend_from_slice(&2u32.to_le_bytes());
+        log.extend_from_slice(&SHA1.to_le_bytes());
+        log.extend_from_slice(&[0x11; 20]);
+        log.extend_from_slice(&SHA256.to_le_bytes());
+        log.extend_from_slice(digest);
+        log.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        log.extend_from_slice(data);
+        if *kind != NO_ACTION {
+            pcr7 = sha256(&[pcr7, *digest].concat());
+        }
+    }
+    (log, pcr7)
+}
+
+/// What firmware measures into PCR 7 with Secure Boot `on` and `pk`.
+fn secure_boot_entries(on: u8, pk: &[u8]) -> Vec<Entry> {
+    std::vec![
+        measured(VARIABLE_CONFIG, global("SecureBoot", &[on])),
+        measured(VARIABLE_CONFIG, global("PK", pk)),
+        measured(VARIABLE_CONFIG, global("KEK", pk)),
+        measured(NO_ACTION, b"no action".to_vec()),
+        measured(SEPARATOR, std::vec![0; 4]),
+    ]
+}
+
+fn enrolled_pk() -> Vec<u8> {
+    certificate_list(&key().certificate(&[0x5a; RSA_SIZE])).unwrap()
+}
+
+fn enrolled(entries: &[Entry]) -> Option<[u8; RSA_SIZE]> {
+    let (log, pcr7) = pcr7_log(entries);
+    measured::enrolled_key(&log, &pcr7).map(|key| *key.modulus())
+}
+
+#[test]
+fn secure_boot_on_with_our_pk_gives_the_enrolled_key() {
+    let entries = secure_boot_entries(1, &enrolled_pk());
+    assert_eq!(enrolled(&entries), Some([0xab; RSA_SIZE]));
+    let (mut log, pcr7) = pcr7_log(&entries);
+    let other = event_log(&[(4, APPLICATION, &[(SHA256, 2)])]);
+    log.extend_from_slice(&other[34..]);
+    assert!(measured::enrolled_key(&log, &pcr7).is_some());
+}
+
+#[test]
+fn secure_boot_off_or_another_pk_gives_no_key() {
+    assert_eq!(enrolled(&secure_boot_entries(0, &enrolled_pk())), None);
+    assert_eq!(enrolled(&secure_boot_entries(2, &enrolled_pk())), None);
+    assert_eq!(enrolled(&secure_boot_entries(1, &[])), None);
+    let mut other = SecureBootKey::new([0xcd; RSA_SIZE]).certificate(&[0x5a; RSA_SIZE]);
+    let another_machine = certificate_list(&other).unwrap();
+    let entries = secure_boot_entries(1, &another_machine);
+    assert_eq!(enrolled(&entries), Some([0xcd; RSA_SIZE]));
+    other[20] ^= 1;
+    let foreign = certificate_list(&other).unwrap();
+    assert_eq!(enrolled(&secure_boot_entries(1, &foreign)), None);
+    let two = [enrolled_pk(), enrolled_pk()].concat();
+    assert_eq!(enrolled(&secure_boot_entries(1, &two)), None);
+    let mut entries = secure_boot_entries(1, &enrolled_pk());
+    entries.remove(0);
+    assert_eq!(enrolled(&entries), None);
+    let mut elsewhere = secure_boot_entries(1, &enrolled_pk());
+    elsewhere[0] = measured(VARIABLE_CONFIG, variable_data(&[0; 16], "SecureBoot", &[1]));
+    assert_eq!(enrolled(&elsewhere), None);
+}
+
+#[test]
+fn a_log_the_tpm_does_not_vouch_for_gives_no_key() {
+    let entries = secure_boot_entries(1, &enrolled_pk());
+    let (log, pcr7) = pcr7_log(&entries);
+    let mut other_pcr7 = pcr7;
+    other_pcr7[0] ^= 1;
+    assert!(measured::enrolled_key(&log, &other_pcr7).is_none());
+    assert!(measured::enrolled_key(&log, &pcr7[..31]).is_none());
+    let mut lying = entries.clone();
+    lying[0].1 = global("SecureBoot", &[1]);
+    lying[0].2 = sha256(&global("SecureBoot", &[0]));
+    assert_eq!(enrolled(&lying), None);
+    let mut twice = entries.clone();
+    twice.push(measured(VARIABLE_CONFIG, global("SecureBoot", &[1])));
+    assert_eq!(enrolled(&twice), None);
+    let (shown, _) = pcr7_log(&entries[..2]);
+    assert!(measured::enrolled_key(&shown, &pcr7).is_none());
+    let sha1_only = event_log(&[(7, VARIABLE_CONFIG, &[(SHA1, 1)])]);
+    let (_, empty) = pcr7_log(&[]);
+    assert!(measured::enrolled_key(&sha1_only, &empty).is_none());
+    assert!(measured::enrolled_key(&log[..log.len() - 1], &pcr7).is_none());
+    assert!(measured::enrolled_key(&[], &empty).is_none());
+}
+
+#[test]
+fn a_damaged_secure_boot_log_never_panics() {
+    let (log, pcr7) = pcr7_log(&secure_boot_entries(1, &enrolled_pk()));
+    for len in 0..log.len() {
+        assert!(measured::enrolled_key(&log[..len], &pcr7).is_none());
+    }
+    for at in (0..log.len()).step_by(7) {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut damaged = log.clone();
+            damaged[at] = byte;
+            let _ = measured::enrolled_key(&damaged, &pcr7);
+        }
+    }
+}

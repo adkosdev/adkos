@@ -1,9 +1,14 @@
-//! The loader the firmware measured, from the TPM event log in the TCG2
-//! crypto-agile format (TCG PC Client Platform Firmware Profile, 10.2).
+//! The loader the firmware measured, and the Secure Boot key it enforces,
+//! from the TPM event log in the TCG2 crypto-agile format (TCG PC Client
+//! Platform Firmware Profile, 10.2).
 
 use alloc::vec::Vec;
 
 use adkos_bootinfo::{digest_size, event_size};
+use adkos_crypto::sha256;
+
+use crate::SecureBootKey;
+use crate::variable::{GLOBAL_VARIABLE, listed_certificate};
 
 /// The register the firmware measures every UEFI application into.
 const APPLICATION_PCR: u32 = 4;
@@ -24,6 +29,18 @@ const PCI_NODE: [u8; 2] = [1, 1];
 const ROM_OFFSET_NODE: [u8; 2] = [4, 8];
 const FILE_PATH_NODE: [u8; 2] = [4, 4];
 const END_NODE: [u8; 2] = [0x7f, 0xff];
+/// The register the firmware measures the Secure Boot state into.
+const SECURE_BOOT_PCR: u32 = 7;
+/// `EV_NO_ACTION`: an entry that extends no register.
+const NO_ACTION: u32 = 3;
+/// `EV_EFI_VARIABLE_DRIVER_CONFIG`: the value of a Secure Boot variable.
+const VARIABLE_CONFIG: u32 = 0x8000_0001;
+/// Where a `UEFI_VARIABLE_DATA` gives the length of the variable's name,
+/// in UTF-16 units, and of its value, after the vendor GUID, and where the
+/// name starts.
+const NAME_LENGTH_AT: usize = 16;
+const VALUE_LENGTH_AT: usize = 24;
+const NAME_AT: usize = 32;
 /// `TPM_ALG_SHA256`.
 const SHA256: u16 = 0x000b;
 /// Where an entry's digests start: after its register, type and count.
@@ -81,6 +98,90 @@ pub fn option_roms(log: &[u8]) -> Vec<[u8; 32]> {
     roms
 }
 
+/// The key whose certificate is `PK`, when `log` shows the firmware
+/// measured Secure Boot on and `PK` exactly the signature list that holds
+/// that certificate alone, as enrolment writes it. The log is only the
+/// loader's copy, so it counts only as far as the TPM vouches for it: its
+/// PCR 7 entries, extended in order from zero in the SHA-256 bank, must
+/// give `pcr7`, the TPM's SHA-256 PCR 7, and the entries of `SecureBoot`
+/// and `PK` must hold the data their digest covers. `None` otherwise, or
+/// when either variable is measured other than once.
+#[must_use]
+pub fn enrolled_key(log: &[u8], pcr7: &[u8]) -> Option<SecureBootKey> {
+    let state = secure_boot_state(log, pcr7)?;
+    if state.secure_boot? != [1] {
+        return None;
+    }
+    SecureBootKey::certified_by(listed_certificate(state.platform_key?)?)
+}
+
+/// The values of `SecureBoot` and `PK` the firmware measured into PCR 7.
+#[derive(Default)]
+struct SecureBootState<'a> {
+    secure_boot: Option<&'a [u8]>,
+    platform_key: Option<&'a [u8]>,
+}
+
+impl<'a> SecureBootState<'a> {
+    /// Notes the value in `data`, a `UEFI_VARIABLE_DATA` measured with
+    /// `digest`, when the variable is `SecureBoot` or `PK`; false when it
+    /// is one of them but `digest` does not cover `data` or the variable
+    /// was noted already.
+    fn note(&mut self, data: &'a [u8], digest: &[u8; 32]) -> bool {
+        let (noted, value) = if let Some(value) = global_value(data, "SecureBoot") {
+            (&mut self.secure_boot, value)
+        } else if let Some(value) = global_value(data, "PK") {
+            (&mut self.platform_key, value)
+        } else {
+            return true;
+        };
+        sha256(data) == *digest && noted.replace(value).is_none()
+    }
+}
+
+/// The Secure Boot state in `log`, once its PCR 7 entries replay to
+/// `pcr7` in the SHA-256 bank (see [`enrolled_key`]).
+fn secure_boot_state<'a>(log: &'a [u8], pcr7: &[u8]) -> Option<SecureBootState<'a>> {
+    let mut replayed = [0; 32];
+    let mut state = SecureBootState::default();
+    let mut trusted = true;
+    each_event(log, |event| {
+        if event.pcr != SECURE_BOOT_PCR || event.kind == NO_ACTION {
+            return;
+        }
+        let Some(digest) = event.sha256 else {
+            trusted = false;
+            return;
+        };
+        replayed = sha256(&[replayed, digest].concat());
+        if event.kind == VARIABLE_CONFIG {
+            trusted &= state.note(event.data, &digest);
+        }
+    })?;
+    (trusted && replayed[..] == *pcr7).then_some(state)
+}
+
+/// The value in `data`, a `UEFI_VARIABLE_DATA`, when it is the one of the
+/// variable `name` under `EFI_GLOBAL_VARIABLE` and its lengths account for
+/// every byte of `data`.
+fn global_value<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    let vendor = data.first_chunk::<16>()?;
+    let name_len = length(data, NAME_LENGTH_AT)?.checked_mul(2)?;
+    let value_at = NAME_AT.checked_add(name_len)?;
+    let value_end = value_at.checked_add(length(data, VALUE_LENGTH_AT)?)?;
+    let encoded: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let named = *vendor == GLOBAL_VARIABLE && data.get(NAME_AT..value_at)? == encoded;
+    (named && value_end == data.len())
+        .then(|| data.get(value_at..))
+        .flatten()
+}
+
+/// The little-endian `u64` length at `offset` in `data`.
+fn length(data: &[u8], offset: usize) -> Option<usize> {
+    let bytes = data.get(offset..offset.checked_add(8)?)?;
+    usize::try_from(u64::from_le_bytes(bytes.try_into().ok()?)).ok()
+}
+
 /// What a `TCG_PCR_EVENT2` says, as far as this module reads it.
 struct Event<'a> {
     pcr: u32,
@@ -91,7 +192,7 @@ struct Event<'a> {
 
 /// Calls `found` with each `TCG_PCR_EVENT2` in `log`; `None` when an entry
 /// cannot be read.
-fn each_event(log: &[u8], mut found: impl FnMut(Event<'_>)) -> Option<()> {
+fn each_event<'a>(log: &'a [u8], mut found: impl FnMut(Event<'a>)) -> Option<()> {
     let mut at = event_size(reader(log, 0), true)?;
     while at < log.len() {
         let size = event_size(reader(log, at), false)?;

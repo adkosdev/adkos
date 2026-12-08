@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_proto::account::Request;
-use adkos_secure_boot::{enrol, staging};
+use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Registers, Text, account, block, channel, clock, close, entropy, file,
@@ -739,10 +739,20 @@ impl Tpm {
         changed
     }
 
-    /// The hash of `hash`'s bank and a digest of PCRs 4 and 7 there.
+    /// The hash of `hash`'s bank and PCRs 4 and 7 there.
     fn boot_record(&mut self, hash: Hash) -> Result<Vec<u8>, Failure> {
         let [manager, secure, ..] = self.pcrs(hash)?;
         Ok(adkos_tpm::boot_record(hash, &manager, &secure))
+    }
+
+    /// The modulus of the Secure Boot key whose certificate the event log
+    /// shows as `PK`, with Secure Boot on, once the log's PCR 7 entries
+    /// replay to this TPM's SHA-256 PCR 7 (see
+    /// [`measured::enrolled_key`]).
+    fn enrolled_key(&mut self) -> Option<[u8; MODULUS]> {
+        let [_, secure, ..] = self.pcrs(Hash::Sha256).ok()?;
+        let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG).ok()?;
+        measured::enrolled_key(&log, &secure).map(|key| *key.modulus())
     }
 
     fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
@@ -1066,7 +1076,8 @@ struct Locked {
     header: Vec<u8>,
     /// Whether the recovery code may seal the disk again: the TPM refuses
     /// the secret as changed, `files` can store a new header, and this boot
-    /// is the one the header records (see [`Service::reseal`]).
+    /// is the one the header records or the first after enrolment (see
+    /// [`Service::reseal`]).
     resealable: bool,
     /// Whether `files` can store a new header.
     replaceable: bool,
@@ -1392,7 +1403,10 @@ impl Service {
         };
         let resealable = replaceable
             && matches!(machine, Err("locked" | "tpm key changed"))
-            && self.same_boot(slots::recorded_boot(slot_header));
+            && self.may_reseal(
+                slots::recorded_boot(slot_header),
+                slots::recorded_writer(slot_header),
+            );
         self.disk = Disk::Locked(Locked {
             request,
             header: Vec::from(header),
@@ -1403,9 +1417,8 @@ impl Service {
     }
 
     /// A record of the measured boot the machine secret `sealed` was sealed
-    /// in: the hash of its bank and a digest of PCRs 4 and 7 there, the
-    /// loader the firmware ran and the Secure Boot state; `None` without a
-    /// TPM.
+    /// in: the hash of its bank and PCRs 4 and 7 there, the loader the
+    /// firmware ran and the Secure Boot state; `None` without a TPM.
     fn boot_record(&mut self, sealed: &[u8]) -> Result<Option<Vec<u8>>, Failure> {
         let (Some(tpm), Some(blob)) = (self.tpm.as_mut(), adkos_tpm::unpin(sealed)) else {
             return Ok(None);
@@ -1413,15 +1426,45 @@ impl Service {
         tpm.boot_record(blob.profile.hash).map(Some)
     }
 
+    /// Whether this boot may seal the disk again, by the boot `recorded`
+    /// in its header and the release index's `writer` the header names:
+    /// the boot it records, or the first boot after enrolling the writer
+    /// (see [`Self::enrolment_boot`]).
+    fn may_reseal(&mut self, recorded: Option<&[u8]>, writer: Option<&[u8]>) -> bool {
+        self.same_boot(recorded) || self.enrolment_boot(recorded, writer)
+    }
+
     /// Whether this boot is the one `recorded`, by its own bank.
     fn same_boot(&mut self, recorded: Option<&[u8]>) -> bool {
-        let hash = recorded.and_then(adkos_tpm::record_hash);
+        let hash = recorded
+            .and_then(adkos_tpm::recorded_manager)
+            .map(|(hash, _)| hash);
         match (self.tpm.as_mut(), hash) {
             (Some(tpm), Some(hash)) => tpm
                 .boot_record(hash)
                 .is_ok_and(|current| Some(&current[..]) == recorded),
             _ => false,
         }
+    }
+
+    /// Whether this is the first boot after the machine enrolled its own
+    /// Secure Boot key, the one named `writer`: the loader is the one in
+    /// the boot `recorded` (PCR 4), the kernel saw Secure Boot on, and the
+    /// event log, which the TPM's PCR 7 vouches for, shows Secure Boot on
+    /// with that key's certificate as `PK`. Clearing the keys and enrolling
+    /// changed PCR 7, so the seal does not open; any other change of PCR 7,
+    /// such as Secure Boot off or someone else's `PK`, never seals again.
+    fn enrolment_boot(&mut self, recorded: Option<&[u8]>, writer: Option<&[u8]>) -> bool {
+        let recorded = recorded.and_then(adkos_tpm::recorded_manager);
+        let (Some(tpm), Some((hash, loader)), Some(writer)) = (self.tpm.as_mut(), recorded, writer)
+        else {
+            return false;
+        };
+        sys_field("sys/secureboot", "enabled") == Some(1)
+            && tpm.pcrs(hash).is_ok_and(|[manager, ..]| manager == loader)
+            && tpm
+                .enrolled_key()
+                .is_some_and(|modulus| adkos_tpm::names_signing_key(writer, &modulus))
     }
 
     fn disk_state(&self) -> account::Disk {
@@ -1569,9 +1612,11 @@ impl Service {
     /// covers, seals again: a new or cleared TPM in the same machine. A new
     /// loader, a program the firmware runs before it, or a change of Secure
     /// Boot is no reason, since sealing to it would hand the secret to
-    /// whatever now runs first. A seal that is corrupt or from an earlier
-    /// release is not one either, so whoever can write the disk cannot make
-    /// the owner seal it again and drop every account's machine binding.
+    /// whatever now runs first; the one exception is Secure Boot turned on
+    /// with the machine's own key (see [`Self::enrolment_boot`]). A seal
+    /// that is corrupt or from an earlier release is not one either, so
+    /// whoever can write the disk cannot make the owner seal it again and
+    /// drop every account's machine binding.
     fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) if locked.resealable => locked,
@@ -1627,11 +1672,11 @@ impl Service {
     ) -> Result<(Opened, Option<OldSeal<'l>>), Failure> {
         let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         let opened = self.open_by_code(header, typed)?;
-        if !self.same_boot(slots::authentic_boot(header, &opened.key)) {
+        let writer = slots::authentic_writer(header, &opened.key);
+        if !self.may_reseal(slots::authentic_boot(header, &opened.key), writer) {
             return Err("tampered");
         }
-        let old =
-            slots::authentic_writer(header, &opened.key).map(|writer| OldSeal { sealed, writer });
+        let old = writer.map(|writer| OldSeal { sealed, writer });
         Ok((opened, old))
     }
 
@@ -1768,7 +1813,13 @@ impl Service {
         let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         match self.release(sealed, auth) {
             Ok(machine) => locked.machine = Ok(machine),
-            Err("locked") if locked.replaceable && self.same_boot(slots::recorded_boot(header)) => {
+            Err("locked")
+                if locked.replaceable
+                    && self.may_reseal(
+                        slots::recorded_boot(header),
+                        slots::recorded_writer(header),
+                    ) =>
+            {
                 locked.resealable = true;
                 return Err("reseal");
             }
@@ -2585,7 +2636,7 @@ fn certify(
 fn measured_loader() -> Result<(Vec<u8>, Vec<u8>), Failure> {
     let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG)?;
     let loader = read_whole(LOADER, adkos_bootinfo::MAX_LOADER)?;
-    adkos_secure_boot::measured::check(&log, &loader)?;
+    measured::check(&log, &loader)?;
     Ok((loader, log))
 }
 

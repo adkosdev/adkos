@@ -98,19 +98,35 @@ stages new updates. Clearing the keys usually empties `dbx` too; the
 firmware's own updates restore it.
 
 Clearing the keys and turning Secure Boot on change PCR 7, so the first boot
-after enrolment needs the disk recovery code once. Today a changed PCR 7
+after enrolment needs the disk recovery code once. A changed PCR 7 otherwise
 refuses a new seal ([boot](boot.md#encrypted-users-and-the-tpm)); this boot
-is the one exception, and only when PCR 4 matches the recorded boot and the
-boot information shows Secure Boot on with our certificate as `PK`. A boot
-with Secure Boot off, or with someone else's keys, never gets a new seal.
-Predicting PCR 7 from the event log, so no code is needed, comes later. A
+is the one exception, and only when all of these hold:
+
+- PCR 4 is the one the header's boot record holds, which keeps PCRs 4 and 7
+  apart for this check;
+- the kernel saw Secure Boot on (`/sys/secureboot` `enabled=1`);
+- the event log, which the TPM's SHA-256 PCR 7 vouches for once its PCR 7
+  entries replay to it, shows `SecureBoot` as 1 and `PK` as exactly the
+  signature list enrolment writes: one certificate made as ours is, of the
+  key whose name the header records as the release index's writer. Each of
+  the two variables is measured once, and its entry's data must have the
+  digest it extends (`measured::enrolled_key`).
+
+`users` checks this before it offers the reseal, and again with the
+authenticated header once the recovery code opens the volume key. A boot
+with Secure Boot off, with someone else's keys, or with another loader
+never gets a new seal. Predicting PCR 7 from the event log, so no code is
+needed, comes later. A
 reseal keeps the Secure Boot key when the header records the key that
 writes the release index, the TPM's storage primary is the one the old seal
 pins, and this TPM still holds that index: it seals the new machine secret
 to the index as it stands, and the new header records the same key, so the
 enrolled key keeps signing and keeps raising the index. Only a new or
-cleared TPM, or a deleted index, gets a new key. The reseal on the first boot after
-enrolment itself comes next.
+cleared TPM, or a deleted index, gets a new key. So the reseal on the first
+boot after enrolment keeps the enrolled key: the
+`enrols_its_own_secure_boot_key_with_a_tpm` scenario reseals on that boot
+with the recovery code, sees the same key fingerprint, and opens the disk
+with the password alone on the next boot.
 
 ## Updates
 

@@ -1440,10 +1440,15 @@ While `files` waits for its answer, `users` serves the shell, which asks
   changed (a new or cleared TPM, whose primary has another name, or whose
   PCRs no longer match), the disk is in the current format and this boot is
   the one the seal recorded, `start` answers `reseal` to whatever is typed.
-  Each seal records a hash of PCRs 4 and 7 in the header, authenticated with
-  the volume key; `users` compares it with the current values before it
-  offers, and again after the recovery code opens the key, so a new loader,
-  other firmware or a forged record never leads to a new seal. The shell
+  Each seal records the bank and the values of PCRs 4 and 7 in the header,
+  authenticated with the volume key; `users` compares them with the current
+  values before it offers, and again after the recovery code opens the key,
+  so a new loader, other firmware or a forged record never leads to a new
+  seal. The one exception is the first boot after enrolling the machine's
+  own Secure Boot key: PCR 4 must still match, and the TPM-checked event
+  log must show Secure Boot on with that key's certificate as `PK`
+  ([Secure Boot](secure-boot.md#enrolment)). A record made before PCR 4 was
+  kept apart has another length and never matches. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
   twice, or nothing for a server, and sends them with `reseal`. `users` opens
