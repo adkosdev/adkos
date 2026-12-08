@@ -124,7 +124,7 @@ has to be removed later.
 A sealed volume is checked against a TPM counter that moves once per boot.
 Someone who copies the disk and later puts the copy back, between two boots,
 gets it mounted as it was, and the same holds for the journal of a single
-commit. The installer says so in plain words until the final volume format
+commit. The installer's screens (with the rest of item 10) say so in plain words until the final volume format
 of stage 2 anchors each commit in the TPM ([Known debt](debt.md#known-debt)).
 
 ## Order of work

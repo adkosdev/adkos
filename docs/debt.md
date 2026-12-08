@@ -2,7 +2,7 @@
 
 Part of the [foundations](FOUNDATIONS.md).
 
-Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, in the stage of the [roadmap](roadmap.md#roadmap) its class sets: critical entries in stage 1, before new features are added, except what only the installer closes, which opens stage 2.
+Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, in the stage of the [roadmap](roadmap.md#roadmap) its class sets: critical entries in stage 1, before new features are added, except the parts that only the installer can close, which become the first work of stage 2.
 
 An entry is **critical** when software on the machine (any process, a driver or a network peer) can use it to break security or isolation or to exhaust the system; when an ordinary power loss can corrupt data with it; or when someone with the machine in hand can use it, with no other flaw, to defeat signed boot, the security floor, the IOMMU or the TPM's sealed factor. Everything else is **minor**: a limit that refuses or slows work, a coverage gap, or an attack that needs the machine in hand and a second flaw. Critical entries come first in the table. The table classifies every entry below and the attacks published against this kind of design; the list after it keeps the detail.
 
