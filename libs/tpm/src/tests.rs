@@ -1098,6 +1098,8 @@ fn the_lockout_owner_bit_and_wrong_auth_codes_are_read() {
     assert!(wrong_auth(0x8e));
     assert!(!wrong_auth(0x9a2));
     assert!(!wrong_auth(LOCKOUT));
+    assert!(refused_auth(0x98e) && refused_auth(0x9a2) && refused_auth(0xa2));
+    assert!(!refused_auth(0x28b) && !refused_auth(LOCKOUT) && !refused_auth(RETRY));
 }
 
 #[test]
