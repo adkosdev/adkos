@@ -1160,10 +1160,8 @@ impl Firmware {
         let (Some(runtime), Some(name)) = (self.runtime(), variable_name(name)) else {
             return false;
         };
-        let Ok(held) = self.allocate_pages(
-            MemoryType::LoaderData,
-            value.len().saturating_add(1).div_ceil(PAGE_SIZE),
-        ) else {
+        let Ok(held) = self.allocate_pages(value.len().saturating_add(1).div_ceil(PAGE_SIZE))
+        else {
             return false;
         };
         let mut size = held.len();
