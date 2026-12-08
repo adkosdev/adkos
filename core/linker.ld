@@ -34,6 +34,9 @@ SECTIONS
     .data.rel.ro : ALIGN(4K) {
         __relro_start = .;
         *(.data.rel.ro .data.rel.ro.*) *(.got .got.*)
+        /* Under KASAN, the compiler's descriptions of the globals it checks,
+           which hold addresses and are only read. */
+        *(.data.anon.*)
     } :relro :protected
     .dynamic : { *(.dynamic) } :relro :protected :dynamic
     .init_array : ALIGN(8) {
@@ -65,5 +68,5 @@ SECTIONS
         __image_end = .;
     } :stack
 
-    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.interp) }
+    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.interp) *(.fini_array*) }
 }
