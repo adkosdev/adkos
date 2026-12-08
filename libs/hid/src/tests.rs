@@ -153,3 +153,13 @@ fn hub_descriptors_and_port_speeds_are_read() {
         (2, 3, 1)
     );
 }
+
+#[test]
+fn scratchpad_count_puts_the_high_bits_above_the_low_ones() {
+    assert_eq!(scratchpad_pages(0), 0);
+    assert_eq!(scratchpad_pages(2 << 27), 2);
+    assert_eq!(scratchpad_pages(1 << 21), 32);
+    assert_eq!(scratchpad_pages(1 << 21 | 4 << 27), 36);
+    assert_eq!(scratchpad_pages(u32::MAX), 1023);
+    assert_eq!(scratchpad_pages(!(0x1f << 21 | 0x1f << 27)), 0);
+}

@@ -14,7 +14,7 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, port_speed, pressed, read_command, write_command,
+    hub_ports, port_speed, pressed, read_command, scratchpad_pages, write_command,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -41,6 +41,8 @@ const DOORBELLS: usize = 0x14;
 const RUNTIME: usize = 0x18;
 const COMMAND: usize = 0x00;
 const STATUS: usize = 0x04;
+/// The page sizes the controller supports, bit 0 for 4 KiB.
+const PAGE_SIZES: usize = 0x08;
 const COMMAND_RING: usize = 0x18;
 const CONTEXTS: usize = 0x30;
 const CONFIGURE: usize = 0x38;
@@ -304,9 +306,10 @@ const fn bus_address(memory: &Dma, at: usize) -> u64 {
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
-/// at most [`SCRATCH_CHUNK`] pages.
-fn scratchpad(pages: usize) -> Result<Vec<Dma>, Error> {
-    if pages > MAX_SCRATCH {
+/// at most [`SCRATCH_CHUNK`] pages; scratchpad pages have the controller's
+/// page size, so one that does not take 4 KiB pages gets none.
+fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
+    if pages > MAX_SCRATCH || (pages > 0 && sizes & 1 == 0) {
         return Err(Error::NoMemory);
     }
     let mut buffers = Vec::new();
@@ -362,14 +365,14 @@ impl Controller {
         let operational = (registers.read(0) & 0xff) as usize;
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
-        let scratch = registers.read(SCRATCHPADS);
-        let scratch = ((scratch >> 21 & 0x1f) | (scratch >> 27 & 0x1f) << 5) as usize;
+        let scratch = scratchpad_pages(registers.read(SCRATCHPADS));
         let extended = ((features >> 16) as usize).saturating_mul(4);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
         let memory = Dma::allocate(MEMORY, BASE_PAGES).step("memory")?;
-        let buffers = scratchpad(scratch).step("scratchpad")?;
+        let sizes = registers.read(operational.saturating_add(PAGE_SIZES));
+        let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
         let mut controller = Self {
             operational,
             runtime: (registers.read(RUNTIME) & !0x1f) as usize,
