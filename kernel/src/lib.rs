@@ -102,6 +102,11 @@ pub trait Platform: Write {
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
     fn allows_dma(&mut self, pci: &process::Pci) -> bool;
+    /// Test mode only: DMA also without an IOMMU or interrupt remapping,
+    /// and for every device of a group the hardware cannot split.
+    fn relax_dma(&mut self);
+    /// Whether `pci` gets DMA only because test mode relaxed the rules.
+    fn only_relaxed(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
@@ -566,14 +571,17 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 }
 
 /// The devices to drive, the number of disks and whether there is a network
-/// card. Test mode drives no disk and turns the decoding and bus mastering
-/// of each one off.
+/// card. Test mode drives no disk, turns the decoding and bus mastering of
+/// each one off, and relaxes the DMA rules.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
     selftest: bool,
 ) -> (Vec<Driven>, usize, bool) {
+    if selftest {
+        platform.relax_dma();
+    }
     let (mut hardware, blocks, net) = hardware(platform, functions, claims);
     if !selftest {
         return (hardware, blocks, net);
@@ -1042,6 +1050,13 @@ fn protect(
         }
         let allowed = platform.allows_dma(pci);
         pci::allow_dma(platform, pci, allowed);
+        if allowed && platform.only_relaxed(pci) {
+            let _ = writeln!(
+                platform,
+                "adkos: dma only in test mode for {:02x}:{:02x}.{}",
+                pci.bus, pci.device, pci.function
+            );
+        }
         if !allowed {
             let _ = writeln!(
                 platform,
@@ -1363,7 +1378,15 @@ mod tests {
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
+        dma: DmaRules,
         chipset_ports: Vec<(u16, u16)>,
+    }
+
+    #[derive(Default, PartialEq)]
+    enum DmaRules {
+        #[default]
+        Strict,
+        Relaxed,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1554,7 +1577,15 @@ mod tests {
         }
 
         fn allows_dma(&mut self, pci: &process::Pci) -> bool {
-            self.isolate(pci)
+            self.isolate(pci) || (self.dma == DmaRules::Relaxed && self.iommu.is_none())
+        }
+
+        fn relax_dma(&mut self) {
+            self.dma = DmaRules::Relaxed;
+        }
+
+        fn only_relaxed(&mut self, _: &process::Pci) -> bool {
+            self.dma == DmaRules::Relaxed && self.iommu.is_none()
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1730,6 +1761,7 @@ mod tests {
                 if selftest { (0, 0) } else { (1, 1) }
             );
             assert_eq!(platform.config[&command], decoding);
+            assert_eq!(platform.dma == DmaRules::Relaxed, selftest);
         }
     }
 
@@ -2200,6 +2232,36 @@ mod tests {
         );
         for (device, decoding) in [(2, 1), (3, 0), (4, 1)] {
             assert_eq!(platform.config[&(0x8000_0004 | device << 11)], decoding);
+        }
+    }
+
+    #[test]
+    fn test_mode_gives_dma_without_an_iommu_but_not_past_one() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x000d,
+            class: 0x0c03,
+        };
+        let command = 0x8000_2004;
+        let hardware = [(USB, process::Object::Console, pci)];
+        for (iommu, allowed) in [(None, true), (Some(vec![5]), false)] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            platform.config.insert(command, 0x0010_0002);
+            platform.relax_dma();
+            protect(&mut platform, &hardware, &[]);
+            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(
+                platform
+                    .console
+                    .contains("dma only in test mode for 00:04.0"),
+                allowed
+            );
         }
     }
 

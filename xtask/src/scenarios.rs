@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 35] = [
+const SCENARIOS: [(&str, Check); 36] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -180,6 +180,10 @@ const SCENARIOS: [(&str, Check); 35] = [
     (
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
+    ),
+    (
+        "saves_the_report_without_an_iommu_in_test_mode",
+        saves_the_report_without_an_iommu_in_test_mode,
     ),
     (
         "keeps_users_encrypted_with_a_tpm",
@@ -1079,6 +1083,24 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     if !header_ok || !report.contains("adkos: machine QEMU ") || !report.contains("ok   stress") {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());
     }
+    Ok(())
+}
+
+/// Test mode reaches machines the base does not support: without an IOMMU
+/// the USB controller still gets DMA, and the report is saved.
+fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .usb_storage()
+        .kept_disk();
+    fs::write(machine.disk(), reports_stick()?)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: process 19 says report saved")?;
+    session.expect("shell ready, type help")?;
+    session.reject("dma refused")?;
     Ok(())
 }
 

@@ -295,6 +295,11 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
   `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- Only test mode relaxes the DMA rules, and the report names each device
+  that gets DMA only through it; there a machine without an IOMMU saves its
+  report:
+  `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
+  `scenario saves_the_report_without_an_iommu_in_test_mode`.
 
 ## Proofs and fuzzing
 

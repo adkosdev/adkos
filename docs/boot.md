@@ -348,6 +348,18 @@ test mode. Commands that need the disk or the accounts fail. Since `files`
 does not start, a base slot on trial is not confirmed: the boot spends one of
 its tries (see [base slots](#base-slots-ab)).
 
+To reach machines the base does not support, test mode alone relaxes the
+DMA rules (`iommu::relax`, before any driven device is isolated): a driven
+device gets DMA on a machine without an IOMMU, where its addresses are
+physical ones, and behind an IOMMU without interrupt remapping; and every
+device of a group the hardware cannot split is isolated, each in a domain of
+its own, though they may reach each other without the IOMMU, unless a bridge
+alias of it already belongs to another device's domain. Each device that
+gets DMA only through this is logged as `adkos: dma only in test mode for
+<bus>:<device>.<function>`, so the report shows what a normal boot would
+refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
+QEMU without an IOMMU and expects that line and the report saved.
+
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
 `memory`, `heap`, `threads`, `user-mode` and, with `stress` or `selftest`,
