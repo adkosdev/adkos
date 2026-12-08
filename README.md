@@ -24,6 +24,22 @@ developer; and to keep each person's data private by default, readable only by
 them, with no telemetry and no dependence on any company
 ([vision](docs/FOUNDATIONS.md#vision)).
 
+## Help in ten minutes
+
+adkos is an open experiment: can language models write a kernel that holds up?
+The best way to find out is for people to try to break it.
+
+- **Try it:** build and boot it in QEMU and tell us what got in the way
+  ([issue 410](https://github.com/adkosdev/adkos/issues/410)).
+- **Pick a first task:** issues labelled
+  [good first issue](https://github.com/adkosdev/adkos/labels/good%20first%20issue)
+  are small and self-contained, such as a fuzz target for one parser.
+- **Review and attack:** read one crate and report what is wrong with it
+  ([help wanted](https://github.com/adkosdev/adkos/labels/help%20wanted)).
+- **Ask or propose:** [Discussions](https://github.com/adkosdev/adkos/discussions).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
 ## Principles
 
 - **Capabilities, not ambient authority.** Every resource is reached through a

@@ -10,6 +10,18 @@ most useful contributions are the ones that test how well that works:
 - **Small, focused pull requests.** Larger changes are best discussed in an
   issue first, since they must fit [the design](docs/FOUNDATIONS.md).
 
+## Where to start
+
+- Issues labelled
+  [good first issue](https://github.com/adkosdev/adkos/labels/good%20first%20issue)
+  need no kernel knowledge: a fuzz target, a host test, a fresh build report.
+- Issues labelled
+  [help wanted](https://github.com/adkosdev/adkos/labels/help%20wanted)
+  ask for review and attacks on existing code.
+- Say on the issue that you are taking it, so two people do not do the same
+  work. Questions and ideas go to
+  [Discussions](https://github.com/adkosdev/adkos/discussions).
+
 ## Before opening a pull request
 
 ```sh
