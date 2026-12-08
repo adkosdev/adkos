@@ -288,6 +288,14 @@ the shared check once instead of every scenario.
 - Planned: key exchange with X25519 and ML-KEM-768, with TLS in item 9 of
   the [roadmap](roadmap.md#roadmap).
 
+## Test mode
+
+- Test mode starts no disk driver, `files` or `users`, turns every undriven
+  disk off, and its shell waits for the report; a normal boot starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+  `scenario shows_every_check_in_selftest`.
+
 ## Proofs and fuzzing
 
 - The handle table, rings, the wire decoder and the `adkfs` journal are
