@@ -126,6 +126,17 @@ fn bulk_only_blocks_and_answers_round_trip() {
 }
 
 #[test]
+fn control_packet_sizes_are_only_those_full_speed_allows() {
+    let head = |packet| [18, 1, 0x10, 1, 0, 0, 0, packet];
+    for packet in [8, 16, 32, 64] {
+        assert_eq!(control_packet(&head(packet)), Some(packet));
+    }
+    for packet in [0, 1, 7, 9, 63, 65, 128, 255] {
+        assert_eq!(control_packet(&head(packet)), None);
+    }
+}
+
+#[test]
 fn hub_descriptors_and_port_speeds_are_read() {
     assert_eq!(
         hub_ports(&[9, 0x29, 4, 0x40, 0, 50, 0, 0, 0xff]),

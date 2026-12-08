@@ -286,6 +286,15 @@ pub fn hub_ports(descriptor: &[u8]) -> Option<(u8, u8, u8)> {
     }
 }
 
+/// The largest packet a full-speed device's control endpoint takes, from the
+/// first 8 bytes of its device descriptor: 8, 16, 32 or 64 bytes, the only
+/// sizes USB 2.0 allows it.
+#[must_use]
+pub fn control_packet(head: &[u8; 8]) -> Option<u8> {
+    let [.., packet] = *head;
+    matches!(packet, 8 | 16 | 32 | 64).then_some(packet)
+}
+
 #[must_use]
 pub const fn port_speed(status: u16) -> u32 {
     if status & PORT_LOW_SPEED != 0 {
