@@ -51,9 +51,10 @@ The project is run by one person, so contributions are filtered before anyone
 reads them in full.
 
 - A pull request from outside the project is closed automatically, with a
-  comment that says why, when its "What and why" section is empty, when it
-  changes more than 500 lines (lock files and `supply-chain/` aside) or 50
-  files, or when it changes `.github/`. Split it, or open an issue first.
+  comment that says why, when its "What and why" section is missing or shorter
+  than 40 characters, when it changes more than 500 lines (`Cargo.lock` files
+  and `supply-chain/` aside) or 50 files, or when it changes `.github/`. Split
+  it, or open an issue first. Drafts are checked when marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,
   work outside the roadmap, or reports without a way to reproduce them, are
