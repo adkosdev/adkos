@@ -17,6 +17,7 @@ impl Status {
     pub const INVALID_PARAMETER: Self = Self(Self::ERROR | 2);
     pub const UNSUPPORTED: Self = Self(Self::ERROR | 3);
     pub const BUFFER_TOO_SMALL: Self = Self(Self::ERROR | 5);
+    const DEVICE_ERROR: Self = Self(Self::ERROR | 7);
     pub const OUT_OF_RESOURCES: Self = Self(Self::ERROR | 9);
     pub const NOT_FOUND: Self = Self(Self::ERROR | 0xe);
     const VOLUME_FULL: Self = Self(Self::ERROR | 0xb);
@@ -40,6 +41,21 @@ impl fmt::Display for Status {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Guid(u32, u16, u16, [u8; 8]);
+
+impl Guid {
+    /// The GUID whose bytes, in the order UEFI stores them, are `bytes`.
+    const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            u16::from_le_bytes([bytes[4], bytes[5]]),
+            u16::from_le_bytes([bytes[6], bytes[7]]),
+            [
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ],
+        )
+    }
+}
 
 const LOADED_IMAGE: Guid = Guid(
     0x5b1b_31a1,
@@ -224,9 +240,35 @@ const GLOBAL_VARIABLES: Guid = Guid(
     [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c],
 );
 const SECURE_BOOT: [u16; 11] = utf16(b"SecureBoot");
+/// The longest name of a Secure Boot variable this loader sets, with its
+/// terminating zero.
+const SECURE_NAME: usize = 4;
 const SETUP_MODE: [u16; 10] = utf16(b"SetupMode");
 /// `EFI_TCG2_EVENT_LOG_FORMAT_TCG_2`: the crypto-agile event log.
 const CRYPTO_AGILE_LOG: u32 = 2;
+
+/// `path` in null terminated UTF-16, when it has at most 63 units.
+fn file_name(path: &str) -> Result<[u16; 64], Status> {
+    let mut name = [0u16; 64];
+    let mut units = path.encode_utf16();
+    for slot in name.iter_mut().take(63) {
+        *slot = units.next().unwrap_or(0);
+    }
+    if units.next().is_some() {
+        return Err(Status::INVALID_PARAMETER);
+    }
+    Ok(name)
+}
+
+/// A Secure Boot variable's `name` in null terminated UTF-16.
+fn variable_name(name: &str) -> Option<[u16; SECURE_NAME]> {
+    let mut units = [0u16; SECURE_NAME];
+    let mut text = name.encode_utf16();
+    for slot in units.iter_mut().take(SECURE_NAME - 1) {
+        *slot = text.next().unwrap_or(0);
+    }
+    text.next().is_none().then_some(units)
+}
 
 #[expect(
     clippy::indexing_slicing,
@@ -446,12 +488,16 @@ struct File {
     close: unsafe extern "efiapi" fn(*mut Self) -> Status,
     delete: usize,
     read: unsafe extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> Status,
-    write: usize,
+    write: unsafe extern "efiapi" fn(*mut Self, *mut usize, *const u8) -> Status,
     get_position: unsafe extern "efiapi" fn(*mut Self, *mut u64) -> Status,
     set_position: unsafe extern "efiapi" fn(*mut Self, u64) -> Status,
+    get_info: usize,
+    set_info: usize,
+    flush: unsafe extern "efiapi" fn(*mut Self) -> Status,
 }
 
 const FILE_MODE_READ: u64 = 1;
+const FILE_MODE_WRITE: u64 = 2;
 const END_OF_FILE: u64 = u64::MAX;
 const ALLOCATE_ANY_PAGES: u32 = 0;
 const LOADER_DATA: u32 = 2;
@@ -1066,19 +1112,90 @@ impl Firmware {
     }
 
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {
-        let mut name = [0u16; 64];
-        let mut units = path.encode_utf16();
-        for slot in &mut name[..63] {
-            *slot = units.next().unwrap_or(0);
-        }
-        if units.next().is_some() {
-            return Err(Status::INVALID_PARAMETER);
-        }
-        let file = self.open(&name)?;
+        let file = self.open(&file_name(path)?, FILE_MODE_READ)?;
         let contents = self.read_all(file);
         // SAFETY: `file` was opened by the firmware and is closed once.
         unsafe { ((*file).close)(file) };
         contents
+    }
+
+    /// Writes each of `writes`, an offset and the bytes to put there, to
+    /// the file at `path` on the loader's partition, flushing after each.
+    pub fn write_file(&self, path: &str, writes: &[(usize, &[u8])]) -> Result<(), Status> {
+        let file = self.open(&file_name(path)?, FILE_MODE_READ | FILE_MODE_WRITE)?;
+        let written = writes
+            .iter()
+            .try_for_each(|&(offset, bytes)| Self::write_at(file, offset, bytes));
+        // SAFETY: `file` was opened by the firmware and is closed once.
+        unsafe { ((*file).close)(file) };
+        written
+    }
+
+    fn write_at(file: *mut File, offset: usize, bytes: &[u8]) -> Result<(), Status> {
+        let offset = u64::try_from(offset).map_err(|_| Status::INVALID_PARAMETER)?;
+        let mut size = bytes.len();
+        // SAFETY: `file` is an open file and `bytes` holds `size` bytes.
+        unsafe {
+            ((*file).set_position)(file, offset).result()?;
+            ((*file).write)(file, &raw mut size, bytes.as_ptr()).result()?;
+            ((*file).flush)(file).result()?;
+        }
+        if size == bytes.len() {
+            Ok(())
+        } else {
+            Err(Status::DEVICE_ERROR)
+        }
+    }
+
+    /// Whether the variable `name` of `vendor`, a GUID in its byte order,
+    /// holds exactly `value`.
+    pub fn variable_holds(&self, name: &str, vendor: [u8; 16], value: &[u8]) -> bool {
+        let (Some(runtime), Some(name)) = (self.runtime(), variable_name(name)) else {
+            return false;
+        };
+        let Ok(held) = self.allocate_pages(
+            MemoryType::LoaderData,
+            value.len().saturating_add(1).div_ceil(PAGE_SIZE),
+        ) else {
+            return false;
+        };
+        let mut size = held.len();
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid, a null attributes
+        // pointer is allowed and `held` holds `size` bytes.
+        let status = unsafe {
+            (runtime.get_variable)(
+                name.as_ptr(),
+                &Guid::from_bytes(vendor),
+                ptr::null_mut(),
+                &raw mut size,
+                held.as_mut_ptr().cast(),
+            )
+        };
+        status.result().is_ok() && held.get(..size) == Some(value)
+    }
+
+    /// Passes `write`, an authenticated write the firmware checks, to the
+    /// variable `name` of `vendor`, a GUID in its byte order.
+    pub fn set_authenticated(
+        &self,
+        name: &str,
+        vendor: [u8; 16],
+        write: &[u8],
+    ) -> Result<(), Status> {
+        let runtime = self.runtime().ok_or(Status::UNSUPPORTED)?;
+        let name = variable_name(name).ok_or(Status::INVALID_PARAMETER)?;
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid and `write` lives
+        // across the call.
+        unsafe {
+            (runtime.set_variable)(
+                name.as_ptr(),
+                &Guid::from_bytes(vendor),
+                adkos_secure_boot::ATTRIBUTES,
+                write.len(),
+                write.as_ptr().cast(),
+            )
+        }
+        .result()
     }
 
     /// The device holding the loader's image: the partition it was read from.
@@ -1088,7 +1205,7 @@ impl Firmware {
         Ok(unsafe { (*image).device_handle })
     }
 
-    fn open(&self, name: &[u16]) -> Result<*mut File, Status> {
+    fn open(&self, name: &[u16], mode: u64) -> Result<*mut File, Status> {
         let device = self.image_device()?;
         let file_system: *mut SimpleFileSystem = self.protocol(device, &SIMPLE_FILE_SYSTEM)?;
         let mut root = ptr::null_mut();
@@ -1097,7 +1214,7 @@ impl Firmware {
         let mut file = ptr::null_mut();
         let status =
             // SAFETY: `root` is an open directory and `name` is null terminated UTF-16.
-            unsafe { ((*root).open)(root, &raw mut file, name.as_ptr(), FILE_MODE_READ, 0) };
+            unsafe { ((*root).open)(root, &raw mut file, name.as_ptr(), mode, 0) };
         // SAFETY: `root` was opened above and is closed once.
         unsafe { ((*root).close)(root) };
         status.result().map(|()| file)

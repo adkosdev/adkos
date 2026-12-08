@@ -97,6 +97,14 @@ struct Layout {
 }
 
 impl Layout {
+    /// Where the headers and the last section's raw data end.
+    fn image_end(&self) -> Option<usize> {
+        self.sections
+            .iter()
+            .map(|&(start, size)| start.checked_add(size))
+            .try_fold(self.headers, |end, section| Some(end.max(section?)))
+    }
+
     fn of(image: &[u8]) -> Option<Self> {
         if image.get(..2)? != DOS_SIGNATURE {
             return None;
