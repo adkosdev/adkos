@@ -32,7 +32,7 @@ pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::{left_open as speculation_left_open, report_line as speculation};
 pub use trampoline::set_thread_top as set_kernel_stack;
-pub use user::{AddressSpace, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
+pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -47,7 +47,17 @@ const USER: u64 = 1 << 2;
 /// CR0.WP: read-only pages are read-only for the kernel too.
 const WRITE_PROTECT: u64 = 1 << 16;
 const UNCACHED: u64 = 0b11 << 3;
+/// In a 4 KiB page entry, picks entry 1 of the page attribute table, which
+/// [`PAGE_ATTRIBUTES`] makes write-combining.
+const WRITE_COMBINING: u64 = 1 << 3;
 const NO_EXECUTE: u64 = 1 << 63;
+const PAGE_ATTRIBUTE_TABLE: u32 = 0x277;
+/// The power-on page attribute table with entry 1 write-combining instead
+/// of write-through, as Linux sets entry 1: entries 0 to 7 are write-back,
+/// write-combining, uncached-minus, uncached, write-back, write-through,
+/// uncached-minus and uncached. Write-combining lets the CPU send
+/// framebuffer writes in bursts, where uncached writes go one at a time.
+const PAGE_ATTRIBUTES: u64 = 0x0007_0406_0007_0106;
 const EFER: u32 = 0xc000_0080;
 /// The first four bytes of the CPU vendor string, in EBX of CPUID leaf 0:
 /// "Genu" and "Auth".
@@ -73,6 +83,7 @@ pub fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
     write_msr(CPU_INDEX, 0);
+    set_page_attributes();
     interrupts::load();
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
@@ -444,14 +455,20 @@ pub fn map_registers(
     map_device_page(virtual_address, physical, UNCACHED, allocate)
 }
 
-/// Maps a page of the firmware's framebuffer with the cache type the
-/// firmware's MTRRs give it, usually write-combining, as `display` maps it.
+/// Loads [`PAGE_ATTRIBUTES`]; every CPU must, before it touches a
+/// write-combining page, so that they agree.
+pub(super) fn set_page_attributes() {
+    write_msr(PAGE_ATTRIBUTE_TABLE, PAGE_ATTRIBUTES);
+}
+
+/// Maps a page of the firmware's framebuffer write-combining, as `display`
+/// maps it.
 pub fn map_framebuffer(
     virtual_address: u64,
     physical: u64,
     allocate: impl FnMut() -> Option<u64>,
 ) -> bool {
-    map_device_page(virtual_address, physical, 0, allocate)
+    map_device_page(virtual_address, physical, WRITE_COMBINING, allocate)
 }
 
 fn map_device_page(

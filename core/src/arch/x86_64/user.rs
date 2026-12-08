@@ -6,8 +6,8 @@ use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
 use super::trampoline::{set_entry_roots, thread_top_slot};
 use super::{
-    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, USER,
-    WRITABLE, entry as table_entry, leaf, root_table, table,
+    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
+    USER, WRITABLE, WRITE_COMBINING, entry as table_entry, leaf, root_table, table,
 };
 
 pub const PAGE: u64 = 4096;
@@ -18,7 +18,17 @@ const USER_END: u64 = 1 << 47;
 const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
-const UNCACHED: u64 = 0b11 << 3;
+
+/// How the CPU caches a physical mapping.
+#[derive(Debug, Clone, Copy)]
+pub enum Caching {
+    /// Memory: cached as usual.
+    WriteBack,
+    /// A framebuffer: writes are gathered and sent in bursts.
+    WriteCombining,
+    /// Device registers: every access reaches the device in order.
+    Uncached,
+}
 
 global_asm!(
     ".section .text.user_entry, \"ax\"",
@@ -399,16 +409,17 @@ impl AddressSpace {
         address: u64,
         physical: u64,
         size: u64,
-        (owned, uncached): (bool, bool),
+        (owned, caching): (bool, Caching),
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let pages = size.div_ceil(PAGE);
         let frames = (0..pages).map(|page| physical.saturating_add(page.saturating_mul(PAGE)));
-        let access = if uncached {
-            WRITABLE | UNCACHED
-        } else {
-            WRITABLE
-        };
+        let access = WRITABLE
+            | match caching {
+                Caching::WriteBack => 0,
+                Caching::WriteCombining => WRITE_COMBINING,
+                Caching::Uncached => UNCACHED,
+            };
         self.map_frames(address, (frames, pages), owned, access, allocate)
     }
 
