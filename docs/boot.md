@@ -332,9 +332,21 @@ Space separated. Unknown options are reported and ignored.
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
-| `selftest` | Run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone (see [Self-test](#self-test)) |
+| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
 
 ## Self-test
+
+The `selftest` option boots in test mode, which is for diagnosing a machine
+and the kernel, not for using the system. The kernel writes `adkos: test
+mode, not secure: for diagnosis only; disks and accounts stay closed` right
+after the boot's origin, and starts no disk driver, `files` or `users`, so no
+disk, account or key is opened; each disk controller's decoding and bus
+mastering are turned off. The shell says the same, then waits until
+`selftest` writes to a channel the kernel gave both (the shell's handle 7)
+or ends, and only then says `shell ready, type help`; its argument is 1 in
+test mode. Commands that need the disk or the accounts fail. Since `files`
+does not start, a base slot on trial is not confirmed: the boot spends one of
+its tries (see [base slots](#base-slots-ab)).
 
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
@@ -385,8 +397,8 @@ zone refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
-failures and `report saved`, and then reads the report back from the
-stick's image.
+failures, `report saved` and then `shell ready`, checks that `files` and
+`users` never ran, and reads the report back from the stick's image.
 
 ## Boot screen
 

@@ -151,6 +151,9 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
     let selftest = selftest(boot.command_line);
+    if selftest {
+        writeln!(platform, "{TEST_MODE_WARNING}")?;
+    }
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -446,6 +449,9 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
+/// Shown at the start of a boot in test mode, which is for diagnosis only.
+const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
+disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card; the boot scenarios set it to test the network.
 const ECHO_OPTION: &str = "echo";
@@ -559,6 +565,39 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
     }
 }
 
+/// The devices to drive, the number of disks and whether there is a network
+/// card. Test mode drives no disk and turns the decoding and bus mastering
+/// of each one off.
+fn drivable(
+    platform: &mut impl Platform,
+    functions: &[process::Pci],
+    claims: &mut pci::Claims,
+    selftest: bool,
+) -> (Vec<Driven>, usize, bool) {
+    let (mut hardware, blocks, net) = hardware(platform, functions, claims);
+    if !selftest {
+        return (hardware, blocks, net);
+    }
+    for (_, _, pci) in hardware.iter().filter(|entry| is_disk(entry.0)) {
+        pci::allow_dma(platform, pci, false);
+    }
+    hardware.retain(|&(id, _, _)| !is_disk(id));
+    (hardware, 0, net)
+}
+
+/// Grants the shell the channel on which `selftest` says it is done, and
+/// returns its other end.
+fn shell_waits(system: &mut process::System) -> process::Object {
+    let [done, finished] = system.channel();
+    system.grant(SHELL, finished, process::Rights::READ);
+    done
+}
+
+/// Whether `id` is one of the disk drivers, which test mode does not start.
+fn is_disk(id: u32) -> bool {
+    (BLOCK..FILES).contains(&id)
+}
+
 fn driver(id: u32, pci: &process::Pci) -> &'static str {
     match pci.class {
         NVME_CLASS => "nvme",
@@ -634,7 +673,7 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     log_functions(platform, &functions);
     let claims = &mut claims(platform, memory, display, tpm);
-    let (hardware, blocks, net) = hardware(platform, &functions, claims);
+    let (hardware, blocks, net) = drivable(platform, &functions, claims, selftest);
     let echo = net && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, selftest);
     let images = drivers
@@ -662,8 +701,9 @@ fn start_drivers(
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
         let files_ends = users(system, tpm);
+        let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
-        let reports = selftest.then(|| grant_selftest(system, text));
+        let reports = selftest.then(|| grant_selftest(system, done, text));
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
@@ -706,14 +746,13 @@ fn start_drivers(
         }
     });
     let usb_interrupts = interrupts.iter().filter(|entry| entry.0 == USB).count() as u64;
+    let usb = usb_interrupts | if selftest { REPORTS_CLIENT } else { 0 };
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
-        (
-            USB,
-            usb_interrupts | if selftest { REPORTS_CLIENT } else { 0 },
-        ),
+        (USB, usb),
         (SELFTEST, u64::from(SHELL)),
+        (SHELL, u64::from(selftest)),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
@@ -743,12 +782,10 @@ fn services(
     echo: bool,
     selftest: bool,
 ) -> Vec<(u32, &'static str)> {
-    let mut services = Vec::from([
-        (INPUT, "input"),
-        (SHELL, "shell"),
-        (FILES, "files"),
-        (USERS, "users"),
-    ]);
+    let mut services = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
+    if !selftest {
+        services.extend([(FILES, "files"), (USERS, "users")]);
+    }
     if display {
         services.push((DISPLAY, "display"));
     }
@@ -778,15 +815,21 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
     text
 }
 
-/// The console, the boot log, a channel to the USB stick's reports zone and,
-/// when there is a display, the shell's text channel to it, in that order.
+/// The console, the boot log, a channel to the USB stick's reports zone, the
+/// channel on which it tells the shell it is done and, when there is a
+/// display, the shell's text channel to it, in that order.
 /// Returns the zone's end of the channel, for `xhci` to serve.
-fn grant_selftest(system: &mut process::System, text: Option<process::Object>) -> process::Object {
+fn grant_selftest(
+    system: &mut process::System,
+    done: process::Object,
+    text: Option<process::Object>,
+) -> process::Object {
     use process::{Object, Record, Rights};
     let [reports, zone] = system.channel();
     system.grant(SELFTEST, Object::Console, Rights::WRITE);
     system.grant(SELFTEST, Object::Record(Record::BootLog), Rights::READ);
     system.grant(SELFTEST, reports, Rights::READ.with(Rights::WRITE));
+    system.grant(SELFTEST, done, Rights::WRITE);
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
     }
@@ -1665,6 +1708,47 @@ mod tests {
     }
 
     #[test]
+    fn test_mode_leaves_every_disk_off() {
+        let disk = process::Pci {
+            bus: 0,
+            device: 2,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class: 0,
+        };
+        let command = 0x8000_1004;
+        for (selftest, decoding) in [(false, 1), (true, 0)] {
+            let mut platform = FakePlatform::new();
+            platform.config.insert(0x8000_1010, 0xc001);
+            platform.masks.insert(0x8000_1010, 0xffff_ffe1);
+            platform.config.insert(command, 0);
+            let claims = &mut pci::Claims::new(&[], Vec::new());
+            let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, selftest);
+            assert_eq!(
+                (driven.len(), blocks),
+                if selftest { (0, 0) } else { (1, 1) }
+            );
+            assert_eq!(platform.config[&command], decoding);
+        }
+    }
+
+    #[test]
+    fn test_mode_starts_no_disk_driver_files_or_users() {
+        let ids = |selftest| {
+            services(&[], false, false, selftest)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(false).contains(&FILES) && ids(false).contains(&USERS));
+        assert!(!ids(true).contains(&FILES) && !ids(true).contains(&USERS));
+        assert!(ids(true).contains(&SELFTEST));
+        assert!((BLOCK..BLOCK + 4).all(is_disk));
+        assert!(![FILES, NET, USB].into_iter().any(is_disk));
+    }
+
+    #[test]
     fn start_reports_memory_and_checks_frames() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();
@@ -1674,6 +1758,7 @@ mod tests {
              adkos: machine Test Box 1.0\n\
              adkos: firmware clock 2026-12-06 09:05:07\n\
              adkos: secure-boot off\n\
+             adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: check memory ok frames=8\n\

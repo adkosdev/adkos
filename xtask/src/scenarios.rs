@@ -1021,8 +1021,10 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// With the `selftest` boot option, `selftest` reads the boot log and shows
-/// each check the boot reports, the stress check among them, then a summary.
+/// With the `selftest` boot option, the boot warns that it is in test mode,
+/// starts no disk driver, `files` or `users`, and `selftest` reads the boot
+/// log and shows each check the boot reports, the stress check among them,
+/// then a summary; the shell is ready only after the report is saved.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
@@ -1040,6 +1042,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: tpm none")?;
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
+    session.sees("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
     let checks = [
         "page-tables",
@@ -1060,6 +1063,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         REPORTS_ZONE.end - REPORTS_ZONE.start
     ))?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect("shell ready, type help")?;
+    session.reject("adkos: process 14 says files")?;
+    session.reject("adkos: process 18 says users")?;
     session.sees("adkos: process 15 says net ok")?;
     session.reject("echo listening")?;
     no_echo(&session)?;

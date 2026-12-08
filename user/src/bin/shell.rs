@@ -20,7 +20,7 @@ use adkos_shell::{
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
     clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
-    sleep, socket, spawn, wait_any, write,
+    sleep, socket, spawn, wait, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -32,7 +32,8 @@ const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
 const NET: u64 = 5;
 const USERS: u64 = 6;
-const SCREEN: u64 = 7;
+const SELFTEST: u64 = 7;
+const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
@@ -816,6 +817,18 @@ fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
     }
 }
 
+/// Says that this is test mode and waits until `selftest` has shown every
+/// check and saved its report, or has stopped.
+fn wait_for_selftest(console: &mut Console) -> fmt::Result {
+    writeln!(
+        console,
+        "test mode, not secure: for diagnosis only; disks and accounts stay closed"
+    )?;
+    writeln!(console, "running the checks")?;
+    let _ = wait(SELFTEST, &mut [0; 8]);
+    Ok(())
+}
+
 /// Asks `users` what the encrypted disk needs, and has the person set it up
 /// or open it, until it is open or cannot be.
 fn open_disk(console: &mut Console) -> fmt::Result {
@@ -1020,14 +1033,20 @@ fn execute(
     }
 }
 
-fn main(_: u64) -> u64 {
+/// Its argument is 1 in test mode, when the disk and the accounts stay closed.
+fn main(test_mode: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
         len: 0,
         cut: false,
         screen: true,
     };
-    if open_disk(&mut console)
+    let start = if test_mode == 1 {
+        wait_for_selftest(&mut console)
+    } else {
+        open_disk(&mut console)
+    };
+    if start
         .and_then(|()| writeln!(console, "shell ready, type help"))
         .is_err()
     {
