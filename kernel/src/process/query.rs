@@ -1,10 +1,12 @@
 //! What a process can ask about the system: entropy, handle descriptions,
-//! port access, system records and the boot log.
+//! port access, system records and boot records.
 
 use alloc::string::String;
 use core::fmt::Write;
 
-use super::{Call, Error, MAX_MESSAGE, Object, Rights, Stats, System, UserAccess, read_message};
+use super::{
+    Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,
+};
 
 impl System {
     pub(super) fn entropy(
@@ -135,24 +137,32 @@ impl System {
         }
     }
 
-    /// Copies up to `len` bytes of the boot log from `offset` to `address`
+    /// Copies up to `len` bytes of a boot record from `offset` to `address`
     /// and returns how many; 0 past its end.
-    pub(super) fn read_log(
+    pub(super) fn read_record(
         &self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         offset: u64,
         (address, len): (u64, u64),
     ) -> Result<u64, Error> {
-        let (Object::Log, _) = self.check(call, handle, Rights::READ, "read")? else {
+        let (Object::Record(record), _) = self.check(call, handle, Rights::READ, "read")? else {
             return Err(Error::WrongObject);
         };
         let len = usize::try_from(len)
             .ok()
             .filter(|&len| len <= MAX_MESSAGE)
             .ok_or(Error::BadAddress)?;
-        let bytes = call.user.log(offset, len);
-        if call.user.write(address, &bytes) {
+        let log;
+        let bytes = match record {
+            Record::BootLog => {
+                log = call.user.log(offset, len);
+                &log
+            }
+            Record::EventLog => part(self.event_log, offset, len),
+            Record::Loader => part(self.loader, offset, len),
+        };
+        if call.user.write(address, bytes) {
             Ok(bytes.len() as u64)
         } else {
             Err(Error::BadAddress)
@@ -226,4 +236,13 @@ impl System {
 
 fn key(record: &str) -> Option<&str> {
     Some(record.split(' ').next()?.split_once('=')?.1)
+}
+
+/// Up to `len` bytes of `bytes` from `offset`; empty past its end.
+fn part(bytes: &[u8], offset: u64, len: usize) -> &[u8] {
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    let end = start.saturating_add(len).min(bytes.len());
+    bytes.get(start..end).unwrap_or_default()
 }

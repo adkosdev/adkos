@@ -268,8 +268,12 @@ fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [
 #[test]
 fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
     let (mut system, mut user) = system();
-    let log = system.grant(A, Object::Log, Rights::READ).unwrap();
-    let blind = system.grant(A, Object::Log, Rights::WRITE).unwrap();
+    let log = system
+        .grant(A, Object::Record(Record::BootLog), Rights::READ)
+        .unwrap();
+    let blind = system
+        .grant(A, Object::Record(Record::BootLog), Rights::WRITE)
+        .unwrap();
     let mut read = |handle: u64, offset: u64, len: u64| {
         user.memory.remove(&0x3000);
         let result = call(
@@ -294,6 +298,35 @@ fn reads_the_boot_log_only_through_a_log_handle_with_the_read_right() {
         call(&mut system, &mut user, A, call::READ, [log, 0, 0, 8]),
         Error::BadAddress.code()
     );
+}
+
+#[test]
+fn reads_the_event_log_and_the_loader_through_their_own_handles() {
+    let (mut system, mut user) = system();
+    system.keep_secure_boot(None, b"tcg events");
+    system.keep_loader(b"MZ loader");
+    let log = system
+        .grant(A, Object::Record(Record::EventLog), Rights::READ)
+        .unwrap();
+    let loader = system
+        .grant(A, Object::Record(Record::Loader), Rights::READ)
+        .unwrap();
+    let mut read = |handle: u64, offset: u64, len: u64| {
+        user.memory.remove(&0x3000);
+        let result = call(
+            &mut system,
+            &mut user,
+            A,
+            call::READ,
+            [handle, offset, 0x3000, len],
+        );
+        let bytes = user.memory.get(&0x3000).cloned().unwrap_or_default();
+        (result, bytes)
+    };
+    assert_eq!(read(log, 4, 64), (6, b"events".to_vec()));
+    assert_eq!(read(loader, 0, 2), (2, b"MZ".to_vec()));
+    assert_eq!(read(loader, 9, 64), (0, Vec::new()));
+    assert_eq!(read(loader, u64::MAX, 64), (0, Vec::new()));
 }
 
 #[test]

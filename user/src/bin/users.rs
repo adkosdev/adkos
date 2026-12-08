@@ -30,6 +30,10 @@ const TPM: u64 = 3;
 /// The kernel's records, granted with the TPM, for the release values the
 /// loader enforced.
 const NAMESPACE: u64 = 4;
+/// The loader's copy of the TPM event log, granted with the TPM.
+const EVENT_LOG: u64 = 5;
+/// The loader the release signature covers, granted with the TPM.
+const LOADER: u64 = 6;
 const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
@@ -1071,6 +1075,9 @@ struct Service {
     /// The Secure Boot key made with a new seal, kept once the volume is
     /// mounted.
     signing_key: Option<Vec<u8>>,
+    /// The running loader, once it is the one the firmware measured: what
+    /// Secure Boot signs.
+    loader: Result<Vec<u8>, Failure>,
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
@@ -1193,17 +1200,19 @@ impl Service {
             Err(failure) => write!(line, "users unavailable reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
-        self.prepare_signing_key();
+        if self.prepare_signing_key() {
+            self.check_loader();
+        }
     }
 
     /// Keeps the Secure Boot key made when the disk was sealed, checks that
     /// this TPM loads it, makes its certificate when it has none yet, and
     /// tells the console a fingerprint of the key. Its auth value is
     /// derived from the machine secret, so only a boot that released the
-    /// secret can sign.
-    fn prepare_signing_key(&mut self) {
+    /// secret can sign. Answers whether the key is ready.
+    fn prepare_signing_key(&mut self) -> bool {
         let (Ok(machine), Some(tpm)) = (&self.machine, &mut self.tpm) else {
-            return;
+            return false;
         };
         let kept = match self.signing_key.take() {
             Some(blob) => self.files.write(SIGNING_KEY, &blob),
@@ -1235,6 +1244,22 @@ impl Service {
                 write!(line, "users secure boot key {fingerprint} certified")
             }
             Err(failure) => write!(line, "users secure boot key unavailable reason={failure}"),
+        };
+        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        prepared.is_ok()
+    }
+
+    /// Keeps the running loader once it is the one the firmware measured,
+    /// for the Secure Boot key to sign, and tells the console whether it
+    /// is. The event log is only the loader's copy, but the key is ready
+    /// only after the TPM released the machine secret to this boot's PCR 4,
+    /// so a log that names another loader cannot get it signed.
+    fn check_loader(&mut self) {
+        self.loader = measured_loader();
+        let mut line = Text::<96>::new();
+        let _ = match &self.loader {
+            Ok(_) => write!(line, "users loader measured"),
+            Err(failure) => write!(line, "users loader unmeasured reason={failure}"),
         };
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     }
@@ -2367,6 +2392,33 @@ fn certify(
     files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
 }
 
+/// The loader the release signature covers, once its Authenticode hash
+/// is the application the firmware last measured into PCR 4: the loader
+/// running now, so a copy signed for Secure Boot keeps this boot's PCR 4.
+fn measured_loader() -> Result<Vec<u8>, Failure> {
+    let log = read_whole(EVENT_LOG, adkos_bootinfo::MAX_EVENT_LOG)?;
+    let loader = read_whole(LOADER, adkos_bootinfo::MAX_LOADER)?;
+    adkos_secure_boot::measured::check(&log, &loader)?;
+    Ok(loader)
+}
+
+/// The whole boot record on `handle`, refused past `limit` bytes.
+fn read_whole(handle: u64, limit: usize) -> Result<Vec<u8>, Failure> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; MAX_MESSAGE];
+    loop {
+        let offset = bytes.len() as u64;
+        let read = adkos_user::read_record(handle, offset, &mut chunk).map_err(|_| "unreadable")?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(chunk.get(..read).unwrap_or_default());
+        if bytes.len() > limit {
+            return Err("too large");
+        }
+    }
+}
+
 /// Tells the console whether the release index was raised to `values`.
 fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
     let mut line = Text::<96>::new();
@@ -2456,6 +2508,7 @@ fn main(tpm: u64) -> u64 {
         machine: Err("starting"),
         pinned: None,
         signing_key: None,
+        loader: Err("not checked"),
         raise: None,
         disk: Disk::None,
         disk_attempts: (0, 0),

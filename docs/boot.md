@@ -138,9 +138,16 @@ loader does not copy yet. A log the firmware reports as truncated, one over
 SHA-256, SHA-384, SHA-512 or SM3-256 is left out (`log=0`), and the kernel
 ignores a span over 1 MiB. The kernel shows both as `/sys/secureboot`
 (`name=secureboot enabled=0 setup=1 log=<bytes>`); a loader that read
-neither leaves the record out. Nothing reads the log yet: it is there so the
-system can predict PCR 7 and check option ROMs before enrolling its key
-([secure-boot.md](secure-boot.md)). All of it is plain UEFI, so it works
+neither leaves the record out. Version 10 adds the loader the release
+signature covers: the copy in the base slot, or the file at the
+removable-media path on the ESP. A loader over 2 MiB, the largest staged
+payload, is not passed (today's is about 0.3 MiB). The kernel gives
+`users`, and no one else, a handle to read each of the log and the loader.
+Once its Secure Boot key is ready, `users` checks that the loader's
+Authenticode hash is the last application the firmware measured into PCR 4
+(`users loader measured`), so it signs only the loader that is running
+([secure-boot.md](secure-boot.md)).
+All of it is plain UEFI, so it works
 the same on x86-64 and AArch64 firmware.
 
 Rotating a signing key is publishing a new list, with a higher version, that
@@ -562,8 +569,8 @@ kernel stack of the next thread on every switch.
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `read` (up to 4 KiB of the boot log from an offset, on a log
-  handle), `kill` and `pressure` on a process handle; `spawn` and
+  bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
+  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` and
   `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.

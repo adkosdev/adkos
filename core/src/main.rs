@@ -488,6 +488,7 @@ fn boot<'a>(
         release: info.release(),
         secure_boot: info.secure_boot(),
         event_log: info.event_log().map(slice::<u8>).unwrap_or_default(),
+        loader: info.loader().map(slice::<u8>).unwrap_or_default(),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,
