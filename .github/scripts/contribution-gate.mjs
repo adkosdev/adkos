@@ -4,10 +4,15 @@
  * `contribution-gate.yml` closes a pull request that misses it.
  */
 
+import { readFile } from "node:fs/promises";
+
 /** Lines a pull request may add and delete, lock files and audits aside. */
 export const MAX_CHANGED_LINES = 500;
 
-/** Files a pull request may touch before it is too large to list. */
+/**
+ * Files a pull request may touch before it is too large to list. At most 100,
+ * so that one page of the files API lists them all.
+ */
 export const MAX_CHANGED_FILES = 50;
 
 /** Characters the "What and why" section needs once its comments are gone. */
@@ -79,34 +84,57 @@ export function closingComment(found, contributingUrl) {
   ].join("\n");
 }
 
-/** Checks the pull request of a `pull_request_target` event and closes it if it misses the minimum. */
-export async function run({ github, context }) {
-  const repo = context.repo;
-  const { data: pr } = await github.rest.pulls.get({
-    ...repo,
-    pull_number: context.payload.pull_request.number,
-  });
+/**
+ * Checks the pull request of a `pull_request_target` event and closes it if it
+ * misses the minimum. `api(method, path, body)` calls the GitHub REST API and
+ * returns the parsed answer.
+ */
+export async function run({ api, repository, number, serverUrl }) {
+  const pr = await api("GET", `/repos/${repository}/pulls/${number}`);
   if (pr.state !== "open" || pr.draft) return;
-  const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
-    ...repo,
-    username: pr.user.login,
-  });
+  const access = await api("GET", `/repos/${repository}/collaborators/${pr.user.login}/permission`);
   if (!isExternal(pr, access.permission)) return;
   const files =
     pr.changed_files > MAX_CHANGED_FILES
       ? []
-      : await github.paginate(github.rest.pulls.listFiles, {
-          ...repo,
-          pull_number: pr.number,
-          per_page: 100,
-        });
+      : await api("GET", `/repos/${repository}/pulls/${number}/files?per_page=100`);
   const found = problems(pr, files);
   if (found.length === 0) return;
-  const url = `${context.serverUrl}/${repo.owner}/${repo.repo}/blob/${pr.base.ref}/CONTRIBUTING.md`;
-  await github.rest.issues.createComment({
-    ...repo,
-    issue_number: pr.number,
+  const url = `${serverUrl}/${repository}/blob/${pr.base.ref}/CONTRIBUTING.md`;
+  await api("POST", `/repos/${repository}/issues/${number}/comments`, {
     body: closingComment(found, url),
   });
-  await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: "closed" });
+  await api("PATCH", `/repos/${repository}/pulls/${number}`, { state: "closed" });
+}
+
+/** A GitHub REST API client for `run`, authenticated with `token`. */
+export function restClient(apiUrl, token) {
+  return async (method, path, body) => {
+    const response = await fetch(apiUrl + path, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "user-agent": "contribution-gate",
+        "x-github-api-version": "2022-11-28",
+      },
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+    }
+    return response.json();
+  };
+}
+
+/** The entry point of the workflow, which passes everything in the environment. */
+export async function main(env = process.env) {
+  const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
+  await run({
+    api: restClient(env.GITHUB_API_URL, env.GITHUB_TOKEN),
+    repository: env.GITHUB_REPOSITORY,
+    number: event.pull_request.number,
+    serverUrl: env.GITHUB_SERVER_URL,
+  });
 }

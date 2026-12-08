@@ -1,0 +1,19 @@
+title: "[Q] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask anything about building, running or understanding adkos. Bugs go to
+        Issues; security problems go privately (see SECURITY.md).
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to know, and what you already tried or read.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: The output of `git rev-parse --short HEAD`, if it matters.

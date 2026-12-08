@@ -1,0 +1,24 @@
+title: "[Idea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        adkos is a base to build on. Ideas that fit the
+        [roadmap](https://github.com/adkosdev/adkos/blob/main/docs/roadmap.md)
+        and [foundations](https://github.com/adkosdev/adkos/blob/main/docs/FOUNDATIONS.md)
+        are the easiest to take on; apps, desktops and vendor drivers belong in
+        capsules outside the base.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing or hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you suggest, and which part of adkos it touches.
+    validations:
+      required: true
