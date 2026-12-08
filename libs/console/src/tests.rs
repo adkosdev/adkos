@@ -6,10 +6,12 @@ use super::{
     Cell, DEFAULT, Grid, HEIGHT, LEVELS, Screen, WIDTH, coverage, font, glyph, mix, printable,
 };
 
-/// A screen of characters and colors, with the cursor's place.
+/// A screen of characters and colors, with the cursor's place and every
+/// cell drawn, in order.
 struct Cells {
     rows: Vec<Vec<Cell>>,
     cursor: Option<(usize, usize)>,
+    drawn: Vec<(usize, usize)>,
 }
 
 impl Cells {
@@ -17,7 +19,15 @@ impl Cells {
         Self {
             rows: std::vec![std::vec![Cell::blank(); columns]; rows],
             cursor: None,
+            drawn: Vec::new(),
         }
+    }
+
+    /// Whether every cell shows what `grid` keeps.
+    fn shows(&self, grid: &Grid) -> bool {
+        let (columns, rows) = grid.size();
+        (0..rows)
+            .all(|row| (0..columns).all(|column| self.rows[row][column] == grid.cell(column, row)))
     }
 
     fn text(&self) -> Vec<std::string::String> {
@@ -35,17 +45,12 @@ impl Cells {
 impl Screen for Cells {
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
         self.rows[row][column] = cell;
+        self.drawn.push((column, row));
         if cursor {
             self.cursor = Some((column, row));
         } else if self.cursor == Some((column, row)) {
             self.cursor = None;
         }
-    }
-
-    fn scroll(&mut self) {
-        let blank = std::vec![Cell::blank(); self.rows[0].len()];
-        self.rows.remove(0);
-        self.rows.push(blank);
     }
 }
 
@@ -78,6 +83,48 @@ fn text_wraps_and_scrolls() {
     assert_eq!(cells.text(), ["gh  ", "ij  "]);
     assert_eq!(cells.cursor, Some((2, 1)));
     assert_eq!(Grid::new(0, 1000).size(), (1, super::MAX_ROWS));
+}
+
+#[test]
+fn scrolling_draws_only_the_cells_that_change() {
+    let mut grid = Grid::new(3, 3);
+    let mut cells = Cells::new(3, 3);
+    grid.write(
+        b"a\n\x1b[41ma\x1b[0mb\n\x1b[41ma\x1b[0mb\x1b[32mc",
+        &mut cells,
+    );
+    cells.drawn.clear();
+    grid.write(b"\n", &mut cells);
+    let scrolled = [(0, 0), (1, 0), (2, 1), (0, 2), (1, 2), (2, 2)];
+    assert_eq!(cells.drawn[1..cells.drawn.len() - 1], scrolled);
+    assert!(cells.shows(&grid));
+    assert_eq!(cells.cursor, Some((0, 2)));
+}
+
+#[test]
+fn scrolling_keeps_the_screen_equal_to_the_grid_at_any_size() {
+    let sizes = [(1, 1), (1, 1000), (1000, 1), (1000, 1000), (3, 2)];
+    for (columns, rows) in sizes {
+        let mut grid = Grid::new(columns, rows);
+        let (columns, rows) = grid.size();
+        let mut cells = Cells::new(columns, rows);
+        for line in 0..rows + 2 {
+            let text = std::format!("\x1b[{}m{line}\x1b[4{}mx\n", 31 + line % 7, line % 8);
+            grid.write(text.as_bytes(), &mut cells);
+        }
+        assert!(cells.shows(&grid), "{columns}x{rows}");
+    }
+}
+
+#[test]
+fn erasing_draws_only_the_cells_that_change() {
+    let mut grid = Grid::new(160, 64);
+    let mut cells = Cells::new(160, 64);
+    grid.write(b"ab\x1b[2J", &mut cells);
+    cells.drawn.clear();
+    grid.write(&b"\x1b[2J\x1b[K".repeat(100), &mut cells);
+    assert_eq!(cells.drawn.len(), 2, "only the cursor is hidden and shown");
+    assert!(cells.shows(&grid));
 }
 
 #[test]
