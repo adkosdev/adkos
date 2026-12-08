@@ -1336,7 +1336,15 @@ fn main(argument: u64) -> u64 {
             return 1;
         }
     };
-    say(format_args!("xhci ok ports={}", controller.ports));
+    say(format_args!(
+        "xhci ok ports={} interrupts={}",
+        controller.ports,
+        if controller.line.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
     controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
