@@ -40,8 +40,10 @@ them, with no telemetry and no dependence on any company
 - **Post-quantum only.** Every secret, signature and key exchange must stay
   safe against a quantum computer: classical public-key cryptography may
   appear only combined with a post-quantum scheme, and symmetric keys are 256
-  bits. Where hardware such as the TPM forces less, it is never the only
-  guard, and the gaps are listed as known debt.
+  bits. This is the rule, not yet the whole of today's code: the TPM's unseal
+  session is salted with classical P-256, as TPM 2.0 offers nothing else, and
+  sealed volumes still carry 128-bit tags until their final format. Neither is
+  ever the only guard, and both are listed as known debt.
 - **Solidity before features.** Every shortcut and fixed limit is recorded as
   known debt; critical entries are closed before new features are added, and
   the rest carry the stage of the roadmap that removes them.

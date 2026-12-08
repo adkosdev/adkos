@@ -105,7 +105,9 @@ text (started: [guarantees](guarantees.md) lists them with their tests and
 **Critical debt from later items**, done in this stage ahead of the rest of those items: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
 
 **Exit**: items 1 to 4, the critical debt from later items and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
-reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
+reason and stage; no critical entry is open, except what of the release index
+gaps and the TPM bus only closes on disks the installer makes, which is the
+first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass and the nightly run is
 clean seven nights in a row.
 
 ## Stage 2: the base complete in QEMU
