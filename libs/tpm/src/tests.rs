@@ -169,17 +169,34 @@ fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_
 }
 
 #[test]
+fn tpm_randomness_is_mixed_into_every_byte_and_a_wrong_length_is_refused() {
+    let mut drawn = [0x0f, 0xf0];
+    assert_eq!(
+        mix_random(&mut drawn, &response(0, &[0, 2, 0xff, 0x0f])),
+        Ok(())
+    );
+    assert_eq!(drawn, [0xf0, 0xff]);
+    for wrong in [&[0, 1, 5][..], &[0, 3, 5, 6, 7], &[0, 3, 5, 6]] {
+        assert_eq!(mix_random(&mut drawn, &response(0, wrong)), Err(MALFORMED));
+        assert_eq!(drawn, [0xf0, 0xff]);
+    }
+    let mut cut = response(0, &[0, 2, 5, 6]);
+    cut.pop();
+    assert_eq!(mix_random(&mut drawn, &cut), Err(MALFORMED));
+    assert_eq!(
+        mix_random(&mut drawn, &response(INITIALIZE, &[])),
+        Err(INITIALIZE)
+    );
+    assert_eq!(drawn, [0xf0, 0xff]);
+}
+
+#[test]
 fn responses_are_checked_and_parsed() {
     assert_eq!(handle(&response(0, &[0x80, 0, 0, 2, 9])), Ok(0x8000_0002));
     assert_eq!(handle(&response(0x9a2, &[])), Err(0x9a2));
     assert_eq!(done(&response(INITIALIZE, &[])), Err(INITIALIZE));
     assert!(policy_failed(0x99d) && policy_failed(0x09d));
     assert!(!policy_failed(0x9a2) && !policy_failed(INITIALIZE));
-    assert_eq!(random_bytes(&response(0, &[0, 2, 5, 6])), Ok(&[5, 6][..]));
-    assert_eq!(random_bytes(&response(0, &[0, 3, 5, 6])), Err(MALFORMED));
-    let mut short = response(0, &[0, 1, 5]);
-    short.pop();
-    assert_eq!(random_bytes(&short), Err(MALFORMED));
     let blob = [0, 2, 1, 2, 0, 1, 3];
     assert!(load(0x8000_0000, &blob).is_some_and(|command| command.ends_with(&blob)));
     assert_eq!(load(0x8000_0000, &blob[..5]), None);

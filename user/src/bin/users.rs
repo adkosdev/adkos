@@ -868,14 +868,7 @@ impl Tpm {
         for chunk in out.chunks_mut(SECRET) {
             let count = u16::try_from(chunk.len()).unwrap_or(0);
             let answer = self.call(&adkos_tpm::random(count))?;
-            let bytes = adkos_tpm::random_bytes(&answer).map_err(|_| "random")?;
-            if bytes.len() != chunk.len() {
-                return Err("random");
-            }
-            chunk
-                .iter_mut()
-                .zip(bytes)
-                .for_each(|(byte, mixed)| *byte ^= mixed);
+            adkos_tpm::mix_random(chunk, &answer).map_err(|_| "random")?;
         }
         Ok(())
     }

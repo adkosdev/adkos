@@ -1097,8 +1097,18 @@ pub fn handle(response: &[u8]) -> Result<u32, u32> {
     body(response)?.u32().ok_or(MALFORMED)
 }
 
-pub fn random_bytes(response: &[u8]) -> Result<&[u8], u32> {
-    body(response)?.sized().ok_or(MALFORMED)
+/// Mixes the bytes of a `GetRandom` response into `into` by XOR, so the
+/// result is as strong as the stronger of the two sources. A response with
+/// fewer or more bytes than `into` is malformed and leaves `into` unchanged.
+pub fn mix_random(into: &mut [u8], response: &[u8]) -> Result<(), u32> {
+    let bytes = body(response)?.sized().ok_or(MALFORMED)?;
+    if bytes.len() != into.len() {
+        return Err(MALFORMED);
+    }
+    into.iter_mut()
+        .zip(bytes)
+        .for_each(|(byte, mixed)| *byte ^= mixed);
+    Ok(())
 }
 
 /// The allocated banks, among SHA-256 and SHA-384, that hold every PCR of
