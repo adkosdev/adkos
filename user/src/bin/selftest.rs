@@ -80,7 +80,7 @@ fn main(shell: u64) -> u64 {
 }
 
 /// The most lines of the USB driver shown when the report cannot be saved.
-const USB_LINES: usize = 12;
+const USB_LINES: usize = 44;
 
 /// Shows the last `USB_LINES` lines the USB driver logged, without the
 /// shell's lines and with network addresses scrubbed as in the report, so
@@ -106,6 +106,17 @@ fn show_usb_lines(shell: u64) {
 fn usb_line(line: &[u8]) -> Option<&[u8]> {
     if let Some(audit) = line.strip_prefix(b"adkos: audit dma ") {
         return Some(audit);
+    }
+    let device_line = [
+        &b"adkos: pci "[..],
+        b"adkos: dma refused",
+        b"adkos: registers refused",
+        b"adkos: iommu",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix));
+    if device_line && !line.ends_with(b"class=0600") {
+        return line.strip_prefix(b"adkos: ");
     }
     let id_and_text = line.strip_prefix(b"adkos: process ")?;
     let digits = id_and_text
