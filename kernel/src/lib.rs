@@ -653,7 +653,8 @@ fn start_drivers(
         terminal(system, keys, reader);
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
-        keep_boot_records(system, boot);
+        system.keep_release(boot.release);
+        system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -775,14 +776,6 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
     system.grant(DISPLAY, Object::Console, Rights::WRITE);
     system.grant(DISPLAY, shown, Rights::READ);
     text
-}
-
-/// Keeps what the loader enforced and measured, for `sys` records and for
-/// `users` to read.
-fn keep_boot_records(system: &mut process::System, boot: &Boot<'_>) {
-    system.keep_release(boot.release);
-    system.keep_secure_boot(boot.secure_boot, boot.event_log);
-    system.keep_loader(boot.loader);
 }
 
 /// The console, the boot log, a channel to the USB stick's reports zone and,

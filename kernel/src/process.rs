@@ -587,18 +587,16 @@ impl System {
     }
 
     /// Keeps the firmware's Secure Boot state, which `sys/secureboot`
-    /// shows, and the TPM event log, which `read` gives.
+    /// shows, and the TPM event log and the loader the release signature
+    /// covers, which `read` gives.
     pub const fn keep_secure_boot(
         &mut self,
         state: Option<adkos_bootinfo::SecureBoot>,
         event_log: &'static [u8],
+        loader: &'static [u8],
     ) {
         self.secure_boot = state;
         self.event_log = event_log;
-    }
-
-    /// Keeps the loader the release signature covers, which `read` gives.
-    pub const fn keep_loader(&mut self, loader: &'static [u8]) {
         self.loader = loader;
     }
 
