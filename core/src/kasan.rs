@@ -11,7 +11,7 @@
 //! frees, and a frame freed to the frame allocator is poisoned in the window
 //! until it is handed out again.
 //!
-//! The checks read their state through `read`, never through `core`: `core`
+//! The checks read their state through `arch::plain_load`, never through `core`: `core`
 //! is instrumented too, and its calls would come straight back here.
 
 #![expect(
@@ -62,17 +62,6 @@ unsafe extern "C" {
 
 type Constructor = extern "C" fn();
 
-/// A plain load, which compiles to one instruction and calls nothing.
-#[inline(always)]
-fn read(cell: &AtomicU64) -> u64 {
-    let value;
-    // SAFETY: an aligned 8-byte load of a live static; x86 makes it atomic.
-    unsafe {
-        core::arch::asm!("mov {value}, qword ptr [{cell}]", cell = in(reg) &raw const *cell, value = out(reg) value, options(nostack, readonly, preserves_flags));
-    }
-    value
-}
-
 #[inline(always)]
 fn image() -> (u64, u64) {
     (
@@ -88,13 +77,13 @@ fn shadow(address: u64) -> *mut u8 {
 
 #[inline(always)]
 fn within(range: &[AtomicU64; 2], address: u64) -> bool {
-    read(&range[0]) <= address && address < read(&range[1])
+    arch::plain_load(&range[0]) <= address && address < arch::plain_load(&range[1])
 }
 
 #[inline(always)]
 fn covered(address: u64) -> bool {
     let (start, end) = image();
-    (read(&PHYSICAL_OFFSET) <= address && address < read(&WINDOW_END))
+    (arch::plain_load(&PHYSICAL_OFFSET) <= address && address < arch::plain_load(&WINDOW_END))
         || (start <= address && address < end)
         || within(&HEAP, address)
         || within(&STACKS, address)
@@ -178,7 +167,7 @@ pub fn stack_mapped(start: u64, end: u64) -> bool {
 
 /// Marks `[address, address + size)` usable; the last granule may be partial.
 pub fn unpoison(address: u64, size: u64) {
-    if read(&READY) == 0 || size == 0 || !covered(address) {
+    if arch::plain_load(&READY) == 0 || size == 0 || !covered(address) {
         return;
     }
     let full = size / GRANULE;
@@ -193,7 +182,7 @@ pub fn unpoison(address: u64, size: u64) {
 
 /// Marks the granules of `[address, address + size)` unusable with `value`.
 pub fn poison(address: u64, size: u64, value: u8) {
-    if read(&READY) == 0 || size == 0 || !covered(address) {
+    if arch::plain_load(&READY) == 0 || size == 0 || !covered(address) {
         return;
     }
     let first = address.next_multiple_of(GRANULE);
@@ -220,11 +209,7 @@ pub fn frame_freed(address: u64) {
 /// Unpoisons the current thread stack below the stack pointer: frames there
 /// are dead, and those skipped by a jump up the stack left their redzones.
 pub fn forget_dead_frames() {
-    let rsp: u64;
-    // SAFETY: reads the stack pointer only.
-    unsafe {
-        core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags))
-    };
+    let rsp = arch::stack_pointer();
     if let Some(bottom) = crate::scheduler::stack_bottom(rsp) {
         unpoison(bottom, (rsp & !(GRANULE - 1)) - bottom);
     }
@@ -241,8 +226,8 @@ pub fn allocated(address: u64, size: u64, capacity: u64) {
 fn check(address: u64, size: u64, write: bool) {
     if size == 0
         || address < KERNEL_HALF
-        || read(&READY) == 0
-        || read(&REPORTING) != 0
+        || arch::plain_load(&READY) == 0
+        || arch::plain_load(&REPORTING) != 0
         || !covered(address)
     {
         return;
@@ -297,11 +282,7 @@ fn report(address: u64, size: u64, write: bool, bad: u64, value: u8) {
         _ => "partly usable granule",
     };
     let mut callers = [0_u64; 8];
-    let mut frame: u64;
-    // SAFETY: reads the frame pointer register only.
-    unsafe {
-        core::arch::asm!("mov {}, rbp", out(reg) frame, options(nomem, nostack, preserves_flags))
-    };
+    let mut frame = arch::frame_pointer();
     for caller in &mut callers {
         if frame < KERNEL_HALF || frame % 8 != 0 {
             break;
@@ -440,7 +421,7 @@ macro_rules! set_shadow {
         #[unsafe(no_mangle)]
                 extern "C" fn $name(address: u64, size: u64) {
             let shadowed = ((address.wrapping_sub(SHADOW)) << 3).wrapping_add(KERNEL_HALF);
-            if read(&READY) != 0 && size > 0 && address >= SHADOW && covered(shadowed) {
+            if arch::plain_load(&READY) != 0 && size > 0 && address >= SHADOW && covered(shadowed) {
                 // SAFETY: the compiler passes the shadow address of a covered stack frame.
                 unsafe { core::ptr::write_bytes(core::ptr::with_exposed_provenance_mut::<u8>(address as usize), $value, size as usize) };
             }
