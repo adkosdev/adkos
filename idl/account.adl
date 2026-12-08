@@ -59,7 +59,7 @@ protocol account = 8 @since(0) {
 
     /// Creates an account and unlocks it; answers its recovery code, shown once.
     /// `proof` is the disk password or the disk recovery code: only the
-    /// machine's owner adds accounts, and never on a disk without encryption.
+    /// machine's owner adds accounts.
     @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>, proof: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
     @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle) ! Failure;
@@ -71,8 +71,7 @@ protocol account = 8 @since(0) {
     @7 password(name: string<MAX_NAME>, old: string<MAX_SECRET>, new: string<MAX_SECRET>)
         -> () ! Failure;
     /// Removes an account and everything it holds. `proof` is the account's
-    /// own password, or the disk password or the disk recovery code; on a disk
-    /// without encryption only the account's own password.
+    /// own password, or the disk password or the disk recovery code.
     @8 remove(name: string<MAX_NAME>, proof: string<MAX_SECRET>) -> () ! Failure;
     @9 erase(item: string<MAX_NAME>) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.

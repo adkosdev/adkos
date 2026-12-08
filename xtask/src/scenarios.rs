@@ -1349,7 +1349,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "do /user/ana unlock\rwrong\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
+    session.type_serial("get /user/ana/notes\rget /file/users/ana/key\rls /file | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set /user/ana/notes top secret",
@@ -1367,7 +1367,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "unlocked ana",
         "> get /user/ana/notes",
         "top secret",
-        "> get /file/users/machine",
+        "> get /file/users/ana/key",
         "error: Denied",
         "> ls /file | pick name",
         "name=users",

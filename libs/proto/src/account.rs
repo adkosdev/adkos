@@ -227,7 +227,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
 
 /// Creates an account and unlocks it; answers its recovery code, shown once.
 /// `proof` is the disk password or the disk recovery code: only the
-/// machine's owner adds accounts, and never on a disk without encryption.
+/// machine's owner adds accounts.
 ///
 /// Fails with [`Failure`].
 pub const CREATE: u32 = 0;
@@ -693,8 +693,7 @@ impl wire::arbitrary::Arbitrary<'_> for PasswordResponse {
 }
 
 /// Removes an account and everything it holds. `proof` is the account's
-/// own password, or the disk password or the disk recovery code; on a disk
-/// without encryption only the account's own password.
+/// own password, or the disk password or the disk recovery code.
 ///
 /// Fails with [`Failure`].
 pub const REMOVE: u32 = 8;

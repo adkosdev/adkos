@@ -1455,9 +1455,10 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   reader takes the copy with the highest generation among those whose
   checksum holds, so a header will be replaced by writing over the older
   copy alone and survive a power loss in the middle of the write; a disk
-  whose first copy is damaged is found by its second. The file system lives from sector 16 on, every block encrypted
-  with AES-256-XTS under the volume key, with the block number as the tweak, and
-  the volume is sealed (format 6) under a second key derived from that one;
+  whose first copy is damaged is found by its second. The file system
+  lives from sector 16 on, every block encrypted with AES-256-XTS under
+  the volume key, with the block number as the tweak, and the volume is
+  sealed (format 6) under a second key derived from that one;
 - an encrypted disk is opened by sending the newest whole copy of the header
   to `users`, which answers the key once a secret typed at the
   shell opens one of its slots, and mounts only if it is sealed, so an
@@ -1655,8 +1656,8 @@ reads its file, writes it back in capitals and appends `!` with `write_at`; the 
 Creating and removing a user need a proof that `users` checks, not the
 shell: creating one takes the disk password or the disk recovery code (the
 machine's owner), and removing one also takes that user's own password. A
-server's disk secret, typed at every boot, is not enough. The shell asks for the proof without
-echoing it, reading it straight from the key channel, which only the keyboard
+server's disk secret, typed at every boot, is not enough. The shell asks
+for the proof without echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
