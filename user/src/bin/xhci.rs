@@ -278,6 +278,9 @@ struct Controller {
     devices: Vec<Device>,
     stashed: Vec<Trb>,
     tag: u32,
+    /// The completion code of the last failed transfer, or the status of a
+    /// command the device refused, for the failure line.
+    failed_code: u32,
 }
 
 fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
@@ -379,6 +382,7 @@ impl Controller {
             devices: Vec::new(),
             stashed: Vec::new(),
             tag: 0,
+            failed_code: 0,
         };
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
@@ -542,6 +546,7 @@ impl Controller {
                     return if event.succeeded() {
                         Ok(event)
                     } else {
+                        self.failed_code = event.status >> 24;
                         Err(Error::BadAddress)
                     };
                 }
@@ -967,33 +972,62 @@ impl Controller {
         command: &[u8],
         (data, inward): (&mut [u8], bool),
     ) -> Result<(), Error> {
+        self.failed_code = 0;
+        let result = self.run_scsi(device, (output, input), command, (data, inward));
+        if let Err((stage, error)) = result {
+            say(format_args!(
+                "xhci scsi {:#04x} failed at {stage}: {error:?} code={}",
+                command.first().copied().unwrap_or(0),
+                self.failed_code
+            ));
+        }
+        result.map_err(|(_, error)| error)
+    }
+
+    /// Runs `scsi`'s three stages, naming the one that failed.
+    fn run_scsi(
+        &mut self,
+        device: usize,
+        (output, input): (u32, u32),
+        command: &[u8],
+        (data, inward): (&mut [u8], bool),
+    ) -> Result<(), (&'static str, Error)> {
         if data.len() > PAGE {
-            return Err(Error::NoMemory);
+            return Err(("size", Error::NoMemory));
         }
         self.tag = self.tag.wrapping_add(1);
         let tag = self.tag;
-        let block =
-            command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
-        put(&mut self.memory, BLOCK_AT, &block)?;
-        self.bulk(device, output, BLOCK_AT, BLOCK)?;
+        let at = |stage| move |error| (stage, error);
+        let block = command_block(tag, data.len() as u32, inward, command)
+            .ok_or(("command", Error::BadAddress))?;
+        put(&mut self.memory, BLOCK_AT, &block).map_err(at("command"))?;
+        self.bulk(device, output, BLOCK_AT, BLOCK)
+            .map_err(at("command"))?;
         if !data.is_empty() && inward {
-            self.bulk(device, input, BULK_AT, data.len())?;
+            self.bulk(device, input, BULK_AT, data.len())
+                .map_err(at("data"))?;
         } else if !data.is_empty() {
-            put(&mut self.memory, BULK_AT, data)?;
-            self.bulk(device, output, BULK_AT, data.len())?;
+            put(&mut self.memory, BULK_AT, data).map_err(at("data"))?;
+            self.bulk(device, output, BULK_AT, data.len())
+                .map_err(at("data"))?;
         }
-        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
+        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)
+            .map_err(at("status"))?;
         let status = self
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
-            .ok_or(Error::BadAddress)?;
-        if command_status(tag, &status) != Some(0) {
-            return Err(Error::BadAddress);
+            .ok_or(("status", Error::BadAddress))?;
+        if let Some(code) = command_status(tag, &status).filter(|&code| code != 0) {
+            self.failed_code = code;
+            return Err(("device", Error::BadAddress));
+        }
+        if command_status(tag, &status).is_none() {
+            return Err(("status", Error::BadAddress));
         }
         if !inward || self.memory.read_into(BULK_AT, data) {
             Ok(())
         } else {
-            Err(Error::BadAddress)
+            Err(("data", Error::BadAddress))
         }
     }
 
