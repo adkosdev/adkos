@@ -4,7 +4,8 @@
 //! linked. Each claim of an entry names the tests that show it, which must
 //! exist, or says that it is planned or not tested yet and links to the
 //! roadmap or to its row of Known debt. An entry needs at least one tested
-//! claim unless all of its claims are planned.
+//! claim, unless all of its claims are planned and so is the bullet that
+//! links to it.
 
 use std::fs;
 use std::path::Path;
@@ -18,6 +19,7 @@ const LINK: &str = "(guarantees.md#";
 const SCENARIOS_FILE: &str = "xtask/src/scenarios.rs";
 const FUZZ_TARGETS: &str = "fuzz/fuzz_targets";
 const PLANNED: &str = "Planned:";
+const PLANNED_IN_FOUNDATIONS: &str = "(planned";
 const NOT_TESTED: &str = "Not tested:";
 const ROADMAP: &str = "(roadmap.md#";
 const DEBT: &str = "(debt.md#";
@@ -42,8 +44,12 @@ pub fn check(workspace: &Path) -> Result {
     let foundations = fs::read_to_string(workspace.join(FOUNDATIONS))?;
     let entries = entries(&list);
     let mut problems = link_problems(&foundations, &entries);
+    let planned = planned_anchors(&foundations);
     for entry in &entries {
-        problems.extend(entry_problems(entry, &|test| test_problem(workspace, test)));
+        let planned = planned.contains(&entry.anchor);
+        problems.extend(entry_problems(entry, planned, &|test| {
+            test_problem(workspace, test)
+        }));
     }
     let tests: usize = entries
         .iter()
@@ -177,6 +183,15 @@ fn security_bullets(foundations: &str) -> Vec<String> {
         .collect()
 }
 
+/// The entries linked from a bullet that says it is planned.
+fn planned_anchors(foundations: &str) -> Vec<String> {
+    security_bullets(foundations)
+        .iter()
+        .filter(|bullet| bullet.contains(PLANNED_IN_FOUNDATIONS))
+        .flat_map(|bullet| linked_anchors(bullet))
+        .collect()
+}
+
 fn linked_anchors(text: &str) -> Vec<String> {
     text.split(LINK)
         .skip(1)
@@ -185,7 +200,13 @@ fn linked_anchors(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn entry_problems(entry: &Entry, test_problem: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+/// What is wrong with `entry`; `planned` tells whether the foundations say
+/// it is planned, which lets it have no test.
+fn entry_problems(
+    entry: &Entry,
+    planned_in_foundations: bool,
+    test_problem: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let mut tested = false;
     let mut planned = 0;
@@ -206,7 +227,7 @@ fn entry_problems(entry: &Entry, test_problem: &dyn Fn(&str) -> Option<String>) 
             }
         }
     }
-    let all_planned = planned > 0 && planned == entry.claims.len();
+    let all_planned = planned_in_foundations && planned > 0 && planned == entry.claims.len();
     if !tested && !all_planned {
         problems.push(format!("#{}: no claim names a test", entry.anchor));
     }
@@ -223,41 +244,52 @@ fn test_problem(workspace: &Path, test: &str) -> Option<String> {
             .join(format!("{name}.rs"))
             .is_file()
     } else if let Some((file, function)) = test.split_once("::") {
-        fs::read_to_string(workspace.join(file))
-            .is_ok_and(|source| is_test(&source, function, file == SCENARIOS_FILE))
+        fs::read_to_string(workspace.join(file)).is_ok_and(|source| {
+            is_test(&source, function) || file == SCENARIOS_FILE && is_check(&source, function)
+        })
     } else {
         false
     };
     (!found).then(|| format!("no such test: `{test}`"))
 }
 
-/// Whether `source` defines `function` as a test or a Kani proof, or as any
-/// function when `any` is set.
-fn is_test(source: &str, function: &str, any: bool) -> bool {
+/// Whether `source` defines `function` as a test or a Kani proof: one of
+/// the attributes written between the item before it and its `fn` line
+/// marks it so.
+fn is_test(source: &str, function: &str) -> bool {
     let lines: Vec<&str> = source.lines().collect();
-    let definition = |line: &&str| {
+    definitions(&lines, function).any(|index| {
+        lines[..index]
+            .iter()
+            .rev()
+            .map(|line| line.trim())
+            .take_while(|line| !line.is_empty() && !line.ends_with(['}', ';', '{']))
+            .any(|line| {
+                TEST_ATTRIBUTES
+                    .iter()
+                    .any(|attribute| line.starts_with(attribute))
+            })
+    })
+}
+
+/// Whether `source` defines `function` and calls it, as a boot scenario
+/// runs the checks of `xtask/src/scenarios.rs`.
+fn is_check(source: &str, function: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let called = format!("{function}(");
+    definitions(&lines, function).next().is_some() && source.matches(&called).count() > 1
+}
+
+/// The indices of the lines that define `function`.
+fn definitions<'a>(lines: &'a [&str], function: &'a str) -> impl Iterator<Item = usize> + 'a {
+    lines.iter().enumerate().filter_map(move |(index, line)| {
         let line = line.trim_start();
         let line = line.strip_prefix("pub ").unwrap_or(line);
         line.strip_prefix("fn ")
             .and_then(|rest| rest.strip_prefix(function))
             .is_some_and(|rest| rest.starts_with(['(', '<']))
-    };
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| definition(line))
-        .any(|(index, _)| {
-            any || lines[..index]
-                .iter()
-                .rev()
-                .map(|line| line.trim())
-                .take_while(|line| line.starts_with("#[") || line.starts_with("///"))
-                .any(|line| {
-                    TEST_ATTRIBUTES
-                        .iter()
-                        .any(|attribute| line.starts_with(attribute))
-                })
-        })
+            .then_some(index)
+    })
 }
 
 #[cfg(test)]
@@ -328,23 +360,27 @@ Intro text, with `ignored` spans.
     fn an_entry_needs_a_test_unless_all_of_it_is_planned() {
         let entries = entries(LIST_TEXT);
         let exists = |_: &str| None;
-        assert!(entry_problems(&entries[0], &exists).is_empty());
-        assert!(entry_problems(&entries[1], &exists).is_empty());
+        assert!(entry_problems(&entries[0], false, &exists).is_empty());
+        assert!(entry_problems(&entries[1], true, &exists).is_empty());
+        assert_eq!(
+            entry_problems(&entries[1], false, &exists),
+            ["#hardware-control-flow: no claim names a test"]
+        );
         let untested = Entry {
             anchor: "a".into(),
             claims: vec!["Not tested: x, [debt](debt.md#known-debt).".into()],
         };
         assert_eq!(
-            entry_problems(&untested, &exists),
+            entry_problems(&untested, true, &exists),
             ["#a: no claim names a test"]
         );
         let missing = |test: &str| Some(format!("no such test: `{test}`"));
-        assert_eq!(entry_problems(&entries[0], &missing).len(), 2);
+        assert_eq!(entry_problems(&entries[0], false, &missing).len(), 2);
         let bare = Entry {
             anchor: "b".into(),
             claims: vec!["Tested somewhere: `scenario x`.".into(), "Trust me.".into()],
         };
-        assert_eq!(entry_problems(&bare, &exists).len(), 1);
+        assert_eq!(entry_problems(&bare, false, &exists).len(), 1);
     }
 
     #[test]
@@ -390,18 +426,41 @@ fn plain() {}
 #[kani::unwind(3)]
 fn proved() {}
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = \"slow\"
+)]
+fn split_attribute() {}
+
+#[test]
+fn before() {}
 fn helper() {}
 
-    #[test]
-    fn plain_and_longer() {}
+fn check() {
+    helper();
+}
 ";
-        assert!(is_test(source, "plain", false));
-        assert!(is_test(source, "proved", false));
-        assert!(is_test(source, "plain_and_longer", false));
-        assert!(!is_test(source, "helper", false));
-        assert!(is_test(source, "helper", true));
-        assert!(!is_test(source, "absent", true));
-        assert!(!is_test(source, "plai", false));
+        assert!(is_test(source, "plain"));
+        assert!(is_test(source, "proved"));
+        assert!(is_test(source, "split_attribute"));
+        assert!(!is_test(source, "helper"));
+        assert!(!is_test(source, "check"));
+        assert!(!is_test(source, "plai"));
+        assert!(is_check(source, "helper"));
+        assert!(!is_check(source, "check"));
+        assert!(!is_check(source, "absent"));
+    }
+
+    #[test]
+    fn only_entries_of_planned_bullets_may_be_all_planned() {
+        let foundations = "\
+## Security model
+
+- CET (planned: item 12). [Tests](guarantees.md#a)
+- W^X. [Tests](guarantees.md#b)
+";
+        assert_eq!(planned_anchors(foundations), ["a"]);
     }
 
     #[test]

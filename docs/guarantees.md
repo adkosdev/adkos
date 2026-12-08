@@ -10,8 +10,8 @@ names no test without saying why.
 A test is named in one of three ways:
 
 - `path::function`: a host unit test (`#[test]`, property tests included) or
-  a Kani proof (`#[kani::proof]`) in that file, or a check of
-  `xtask/src/scenarios.rs` that several boot scenarios share;
+  a Kani proof (`#[kani::proof]`) in that file, or a check function of
+  `xtask/src/scenarios.rs` that a boot scenario runs;
 - `scenario name`: a boot scenario in QEMU, from `xtask/src/scenarios.rs`;
 - `fuzz name`: a fuzz target in `fuzz/fuzz_targets/`.
 
@@ -33,8 +33,7 @@ the shared check once instead of every scenario.
 - A CPU without the no-execute bit does not boot:
   `scenario refuses_a_cpu_without_no_execute`.
 - A program image with a segment both writable and executable is refused:
-  `libs/elf/src/tests.rs::rejects_segments_that_are_both_writable_and_executable`,
-  `libs/elf/src/tests.rs::rejects_entry_points_outside_executable_code`.
+  `libs/elf/src/tests.rs::rejects_segments_that_are_both_writable_and_executable`.
 - A program that writes to its own code is killed with a page fault:
   `xtask/src/scenarios.rs::boots_with`,
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`.
@@ -50,6 +49,9 @@ the shared check once instead of every scenario.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
+- Not tested: that a program's addresses differ between boots or runs, and
+  that the loader also slides the physical window and maps the relocations
+  read only, a row of [Known debt](debt.md#known-debt).
 
 ## Process and device isolation
 
@@ -189,10 +191,13 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::raises_the_release_index`.
 - Programs are signed too, and an unsigned one is refused:
   `xtask/src/scenarios.rs::runs_programs`,
-  `kernel/src/process/tests.rs::only_allowed_programs_start_and_failures_leave_nothing_behind`.
+  `kernel/src/process/tests.rs::signed_programs_load_and_others_are_refused_and_audited`.
+- The key list version and the security floor seen are kept across boots,
+  so an older list or release is refused later:
+  `scenario rotates_and_revokes_signing_keys`,
+  `scenario enforces_the_base_security_floor`.
 - The loader measures its root key and the release index into the TPM:
-  `scenario keeps_users_encrypted_with_a_tpm`,
-  `libs/bootinfo/src/lib.rs::the_secure_boot_state_and_event_log_are_read_only_from_a_loader_that_writes_them`.
+  `scenario keeps_users_encrypted_with_a_tpm`.
 
 ## Encrypted users and disks
 
@@ -209,6 +214,10 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::keeps_the_seal_from_another_loader_and_options`.
 - Each file has its own key, and a changed or moved file fails to open:
   `libs/vault/src/tests.rs::files_have_their_own_key_and_detect_tampering_or_renaming`.
+- A password can change, and the old one stops opening the account:
+  `scenario keeps_users_encrypted_with_a_tpm`.
+- Not tested: erasing a file destroys its key, and a server's generated
+  secret opens its disk, a row of [Known debt](debt.md#known-debt).
 - The disk opens only with the TPM and a typed secret, or the recovery code,
   never with the TPM alone or a weak secret:
   `libs/vault/src/volume/tests.rs::the_pin_slot_needs_both_the_pin_and_the_tpm`,
@@ -240,13 +249,24 @@ the shared check once instead of every scenario.
   `libs/crypto/src/tests.rs::argon2id_matches_the_reference_implementation`,
   `libs/crypto/src/p256/tests.rs::agrees_with_rfc_5903`,
   `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
-- Every primitive that handles a secret takes the same time for every
-  input:
+- AES, the sealing AEAD, tag comparison, HMAC, the hashes, P-256 and
+  Ed25519 signing take the same time for every secret input:
   `libs/crypto/tests/timing.rs::the_key_schedule_takes_the_same_time_for_every_key`,
   `libs/crypto/tests/timing.rs::sector_encryption_takes_the_same_time_for_every_key`,
+  `libs/crypto/tests/timing.rs::sealing_takes_the_same_time_for_every_cipher_key`,
   `libs/crypto/tests/timing.rs::tags_compare_in_the_same_time_wherever_they_differ`,
-  `libs/crypto/tests/timing.rs::ed25519_signs_in_the_same_time_for_every_seed`,
-  `libs/crypto/tests/timing.rs::the_check_sees_a_data_dependent_loop`.
+  `libs/crypto/tests/timing.rs::hmac_takes_the_same_time_for_every_key`,
+  `libs/crypto/tests/timing.rs::hashes_take_the_same_time_for_every_secret`,
+  `libs/crypto/tests/timing.rs::p256_keys_take_the_same_time_for_every_secret`,
+  `libs/crypto/tests/timing.rs::ed25519_signs_in_the_same_time_for_every_seed`.
+- Not tested: the timing of Argon2id, ML-DSA and SLH-DSA signing, a row of
+  [Known debt](debt.md#known-debt).
+- Users, files and disks use 256-bit symmetric keys:
+  `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
+  `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
+  `libs/crypto/src/tests.rs::sealed_data_opens_only_unchanged_with_the_same_key`.
+- Planned: 256-bit tags for sealed `adkfs` volumes, and AES-256 and SHA-384
+  on every TPM, the post-quantum row of [Known debt](debt.md#known-debt).
 - The TPM is never the only guard of a key, and its seal records the bank
   and cipher it used:
   `libs/vault/src/volume/tests.rs::no_slot_opens_with_the_tpm_alone_or_a_weak_pin`,
@@ -275,8 +295,9 @@ the shared check once instead of every scenario.
 - An account's files are reached only through the session `users` answers
   while it is unlocked, and the machine's own files not at all:
   `scenario keeps_users_encrypted_with_a_tpm`.
-- Planned: a user as a random ID with a key pair, and sessions outside the
-  shell, item 10 of the [roadmap](roadmap.md#roadmap).
+- Planned: a user as a random ID with a key pair, a session service outside
+  the shell and a portable volume per user, the identity row of
+  [Known debt](debt.md#known-debt).
 
 ## Powerbox
 
@@ -313,9 +334,11 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - A recovery key resets the password and binds the account to a new machine
   secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
-- Planned: FIDO2 keys, a row of [Known debt](debt.md#known-debt).
+- Planned: FIDO2 keys and passkeys, a row of [Known debt](debt.md#known-debt).
 
 ## Key service
 
 - Planned: keys that never leave the key service, a row of
   [Known debt](debt.md#known-debt).
+- Planned: one key per device signed by the user's root key, item 18 of the
+  [roadmap](roadmap.md#roadmap).
