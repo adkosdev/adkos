@@ -2077,6 +2077,9 @@ const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
     }
 }
 
+/// The machine has 256 MiB because the loader keeps a refused slot's image
+/// in memory while it loads the next one: two debug images and the firmware
+/// do not always fit in 128 MiB.
 fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let seed = build::signing_seed()?;
     let other = Machine::new(esp.to_path_buf())
@@ -2084,7 +2087,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
         .with_extension("other");
     let machine = || {
         Machine::new(esp.to_path_buf())
-            .memory(128)
+            .memory(256)
             .installed()
             .kept_disk()
     };
