@@ -10,7 +10,11 @@ interfaces, a driver for every open, documented hardware standard, and the
 tools and documentation to build on it. It is not designed around any app,
 desktop or device. Apps, services, desktops, systems for phones or devices and
 the drivers for one vendor's chips are built on top, as ordinary isolated
-programs, and the base assumes nothing about them. Every subsystem is our own design. Its code is
+programs, and the base assumes nothing about them. The base holds the
+mechanisms every use shares, from a laptop to a board for one task, a car, a
+server, a cluster or AI work, and the drivers and small services that several
+uses need, which a profile starts only when it needs them; what serves a
+single use is built on top. Every subsystem is our own design. Its code is
 ours, or an audited or widely used crate where one does the same work
 ([audited code](dependencies.md)); we do not graft in other systems' kernels
 or drivers. We study the history of operating systems to keep what proved
