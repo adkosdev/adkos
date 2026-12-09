@@ -1637,7 +1637,7 @@ one to itself:
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
 restarts, for background work, which has no reader yet) and `get
-/user/<name>/<file>`. Unlocking (and `recover`, which unlocks)
+/user/<name>/<file>`. Unlocking (and `recover` and `claim`, which unlock)
 answers a session: a new channel to `users` on which alone that user's files
 are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:

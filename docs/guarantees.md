@@ -352,7 +352,11 @@ the shared check once instead of every scenario.
   key: the account waits for its first unlock, where its user types the
   one-use code the owner was shown and sets their own password, and that
   code opens nothing afterwards:
-  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`.
+  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`. An
+  owner who can write the volume can still remove or replace an account,
+  for instance by putting back a saved `pending` record and claiming it
+  again, but that makes a new key: what the user sealed stays unreadable,
+  and their password stops working, so they notice.
 - Planned: administration as a capability asked for through the trusted
   path, and the device phrase of [authority](authority.md), item 10 of the
   [roadmap](roadmap.md#roadmap).

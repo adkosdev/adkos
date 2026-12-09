@@ -1401,7 +1401,6 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
     Ok(())
 }
 
-/// The code a line that starts with `prefix` shows, of `len` characters.
 /// Bob's first unlock: a wrong code is refused, and the right one lets him
 /// set his own password and shows him his recovery key.
 fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
@@ -1420,6 +1419,7 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
     shown_code(session, &says("recovery key "), 49).map(drop)
 }
 
+/// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
     line.rsplit(' ')

@@ -2162,11 +2162,14 @@ impl Service {
             (Some(_), "recovery") => &[][..],
             _ => machine,
         };
-        let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
+        let context = wrap_context(name, record);
+        let sealed = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
         self.files
             .write(&counter, &failures.saturating_add(1).to_le_bytes())
             .map_err(|_| "too many attempts, wait")?;
-        if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
+        if let Some(key) =
+            adkos_vault::unlock(&context, password.as_bytes(), machine, &sealed, COST)
+        {
             let _ = self.files.write(&counter, &0u32.to_le_bytes());
             self.attempts.forget(name);
             return Ok(key);
@@ -2188,7 +2191,9 @@ impl Service {
 
     /// Wraps `key` under `password` with `machine` and under the recovery
     /// `code` alone, and records the machine, so the code still recovers the
-    /// account once the TPM releases a new machine secret.
+    /// account once the TPM releases a new machine secret. The `key` record
+    /// is written last, as it ends a first unlock (see `is_pending`): a claim
+    /// cut short before it is claimed again, never left without a recovery.
     fn bind(
         &mut self,
         name: &str,
@@ -2199,8 +2204,8 @@ impl Service {
     ) -> Result<(), Failure> {
         self.files
             .write(&machine_path(name), &machine_tag(machine))?;
-        self.rewrap(name, password, machine, key, "key")?;
-        self.rewrap(name, code, &[], key, "recovery")
+        self.rewrap(name, code, &[], key, "recovery")?;
+        self.rewrap(name, password, machine, key, "key")
     }
 
     fn rewrap(
@@ -2212,8 +2217,15 @@ impl Service {
         record: &str,
     ) -> Result<(), Failure> {
         let random = self.random::<WRAP_RANDOM>()?;
-        let wrapped = adkos_vault::wrap(name, password.as_bytes(), machine, &random, key, COST)
-            .ok_or("no memory")?;
+        let wrapped = adkos_vault::wrap(
+            &wrap_context(name, record),
+            password.as_bytes(),
+            machine,
+            &random,
+            key,
+            COST,
+        )
+        .ok_or("no memory")?;
         self.files
             .write(&alloc::format!("{ROOT}/{name}/{record}"), &wrapped)
     }
@@ -2347,7 +2359,11 @@ impl Service {
         machine: &[u8],
     ) -> Result<(String, Key), Failure> {
         if !self.is_pending(name)? {
-            return Err("exists");
+            return Err(if self.exists(name)? {
+                "exists"
+            } else {
+                "not found"
+            });
         }
         self.check(name, code, machine, "pending")?;
         self.room_to_unlock(name)?;
@@ -2754,6 +2770,17 @@ fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
         core::hint::black_box(&entry.1);
     }
     keys.retain(|entry| entry.0 != name);
+}
+
+/// What a record of account `name` is wrapped with besides its secret: the
+/// name, and for a `pending` record its kind too, so that a copy of it put
+/// in place of `key` or `recovery` opens nothing. Names hold no `/`.
+fn wrap_context(name: &str, record: &str) -> String {
+    if record == "pending" {
+        alloc::format!("{name}/pending")
+    } else {
+        String::from(name)
+    }
 }
 
 fn machine_path(name: &str) -> String {
