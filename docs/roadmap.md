@@ -234,7 +234,28 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); core scheduling, so SMT siblings come online running threads of only one process at a time; time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
-**Exit**: items 15 to 18 done; the signed image boots on every platform of the table and passes
+**WebAssembly capsule.** The project ships and maintains one reference
+capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
+(Preview 2, the component model) unchanged, so a program written in Rust, C or
+any language that targets WASI runs on adkos, and on every architecture it
+supports, without a port. It starts once the stable IDL of item 6 and the
+capsule work of item 14 are done:
+
+- The runtime is [Wasmtime](https://wasmtime.dev), written in Rust and fuzzed
+  continuously, taken at its latest stable version through `cargo vet`, and
+  embedded through its minimal platform layer for systems without Rust's
+  standard library, on top of the user library.
+- Every WASI interface is served by an adkos capability the capsule holds:
+  files and directories by handles that the manifest or the powerbox grants,
+  sockets by the socket service, clocks and randomness by the kernel. A
+  program reaches nothing it was not granted, and the runtime adds no ambient
+  authority of its own.
+- Modules are compiled to native code when their package is installed, with
+  every page written first and then made executable, never both at once, as
+  W^X requires.
+
+**Exit**: items 15 to 18 done; the WebAssembly capsule passes the official WASI
+test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
 server scenarios, with its drivers' DMA through SMMUv3; KVM, Firecracker and Cloud Hypervisor
