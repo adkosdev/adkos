@@ -108,6 +108,9 @@ pub trait Platform: Write {
     fn relax_dma(&mut self);
     /// Whether `pci` gets DMA only because test mode relaxed the rules.
     fn only_relaxed(&mut self, pci: &process::Pci) -> bool;
+    /// The `no-iommu` install mode: DMA for every device on a machine
+    /// without an IOMMU, while a machine with one keeps every rule.
+    fn allow_dma_without_iommu(&mut self);
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
@@ -165,16 +168,20 @@ pub struct Boot<'a> {
     pub loader: &'static [u8],
     /// Whether the loader booted an install image, which starts `install`.
     pub install_image: bool,
+    /// The mode the disk was installed in, as
+    /// [`adkos_bootinfo::BootInfo::mode`] gives it: `None` if unknown.
+    pub install_mode: Option<u32>,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
-    let mode = mode(boot.command_line, boot.install_image);
+    let mode = mode(boot.command_line, boot.install_image, boot.install_mode);
     let selftest = mode == Mode::SelfTest;
-    if selftest {
-        writeln!(platform, "{TEST_MODE_WARNING}")?;
+    warn_of_mode(platform, selftest, boot.install_mode)?;
+    if boot.install_mode == Some(adkos_bootinfo::NO_IOMMU) {
+        platform.allow_dma_without_iommu();
     }
     let summary = MemorySummary::of(boot.memory);
     writeln!(
@@ -274,16 +281,39 @@ pub enum Mode {
     /// `install`, on an install image: no volume is opened and no account
     /// exists ([installer](../../docs/installer.md)).
     Install = 2,
+    /// A disk installed in a mode this kernel does not know: no volume is
+    /// opened and no account exists.
+    Closed = 3,
+}
+
+/// Warns that a boot in test mode, or of a disk installed in `no-iommu` or
+/// an unknown mode, is not a normal one.
+fn warn_of_mode(
+    platform: &mut impl Platform,
+    selftest: bool,
+    install_mode: Option<u32>,
+) -> fmt::Result {
+    if selftest {
+        writeln!(platform, "{TEST_MODE_WARNING}")?;
+    }
+    match install_mode {
+        None => writeln!(platform, "{UNKNOWN_MODE_WARNING}"),
+        Some(adkos_bootinfo::NO_IOMMU) => writeln!(platform, "{NO_IOMMU_WARNING}"),
+        Some(_) => Ok(()),
+    }
 }
 
 /// The self-test when the boot options in `command_line` ask for it, else
-/// install mode when the loader booted an install image, else a normal boot.
+/// install mode when the loader booted an install image, else a closed boot
+/// when the disk's `install_mode` is unknown, else a normal boot.
 #[must_use]
-pub fn mode(command_line: &str, install_image: bool) -> Mode {
+pub fn mode(command_line: &str, install_image: bool, install_mode: Option<u32>) -> Mode {
     if has_option(command_line, SELFTEST_OPTION) {
         Mode::SelfTest
     } else if install_image {
         Mode::Install
+    } else if install_mode.is_none() {
+        Mode::Closed
     } else {
         Mode::Normal
     }
@@ -501,6 +531,11 @@ const SELFTEST_OPTION: &str = "selftest";
 /// Shown at the start of a boot in test mode, which is for diagnosis only.
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
+/// Shown at the start of every boot of a disk installed in `no-iommu` mode.
+const NO_IOMMU_WARNING: &str =
+    "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
+/// Shown at the start of a boot whose disk names an unknown install mode.
+const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
 /// network card; the boot scenarios set it to test the network.
 const ECHO_OPTION: &str = "echo";
@@ -840,6 +875,7 @@ fn services(
         Mode::Normal => services.extend([(FILES, "files"), (USERS, "users")]),
         Mode::SelfTest => services.push((SELFTEST, "selftest")),
         Mode::Install => services.push((FILES, "install")),
+        Mode::Closed => {}
     }
     if display {
         services.push((DISPLAY, "display"));
@@ -1457,6 +1493,7 @@ mod tests {
         #[default]
         Strict,
         Relaxed,
+        WithoutIommu,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1647,7 +1684,7 @@ mod tests {
         }
 
         fn allows_dma(&mut self, pci: &process::Pci) -> bool {
-            self.isolate(pci) || (self.dma == DmaRules::Relaxed && self.iommu.is_none())
+            self.isolate(pci) || (self.dma != DmaRules::Strict && self.iommu.is_none())
         }
 
         fn relax_dma(&mut self) {
@@ -1656,6 +1693,10 @@ mod tests {
 
         fn only_relaxed(&mut self, _: &process::Pci) -> bool {
             self.dma == DmaRules::Relaxed && self.iommu.is_none()
+        }
+
+        fn allow_dma_without_iommu(&mut self) {
+            self.dma = DmaRules::WithoutIommu;
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1747,6 +1788,7 @@ mod tests {
                 event_log: &[],
                 loader: &[],
                 install_image: false,
+                install_mode: Some(adkos_bootinfo::STRICT),
             },
         )
     }
@@ -1770,6 +1812,7 @@ mod tests {
                 event_log: &[],
                 loader: &[],
                 install_image: false,
+                install_mode: Some(adkos_bootinfo::STRICT),
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
@@ -1863,9 +1906,22 @@ mod tests {
         let started = services(&[], false, false, Mode::Install);
         assert!(started.contains(&(FILES, "install")));
         assert!(!started.iter().any(|&(id, _)| id == USERS || id == SELFTEST));
-        assert_eq!(mode("stress", true), Mode::Install);
-        assert_eq!(mode("selftest", true), Mode::SelfTest);
-        assert_eq!(mode("install", false), Mode::Normal);
+        let strict = Some(adkos_bootinfo::STRICT);
+        assert_eq!(mode("stress", true, strict), Mode::Install);
+        assert_eq!(mode("selftest", true, strict), Mode::SelfTest);
+        assert_eq!(mode("install", false, strict), Mode::Normal);
+    }
+
+    #[test]
+    fn an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed() {
+        assert_eq!(mode("", false, None), Mode::Closed);
+        assert_eq!(mode("selftest", false, None), Mode::SelfTest);
+        let no_iommu = Some(adkos_bootinfo::NO_IOMMU);
+        assert_eq!(mode("", false, no_iommu), Mode::Normal);
+        let started = services(&[], false, false, Mode::Closed);
+        assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
+        let mut system = process::System::new();
+        assert!(users(&mut system, None, Mode::Closed).is_none());
     }
 
     #[test]
@@ -2388,6 +2444,31 @@ mod tests {
                     .contains("dma only in test mode for 00:04.0"),
                 allowed
             );
+        }
+    }
+
+    #[test]
+    fn no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let command = 0x8000_2004;
+        let hardware = [(1, process::Object::Console, pci)];
+        for (iommu, allowed) in [(None, true), (Some(vec![5]), false), (Some(vec![4]), true)] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            platform.config.insert(command, 0x0010_0002);
+            platform.allow_dma_without_iommu();
+            protect(&mut platform, &hardware, &[]);
+            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert!(!platform.console.contains("test mode"));
         }
     }
 

@@ -1045,8 +1045,8 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
 /// other's. `install disk --no-iommu` writes the other once confirmed, and
-/// that disk then boots as an installed one, its mode measured into PCR 13,
-/// and is set up and sealed in that mode; the
+/// that disk then boots as an installed one, its mode measured into PCR 13
+/// and warned of by the kernel, and is set up and sealed in that mode; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
@@ -1089,6 +1089,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     let mut session = installed.boot()?;
     session.sees("adkos-boot: mode no-iommu measured into pcr 13")?;
     session.reject("install image")?;
+    session.sees(NO_IOMMU_WARNING)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -1109,6 +1110,7 @@ fn opens_and_refuses_another_mode(esp: &Path, disk: &Path, code: &str) -> Result
     let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
     session.reject("measured into pcr 13")?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.reject(NO_IOMMU_WARNING)?;
     session.expect(
         "adkos: process 9 says error: boot options keep the tpm secret: remove them or type the recovery code",
     )?;
@@ -1601,6 +1603,9 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
     Ok(())
 }
 
+/// What the kernel shows on every boot of a disk installed in `no-iommu` mode.
+const NO_IOMMU_WARNING: &str =
+    "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 

@@ -1165,8 +1165,9 @@ fn execute(
     }
 }
 
-/// Its argument is the boot's mode: 0 to open the disk, 1 in test mode and 2
-/// in install mode, when the disk and the accounts stay closed.
+/// Its argument is the boot's mode: 0 to open the disk, 1 in test mode, 2 in
+/// install mode and 3 for a disk of an unknown install mode, when the disk
+/// and the accounts stay closed.
 fn main(mode: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
@@ -1176,7 +1177,7 @@ fn main(mode: u64) -> u64 {
     };
     let start = match mode {
         1 => wait_for_selftest(&mut console),
-        2 => Ok(()),
+        2 | 3 => Ok(()),
         _ => open_disk(&mut console),
     };
     if start
