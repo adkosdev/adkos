@@ -134,22 +134,23 @@ on the one below:
    ARM and RISC-V boards, and bus enumeration (PCI Express, USB, virtio).
    The rest of the system only sees the resulting tree, never the source.
 3. **Bus drivers**: PCI Express, USB (xHCI), virtio and platform MMIO. They
-   enumerate children, assign resources (MMIO ranges, interrupts, DMA windows)
-   and match devices to drivers by standard identifiers (class codes, vendor and
-   device IDs, compatible strings).
+   enumerate children and assign resources (MMIO ranges, interrupts, DMA
+   windows); the device manager matches devices to drivers by the standard
+   identifiers (class codes, vendor and device IDs, compatible strings) in
+   each driver's manifest (roadmap item 15).
 4. **Device classes**: versioned protocols, defined in the IDL (roadmap item 6),
    that state what a kind of device can do, independent of who made it:
    - `BlockDevice`: read, write, flush, discard, queue depth.
    - `NetworkDevice`: send and receive queues, offloads, link state.
-   - `Display`: modes, framebuffers, page flip; `GpuDevice` later for acceleration.
+   - `WirelessDevice`: scan, join, keys, country and power, and 802.11 frames.
+   - `Display`: modes, planes, atomic commit and timelines; acceleration through `ComputeDevice`.
    - `InputDevice`: keys, pointers, touch, as normalized events.
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
-   - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
+   - `ComputeDevice`: buffers, address spaces, command queues and timelines for GPUs and accelerators.
 
 Every driver also serves `Device` (`idl/device.adl`): what the device is, which
-protocols it speaks at which levels, and a channel to each. A driver written
-later, such as Wi-Fi beside `NetworkDevice`, adds a protocol there without
-changing the classes. Drivers serve a class protocol. File systems, the network stack, the window
+protocols it speaks at which levels, and a channel to each. A class added
+later, such as `camera`, adds a protocol there without changing the others. Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base from the start, even
 before any driver serves it, so later drivers fit without redesign.
@@ -242,7 +243,9 @@ Fuchsia). It cannot make all hardware work by itself:
   decoding. Accelerated graphics will start with virtio-gpu in VMs, then one
   documented vendor (AMD or Intel).
 - **Wi-Fi and Bluetooth**: chip-specific, often closed, and many need binary
-  firmware blobs.
+  firmware blobs. The base defines `wireless` and an official capsule brings
+  802.11 and WPA for every Wi-Fi driver, but each chip still needs its own
+  driver capsule.
 - **Firmware bugs**: ACPI tables and Devicetrees are often wrong. We need a
   quirks table per machine and defensive parsing.
 - **ARM and RISC-V boards**: many have non-standard peripherals with poor
@@ -349,7 +352,8 @@ after, and the simple path stays as the reference it must match.
    NVMe and network queues per CPU that switch between interrupts and polling
    with load (step 7); isolated CPUs, with no interrupts or system work, for
    loads that need steady latency; and memory pinned for DMA straight to
-   accelerators under the IOMMU. GPU drivers stay outside the base.
+   accelerators under the IOMMU. Vendor GPU drivers stay outside the base;
+   virtio-gpu, a standard, is the base's (roadmap item 16).
 
 Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
 based IPC) are rejected, because they weaken isolation.
