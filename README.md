@@ -21,9 +21,9 @@ the kernel.
 adkos has four pillars, which are our goals rather than promises: security,
 so that nobody has to know how it works to stay safe; privacy, so that each
 person's data is readable only by them, with no telemetry and no dependence on
-any company; stability, so that nothing built on top can bring the base down;
-and performance, using modern techniques without the bottlenecks of older
-systems. Making it easy for any developer to build on adkos serves those
+any company; stability, so that nothing built on top can bring the base down
+or weaken it; and performance, using modern techniques without the bottlenecks
+of older systems. Making it easy for any developer to build on adkos serves those
 pillars. What holds today is in the [guarantees](docs/guarantees.md), and every
 gap is listed as [known debt](docs/debt.md)
 ([vision](docs/FOUNDATIONS.md#vision)).

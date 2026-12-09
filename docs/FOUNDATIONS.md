@@ -27,19 +27,21 @@ closes it.
    default, whose security does not depend on the user or on what is built
    on top. In everyday use, on a laptop or a phone, nobody should have to
    know how anything works or take a security decision to stay safe. On a
-   server, an administrator can harden it further, but starts from a base
-   that is already safe.
+   server, an administrator should be able to harden it further, starting
+   from a base that is already safe.
 2. **Privacy.** We aim for real privacy for anyone, without being an expert.
-   A person's data belongs to them alone: it is encrypted under their own
-   password, and nobody else reads it, not other users and not the owner or
-   administrator of the machine. The base sends no telemetry and makes no
-   connection that nobody asked for, beyond joining the local network (DHCP
-   and ARP) and fetching signed updates from mirrors anyone can run; it
-   depends on no company's service, none of this needs a setting, and its
-   cryptography is post-quantum wherever the hardware allows.
+   A person's data belongs to them alone: it should be encrypted under their
+   own password, and nobody else should read it, not other users and not the
+   owner or administrator of the machine. The base should send no telemetry,
+   make no connection that nobody asked for beyond joining the local network
+   (DHCP and ARP) and fetching signed updates from mirrors anyone can run, and
+   depend on no company's service, with nothing to configure. Every secret
+   should be protected by post-quantum cryptography; where hardware such as a
+   TPM 2.0 cannot do that yet, the gap is recorded as known debt.
 3. **Stability.** We aim for a base that keeps running whatever runs on it: a
    fault in a driver, a service or a program stays contained and is
-   recovered from, and nothing built on top can weaken the base.
+   recovered from, and nothing built on top can bring the base down or
+   weaken it.
 4. **Performance.** We aim to use the modern techniques that make a system
    fast and efficient (shared-memory queues, no copies, per-core data and
    queues, and the hardware's own features such as NVMe multiqueue and
@@ -68,8 +70,7 @@ what works and where they fall short.
 
 ## Goals
 
-What we work towards; the [vision](#vision) says why, and
-[Known debt](debt.md#known-debt) says how far the code is from each.
+What we work towards; the [vision](#vision) says why.
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
 2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
