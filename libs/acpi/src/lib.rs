@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use core::cmp::Reverse;
+use core::fmt;
 
 pub mod smbios;
 
@@ -606,25 +607,55 @@ pub struct Tpm {
     pub crb: bool,
 }
 
-/// The TPM the TPM2 table lists, if it sits at the standard registers. A
-/// table too short for its start method reads 0 there, which is no interface.
+/// What the TPM2 table names, whether or not the kernel can drive it, so a
+/// boot without a usable TPM can say why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TpmTable {
+    pub start_method: u32,
+    pub control_area: u64,
+}
+
+/// The TPM2 table's start method and control area address. A table too short
+/// for its start method reads 0 there, which is no interface.
+pub fn tpm_table(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<TpmTable>, Error> {
+    Ok(find(memory, rsdp, *b"TPM2")?.map(|(table, _)| TpmTable {
+        start_method: u32_at(table, TPM_START_METHOD),
+        control_area: u64_at(table, TPM_CONTROL_AREA),
+    }))
+}
+
+/// The TPM the TPM2 table lists, if it sits at the standard registers.
 pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
-    let Some((table, _)) = find(memory, rsdp, *b"TPM2")? else {
-        return Ok(None);
-    };
-    Ok(match u32_at(table, TPM_START_METHOD) {
-        TPM_FIFO => Some(Tpm {
-            base: TPM_REGISTERS,
-            crb: false,
-        }),
-        TPM_CRB => {
-            (u64_at(table, TPM_CONTROL_AREA) == TPM_REGISTERS + CRB_CONTROL).then_some(Tpm {
+    Ok(tpm_table(memory, rsdp)?.and_then(TpmTable::supported))
+}
+
+impl TpmTable {
+    /// The TPM this table names, if the kernel can drive it: a FIFO, or a CRB
+    /// started through its control area, both at the standard registers.
+    #[must_use]
+    pub fn supported(self) -> Option<Tpm> {
+        match self.start_method {
+            TPM_FIFO => Some(Tpm {
+                base: TPM_REGISTERS,
+                crb: false,
+            }),
+            TPM_CRB => (self.control_area == TPM_REGISTERS + CRB_CONTROL).then_some(Tpm {
                 base: TPM_REGISTERS,
                 crb: true,
-            })
+            }),
+            _ => None,
         }
-        _ => None,
-    })
+    }
+}
+
+impl fmt::Display for TpmTable {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            out,
+            "start-method={} control={:#x}",
+            self.start_method, self.control_area
+        )
+    }
 }
 
 fn find(

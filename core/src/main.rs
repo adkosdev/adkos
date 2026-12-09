@@ -351,16 +351,19 @@ fn discover(
     if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
         *CHIPSET_PORTS.lock() = ports;
     }
-    let tpm = adkos_acpi::tpm(&firmware, rsdp)
+    let table = adkos_acpi::tpm_table(&firmware, rsdp);
+    let tpm = table
         .ok()
         .flatten()
+        .and_then(adkos_acpi::TpmTable::supported)
         .map(|tpm| (tpm.base, tpm.crb));
-    let interface = match tpm {
-        Some((_, true)) => "crb",
-        Some((_, false)) => "fifo",
-        None => "none",
+    let _ = match (tpm, table) {
+        (Some((_, true)), _) => writeln!(machine, "adkos: tpm crb"),
+        (Some((_, false)), _) => writeln!(machine, "adkos: tpm fifo"),
+        (None, Ok(Some(table))) => writeln!(machine, "adkos: tpm none {table}"),
+        (None, Ok(None)) => writeln!(machine, "adkos: tpm none table=no"),
+        (None, Err(error)) => writeln!(machine, "adkos: tpm none table={error:?}"),
     };
-    let _ = writeln!(machine, "adkos: tpm {interface}");
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
         arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));

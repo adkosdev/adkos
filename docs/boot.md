@@ -32,7 +32,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
    on|off|unknown`, from the state the loader hands over),
-   which TPM interface ACPI lists (`adkos: tpm crb|fifo|none`), and how many
+   which TPM interface ACPI lists (`adkos: tpm crb|fifo|none`; with `none`
+   it adds `table=no` when the firmware lists no TPM, as when its firmware TPM
+   is turned off, or the start method and control area address of a TPM the
+   kernel cannot drive yet), and how many
    groups ACS splits the PCI devices into (`adkos: pci groups=<n>`).
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned

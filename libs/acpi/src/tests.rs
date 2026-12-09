@@ -375,6 +375,19 @@ fn finds_fifo_and_crb_tpms_and_ignores_other_interfaces() {
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
+#[test]
+fn reads_the_start_method_and_control_area_of_a_tpm_it_cannot_drive() {
+    let mut memory = machine(2, standard_madt());
+    assert_eq!(tpm_table(&memory, RSDP), Ok(None));
+    memory.0.insert(FADT, tpm2(2, 0xfd21_0510));
+    let amd_firmware_tpm = TpmTable {
+        start_method: 2,
+        control_area: 0xfd21_0510,
+    };
+    assert_eq!(tpm_table(&memory, RSDP), Ok(Some(amd_firmware_tpm)));
+    assert_eq!(tpm(&memory, RSDP), Ok(None));
+}
+
 fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
     let header = if kind == 0x10 { 24 } else { 40 };
     let mut block = std::vec![0; header];
