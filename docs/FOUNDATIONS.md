@@ -125,8 +125,8 @@ The minimums, because the security model rests on each of them:
   fixes, listed in [Known debt](debt.md#known-debt), run none until stable
   Rust has retpolines and return thunks.
 
-Order: `x86_64` first; then `aarch64`, starting with SystemReady machines; then
-`riscv64` (roadmap item 26). Systems on a chip without a standard description
+Order: `x86_64` first; then `aarch64`, in QEMU from stage 2 of the roadmap and
+on SystemReady machines with item 26; then `riscv64` (item 26). Systems on a chip without a standard description
 or public documentation, such as Apple Silicon, and boards below the
 minimums, such as the Raspberry Pi 4 and 5 (no SMMU and no TPM), are outside
 the base for now.
@@ -256,7 +256,10 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - A pull request merges only when `ci-fast` and `ci-full` pass and its review
   is clean.
 - Every stage of the [roadmap](roadmap.md#roadmap) ends with a full review of the known debt and the
-  documentation; pull requests in between do not sweep the whole list.
+  documentation, a test mode report from every [reference
+  machine](roadmap.md#reference-machines) and a review that tries to break
+  `main`, made by a reviewer other than the authors of the code; pull requests
+  in between do not sweep the whole list.
 
 ### What each tool covers
 
@@ -286,7 +289,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
 and DMA through the IOMMU) is beyond every host tool. QEMU checks it today,
-physical machines next (the [test machine](roadmap.md#test-machine) and stage 4), and Verus proofs later (roadmap item 13).
+physical machines next (the [reference machines](roadmap.md#reference-machines) and stage 4), and Verus proofs later (roadmap item 13).
 
 ## Known debt
 
