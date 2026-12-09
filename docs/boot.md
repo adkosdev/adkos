@@ -1284,8 +1284,7 @@ setup or when the disk is sealed again to a new or cleared TPM, it creates
 the machine's [Secure Boot](secure-boot.md) key: an RSA-2048 key that signs
 with RSASSA and SHA-256, under the storage primary of the seal's profile,
 whose only authorization is a value derived from the volume key
-(`derive(volume key, "adkos secure boot")`; a volume without encryption,
-which has no key, derives it from the machine secret) and which does not
+(`derive(volume key, "adkos secure boot")`) and which does not
 count towards the TPM's lockout. The value is stored nowhere: `users` holds
 the volume key at setup, at a reseal and when it opens the disk, and keeps
 only the derived value. With it, `users` defines the TPM's release index
@@ -1433,7 +1432,7 @@ only a new volume key does. Slots of an unknown kind or version are skipped,
 so a later kind, such as one for a post-quantum TPM, needs no new format.
 
 `files` asks `users` for the volume key before mounting, with one call of the
-`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`, then
+`volume` protocol of `idl/volume.adl` (`new` or `open`, then
 `advance` after an `open` checked against the boot counter, below). `users`
 owns the volume header and `files` stores it without reading it: the length
 of the TPM's sealed blob (two bytes, little-endian), the blob (empty without a
@@ -1456,11 +1455,10 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   reader takes the copy with the highest generation among those whose
   checksum holds, so a header will be replaced by writing over the older
   copy alone and survive a power loss in the middle of the write; a disk
-  whose first copy is damaged is found by its second, unless its first
-  sector is a plain `adkfs` superblock, whose journal may hold a program's
-  data there. The file system lives from sector 16 on, every block encrypted
-  with AES-256-XTS under the volume key, with the block number as the tweak, and
-  the volume is sealed (format 6) under a second key derived from that one;
+  whose first copy is damaged is found by its second. The file system
+  lives from sector 16 on, every block encrypted with AES-256-XTS under
+  the volume key, with the block number as the tweak, and the volume is
+  sealed (format 6) under a second key derived from that one;
 - an encrypted disk is opened by sending the newest whole copy of the header
   to `users`, which answers the key once a secret typed at the
   shell opens one of its slots, and mounts only if it is sealed, so an
@@ -1472,17 +1470,16 @@ in place of one of them; the eight-slot limit is the slot header's own. So
 - a disk that starts with the earlier magic `adkos-crypt`, whose key came
   from the TPM alone, is refused (`files refused an encrypted volume of an
   older format`) and left as it is: only an earlier release opens it;
-- a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
-  its sealed blob in `/file/users/machine`, unless the TPM holds the boot
-  counter, which only setting up an encrypted volume defines: `users` then
-  refuses it (`users unavailable reason=encrypted machine`) and `files` does
-  not serve it (`files refused a volume without encryption on an encrypted
-  machine`), so a disk swapped in, or a block driver that forges one, cannot
-  stand in for the encrypted disk.
+- any other disk, a plain `adkfs` volume included, is skipped: every volume
+  is encrypted, so a disk swapped in, or a block driver that forges one,
+  cannot stand in for the encrypted disk. When no disk holds a volume,
+  `files` prints `files found no file system` and ends, which closes its
+  channel to `users`; `users` then leaves the disk closed (`users
+  unavailable reason=no storage`).
 
 While `files` waits for its answer, `users` serves the shell, which asks
-`disk` (`idl/account.adl`) once before it prints `shell ready`: `none` and
-`open` need nothing, so a machine without an encrypted disk boots as before.
+`disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
+`failed` need nothing.
 
 - `new`: the shell prints `new disk: type the first user's name, or nothing
   for a server`. On a personal machine the person types a name and a
@@ -1549,8 +1546,8 @@ While `files` waits for its answer, `users` serves the shell, which asks
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
   error); the shell goes on without it. When `files` refuses a volume that
   `users` opened before the boot counter moves (out of step, or not
-  sealed), it sends `none` in place of `advance`, which `users` refuses, so
-  neither waits for the other.
+  sealed), it ends without sending `advance`, which closes its channel and
+  ends the wait of `users`, so neither waits for the other.
 
 Recovery codes and a server's secret are 32 random bytes shown as eight
 groups of eight lowercase hex digits, each followed by a check digit (Luhn
@@ -1659,10 +1656,8 @@ reads its file, writes it back in capitals and appends `!` with `write_at`; the 
 Creating and removing a user need a proof that `users` checks, not the
 shell: creating one takes the disk password or the disk recovery code (the
 machine's owner), and removing one also takes that user's own password. A
-server's disk secret, typed at every boot, is not enough, and on a disk
-without encryption, which has no owner, only an account's own password
-removes it and no account can be created. The shell asks for the proof without
-echoing it, reading it straight from the key channel, which only the keyboard
+server's disk secret, typed at every boot, is not enough. The shell asks
+for the proof without echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
