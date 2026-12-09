@@ -59,6 +59,8 @@ const MCFG_REGION: usize = 16;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 const TPM_CRB: u32 = 7;
+const TPM_ACPI_START: u32 = 2;
+const TPM_CRB_ACPI_START: u32 = 8;
 const TPM_CONTROL_AREA: usize = 40;
 const CRB_CONTROL: u64 = 0x40;
 pub const TPM_REGISTERS: u64 = 0xfed4_0000;
@@ -602,9 +604,21 @@ fn port_block(fadt: &[u8], legacy: usize, extended: usize, length: usize) -> (u1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TpmInterface {
+    /// The TIS FIFO registers.
+    Fifo,
+    /// A CRB started through its start register.
+    Crb,
+    /// A CRB the firmware starts through an ACPI method, as AMD's firmware
+    /// TPMs are; its start register still runs a command.
+    AcpiStart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tpm {
-    pub base: u64,
-    pub crb: bool,
+    /// The FIFO registers or the CRB control area.
+    pub control: u64,
+    pub interface: TpmInterface,
 }
 
 /// What the TPM2 table names, whether or not the kernel can drive it, so a
@@ -625,21 +639,19 @@ pub fn tpm_table(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<TpmTa
 }
 
 impl TpmTable {
-    /// The TPM this table names, if the kernel can drive it: a FIFO, or a CRB
-    /// started through its control area, both at the standard registers.
+    /// The TPM this table names, if the kernel can drive it: a FIFO or a CRB
+    /// at the standard registers, or a CRB started through ACPI anywhere.
     #[must_use]
     pub fn supported(self) -> Option<Tpm> {
-        match self.start_method {
-            TPM_FIFO => Some(Tpm {
-                base: TPM_REGISTERS,
-                crb: false,
-            }),
-            TPM_CRB => (self.control_area == TPM_REGISTERS + CRB_CONTROL).then_some(Tpm {
-                base: TPM_REGISTERS,
-                crb: true,
-            }),
-            _ => None,
-        }
+        let (control, interface) = match self.start_method {
+            TPM_FIFO => (TPM_REGISTERS, TpmInterface::Fifo),
+            TPM_CRB if self.control_area == TPM_REGISTERS + CRB_CONTROL => {
+                (self.control_area, TpmInterface::Crb)
+            }
+            TPM_ACPI_START | TPM_CRB_ACPI_START => (self.control_area, TpmInterface::AcpiStart),
+            _ => return None,
+        };
+        Some(Tpm { control, interface })
     }
 }
 

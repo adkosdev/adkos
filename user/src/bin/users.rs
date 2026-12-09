@@ -40,6 +40,10 @@ const LOADER: u64 = 6;
 /// The staging partition, served by `files` as a disk of its own; granted
 /// with the TPM.
 const STAGING: u64 = 7;
+/// The pages of a CRB TPM's command and response buffers, granted with the
+/// TPM after the staging partition.
+const COMMAND_BUFFER: u64 = 8;
+const RESPONSE_BUFFER: u64 = 9;
 const ROOT: &str = "/users";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
@@ -97,20 +101,26 @@ const EXPECT: u8 = 0x08;
 const HEADER: usize = 10;
 const CRB_LOCALITY: usize = 0x08;
 const CRB_LOCALITY_STATUS: usize = 0x0c;
-const CRB_REQUEST: usize = 0x40;
-const CRB_STATUS: usize = 0x44;
-const CRB_CANCEL: usize = 0x48;
-const CRB_START: usize = 0x4c;
-const CRB_COMMAND_SIZE: usize = 0x58;
-const CRB_COMMAND: usize = 0x5c;
-const CRB_COMMAND_HIGH: usize = 0x60;
-const CRB_RESPONSE_SIZE: usize = 0x64;
-const CRB_RESPONSE: usize = 0x68;
-const CRB_RESPONSE_HIGH: usize = 0x6c;
+/// The CRB control area's registers, from its start.
+const CRB_REQUEST: usize = 0x00;
+const CRB_STATUS: usize = 0x04;
+const CRB_CANCEL: usize = 0x08;
+const CRB_START: usize = 0x0c;
+const CRB_COMMAND_SIZE: usize = 0x18;
+const CRB_COMMAND: usize = 0x1c;
+const CRB_RESPONSE_SIZE: usize = 0x24;
+const CRB_RESPONSE: usize = 0x28;
+/// Where buffers may start in the page of a CRB with locality registers,
+/// past its control area.
 const CRB_BUFFERS: usize = 0x80;
-const CRB_PAGE: usize = 0x1000;
-const CRB_PAGE_BYTES: u64 = CRB_PAGE as u64;
-const CRB_BASE: u64 = 0xfed4_0000;
+const CRB_PAGE_BYTES: u64 = 0x1000;
+/// The kernel's argument: the interface in the low bits, the control area's
+/// offset in its page from bit 16.
+const FIFO_TPM: u64 = 1;
+const CRB_TPM: u64 = 2;
+const ACPI_STARTED_TPM: u64 = 3;
+const INTERFACE_BITS: u64 = 0xffff;
+const CONTROL_SHIFT: u32 = 16;
 const GRANTED: u32 = 1;
 const COMMAND_READY: u32 = 1;
 const GO_IDLE: u32 = 1 << 1;
@@ -118,7 +128,7 @@ const CRB_ERROR: u32 = 1;
 
 type Failure = &'static str;
 
-struct Tpm(Registers, Option<Buffers>);
+struct Tpm(Registers, Option<Crb>);
 
 /// The storage primary that this boot's seal pins: the profile to create it
 /// with and the name it must have.
@@ -144,21 +154,38 @@ enum SessionKind {
     Hmac,
 }
 
-#[derive(Clone, Copy)]
-struct Buffers {
-    command: usize,
-    command_size: usize,
-    response: usize,
-    response_size: usize,
+/// A CRB TPM: its control area's offset in the register page, its buffers,
+/// and whether it has locality registers and the ready and idle requests.
+/// One the firmware starts through ACPI, as AMD's firmware TPMs are, has
+/// neither, and its start register alone runs a command.
+struct Crb {
+    control: usize,
+    command: Buffer,
+    response: Buffer,
+    localities: bool,
+}
+
+/// A command or response buffer: the pages the kernel granted for it, and
+/// where in them the buffer starts and how long it is.
+struct Buffer {
+    pages: Registers,
+    offset: usize,
+    size: usize,
 }
 
 impl Tpm {
-    fn open(crb: bool) -> Result<Self, Failure> {
+    fn open(argument: u64) -> Result<Self, Failure> {
         let registers = Registers::map(TPM).map_err(|_| "map")?;
-        if crb {
-            return Self::open_crb(registers);
+        let control = usize::try_from(argument >> CONTROL_SHIFT).map_err(|_| "argument")?;
+        match argument & INTERFACE_BITS {
+            FIFO_TPM => Self::open_fifo(registers),
+            CRB_TPM => Self::open_crb(registers, control, true),
+            ACPI_STARTED_TPM => Self::open_crb(registers, control, false),
+            _ => Err("argument"),
         }
-        let mut registers = registers;
+    }
+
+    fn open_fifo(mut registers: Registers) -> Result<Self, Failure> {
         registers.write_byte(ACCESS, REQUEST);
         let tpm = Self(registers, None);
         let wanted = REGISTERS_VALID | ACTIVE;
@@ -195,32 +222,46 @@ impl Tpm {
         ]))
     }
 
-    fn open_crb(mut registers: Registers) -> Result<Self, Failure> {
-        registers.write(CRB_LOCALITY, GRANTED);
-        let mut tpm = Self(registers, None);
-        tpm.until(|tpm| tpm.0.read(CRB_LOCALITY_STATUS) & GRANTED != 0)
-            .ok_or("locality")?;
-        let inside = |low: usize, high: usize, size: usize| {
-            let address = u64::from(tpm.0.read(low)) | u64::from(tpm.0.read(high)) << 32;
-            let offset = usize::try_from(address % CRB_PAGE_BYTES).ok()?;
-            let size = usize::try_from(tpm.0.read(size)).ok()?;
-            (address / CRB_PAGE_BYTES == CRB_BASE / CRB_PAGE_BYTES
-                && offset >= CRB_BUFFERS
+    fn open_crb(
+        mut registers: Registers,
+        control: usize,
+        localities: bool,
+    ) -> Result<Self, Failure> {
+        if localities {
+            registers.write(CRB_LOCALITY, GRANTED);
+            let tpm = Self(registers, None);
+            tpm.until(|tpm| tpm.0.read(CRB_LOCALITY_STATUS) & GRANTED != 0)
+                .ok_or("locality")?;
+            registers = tpm.0;
+        }
+        let first = if localities { CRB_BUFFERS } else { 0 };
+        let buffer = |handle: u64, size: usize, address: usize| {
+            let pages = Registers::map(handle).map_err(|_| "map")?;
+            let register = |at: usize| u64::from(registers.read(control.saturating_add(at)));
+            let address = register(address) | register(address.saturating_add(4)) << 32;
+            let offset = usize::try_from(address % CRB_PAGE_BYTES).map_err(|_| "buffer")?;
+            let size = usize::try_from(register(size)).map_err(|_| "buffer")?;
+            let fits = offset >= first
                 && size >= HEADER
-                && offset.checked_add(size).is_some_and(|end| end <= CRB_PAGE))
-            .then_some((offset, size))
+                && offset
+                    .checked_add(size)
+                    .is_some_and(|end| end <= pages.bytes());
+            fits.then_some(Buffer {
+                pages,
+                offset,
+                size,
+            })
+            .ok_or("buffer")
         };
-        let (command, command_size) =
-            inside(CRB_COMMAND, CRB_COMMAND_HIGH, CRB_COMMAND_SIZE).ok_or("buffer")?;
-        let (response, response_size) =
-            inside(CRB_RESPONSE, CRB_RESPONSE_HIGH, CRB_RESPONSE_SIZE).ok_or("buffer")?;
-        tpm.1 = Some(Buffers {
+        let command = buffer(COMMAND_BUFFER, CRB_COMMAND_SIZE, CRB_COMMAND)?;
+        let response = buffer(RESPONSE_BUFFER, CRB_RESPONSE_SIZE, CRB_RESPONSE)?;
+        let crb = Crb {
+            control,
             command,
-            command_size,
             response,
-            response_size,
-        });
-        Ok(tpm)
+            localities,
+        };
+        Ok(Self(registers, Some(crb)))
     }
 
     fn call(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
@@ -232,9 +273,10 @@ impl Tpm {
     /// lockout failure, did not run the command, so it is sent again.
     fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
         for _ in 0..RETRIES {
-            let answer = match self.1 {
-                Some(buffers) => self.call_crb(buffers, command, patience),
-                None => self.call_fifo(command, patience),
+            let answer = if self.1.is_some() {
+                self.call_crb(command, patience)
+            } else {
+                self.call_fifo(command, patience)
             }?;
             if adkos_tpm::done(&answer) != Err(adkos_tpm::RETRY) {
                 return Ok(answer);
@@ -244,37 +286,58 @@ impl Tpm {
         Err("tpm busy")
     }
 
-    fn call_crb(
-        &mut self,
-        buffers: Buffers,
-        command: &[u8],
-        patience: u64,
-    ) -> Result<Vec<u8>, Failure> {
-        if command.len() > buffers.command_size {
+    fn crb(&self, register: usize) -> u32 {
+        let control = self.1.as_ref().map_or(usize::MAX, |crb| crb.control);
+        self.0.read(control.saturating_add(register))
+    }
+
+    fn set_crb(&mut self, register: usize, value: u32) {
+        let control = self.1.as_ref().map_or(usize::MAX, |crb| crb.control);
+        self.0.write(control.saturating_add(register), value);
+    }
+
+    fn call_crb(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
+        let Some(crb) = self.1.as_ref() else {
+            return Err("no crb");
+        };
+        if command.len() > crb.command.size {
             return Err("long command");
         }
-        self.0.write(CRB_REQUEST, COMMAND_READY);
-        self.until(|tpm| tpm.0.read(CRB_REQUEST) & COMMAND_READY == 0)
-            .ok_or("not ready")?;
-        for (at, &byte) in command.iter().enumerate() {
-            self.0.write_byte(buffers.command.saturating_add(at), byte);
+        let localities = crb.localities;
+        if localities {
+            self.set_crb(CRB_REQUEST, COMMAND_READY);
+            self.until(|tpm| tpm.crb(CRB_REQUEST) & COMMAND_READY == 0)
+                .ok_or("not ready")?;
         }
-        self.0.write(CRB_START, 1);
-        let answered = self.within(patience, |tpm| tpm.0.read(CRB_START) & 1 == 0);
+        if let Some(crb) = self.1.as_mut() {
+            let offset = crb.command.offset;
+            for (at, &byte) in command.iter().enumerate() {
+                crb.command
+                    .pages
+                    .write_byte(offset.saturating_add(at), byte);
+            }
+        }
+        self.set_crb(CRB_START, 1);
+        let answered = self.within(patience, |tpm| tpm.crb(CRB_START) & 1 == 0);
         if answered.is_none() {
-            self.0.write(CRB_CANCEL, 1);
-            let _ = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
-            self.0.write(CRB_CANCEL, 0);
+            self.set_crb(CRB_CANCEL, 1);
+            let _ = self.until(|tpm| tpm.crb(CRB_START) & 1 == 0);
+            self.set_crb(CRB_CANCEL, 0);
         }
-        let failed = self.0.read(CRB_STATUS) & CRB_ERROR != 0;
-        let read = |at: usize| self.0.read_byte(buffers.response.saturating_add(at));
-        let header: Vec<u8> = (0..HEADER).map(read).collect();
-        let response = answered
-            .filter(|()| !failed)
-            .and_then(|()| adkos_tpm::expected_len(&header))
-            .filter(|&len| len <= buffers.response_size.min(MAX_MESSAGE))
-            .map(|len| (0..len).map(read).collect());
-        self.0.write(CRB_REQUEST, GO_IDLE);
+        let failed = self.crb(CRB_STATUS) & CRB_ERROR != 0;
+        let response = self.1.as_ref().and_then(|crb| {
+            let buffer = &crb.response;
+            let read = |at: usize| buffer.pages.read_byte(buffer.offset.saturating_add(at));
+            let header: Vec<u8> = (0..HEADER).map(read).collect();
+            answered
+                .filter(|()| !failed)
+                .and_then(|()| adkos_tpm::expected_len(&header))
+                .filter(|&len| len <= buffer.size.min(MAX_MESSAGE))
+                .map(|len| (0..len).map(read).collect())
+        });
+        if localities {
+            self.set_crb(CRB_REQUEST, GO_IDLE);
+        }
         response.ok_or("no answer")
     }
 
@@ -2885,7 +2948,7 @@ fn main(tpm: u64) -> u64 {
     let tpm = if tpm == 0 {
         Ok(None)
     } else {
-        Tpm::open(tpm == 2).map(Some)
+        Tpm::open(tpm).map(Some)
     };
     let mut service = Service {
         files: Files(FILES),
