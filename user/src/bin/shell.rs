@@ -11,6 +11,7 @@ use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
 use adkos_proto::file::Request as FileRequest;
+use adkos_proto::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
@@ -39,6 +40,7 @@ const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
+const SECTOR: u64 = adkos_proto::block::SECTOR as u64;
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -101,6 +103,34 @@ fn show(line: &[u8]) -> bool {
     text[..line.len()].copy_from_slice(line);
     text[line.len()] = b'\n';
     screen::text(SCREEN, &text[..=line.len()]).is_ok()
+}
+
+/// The records of `ls disk`, one per disk, which `install` answers in
+/// install mode. A model's spaces become `_`, since a record's fields are
+/// separated by spaces.
+fn disks() -> Result<String, protocol::Fault<()>> {
+    let request = install::Request::Disks(install::DisksRequest::default());
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let answer: install::DisksResponse<'_> = protocol::ask(
+        FILES,
+        |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
+        (&mut reply, &mut slot),
+        install::SINCE,
+        |_| None,
+    )?;
+    let mut records = String::new();
+    for disk in answer.disks.as_slice() {
+        let own = if disk.own { "yes" } else { "no" };
+        let _ = writeln!(
+            records,
+            "name={} size={} serial={} own={own} model={}",
+            disk.name.0,
+            disk.sectors.saturating_mul(SECTOR),
+            disk.serial.0,
+            disk.model.0.replace(' ', "_"),
+        );
+    }
+    Ok(records)
 }
 
 /// What a file command answers: the records of a listing or the bytes of a file.
@@ -1013,6 +1043,10 @@ fn execute(
             Err(file::Fault::Failed(failure)) => return writeln!(console, "error: {failure:?}"),
             Err(file::Fault::Status(code)) => return writeln!(console, "error: status {code:#x}"),
             Err(file::Fault::Channel(error)) => return writeln!(console, "error: {error:?}"),
+        },
+        None if command.lists_disks() => match disks() {
+            Ok(records) => records,
+            Err(fault) => return writeln!(console, "error: {fault:?}"),
         },
         None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
             None => String::new(),

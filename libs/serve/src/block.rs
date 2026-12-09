@@ -2,8 +2,8 @@
 
 use adkos_abi::Error;
 use adkos_proto::block::{
-    BufferRequest, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR, SERIAL,
-    WriteRequest, on_lane,
+    BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR,
+    SERIAL, WriteRequest, on_lane,
 };
 
 /// The most bytes one call moves.
@@ -15,10 +15,11 @@ pub trait Disk {
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
     /// Puts every write answered so far on stable storage.
     fn flush(&mut self) -> Result<(), Error>;
-    /// The disk's model name and serial number; none unless the driver
-    /// read them from the disk.
-    fn identity(&self) -> Identity {
-        Identity::default()
+    /// The disk's bus, model name and serial number, which only a disk
+    /// driver knows; no model or serial number unless it read them from the
+    /// disk.
+    fn identity(&self) -> Option<Identity> {
+        None
     }
 }
 
@@ -26,11 +27,12 @@ pub trait Disk {
 /// show.
 pub const SERIAL_SHOWN: usize = 4;
 
-/// A disk's model name and serial number, as `identity` answers them:
-/// printable ASCII, without leading or trailing spaces or NULs. Its `Debug`
-/// shows only the end of the serial number, as `serial_end` does.
+/// A disk's bus, model name and serial number, as `identity` answers them:
+/// the text printable ASCII, without leading or trailing spaces or NULs. Its
+/// `Debug` shows only the end of the serial number, as `serial_end` does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
+    pub bus: Bus,
     model: Field<MODEL>,
     serial: Field<SERIAL>,
 }
@@ -40,8 +42,9 @@ impl Identity {
     /// spaces or NULs; a byte past the field's length is dropped and a byte
     /// that is not printable ASCII, such as a control character, becomes `?`.
     #[must_use]
-    pub fn new(model: &[u8], serial: &[u8]) -> Self {
+    pub fn new(bus: Bus, model: &[u8], serial: &[u8]) -> Self {
         Self {
+            bus,
             model: Field::new(model),
             serial: Field::new(serial),
         }
@@ -64,31 +67,68 @@ impl Identity {
     /// a log may show of it; empty for a serial number that short.
     #[must_use]
     pub fn serial_end(&self) -> &[u8] {
+        self.last(SERIAL_SHOWN)
+    }
+
+    /// The fewest final characters of the serial number, `SERIAL_SHOWN` at
+    /// least, that no serial number of `others` ends with, so the person
+    /// tells this disk from them by its end alone. Empty when that would
+    /// show the whole serial number or none does, as when two disks report
+    /// the same one.
+    #[must_use]
+    pub fn telling_end<'o>(&self, others: impl IntoIterator<Item = &'o Self>) -> &[u8] {
+        let shared = others
+            .into_iter()
+            .map(|other| shared_end(self.serial(), other.serial()))
+            .max()
+            .unwrap_or(0);
+        self.last(shared.saturating_add(1).max(SERIAL_SHOWN))
+    }
+
+    /// The last `count` characters of the serial number, or none if that is
+    /// all of it.
+    fn last(&self, count: usize) -> &[u8] {
         let serial = self.serial();
         serial
             .len()
-            .checked_sub(SERIAL_SHOWN)
+            .checked_sub(count)
             .filter(|&start| start > 0)
             .and_then(|start| serial.get(start..))
             .unwrap_or_default()
     }
 }
 
+/// How many final bytes `one` and `other` share.
+fn shared_end(one: &[u8], other: &[u8]) -> usize {
+    one.iter()
+        .rev()
+        .zip(other.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+/// The word that names a disk on `bus`, before its order on that bus.
+#[must_use]
+pub const fn bus_name(bus: Bus) -> &'static str {
+    match bus {
+        Bus::Nvme => "nvme",
+        Bus::Sata => "sata",
+        Bus::Usb => "usb",
+        Bus::Virtio => "virtio",
+        _ => "disk",
+    }
+}
+
 impl core::fmt::Debug for Identity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Identity")
+            .field("bus", &self.bus)
             .field("model", &format_args!("{}", self.model().escape_ascii()))
             .field(
                 "serial_end",
                 &format_args!("{}", self.serial_end().escape_ascii()),
             )
             .finish_non_exhaustive()
-    }
-}
-
-impl Default for Identity {
-    fn default() -> Self {
-        Self::new(&[], &[])
     }
 }
 
@@ -159,7 +199,7 @@ impl<D: Disk> Disk for Window<D> {
         self.disk.flush()
     }
 
-    fn identity(&self) -> Identity {
+    fn identity(&self) -> Option<Identity> {
         self.disk.identity()
     }
 }
@@ -214,7 +254,7 @@ pub fn answer<'d>(
             .flush()
             .map(|()| Answer::Flushed)
             .map_err(|_| Failure::Failed),
-        Request::Identity(_) => return Answer::Identity(disk.identity()),
+        Request::Identity(_) => disk.identity().map(Answer::Identity).ok_or(Failure::Failed),
         _ => return Answer::Unknown,
     };
     answer.unwrap_or_else(Answer::Failed)

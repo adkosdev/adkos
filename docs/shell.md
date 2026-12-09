@@ -225,10 +225,15 @@ Disks are named by their bus and order: `nvme0`, `sata0`, `usb0`,
 `virtio0`, the same on x86-64 and AArch64. The order can change between
 boots, so a name is good for reading, and an irreversible step on a disk
 asks for the end of its serial number, which belongs to the disk itself.
-`ls disk` shows a disk's model, size, free space and the last four
-characters of its serial number; the whole serial number appears only in
+`ls disk` shows a disk's model, size, free space and the end of its
+serial number that tells it from every other disk attached; the whole serial number appears only in
 `get disk <name> serial`, and never in a test mode report or any log that
 leaves the machine. `ls disk <name>` lists its partitions and volumes.
+Today only `install` answers `ls disk`, in install mode, with the records
+`name size serial own model` (`own=yes` for the install image's own disk,
+the model's spaces written as `_`), and free space, `ls disk <name>` and
+`get disk <name> serial` come later
+([installer](installer.md#the-installer)).
 
 The confirmation asks for as many final characters of the serial number as
 it takes to tell that disk from every other one attached, four at least.

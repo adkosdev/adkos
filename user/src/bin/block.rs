@@ -4,7 +4,7 @@
 
 use adkos_user::{
     Dma, Error,
-    block::{self, Identity, SERIAL},
+    block::{self, Bus, Identity, SERIAL},
     clock, deadline, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
@@ -116,8 +116,8 @@ impl Disk {
     fn read_identity(&mut self) -> Identity {
         let mut serial = [0; SERIAL];
         match self.request(GET_ID, 0, &mut serial) {
-            Ok(()) => Identity::new(&[], &serial),
-            Err(_) => Identity::default(),
+            Ok(()) => Identity::new(Bus::Virtio, &[], &serial),
+            Err(_) => Identity::new(Bus::Virtio, &[], &[]),
         }
     }
 }
@@ -174,7 +174,7 @@ impl block::Disk for Sized {
         }
     }
 
-    fn identity(&self) -> Identity {
-        self.identity
+    fn identity(&self) -> Option<Identity> {
+        Some(self.identity)
     }
 }

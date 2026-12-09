@@ -12,6 +12,7 @@ filters: where sort pick count first
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 const KEEP: &str = "--keep ";
+const DISKS: &str = "disk";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -358,11 +359,20 @@ impl<'a> Command<'a> {
 
     #[must_use]
     pub fn query(&self) -> Option<&'a str> {
+        if self.lists_disks() {
+            return None;
+        }
         match self.verb {
             Verb::Ls => Some(self.path.unwrap_or("/")),
             Verb::Help | Verb::Get => self.path,
             Verb::New | Verb::Set | Verb::Remove | Verb::Move => None,
         }
+    }
+
+    /// Whether this is `ls disk`, whose records `install` answers.
+    #[must_use]
+    pub fn lists_disks(&self) -> bool {
+        self.verb == Verb::Ls && self.path == Some(DISKS)
     }
 
     pub fn render(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {

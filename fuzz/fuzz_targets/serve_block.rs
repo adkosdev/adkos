@@ -8,10 +8,10 @@ use std::cell::RefCell;
 
 use adkos_abi::Error;
 use adkos_proto::block::{
-    BufferResponse, Failure, FlushResponse, IdentityResponse, ReadResponse, Request, SECTOR, SINCE,
-    SizeResponse, WriteResponse,
+    BufferResponse, Bus, Failure, FlushResponse, IdentityResponse, ReadResponse, Request, SECTOR,
+    SINCE, SizeResponse, WriteResponse,
 };
-use adkos_serve::block::{Answer, Disk, MAX_BYTES, Page, answer};
+use adkos_serve::block::{Answer, Disk, Identity, MAX_BYTES, Page, answer};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Bytes, Header, Kind, MAX_MESSAGE, message};
 use libfuzzer_sys::fuzz_target;
@@ -49,6 +49,10 @@ impl Disk for Memory {
         } else {
             Ok(())
         }
+    }
+
+    fn identity(&self) -> Option<Identity> {
+        Some(Identity::new(Bus::Virtio, b"", b""))
     }
 }
 
@@ -141,7 +145,8 @@ fuzz_target!(|data: &[u8]| {
             }
             (Request::Flush(_), Answer::Flushed) => assert!(!disk.broken),
             (Request::Identity(_), Answer::Identity(identity)) => {
-                assert!(!carried && identity.model().is_empty() && identity.serial().is_empty());
+                assert!(!carried && identity.bus == Bus::Virtio);
+                assert!(identity.model().is_empty() && identity.serial().is_empty());
             }
             (
                 Request::Read(_) | Request::Write(_) | Request::Flush(_),
@@ -208,7 +213,8 @@ fuzz_target!(|data: &[u8]| {
                 header,
                 &IdentityResponse::default()
                     .with_model(Bytes(identity.model()))
-                    .with_serial(Bytes(identity.serial())),
+                    .with_serial(Bytes(identity.serial()))
+                    .with_bus(identity.bus),
                 SINCE,
                 &mut bytes,
                 &mut [],

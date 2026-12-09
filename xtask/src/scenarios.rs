@@ -1039,9 +1039,10 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 }
 
 /// With the `install` boot option, `install` runs in place of `files` and
-/// `users`: it finds its own disk, the one holding the slot the loader
-/// booted, and lists the other one; no disk is opened, and the shell is
-/// ready without one.
+/// `users`: no disk is opened, and the shell is ready without one. `ls disk`
+/// lists both disks, the install image's own the one holding the slot the
+/// loader booted, each serial number cut to the end that tells it from the
+/// other's.
 fn boots_the_install_image(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "install\n")?;
     let target = esp.with_extension("target.img");
@@ -1050,12 +1051,11 @@ fn boots_the_install_image(esp: &Path) -> Result {
         .installed()
         .other_disk(target.clone());
     let mut session = machine.boot()?;
-    let own = session.sees("adkos: process 14 says install disk=0 sectors=")?;
-    if !own.ends_with(" own=yes") {
-        return Err(format!("the install image is not its own disk: {own:?}").into());
-    }
-    session.sees("adkos: process 14 says install disk=1 sectors=131072 own=no")?;
     session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
+    session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
+    session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
+    session.sees("adkos: process 9 says name=virtio0 size=67108864 serial=et01 own=no model=")?;
     session.reject("process 18 says")?;
     drop(session);
     fs::remove_file(&target)?;

@@ -118,21 +118,25 @@ in QEMU, from a virtual disk.
   exists. The install image's own disk is the one holding the slot the
   loader booted (the slot token, as `files` finds it).
 - **Talking to the person.** The shell asks `install` over the `install`
-  protocol (`idl/install.adl`): `disks` lists the other disks with their
-  size, model and serial number, and `install` takes a disk and, typed back
-  as the confirmation, the last four characters of its serial number, or
-  its model when it reports no serial, so a wrong number never erases a
-  disk and two disks of the same model are told apart. The `block`
-  protocol gains `identity`, which the NVMe, AHCI and virtio drivers answer
-  from the device's own identify data. The shell shows them as
-  `ls disk`, each disk named by its bus and order (`nvme0`, `sata0`,
-  `usb0`, `virtio0`) with its model, size and the last four characters of
-  its serial number, the install image's own disk marked, and installs
-  with `install disk <name>`, which asks for the confirmation; `--force`
-  does not skip it and a script cannot give it. `install disk <name>
-  --dry` shows what would be written, and `check sys` is the check of
-  step 1 ([shell](shell.md)). A simple screen for people without technical
-  knowledge comes later, on the same protocol.
+  protocol (`idl/install.adl`), on the channel `files` serves it in a
+  normal boot. `disks` lists every disk: its name, by its bus and order
+  (`nvme0`, `sata0`, `usb0`, `virtio0`), its size, model and the end of its
+  serial number, and whether it is the install image's own disk. The
+  `block` protocol's `identity` gives the bus, model and serial number,
+  which the NVMe, AHCI and virtio drivers read from the device's own
+  identify data. The shell shows the list as `ls disk`
+  ([shell](shell.md#disks)), and the serial number's end has as many
+  final characters as tell the disk from every other one attached, four
+  at least; the whole serial number stays in `install`. `install disk
+  <name>` asks to type that end back on the trusted path, or for a disk
+  that reports no serial number, or one whose end would be all of it, its
+  model, size and name, refused while another disk attached matches all
+  three. `--force` does not skip the
+  confirmation and a script cannot give it ([levels of
+  danger](shell.md#levels-of-danger)). `install disk <name> --dry` shows
+  what would be written, and `check sys` is the check of step 1. A simple
+  screen for people without technical knowledge comes later, on the same
+  protocol.
 
 Asked to install on a disk, it:
 
@@ -206,8 +210,9 @@ Each step is a small pull request with its own scenario.
    raised values alone again; see
    [TPM hardening](tpm.md#rollback)).
 7. The installer program, in four pull requests: the install image and
-   install mode, with an `install` service that lists the disks; the
-   `install` protocol and its shell commands; writing the disk, with a
+   install mode, with an `install` service that lists the disks (done);
+   the `install` protocol and its shell commands (`ls disk` done,
+   `install disk` next); writing the disk, with a
    scenario that installs in QEMU and boots the installed disk to the setup
    prompt; and the machine checks. Refusing plain volumes and old seals (old
    seals, boot records and plain volumes done: `users` refuses the first

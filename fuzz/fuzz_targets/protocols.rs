@@ -4,8 +4,8 @@
 #![no_main]
 
 use adkos_proto::{
-    account, audio, block, clock, compute, device, echo, file, input, lane, power_source, screen,
-    sensor, serial, socket, volume,
+    account, audio, block, clock, compute, device, echo, file, input, install, lane, power_source,
+    screen, sensor, serial, socket, volume,
 };
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, MAX_HANDLES, MAX_MESSAGE};
@@ -81,6 +81,7 @@ fuzz_target!(|data: &[u8]| {
         device,
         echo,
         file,
+        install,
         lane,
         power_source,
         screen,

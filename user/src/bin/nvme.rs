@@ -4,7 +4,7 @@
 
 use adkos_user::{
     Dma, Error, Registers, barrier,
-    block::{self, Identity, MODEL, SECTOR, SERIAL},
+    block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
     nvme, pause,
@@ -141,7 +141,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             next: 0,
             sectors: 0,
-            identity: Identity::default(),
+            identity: Identity::new(Bus::Nvme, &[], &[]),
             stuck: false,
         };
         controller.start().step("admin commands")?;
@@ -153,7 +153,9 @@ impl Controller {
         reason = "the format is four bits, and the depth is at least 2"
     )]
     fn start(&mut self) -> Result<(), Error> {
-        self.identity = self.identify_controller().unwrap_or_default();
+        if let Ok(identity) = self.identify_controller() {
+            self.identity = identity;
+        }
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
         let sectors = self.memory.read::<8>(DATA).map(u64::from_le_bytes);
@@ -201,7 +203,7 @@ impl Controller {
         let (Some(model), Some(serial)) = (model, serial) else {
             return Err(Error::BadAddress);
         };
-        Ok(Identity::new(&model, &serial))
+        Ok(Identity::new(Bus::Nvme, &model, &serial))
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
@@ -314,8 +316,8 @@ impl block::Disk for Controller {
         self.submit(true, &command, FLUSH_LIMIT)
     }
 
-    fn identity(&self) -> Identity {
-        self.identity
+    fn identity(&self) -> Option<Identity> {
+        Some(self.identity)
     }
 }
 

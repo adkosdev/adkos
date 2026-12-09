@@ -234,7 +234,8 @@ impl Machine {
         sibling(&self.esp, "tpm")
     }
 
-    /// Attaches the disk image at `path` as well as the disk the machine boots.
+    /// Attaches the disk image at `path`, with the serial number `target01`,
+    /// as well as the disk the machine boots.
     pub fn other_disk(self, path: PathBuf) -> Self {
         Self {
             other_disk: Some(path),
@@ -351,7 +352,9 @@ impl Machine {
         self.other_disk.as_ref().map_or(Vec::new(), |path| {
             vec![
                 "-drive".to_owned(),
-                format!("if=virtio,format=raw,file={}", escape(path)),
+                format!("if=none,id=other,format=raw,file={}", escape(path)),
+                "-device".to_owned(),
+                "virtio-blk-pci,drive=other,serial=target01".to_owned(),
             ]
         })
     }

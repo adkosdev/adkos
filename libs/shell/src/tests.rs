@@ -340,3 +340,17 @@ fn echo_never_shows_what_follows_a_user_action() {
     );
     assert_eq!(echo("do /svc/usb restart now"), "do /svc/usb restart now");
 }
+
+#[test]
+fn ls_disk_asks_install_and_filters_its_records() {
+    let listing = Command::parse("ls disk | where own = no | pick name serial").unwrap();
+    assert!(listing.lists_disks());
+    assert_eq!(listing.query(), None);
+    let records = "name=nvme0 size=512 serial=3456 own=yes model=A\n\
+                   name=sata0 size=1024 serial=0001 own=no model=B_C\n";
+    let mut out = String::new();
+    listing.render(records, &mut out).unwrap();
+    assert_eq!(out, "name=sata0 serial=0001\n");
+    assert!(!Command::parse("get disk").unwrap().lists_disks());
+    assert!(!Command::parse("ls /disk").unwrap().lists_disks());
+}
