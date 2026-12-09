@@ -166,7 +166,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
-    let selftest = selftest(boot.command_line);
+    let mode = mode(boot.command_line);
+    let selftest = mode == Mode::SelfTest;
     if selftest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
@@ -216,7 +217,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
             }
-            match start_drivers(platform, &boot, selftest) {
+            match start_drivers(platform, &boot, mode) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
@@ -224,7 +225,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
+    let known = [STRESS_OPTION, SELFTEST_OPTION, INSTALL_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
@@ -256,10 +257,47 @@ fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: secure-boot {secure_boot}")
 }
 
+/// What a boot starts besides the drivers, chosen by its boot options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// `files` and `users`, which open the disk and the accounts.
+    Normal,
+    /// `selftest`, which shows every check; no disk is driven.
+    SelfTest,
+    /// `install`, which installs adkos on another disk; no volume is opened
+    /// and no account exists ([installer](../../docs/installer.md)).
+    Install,
+}
+
+impl Mode {
+    /// The shell's argument, which tells it what to wait for before it is
+    /// ready.
+    fn shell_argument(self) -> u64 {
+        match self {
+            Self::Normal => 0,
+            Self::SelfTest => 1,
+            Self::Install => 2,
+        }
+    }
+}
+
+/// The mode the boot options in `command_line` ask for; `selftest` wins over
+/// `install`.
+#[must_use]
+pub fn mode(command_line: &str) -> Mode {
+    if has_option(command_line, SELFTEST_OPTION) {
+        Mode::SelfTest
+    } else if has_option(command_line, INSTALL_OPTION) {
+        Mode::Install
+    } else {
+        Mode::Normal
+    }
+}
+
 /// Whether the boot options in `command_line` ask for the self-test.
 #[must_use]
 pub fn selftest(command_line: &str) -> bool {
-    has_option(command_line, SELFTEST_OPTION)
+    mode(command_line) == Mode::SelfTest
 }
 
 fn has_option(command_line: &str, option: &str) -> bool {
@@ -465,6 +503,9 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
+/// The boot option of the install image, which starts `install` in place of
+/// `files` and `users`.
+const INSTALL_OPTION: &str = "install";
 /// Shown at the start of a boot in test mode, which is for diagnosis only.
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
@@ -677,7 +718,7 @@ fn claim(
 fn start_drivers(
     platform: &mut impl Platform,
     boot: &Boot<'_>,
-    selftest: bool,
+    mode: Mode,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let Boot {
@@ -691,9 +732,9 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     log_functions(platform, &functions);
     let claims = &mut claims(platform, memory, display, tpm);
-    let (hardware, blocks, net) = drivable(platform, &functions, claims, selftest);
+    let (hardware, blocks, net) = drivable(platform, &functions, claims, mode == Mode::SelfTest);
     let echo = net && has_option(boot.command_line, ECHO_OPTION);
-    let drivers = services(&hardware, display.is_some(), echo, selftest);
+    let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -721,7 +762,7 @@ fn start_drivers(
         let files_ends = users(system, tpm);
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
-        let reports = selftest.then(|| grant_selftest(system, done, text));
+        let reports = (mode == Mode::SelfTest).then(|| grant_selftest(system, done, text));
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
@@ -764,13 +805,13 @@ fn start_drivers(
         }
     });
     let usb_interrupts = interrupts.iter().filter(|entry| entry.0 == USB).count() as u64;
-    let usb = usb_interrupts | if selftest { REPORTS_CLIENT } else { 0 };
+    let usb = usb_argument(usb_interrupts, mode);
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
         (USB, usb),
         (SELFTEST, u64::from(SHELL)),
-        (SHELL, u64::from(selftest)),
+        (SHELL, mode.shell_argument()),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
@@ -793,22 +834,23 @@ fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     }
 }
 
-/// The services to start, with their process ids.
+/// The services to start, with their process ids. `install` runs as
+/// [`FILES`], with the grants `files` gets: the console, the disks and the
+/// shell's channel.
 fn services(
     hardware: &[Driven],
     display: bool,
     echo: bool,
-    selftest: bool,
+    mode: Mode,
 ) -> Vec<(u32, &'static str)> {
     let mut services = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
-    if !selftest {
-        services.extend([(FILES, "files"), (USERS, "users")]);
+    match mode {
+        Mode::Normal => services.extend([(FILES, "files"), (USERS, "users")]),
+        Mode::SelfTest => services.push((SELFTEST, "selftest")),
+        Mode::Install => services.push((FILES, "install")),
     }
     if display {
         services.push((DISPLAY, "display"));
-    }
-    if selftest {
-        services.push((SELFTEST, "selftest"));
     }
     services.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
     if echo {
@@ -1031,6 +1073,16 @@ fn usb_controller(
 
 /// `files` gets the number of block devices in the low byte and the base slot
 /// token above it.
+/// `xhci`'s argument: its interrupt count, with [`REPORTS_CLIENT`] in test
+/// mode, where it serves the reports zone of a USB stick.
+fn usb_argument(interrupts: u64, mode: Mode) -> u64 {
+    if mode == Mode::SelfTest {
+        interrupts | REPORTS_CLIENT
+    } else {
+        interrupts
+    }
+}
+
 fn files_argument(blocks: usize, base_slot: u64) -> u64 {
     let blocks = u64::try_from(blocks).unwrap_or(u64::MAX).min(0xff);
     blocks | (base_slot & ((1 << 56) - 1)) << 8
@@ -1781,17 +1833,29 @@ mod tests {
 
     #[test]
     fn test_mode_starts_no_disk_driver_files_or_users() {
-        let ids = |selftest| {
-            services(&[], false, false, selftest)
+        let ids = |mode| {
+            services(&[], false, false, mode)
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>()
         };
-        assert!(ids(false).contains(&FILES) && ids(false).contains(&USERS));
-        assert!(!ids(true).contains(&FILES) && !ids(true).contains(&USERS));
-        assert!(ids(true).contains(&SELFTEST));
+        let normal = ids(Mode::Normal);
+        let selftest = ids(Mode::SelfTest);
+        assert!(normal.contains(&FILES) && normal.contains(&USERS));
+        assert!(!selftest.contains(&FILES) && !selftest.contains(&USERS));
+        assert!(selftest.contains(&SELFTEST));
         assert!((BLOCK..BLOCK + 4).all(is_disk));
         assert!(![FILES, NET, USB].into_iter().any(is_disk));
+    }
+
+    #[test]
+    fn install_mode_runs_install_in_place_of_files_and_users() {
+        let started = services(&[], false, false, Mode::Install);
+        assert!(started.contains(&(FILES, "install")));
+        assert!(!started.iter().any(|&(id, _)| id == USERS || id == SELFTEST));
+        assert_eq!(mode("stress install"), Mode::Install);
+        assert_eq!(mode("install selftest"), Mode::SelfTest);
+        assert_eq!(mode("installer"), Mode::Normal);
     }
 
     #[test]

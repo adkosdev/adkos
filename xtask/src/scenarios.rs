@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 36] = [
+const SCENARIOS: [(&str, Check); 37] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -181,6 +181,7 @@ const SCENARIOS: [(&str, Check); 36] = [
         "shows_every_check_in_selftest",
         shows_every_check_in_selftest,
     ),
+    ("boots_the_install_image", boots_the_install_image),
     (
         "saves_the_report_without_an_iommu_in_test_mode",
         saves_the_report_without_an_iommu_in_test_mode,
@@ -1025,6 +1026,30 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
+}
+
+/// With the `install` boot option, `install` runs in place of `files` and
+/// `users`: it finds its own disk, the one holding the slot the loader
+/// booted, and lists the other one; no disk is opened, and the shell is
+/// ready without one.
+fn boots_the_install_image(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "install\n")?;
+    let target = esp.with_extension("target.img");
+    fs::File::create(&target)?.set_len(64 << 20)?;
+    let machine = Machine::new(esp.to_path_buf())
+        .installed()
+        .other_disk(target.clone());
+    let mut session = machine.boot()?;
+    let own = session.sees("adkos: process 14 says install disk=0 sectors=")?;
+    if !own.ends_with(" own=yes") {
+        return Err(format!("the install image is not its own disk: {own:?}").into());
+    }
+    session.sees("adkos: process 14 says install disk=1 sectors=131072 own=no")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.reject("process 18 says")?;
+    drop(session);
+    fs::remove_file(&target)?;
+    Ok(())
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,

@@ -41,9 +41,9 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 19] = [
+const USER_PROGRAMS: [&str; 20] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest",
+    "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest", "install",
 ];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\"";

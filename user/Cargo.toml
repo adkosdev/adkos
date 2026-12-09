@@ -105,6 +105,11 @@ name = "selftest"
 test = false
 bench = false
 
+[[bin]]
+name = "install"
+test = false
+bench = false
+
 [dependencies]
 adkos-abi.workspace = true
 adkos-bootinfo.workspace = true
