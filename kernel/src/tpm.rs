@@ -279,5 +279,7 @@ mod tests {
         );
         let fifo = Tpm::new(0xfed4_0000, Interface::Fifo, &MEMORY, |_| 0).unwrap();
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
+        let shown = alloc::format!("{}", Status(&Ok(fifo)));
+        assert_eq!(shown, "interface=fifo control=0xfed40000");
     }
 }
