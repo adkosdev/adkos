@@ -188,6 +188,6 @@ fn read(
             .and_then(<[u8]>::first_chunk)
             .ok_or(BootError::SlotImage)?,
         confirmed,
-        token: if confirmed { 0 } else { partition.token() },
+        token: partition.token(),
     })
 }

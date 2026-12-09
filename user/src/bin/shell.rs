@@ -1033,18 +1033,19 @@ fn execute(
     }
 }
 
-/// Its argument is 1 in test mode, when the disk and the accounts stay closed.
-fn main(test_mode: u64) -> u64 {
+/// Its argument is the boot's mode: 0 to open the disk, 1 in test mode and 2
+/// in install mode, when the disk and the accounts stay closed.
+fn main(mode: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
         len: 0,
         cut: false,
         screen: true,
     };
-    let start = if test_mode == 1 {
-        wait_for_selftest(&mut console)
-    } else {
-        open_disk(&mut console)
+    let start = match mode {
+        1 => wait_for_selftest(&mut console),
+        2 => Ok(()),
+        _ => open_disk(&mut console),
     };
     if start
         .and_then(|()| writeln!(console, "shell ready, type help"))
