@@ -99,7 +99,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   network, and whether the user may install. The session enforces it when it
   grants handles and starts capsules, so no capsule can skip it. One
   mechanism serves a family, a company and a kiosk; the screens to set it up
-  are a capsule on top, with an official one installed by default, which only
+  are a capsule on top that others build, none installed by default, which only
   drafts the change: an owner confirms and signs it on the trusted path
   ([authority](authority.md)). Whoever sets the rules reads none of that
   user's data.
