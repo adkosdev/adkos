@@ -69,7 +69,7 @@ system pauses the system until it restarts, instead of crashing it.
 
 ## Native interface
 
-- Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come later.
+- Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come with roadmap item 5.
 - Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
