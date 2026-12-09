@@ -188,6 +188,7 @@ test("gateAll checks only pull requests that may be from outside", async () => {
     { number: 7, user: { type: "User" }, author_association: "CONTRIBUTOR" },
     { number: 8, user: { type: "User" }, author_association: "MEMBER" },
     { number: 9, user: { type: "Bot" }, author_association: "NONE" },
+    { number: 10, draft: true, user: { type: "User" }, author_association: "NONE" },
   ];
   const api = async (method, path) => {
     if (path.includes("/pulls?")) return listed;
@@ -196,4 +197,30 @@ test("gateAll checks only pull requests that may be from outside", async () => {
   };
   await gateAll({ api, repository: "owner/repo", serverUrl: "https://github.com" });
   assert.deepEqual(checked, [BASE]);
+});
+
+test("gateAll goes on after a pull request fails, then fails the run", async () => {
+  const checked = [];
+  const listed = [7, 8].map((number) => ({
+    number,
+    user: { type: "User" },
+    author_association: "NONE",
+  }));
+  const api = async (_method, path) => {
+    if (path.includes("/pulls?")) return listed;
+    checked.push(path);
+    if (path.endsWith("/7")) throw new Error("500");
+    return { state: "closed" };
+  };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(
+      gateAll({ api, repository: "owner/repo", serverUrl: "https://github.com" }),
+      /#7/,
+    );
+  } finally {
+    console.error = errors;
+  }
+  assert.equal(checked.length, 2);
 });

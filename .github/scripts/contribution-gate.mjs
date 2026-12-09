@@ -83,8 +83,7 @@ export function closingComment(found, contributingUrl) {
 }
 
 /**
- * Checks the pull request of a `pull_request_target` event and closes it if it
- * misses the minimum. `api(method, path, body)` calls the GitHub REST API and
+ * Checks pull request `number` and closes it if it misses the minimum. `api(method, path, body)` calls the GitHub REST API and
  * returns the parsed answer.
  */
 export async function run({ api, repository, number, serverUrl }) {
@@ -136,11 +135,26 @@ export async function openPullRequests(api, repository) {
   }
 }
 
-/** Runs the gate on every open pull request that may be from outside the project. */
+/**
+ * Runs the gate on every open pull request that is not a draft and may be from
+ * outside the project. A failure on one pull request does not stop the others;
+ * the run fails at the end if any did.
+ */
 export async function gateAll({ api, repository, serverUrl }) {
-  const candidates = (await openPullRequests(api, repository)).filter((pr) => isExternal(pr));
+  const candidates = (await openPullRequests(api, repository)).filter(
+    (pr) => !pr.draft && isExternal(pr),
+  );
+  const failed = [];
   for (const pr of candidates) {
-    await run({ api, repository, number: pr.number, serverUrl });
+    try {
+      await run({ api, repository, number: pr.number, serverUrl });
+    } catch (error) {
+      console.error(`#${pr.number}: ${error.message}`);
+      failed.push(pr.number);
+    }
+  }
+  if (failed.length > 0) {
+    throw new Error(`the gate failed on ${failed.map((n) => `#${n}`).join(", ")}`);
   }
 }
 
