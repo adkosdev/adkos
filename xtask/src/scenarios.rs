@@ -1782,10 +1782,15 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
 }
 
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the
-/// disk password is answered by the recovery prompt; the recovery code
-/// and the password seal the disk to this boot, and the enrolled Secure
+/// disk password is answered by the recovery prompt, which refuses an
+/// empty new password; the recovery code and the password seal the disk
+/// to this boot, and the enrolled Secure
 /// Boot key, the one with the fingerprint `key`, is kept.
 fn reseals_after_enrolment(session: &mut Session, code: &str, key: &str) -> Result {
+    opens_the_disk(session, DISK_PASSWORD)?;
+    session.expect(RESEAL_PROMPT)?;
+    session.type_serial(&format!("{code}\r\r\r"))?;
+    session.expect("adkos: process 9 says error: type a password")?;
     opens_the_disk(session, DISK_PASSWORD)?;
     session.expect(RESEAL_PROMPT)?;
     session.type_serial(&format!("{code}\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;

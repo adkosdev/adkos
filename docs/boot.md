@@ -1576,7 +1576,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
   server, with an empty name: it makes a random 256-bit disk secret and
   creates no account; the shell does not offer it, which the advanced
   install will, with a disk PIN apart from the first user's password
-  ([installer](installer.md#modes)).
+  ([installer](installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
   code` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
