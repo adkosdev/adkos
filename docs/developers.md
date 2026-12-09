@@ -30,6 +30,9 @@ on a production or kiosk profile.
 5. **Publish**: `adk sign` builds the package (blobs by hash, the manifest and
    its levels) and signs it with the developer's key; the source adds its
    signature, publishes it in the transparency log and rolls it out in waves.
+   Anyone can run a source of their own: `adk` publishes its signed index and
+   packages to any OCI registry and writes the source file that people open
+   to add it ([sources](capsules.md#profiles)).
 6. **The user** installs it; an update that needs more than the installed
    version asks through the trusted path.
 

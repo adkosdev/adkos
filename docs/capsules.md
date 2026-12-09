@@ -63,12 +63,25 @@ system above the base, the same format on a server, a laptop and a kiosk.
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources, when sources are a fixed list.
-- **Sources**: open by default, so any user installs apps for themselves from
-  any source and adds one, with a warning for a source outside the profile;
-  another user sees the app only after installing it too, and the blobs are
-  stored once. A source a user adds still signs with TUF roles and publishes
-  in a transparency log, and a package without a proof of inclusion is
-  refused ([updates](updates.md)). A profile may fix the list instead, for a
+- **Sources**: the stores a machine installs from. Any user installs apps for
+  themselves from the machine's sources; another user sees the app only after
+  installing it too, and the blobs are stored once. A source is one or more
+  mirror addresses and its root key, as a package repository is. Adding one
+  is an owner's action, by a command or by opening a source file, a record
+  signed by that key; the trusted path then shows who maintains it, the key's
+  fingerprint and whether the maintainer's domain publishes the same key, and
+  the owner confirms it there. Security comes from the base, not from the
+  source: every capsule is isolated whatever its source, its permissions are
+  shown in plain words before it is installed, every source signs with TUF
+  roles and publishes in a transparency log, a package without a proof of
+  inclusion is refused ([updates](updates.md)), and an update must carry the
+  publisher's key or its signed lineage. A source installs only its own
+  capsules: never the base, nor another source's capsules. All sources form
+  one catalogue, the same in the shell and on screen, and every package is
+  marked with the source it comes from and whether that source is the
+  official one. The official
+  source adds trust on top, with verified publishers and review (roadmap
+  item 27). A profile may fix the list instead, for a
   managed device or a future parental control. Drivers stay with the owner,
   as [below](#drivers-as-capsules). Software built for another system that
   comes from outside any source, such as an OCI image, is a local package:

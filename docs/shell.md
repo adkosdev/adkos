@@ -475,9 +475,12 @@ On the machine, packages are objects of the shell, like everything else:
 `search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
 `update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
 ([names](naming.md#capsules)) is looked up in every source the profile names
-or the user added; before anything is installed the shell shows the publisher,
+or the owner added (`new pkg source url=... key=...`, or opening a source
+file; [sources](capsules.md#profiles)); before anything is installed the shell shows the publisher,
 the identifier and the capabilities asked for, and several matches give a
-numbered list, the official source first. `rm pkg nginx` removes the app and its data, after
+numbered list, the official source first. All sources form one catalogue:
+every package in `search` and `ls pkg` shows the source it comes from and is
+marked when that source is not the official one. `rm pkg nginx` removes the app and its data, after
 showing how much data that is; `rm pkg nginx data=keep` keeps the data. The
 base is the package `base`, and its new version applies at the next restart
 ([updates](updates.md)). There is no separate package tool: `adk` is the
