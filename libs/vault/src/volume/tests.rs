@@ -193,6 +193,15 @@ fn nothing_sealed_holds_no_blob() {
 }
 
 #[test]
+fn a_seal_holds_a_blob() {
+    let slots = desktop();
+    assert_eq!(pack(Sealer::Tpm2, &[], &slots), None);
+    let mut header = pack(Sealer::None, &[], &slots).unwrap();
+    header[0] = Sealer::Tpm2 as u8;
+    assert_eq!(unpack(&header), None);
+}
+
+#[test]
 fn eight_slots_and_a_network_slot_fit_the_header() {
     let slot_header = MAGIC.len() + 1 + MAX_SLOTS * (4 + crate::RECORD) + TAG;
     let network_slot = 1200;

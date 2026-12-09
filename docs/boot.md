@@ -1441,8 +1441,8 @@ naming what sealed the machine secret (0 for nothing, on a machine without a
 TPM, whose blob is then empty; 1 for a TPM 2.0), the length of the sealed
 blob (two bytes, little-endian), the blob and the slot header
 (`volume::pack` and `volume::unpack`), at most `MAX_HEADER`, 3072 bytes. An
-unknown sealer, or 0 with a blob, is refused, and a sealing mechanism of
-another architecture (such as s390x Secure Execution) takes a new value
+unknown sealer, 0 with a blob or 1 without one is refused, and a sealing
+mechanism of another architecture (such as s390x Secure Execution) takes a new value
 without a new format. Eight PIN or recovery slots take 1103 bytes and a
 sealed blob at most 498, which leaves room for a network slot of about 1.2 KB
 in place of one of them; the eight-slot limit is the slot header's own. So

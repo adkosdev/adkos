@@ -245,12 +245,13 @@ the shared check once instead of every scenario.
   `libs/vault/src/volume/tests.rs::the_recovery_code_opens_without_the_tpm`,
   `libs/vault/src/volume/tests.rs::a_changed_header_opens_nothing`,
   `xtask/src/scenarios.rs::reboots_with_the_same_and_a_new_tpm`.
-- A volume header names what sealed its blob, an unknown sealer or a blob
-  where nothing was sealed is refused, and disks of older formats are
-  refused to be installed again:
+- A volume header names what sealed its blob, an unknown sealer, a blob
+  where nothing was sealed or a seal without a blob is refused, and disks
+  of older formats are refused to be installed again:
   `libs/vault/src/volume/tests.rs::headers_pack_the_sealer_and_its_blob_before_the_slots`,
   `libs/vault/src/volume/tests.rs::an_unknown_sealer_is_refused`,
   `libs/vault/src/volume/tests.rs::nothing_sealed_holds_no_blob`,
+  `libs/vault/src/volume/tests.rs::a_seal_holds_a_blob`,
   `libs/vault/src/area/tests.rs::older_formats_are_refused_as_older`.
 - The volume is encrypted with AES-256-XTS and its blocks are authenticated
   against changes, moves and older copies:

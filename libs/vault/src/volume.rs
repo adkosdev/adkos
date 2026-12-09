@@ -15,7 +15,8 @@ pub const MAGIC: &[u8] = b"adkos-slots-1\0";
 pub const MAX_SLOTS: usize = 8;
 pub const MIN_PIN: usize = 8;
 /// The largest volume header: what sealed the machine secret, the sealed
-/// blob, its length and the slot header, room for eight PIN or recovery slots and one network slot.
+/// blob, its length and the slot header, room for eight PIN or recovery
+/// slots and one network slot.
 pub const MAX_HEADER: usize = 3072;
 /// The random bytes of a recovery code or of a server's disk secret.
 pub const CODE: usize = 32;
@@ -62,9 +63,9 @@ impl Sealer {
     }
 
     /// Whether a header of this sealer may hold `blob`: nothing sealed
-    /// holds no blob.
+    /// holds no blob, and a seal holds one.
     fn holds(self, blob: &[u8]) -> bool {
-        self != Self::None || blob.is_empty()
+        (self == Self::None) == blob.is_empty()
     }
 }
 
@@ -413,7 +414,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
 }
 
 /// The volume header: `sealer`, the length of `blob`, the blob it sealed
-/// (empty with [`Sealer::None`]), and the slot header from [`encode`];
+/// (empty with [`Sealer::None`] alone), and the slot header from [`encode`];
 /// `None` past [`MAX_HEADER`] or with a blob that `sealer` cannot hold.
 #[must_use]
 pub fn pack(sealer: Sealer, blob: &[u8], slots: &[u8]) -> Option<Vec<u8>> {
