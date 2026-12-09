@@ -124,10 +124,15 @@ in QEMU, from a virtual disk.
   its model when it reports no serial, so a wrong number never erases a
   disk and two disks of the same model are told apart. The `block`
   protocol gains `identity`, which the NVMe, AHCI and virtio drivers answer
-  from the device's own identify data. How the shell names these
-  commands follows the shell's command design, still open, in which `/`
-  names files only; a simple screen for people without technical knowledge
-  comes later, on the same protocol.
+  from the device's own identify data. The shell shows them as
+  `ls disk`, each disk named by its bus and order (`nvme0`, `sata0`,
+  `usb0`, `virtio0`) with its model, size and the last four characters of
+  its serial number, the install image's own disk marked, and installs
+  with `install disk <name>`, which asks for the confirmation; `--force`
+  does not skip it and a script cannot give it. `install disk <name>
+  --dry` shows what would be written, and `check sys` is the check of
+  step 1 ([shell](shell.md)). A simple screen for people without technical
+  knowledge comes later, on the same protocol.
 
 Asked to install on a disk, it:
 
@@ -141,8 +146,8 @@ Asked to install on a disk, it:
 3. asks to restart; on first boot `files` formats the data partition
    encrypted and `users` seals it, as a scratch disk is formatted today.
 
-From then on `files` refuses a plain volume, every seal is made in the
-current format, and `users` stages Secure Boot on every boot with it off.
+`files` never mounts a plain volume, every seal is made in the current
+format, and `users` stages Secure Boot on every boot with it off.
 
 ## Disks made before the installer
 
@@ -153,7 +158,8 @@ a seal without an auth value or the release index, a seal whose header
 does not record the release index's writer, or a header holding a boot
 record of one digest of PCRs 4 and 7, makes `users` refuse the volume
 (`users unavailable reason=older disk format: install again`), and the
-disk is left as it is. Converting them in place would be
+disk is left as it is. A plain disk is skipped (`files found no file
+system`). Converting them in place would be
 code kept only for test disks, against the rule that nothing is added that
 has to be removed later.
 
@@ -201,5 +207,6 @@ Each step is a small pull request with its own scenario.
    `install` protocol and its shell commands; writing the disk, with a
    scenario that installs in QEMU and boots the installed disk to the setup
    prompt; and the machine checks. Refusing plain volumes and old seals (old
-   seals and boot records done: `users` refuses them, see
+   seals, boot records and plain volumes done: `users` refuses the first
+   two and `files` skips the last, see
    [Disks made before the installer](#disks-made-before-the-installer)).

@@ -19,10 +19,6 @@ pub const PREVIOUS: &[u8] = b"adkos-crypt2\0";
 pub const FIRST: &[u8] = b"adkos-crypt\0";
 /// The magic of a disk to format encrypted.
 pub const SCRATCH: &[u8] = b"adkos-scratch";
-/// The start of a plain `adkfs` superblock, which rules out the second copy:
-/// that sector lies in the plain file system's journal, where a program's
-/// data may land.
-const PLAIN: &[u8] = b"adkfs\0";
 pub const SECTOR: usize = 512;
 /// The sectors of one copy, and of the previous format's single header.
 pub const COPY_SECTORS: usize = 8;
@@ -48,8 +44,8 @@ pub enum Kind<'a> {
     Previous(Option<&'a [u8]>),
     /// An encrypted volume in the first format.
     First,
-    /// Anything else: mounted unencrypted if it holds a file system.
-    Plain,
+    /// Anything else, which is not mounted: every volume is encrypted.
+    Unknown,
 }
 
 /// The copy of the area that holds the newest header.
@@ -62,9 +58,8 @@ pub struct Newest<'a> {
 }
 
 /// What a disk starting with `start`, its first [`SECTORS`] sectors, holds.
-/// A current volume whose first
-/// copy is damaged is still found by its second, unless the first sector is
-/// a plain superblock.
+/// A current volume whose first copy is damaged is still found by its
+/// second.
 #[must_use]
 pub fn kind(start: &[u8]) -> Kind<'_> {
     if start.starts_with(FIRST) {
@@ -76,10 +71,7 @@ pub fn kind(start: &[u8]) -> Kind<'_> {
     if let Some(rest) = start.strip_prefix(PREVIOUS) {
         return Kind::Previous(sized(rest));
     }
-    match newest(start) {
-        Some(newest) if newest.index == 0 || !start.starts_with(PLAIN) => Kind::Current(newest),
-        _ => Kind::Plain,
-    }
+    newest(start).map_or(Kind::Unknown, Kind::Current)
 }
 
 /// The header behind its two-byte length, or `None` past [`MAX_HEADER`].

@@ -41,7 +41,6 @@ const LOADER: u64 = 6;
 /// with the TPM.
 const STAGING: u64 = 7;
 const ROOT: &str = "/users";
-const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
 /// The Secure Boot key's blob; a dot keeps it apart from every account name.
@@ -1095,7 +1094,6 @@ impl Files {
 /// of `files` until the shell gives a disk secret, and `Open` keeps the
 /// volume header, whose slots prove the machine's owner.
 enum Disk {
-    None,
     Open(Vec<u8>),
     New(wire::Header),
     Locked(Locked),
@@ -1190,8 +1188,8 @@ struct Service {
     /// volume is mounted.
     signing_key: Option<Vec<u8>>,
     /// The Secure Boot key's auth value, derived from the volume key once
-    /// `users` holds it, or from a plain volume's machine secret (see
-    /// [`signing_auth`]); the volume key itself is not kept.
+    /// `users` holds it (see [`signing_auth`]); the volume key itself is
+    /// not kept.
     signing_auth: Option<[u8; 32]>,
     /// The key that authenticates what `users` stages, derived with
     /// [`Self::signing_auth`] (see [`staging_key`]).
@@ -1218,8 +1216,9 @@ impl Service {
         Ok(bytes)
     }
 
-    /// Starts the TPM and takes the one `volume` request of `files`: `none`
-    /// is answered at once, while `new` and `open` wait for the shell.
+    /// Starts the TPM and takes the one `volume` request of `files`: `new`
+    /// and `open` wait for the shell. When `files` finds no volume it ends,
+    /// and the disk stays closed.
     fn begin(&mut self) {
         let mut buffer = [0; MAX_MESSAGE];
         let received = self.startup().and_then(|()| receive(&mut buffer));
@@ -1232,15 +1231,6 @@ impl Service {
                 })
         });
         match request {
-            Ok((header, volume::Request::None(_))) => {
-                if let Err(failure) = self.allow_plain() {
-                    refuse_files(&header);
-                    return self.finish(Disk::Failed, Err(failure));
-                }
-                let answered = answer_files(&header, &volume::NoneResponse::default());
-                let machine = answered.and_then(|()| self.plain_machine());
-                self.finish(Disk::None, machine);
-            }
             Ok((header, volume::Request::New(_))) => self.disk = Disk::New(header),
             Ok((header, volume::Request::Open(open))) => {
                 self.lock_volume(header, open.header.0, open.replaceable);
@@ -1263,49 +1253,11 @@ impl Service {
         }
     }
 
-    /// Refuses a volume without encryption on a machine whose TPM holds the
-    /// boot counter, which only setting up an encrypted volume defines, so a
-    /// disk swapped in, or a block driver that forges one, cannot stand in
-    /// for the encrypted disk.
-    fn allow_plain(&mut self) -> Result<(), Failure> {
-        let Some(tpm) = &mut self.tpm else {
-            return Ok(());
-        };
-        match adkos_tpm::done(&tpm.call(&adkos_tpm::read_counter_public())?) {
-            Err(adkos_tpm::NO_INDEX) => Ok(()),
-            Ok(()) => Err("encrypted machine"),
-            Err(_) => Err("counter unreadable"),
-        }
-    }
-
-    /// The machine secret of a volume that is not encrypted, sealed in
-    /// `/users/machine`. Such a volume has no key, so the Secure Boot key's
-    /// auth value is derived from the machine secret instead.
-    fn plain_machine(&mut self) -> Result<[u8; SECRET], Failure> {
-        self.files.directory(ROOT)?;
-        let sealed = match self.files.read(MACHINE) {
-            Ok(sealed) => sealed,
-            Err("not found") => {
-                let machine = self.new_machine_secret()?;
-                self.derive_keys(&machine);
-                let fresh = self.fresh(machine, &[], None)?;
-                self.files.write(MACHINE, &fresh.sealed)?;
-                fresh.sealed
-            }
-            Err(failure) => return Err(failure),
-        };
-        let secret = self.release(&sealed, &[])?;
-        self.cap(&sealed, &[])?;
-        self.derive_keys(&secret);
-        Ok(secret)
-    }
-
-    /// Derives the Secure Boot key's auth value and the staging key from
-    /// `secret`: the volume key, or the machine secret of a volume that has
-    /// no key.
-    fn derive_keys(&mut self, secret: &[u8]) {
-        self.signing_auth = Some(signing_auth(secret));
-        self.staging_key = Some(staging_key(secret));
+    /// Derives the Secure Boot key's auth value and the staging key from the
+    /// volume key.
+    fn derive_keys(&mut self, key: &[u8]) {
+        self.signing_auth = Some(signing_auth(key));
+        self.staging_key = Some(staging_key(key));
     }
 
     fn cap(&mut self, sealed: &[u8], auth: &[u8]) -> Result<(), Failure> {
@@ -1539,7 +1491,6 @@ impl Service {
 
     fn disk_state(&self) -> account::Disk {
         match self.disk {
-            Disk::None => account::Disk::None,
             Disk::Open(_) => account::Disk::Open,
             Disk::New(_) => account::Disk::New,
             Disk::Locked(_) => account::Disk::Locked,
@@ -2325,12 +2276,11 @@ impl Service {
     }
 
     /// Checks that `typed` is the disk password or the disk recovery code (see
-    /// `proves_owner`); a server's own secret is not enough. A disk without
-    /// encryption has no slots, so nobody proves ownership of it. Wrong
-    /// attempts are delayed as at the disk prompt.
+    /// `proves_owner`); a server's own secret is not enough. Wrong attempts
+    /// are delayed as at the disk prompt.
     fn prove_owner(&mut self, typed: &str, machine: &[u8]) -> Result<(), Failure> {
         let Disk::Open(header) = &self.disk else {
-            return Err("not owner");
+            return Err("no storage");
         };
         if waiting(self.disk_attempts) {
             return Err("too many attempts, wait");
@@ -2357,11 +2307,8 @@ impl Service {
     ) -> Result<(), Failure> {
         match self.check(name, typed, machine, "key") {
             Ok(_) => Ok(()),
-            Err(own @ ("wrong password" | "too many attempts, wait" | "tpm changed")) => {
-                match self.prove_owner(typed, machine) {
-                    Err("not owner") => Err(own),
-                    proved => proved,
-                }
+            Err("wrong password" | "too many attempts, wait" | "tpm changed") => {
+                self.prove_owner(typed, machine)
             }
             Err(failure) => Err(failure),
         }
@@ -2647,7 +2594,6 @@ fn code(failure: Failure) -> account::Failure {
         "tpm changed" => Code::TpmChanged,
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
-        "not owner" => Code::NotOwner,
         _ => Code::Unavailable,
     }
 }
@@ -2677,8 +2623,7 @@ fn machine_tag(machine: &[u8]) -> [u8; 32] {
     tag
 }
 
-/// The Secure Boot key's auth value, derived from `secret`: the volume
-/// key, or the machine secret of a volume that has no key.
+/// The Secure Boot key's auth value, derived from the volume key.
 fn signing_auth(secret: &[u8]) -> [u8; 32] {
     let mut auth = [0; 32];
     auth.copy_from_slice(&adkos_crypto::derive(secret, SIGNING_AUTH, b"")[..32]);
@@ -2954,7 +2899,7 @@ fn main(tpm: u64) -> u64 {
         signing_auth: None,
         staging_key: None,
         raise: None,
-        disk: Disk::None,
+        disk: Disk::Failed,
         disk_attempts: (0, 0),
         unlocked: Vec::new(),
         kept: Vec::new(),

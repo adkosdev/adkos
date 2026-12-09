@@ -79,9 +79,8 @@ fn a_disk_is_known_by_how_it_starts() {
         current(&area(b"garbage", &copy)),
         Some((1, b"header".to_vec()))
     );
-    assert_eq!(kind(&area(b"adkfs\0\0\x05", &copy)), Kind::Plain);
-    assert_eq!(kind(&area(b"adkfs\0\0\x05", &[])), Kind::Plain);
-    assert_eq!(kind(&area(&[], &[])), Kind::Plain);
+    assert_eq!(kind(&area(b"adkfs\0\0\x05", &[])), Kind::Unknown);
+    assert_eq!(kind(&area(&[], &[])), Kind::Unknown);
     assert_eq!(kind(&area(SCRATCH, &copy)), Kind::Scratch);
     assert_eq!(kind(&area(b"adkos-crypt\0", &[])), Kind::First);
     let previous = [PREVIOUS, &6u16.to_le_bytes(), b"header"].concat();

@@ -900,7 +900,8 @@ pub fn encrypted_installed_disk(esp: &Path) -> Result {
     crate::slots::write_installed_disk(&path, esp, &encrypted_volume(esp)?)
 }
 
-/// A plain volume holding the signed programs of [`add_programs`].
+/// A plain volume holding the signed programs of [`add_programs`], which
+/// `files` never mounts: every volume is encrypted.
 fn plain_volume(esp: &Path) -> Result<Vec<u8>> {
     let mut disk = Disk(vec![[0; adkos_fs::BLOCK]; SCRATCH_SECTORS]);
     let mut volume = adkos_fs::Fs::format(&mut disk, SCRATCH_SECTORS as u64).map_err(fs_error)?;

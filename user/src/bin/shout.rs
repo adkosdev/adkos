@@ -10,7 +10,7 @@ use adkos_user::{Shared, say};
 adkos_user::entry!(main);
 
 fn main(_: u64) -> u64 {
-    if file::read_path("/users/machine").is_ok() {
+    if file::read_path("/users/ana/key").is_ok() {
         say!("shout reached a file it was not given");
         return 2;
     }

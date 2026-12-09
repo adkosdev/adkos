@@ -29,10 +29,8 @@ pub const MAX_ITEM: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Disk {
-    /// No disk is encrypted.
-    #[default]
-    None,
     /// The encrypted disk is open.
+    #[default]
     Open,
     /// A new disk waits for `setup`.
     New,
@@ -47,7 +45,6 @@ impl Disk {
     #[must_use]
     pub const fn value(self) -> u8 {
         match self {
-            Self::None => 0,
             Self::Open => 1,
             Self::New => 2,
             Self::Locked => 3,
@@ -59,7 +56,6 @@ impl Disk {
     #[must_use]
     pub const fn from_value(value: u8) -> Option<Self> {
         match value {
-            0 => Some(Self::None),
             1 => Some(Self::Open),
             2 => Some(Self::New),
             3 => Some(Self::Locked),
@@ -83,12 +79,11 @@ impl wire::Wire<'_> for Disk {
 #[cfg(feature = "arbitrary")]
 impl wire::arbitrary::Arbitrary<'_> for Disk {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
-            1 => Self::Open,
-            2 => Self::New,
-            3 => Self::Locked,
-            4 => Self::Failed,
-            _ => Self::None,
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::New,
+            2 => Self::Locked,
+            3 => Self::Failed,
+            _ => Self::Open,
         }
     }
 }
@@ -120,9 +115,6 @@ pub enum Failure {
     /// The TPM no longer releases the disk's secret: only the recovery
     /// code opens it.
     TpmChanged,
-    /// Only the machine's owner, with the disk password or the disk
-    /// recovery code, does this; a disk without encryption has no owner.
-    NotOwner,
     /// The TPM changed, a new TPM or a new measured boot: the disk
     /// recovery code seals the disk to it again with `reseal`.
     Reseal,
@@ -155,7 +147,6 @@ impl Failure {
             Self::Unavailable => 17,
             Self::WeakPassword => 18,
             Self::TpmChanged => 19,
-            Self::NotOwner => 20,
             Self::Reseal => 21,
             Self::BootOptions => 22,
         }
@@ -184,7 +175,6 @@ impl Failure {
             17 => Some(Self::Unavailable),
             18 => Some(Self::WeakPassword),
             19 => Some(Self::TpmChanged),
-            20 => Some(Self::NotOwner),
             21 => Some(Self::Reseal),
             22 => Some(Self::BootOptions),
             _ => None,
@@ -208,7 +198,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -228,9 +218,8 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             16 => Self::Unavailable,
             17 => Self::WeakPassword,
             18 => Self::TpmChanged,
-            19 => Self::NotOwner,
-            20 => Self::Reseal,
-            21 => Self::BootOptions,
+            19 => Self::Reseal,
+            20 => Self::BootOptions,
             _ => Self::BadRequest,
         }
     }
@@ -238,7 +227,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
 
 /// Creates an account and unlocks it; answers its recovery code, shown once.
 /// `proof` is the disk password or the disk recovery code: only the
-/// machine's owner adds accounts, and never on a disk without encryption.
+/// machine's owner adds accounts.
 ///
 /// Fails with [`Failure`].
 pub const CREATE: u32 = 0;
@@ -704,8 +693,7 @@ impl wire::arbitrary::Arbitrary<'_> for PasswordResponse {
 }
 
 /// Removes an account and everything it holds. `proof` is the account's
-/// own password, or the disk password or the disk recovery code; on a disk
-/// without encryption only the account's own password.
+/// own password, or the disk password or the disk recovery code.
 ///
 /// Fails with [`Failure`].
 pub const REMOVE: u32 = 8;
@@ -1638,7 +1626,6 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
-            round_trip!(Disk::None, level);
             round_trip!(Disk::Open, level);
             round_trip!(Disk::New, level);
             round_trip!(Disk::Locked, level);
@@ -1662,7 +1649,6 @@ mod tests {
             round_trip!(Failure::Unavailable, level);
             round_trip!(Failure::WeakPassword, level);
             round_trip!(Failure::TpmChanged, level);
-            round_trip!(Failure::NotOwner, level);
             round_trip!(Failure::Reseal, level);
             round_trip!(Failure::BootOptions, level);
             round_trip!(CreateRequest::default(), level);
@@ -1698,9 +1684,9 @@ mod tests {
 
     #[test]
     fn what_a_level_lacks_is_refused_there() {
-        assert_eq!(Disk::from_value(5), None);
+        assert_eq!(Disk::from_value(0), None);
         assert_eq!(
-            wire::decode::<Disk>(&5_u8.to_le_bytes(), &[], LATEST),
+            wire::decode::<Disk>(&0_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
         assert_eq!(Failure::from_value(0), None);
