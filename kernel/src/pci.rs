@@ -532,8 +532,10 @@ fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Op
     None
 }
 
-pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
-    let (at, header) = capability(platform, pci, MSIX, 12)?;
+/// The offset of the MSI-X capability of `pci` and the address of the first
+/// entry of its table, read without changing the device.
+pub fn message_table(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
+    let (at, _) = capability(platform, pci, MSIX, 12)?;
     let location = read(platform, pci, at.saturating_add(4));
     let bar = BAR0.saturating_add(((location & 7) as u8).saturating_mul(4));
     if bar > BAR0 + 20 {
@@ -550,13 +552,15 @@ pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8
     };
     let base = low.memory(high);
     let table = base.checked_add(u64::from(location & !7))?;
-    if base == 0 {
-        return None;
-    }
-    let command = read_command(platform, pci);
-    write_command(platform, pci, command | MEMORY_SPACE);
+    (base != 0).then_some((at, table))
+}
+
+/// Turns on the memory decoding of `pci` and its MSI-X capability at `at`,
+/// with every entry masked until [`finish_message_interrupts`].
+pub fn start_message_interrupts(platform: &mut impl Platform, pci: &Pci, at: u8) {
+    let header = read(platform, pci, at);
+    decode_memory(platform, pci);
     platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
-    Some((at, table))
 }
 
 pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
