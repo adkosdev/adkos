@@ -7,7 +7,7 @@ use adkos_gpt::installed::{self, ALIGN, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::block::Bus;
 use adkos_serve::block::Identity;
 
-use super::{Found, Text, confirms, layout, parts};
+use super::{Found, Text, confirms, layout, parts, sole};
 
 fn disk(name: &str, sectors: u64, model: &[u8], serial: &[u8]) -> Found {
     let mut text = Text::new();
@@ -104,4 +104,11 @@ fn a_space_and_an_underscore_do_not_tell_disks_apart() {
         disk("nvme1", 100, b"Disk_A", b""),
     ];
     assert_eq!(twins[0].confirmation(&twins), None);
+}
+
+#[test]
+fn two_disks_holding_the_booted_slot_give_no_image() {
+    assert_eq!(sole([None, Some(1), None]), Some(1));
+    assert_eq!(sole([Some(1), None, Some(2)]), None);
+    assert_eq!(sole::<u8>([None, None]), None);
 }

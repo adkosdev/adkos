@@ -130,7 +130,9 @@ in QEMU, from a virtual disk.
   protocol (`idl/install.adl`), on the channel `files` serves it in a
   normal boot. `disks` lists every disk: its name, by its bus and order
   (`nvme0`, `sata0`, `usb0`, `virtio0`), its size, model and the end of its
-  serial number, and whether it is the install image's own disk. The
+  serial number, and whether it is the install image's own disk, the one
+  holding the base slot the loader booted; when two disks hold it, either
+  could be a changed copy, and `install` copies from neither. The
   `block` protocol's `identity` gives the bus, model and serial number,
   which the NVMe, AHCI and virtio drivers read from the device's own
   identify data. The shell shows the list as `ls disk`

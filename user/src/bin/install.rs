@@ -20,9 +20,10 @@ use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
 use adkos_proto::install::{
     self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
 };
+use adkos_secure_boot::staging;
 use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
-use adkos_user::install::{Found, KINDS, confirms, layout, parts};
+use adkos_user::install::{Found, KINDS, confirms, layout, parts, sole};
 use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
 use adkos_vault::area;
 use adkos_wire::{self as wire, List, status};
@@ -32,9 +33,8 @@ adkos_user::entry!(main);
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
-/// The sectors a GPT takes at each end of a disk: the protective MBR or
-/// the backup header, a header, and 128 entries.
-const GPT_SECTORS: u64 = 34;
+/// The sectors of the staging partition's two header copies.
+const STAGING_HEADERS: u64 = staging::PAYLOADS / SECTOR as u64;
 
 /// Where the install image's ESP and the base slot it booted lie on its
 /// own disk, the `disk`th found; every installed disk copies them.
@@ -45,6 +45,7 @@ struct Image {
     slot: Extent,
 }
 
+/// A partition's first sector and how many it takes.
 #[derive(Clone, Copy)]
 struct Extent {
     first: u64,
@@ -64,11 +65,12 @@ fn main(argument: u64) -> u64 {
 
 /// The disks among the first `count` that answer, each named by its bus and
 /// order on it, and the install image found on the one that holds the base
-/// slot whose token is `token`.
+/// slot whose token is `token`: none when two disks hold it, since either
+/// could be a copy someone changed.
 fn find(count: u64, token: u64) -> Attached {
     let mut found: Vec<Found> = Vec::new();
     let mut clients = Vec::new();
-    let mut image = None;
+    let mut images = Vec::new();
     for index in 0..count.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
             continue;
@@ -85,7 +87,7 @@ fn find(count: u64, token: u64) -> Attached {
             continue;
         }
         let own = image_on(&client, sectors, token, found.len());
-        image = image.or(own);
+        images.push(own);
         found.push(Found {
             name,
             sectors,
@@ -97,7 +99,7 @@ fn find(count: u64, token: u64) -> Attached {
     Attached {
         disks: found,
         clients,
-        image,
+        image: sole(images),
     }
 }
 
@@ -121,7 +123,7 @@ fn serve(attached: &Attached) -> u64 {
         let sent = match Request::decode(&header, body, &[], level) {
             Ok(Request::Disks(_)) => answer_disks(&header, &attached.disks, level),
             Ok(Request::Install(request)) => {
-                let answer = plan(&request, attached);
+                let answer = install(&request, attached);
                 answer_install(&header, answer.as_ref(), level)
             }
             Ok(_) | Err(wire::Error::Method) => {
@@ -161,7 +163,7 @@ fn answer_disks(
 /// Installs on the disk `request` names once it is confirmed, and answers
 /// where the partitions went; with `dry`, only where they would go. Even
 /// `dry` refuses a disk the person cannot confirm.
-fn plan(
+fn install(
     request: &InstallRequest<'_>,
     attached: &Attached,
 ) -> Result<[(u64, u64); KINDS.len()], Failure> {
@@ -197,7 +199,7 @@ fn plan(
     ) else {
         return Err(Failure::Failed);
     };
-    write(from, (to, disk.sectors), image).ok_or(Failure::Failed)
+    write(from, to, disk.sectors, image).ok_or(Failure::Failed)
 }
 
 /// Writes an installed disk on `to`, of `sectors`, from the install image
@@ -206,7 +208,8 @@ fn plan(
 /// holds no partition: it is installed again.
 fn write(
     from: &block::Client,
-    (to, sectors): (&block::Client, u64),
+    to: &block::Client,
+    sectors: u64,
     image: Image,
 ) -> Option<[(u64, u64); PARTITIONS]> {
     let mut random = [[0; 16]; PARTITIONS + 1];
@@ -216,15 +219,20 @@ fn write(
     let mut entries = [0; installed::TABLE];
     let written = layout(&installed, &mut entries)?;
     let [esp, slot_a, slot_b, staging, data] = written;
-    let erased = clear(to, 0, GPT_SECTORS, &[])
-        && clear(to, sectors.checked_sub(GPT_SECTORS)?, GPT_SECTORS, &[])
+    let erased = start_with(to, 0, installed::ENDS, &[])
+        && start_with(
+            to,
+            sectors.checked_sub(installed::ENDS)?,
+            installed::ENDS,
+            &[],
+        )
         && to.flush();
     let copied = erased
-        && copy(from, image.esp.first, (to, esp.0), image.esp.sectors)
-        && copy(from, image.slot.first, (to, slot_a.0), image.slot.sectors)
-        && clear(to, slot_b.0, 1, &[])
-        && clear(to, staging.0, area::SECTORS as u64, &[])
-        && clear(to, data.0, area::SECTORS as u64, area::SCRATCH)
+        && copy(from, image.esp, to, esp.0)
+        && copy(from, image.slot, to, slot_a.0)
+        && start_with(to, slot_b.0, 1, &[])
+        && start_with(to, staging.0, STAGING_HEADERS, &[])
+        && start_with(to, data.0, area::SECTORS as u64, area::SCRATCH)
         && to.flush();
     if !copied {
         return None;
@@ -240,13 +248,13 @@ fn write(
     to.flush().then_some(written)
 }
 
-/// Copies `sectors` from `first` on `from` to `at` on `to`.
-fn copy(from: &block::Client, first: u64, (to, at): (&block::Client, u64), sectors: u64) -> bool {
+/// Copies `extent` of `from` to `at` on `to`.
+fn copy(from: &block::Client, extent: Extent, to: &block::Client, at: u64) -> bool {
     let mut chunk = [0; MAX_BYTES];
-    pieces(sectors).all(|(done, bytes)| {
+    pieces(extent.sectors).all(|(done, bytes)| {
         let (Some(piece), Some(source), Some(target)) = (
             chunk.get_mut(..bytes),
-            first.checked_add(done),
+            extent.first.checked_add(done),
             at.checked_add(done),
         ) else {
             return false;
@@ -256,7 +264,7 @@ fn copy(from: &block::Client, first: u64, (to, at): (&block::Client, u64), secto
 }
 
 /// Writes `start` and then zeros over `sectors` from `first` on `to`.
-fn clear(to: &block::Client, first: u64, sectors: u64, start: &[u8]) -> bool {
+fn start_with(to: &block::Client, first: u64, sectors: u64, start: &[u8]) -> bool {
     let mut chunk = [0; MAX_BYTES];
     let Some(head) = chunk.get_mut(..start.len()) else {
         return false;

@@ -2,7 +2,6 @@
 //! disk, and where the partitions of an installed disk go
 //! ([installer](../../docs/installer.md)).
 
-use adkos_gpt::Slot;
 use adkos_gpt::installed::{self, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::install::MAX_NAME;
 use adkos_serve::block::{Identity, shown};
@@ -97,7 +96,7 @@ pub fn parts(
     for (part, unique) in parts.iter_mut().zip(uniques) {
         part.unique = unique;
     }
-    parts[1].attributes = CONFIRMED.attributes(0);
+    parts[1].attributes = installed::CONFIRMED.attributes(0);
     Some(parts)
 }
 
@@ -116,12 +115,14 @@ pub fn layout(
     Some(layout)
 }
 
-const CONFIRMED: Slot = Slot {
-    priority: 1,
-    tries: 0,
-    successful: true,
-    trying: false,
-};
+/// The one item that is `Some`, or `None` when none or more than one is:
+/// the install image is the only disk holding the booted slot, or `install`
+/// copies from no disk.
+pub fn sole<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<T> {
+    let mut found = items.into_iter().flatten();
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
 
 #[cfg(test)]
 mod tests;

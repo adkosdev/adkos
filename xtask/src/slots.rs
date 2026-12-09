@@ -103,12 +103,6 @@ pub fn write_install_image(path: &Path, esp: &Path) -> Result {
 fn write_disk(path: &Path, esp: &Path, volume: Option<&[u8]>) -> Result {
     let base = image(esp)?;
     let slot_blocks = blocks(&base).next_multiple_of(installed::ALIGN);
-    let confirmed = Slot {
-        priority: 1,
-        tries: 0,
-        successful: true,
-        trying: false,
-    };
     let sizes = [
         u64::from(crate::fat::SECTORS),
         slot_blocks,
@@ -116,7 +110,7 @@ fn write_disk(path: &Path, esp: &Path, volume: Option<&[u8]>) -> Result {
         installed::STAGING_BLOCKS,
         volume.map_or(0, blocks),
     ];
-    let attributes = [0, confirmed.attributes(0), 0, 0, 0];
+    let attributes = [0, installed::CONFIRMED.attributes(0), 0, 0, 0];
     let parts: [installed::Part; installed::PARTITIONS] =
         core::array::from_fn(|index| installed::Part {
             blocks: sizes[index],

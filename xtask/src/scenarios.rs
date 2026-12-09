@@ -1080,6 +1080,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 9 says installed on virtio0")?;
     session.reject("process 18 says")?;
     drop(session);
+    copied_the_image(&disk, &target, slots::image(esp)?.len())?;
     fs::rename(&target, &disk)?;
     let installed = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_file(installed.variables())?;
@@ -1088,6 +1089,25 @@ fn boots_the_install_image(esp: &Path) -> Result {
         "adkos: process 9 says new disk: type the first user's name, or nothing for a server",
     )?;
     session.reject("install image")
+}
+
+/// Fails unless `target` holds the ESP of the install image at `image` and,
+/// in base slot A, its first `slot` bytes: both disks start them at the
+/// same sectors, since the ESP is as large on both.
+fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
+    let esp_bytes = u64::from(crate::fat::SECTORS) * 512;
+    let slot_at = 2048 * 512 + esp_bytes;
+    let read = |path: &Path, at: u64, len: usize| -> Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        std::os::unix::fs::FileExt::read_exact_at(&fs::File::open(path)?, &mut bytes, at)?;
+        Ok(bytes)
+    };
+    for (at, len) in [(2048 * 512, usize::try_from(esp_bytes)?), (slot_at, slot)] {
+        if read(image, at, len)? != read(target, at, len)? {
+            return Err(format!("the installed disk differs from the image at byte {at}").into());
+        }
+    }
+    Ok(())
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
