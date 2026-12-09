@@ -486,11 +486,11 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
     let disk = if machine.uses("nvme") {
-        "nvme"
+        ("nvme", "QEMU NVMe Ctrl")
     } else if machine.uses("ide-hd") {
-        "ahci"
+        ("ahci", "QEMU HARDDISK")
     } else {
-        "block"
+        ("block", "")
     };
     let huge_pages = machine.uses("max") && memory_mib > 4096;
     let rdrand = ["max", "max,+x2apic", PROTECTED_CPU]
@@ -608,7 +608,15 @@ fn survives_user_stress(session: &mut Session) -> Result {
     Ok(())
 }
 
-fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize) -> Result {
+/// `disk` is the scratch disk's driver and the model QEMU reports for it;
+/// every scratch disk has the serial number `adkos`, of which the driver
+/// shows only the end.
+fn starts_drivers(
+    session: &mut Session,
+    probed: bool,
+    (disk, model): (&str, &str),
+    legacy: usize,
+) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
@@ -626,7 +634,9 @@ fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize
     if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
-    session.sees(&format!("{disk} ok sectors=2048 first=adkos-crypt4"))?;
+    session.sees(&format!(
+        "{disk} ok sectors=2048 first=adkos-crypt4 serial=dkos model={model}"
+    ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;

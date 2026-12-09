@@ -3,7 +3,9 @@
 //! channel to each disk. Sectors travel in the messages, up to seven at a
 //! time; a local client can instead lend a page with `buffer`, and then they
 //! move through it, a whole page per call. The calls that move sectors also
-//! travel on a lane. A client has one call in flight.
+//! travel on a lane. A client has one call in flight. `identity` names the
+//! disk, so that the installer can show which disk it is and have the person
+//! confirm it.
 
 use adkos_wire as wire;
 
@@ -18,6 +20,12 @@ pub const MAX_SECTORS: usize = 8;
 
 /// Seven sectors, the most that fit in a message.
 pub const MAX_DATA: usize = 3584;
+
+/// The longest model name a disk reports: an ATA or `NVMe` model number.
+pub const MODEL: usize = 40;
+
+/// The longest serial number a disk reports: an ATA, `NVMe` or virtio one.
+pub const SERIAL: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -435,6 +443,84 @@ impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
     }
 }
 
+/// The disk's model name and serial number, as the disk reports them in
+/// its own identify data: ASCII, without trailing spaces or NULs, and
+/// empty when the disk reports none. Not on the lane.
+///
+/// Fails with [`Failure`].
+pub const IDENTITY: u32 = 5;
+
+/// The request of [`IDENTITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct IdentityRequest;
+
+impl wire::Wire<'_> for IdentityRequest {
+    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        Ok(())
+    }
+
+    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for IdentityRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+/// The response to [`IDENTITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct IdentityResponse<'a> {
+    pub model: wire::Bytes<'a, MODEL>,
+    pub serial: wire::Bytes<'a, SERIAL>,
+}
+
+impl<'a> IdentityResponse<'a> {
+    /// Sets `model`.
+    #[must_use]
+    pub const fn with_model(mut self, model: wire::Bytes<'a, MODEL>) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// Sets `serial`.
+    #[must_use]
+    pub const fn with_serial(mut self, serial: wire::Bytes<'a, SERIAL>) -> Self {
+        self.serial = serial;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for IdentityResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.model, encoder)?;
+        wire::Wire::encode(&self.serial, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            model: wire::Wire::decode(decoder)?,
+            serial: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for IdentityResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            serial: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const LANE: [u32; 4] = [SIZE, READ, WRITE, FLUSH];
 
 /// Whether calls with this ordinal may travel on the lane.
@@ -452,6 +538,7 @@ pub enum Request<'a> {
     Read(ReadRequest),
     Write(WriteRequest<'a>),
     Flush(FlushRequest),
+    Identity(IdentityRequest),
 }
 
 impl<'a> Request<'a> {
@@ -464,6 +551,7 @@ impl<'a> Request<'a> {
             Self::Read(_) => READ,
             Self::Write(_) => WRITE,
             Self::Flush(_) => FLUSH,
+            Self::Identity(_) => IDENTITY,
         }
     }
 
@@ -483,6 +571,7 @@ impl<'a> Request<'a> {
             READ => wire::decode(body, handles, level).map(Self::Read),
             WRITE => wire::decode(body, handles, level).map(Self::Write),
             FLUSH => wire::decode(body, handles, level).map(Self::Flush),
+            IDENTITY => wire::decode(body, handles, level).map(Self::Identity),
             _ => Err(wire::Error::Method),
         }
     }
@@ -507,6 +596,7 @@ impl<'a> Request<'a> {
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Flush(body) => wire::message(header, body, level, bytes, handles),
+            Self::Identity(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -514,11 +604,12 @@ impl<'a> Request<'a> {
 #[cfg(feature = "arbitrary")]
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true, true]) {
             1 => Self::Size(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             4 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Identity(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Buffer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -558,6 +649,8 @@ mod tests {
             round_trip!(WriteResponse, level);
             round_trip!(FlushRequest, level);
             round_trip!(FlushResponse, level);
+            round_trip!(IdentityRequest, level);
+            round_trip!(IdentityResponse::default(), level);
         }
     }
 
@@ -578,6 +671,7 @@ mod tests {
             Request::Read(ReadRequest::default()),
             Request::Write(WriteRequest::default()),
             Request::Flush(FlushRequest),
+            Request::Identity(IdentityRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -632,6 +726,12 @@ mod tests {
                 .with_count(<u8>::default())
                 .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
             WriteRequest::default()
+        );
+        assert_eq!(
+            IdentityResponse::default()
+                .with_model(<wire::Bytes<'_, MODEL>>::default())
+                .with_serial(<wire::Bytes<'_, SERIAL>>::default()),
+            IdentityResponse::default()
         );
     }
 }

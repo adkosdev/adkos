@@ -132,7 +132,7 @@ impl Machine {
             memory_mib: 256,
             cpus: 1,
             options: Vec::new(),
-            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
+            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off,serial=adkos",
             tpm: None,
             installed: false,
             kept: false,
@@ -193,7 +193,7 @@ impl Machine {
 
     pub fn sata(self) -> Self {
         Self {
-            scratch: "ide-hd,drive=scratch,bus=sata.0",
+            scratch: "ide-hd,drive=scratch,bus=sata.0,serial=adkos",
             ..self
         }
         .option("-device", "ahci,id=sata")

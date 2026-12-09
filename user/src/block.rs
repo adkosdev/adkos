@@ -13,7 +13,7 @@ use super::{
 };
 
 use adkos_serve::block::{Answer, Page};
-pub use adkos_serve::block::{Disk, MAX_BYTES};
+pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
 
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
@@ -109,6 +109,23 @@ impl Client {
         let request = Request::Size(SizeRequest::default());
         let size = self.call::<SizeResponse>(&request, (&mut reply, &mut slot));
         size.ok().map(|size| size.sectors)
+    }
+
+    /// The disk's model name and serial number. `identity` does not travel
+    /// on the lane, so it is asked on the channel.
+    #[must_use]
+    pub fn identity(&self) -> Option<Identity> {
+        let request = Request::Identity(IdentityRequest::default());
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        let identity = protocol::ask::<IdentityResponse<'_>, _>(
+            self.channel,
+            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            (&mut reply, &mut slot),
+            SINCE,
+            Failure::from_value,
+        )
+        .ok()?;
+        Some(Identity::new(identity.model.0, identity.serial.0))
     }
 
     /// Puts every write answered so far on stable storage.
@@ -308,6 +325,12 @@ impl Peer {
             }
             Answer::Written => self.reply(header, carried, Ok(&WriteResponse::default())),
             Answer::Flushed => self.reply(header, carried, Ok(&FlushResponse::default())),
+            Answer::Identity(identity) => {
+                let response = IdentityResponse::default()
+                    .with_model(Bytes(identity.model()))
+                    .with_serial(Bytes(identity.serial()));
+                self.reply(header, carried, Ok(&response));
+            }
             Answer::Failed(failure) => self.reply::<u32>(header, carried, failed(failure)),
             Answer::Unknown => {
                 self.reply::<u32>(header, carried, Err(status::UNKNOWN_METHOD));
@@ -334,9 +357,13 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
         .take_while(|byte| byte.is_ascii_graphic())
         .take(32)
         .count();
-    let mut line = Text::<96>::new();
+    let mut line = Text::<160>::new();
     let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
     write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
+    let identity = disk.identity();
+    let model = core::str::from_utf8(identity.model()).unwrap_or_default();
+    let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
+    write!(line, " serial={serial} model={model}").ok()?;
     super::write(console, line.as_bytes()).ok().map(drop)
 }
 

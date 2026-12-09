@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 use adkos_user::{
-    Dma, Error, block, clock, deadline, pause, port_read,
+    Dma, Error,
+    block::{self, Identity, SERIAL},
+    clock, deadline, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
 
@@ -16,6 +18,8 @@ const CLIENT: u64 = 3;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
 const FLUSH: u32 = 4;
+/// Asks for the device's serial number, 20 bytes.
+const GET_ID: u32 = 8;
 /// The device has a write cache that `FLUSH` empties.
 const FEATURE_FLUSH: u32 = 1 << 9;
 const HEADER: usize = 0;
@@ -62,7 +66,11 @@ impl Disk {
         let mut header = [0; 16];
         header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&sector.to_le_bytes());
-        let incoming = if kind == READ { DEVICE_WRITES } else { 0 };
+        let incoming = if kind == READ || kind == GET_ID {
+            DEVICE_WRITES
+        } else {
+            0
+        };
         let at = |offset: usize| {
             self.buffer
                 .physical
@@ -102,6 +110,16 @@ impl Disk {
         self.stuck = true;
         Err(Error::WouldBlock)
     }
+
+    /// The serial number the device reports, none if it refuses `GET_ID`;
+    /// a virtio disk reports no model.
+    fn read_identity(&mut self) -> Identity {
+        let mut serial = [0; SERIAL];
+        match self.request(GET_ID, 0, &mut serial) {
+            Ok(()) => Identity::new(&[], &serial),
+            Err(_) => Identity::default(),
+        }
+    }
 }
 
 fn main(argument: u64) -> u64 {
@@ -113,7 +131,7 @@ fn main(argument: u64) -> u64 {
 }
 
 fn serve(interrupts: bool) -> u64 {
-    let Ok(disk) = Disk::open(interrupts) else {
+    let Ok(mut disk) = Disk::open(interrupts) else {
         return 1;
     };
     let capacity = virtio::config(interrupts);
@@ -122,27 +140,41 @@ fn serve(interrupts: bool) -> u64 {
     let [Ok(low), Ok(high)] = capacity else {
         return 2;
     };
-    let mut disk = Sized(disk, high << 32 | low);
+    let identity = disk.read_identity();
+    let mut disk = Sized {
+        disk,
+        sectors: high << 32 | low,
+        identity,
+    };
     block::serve(&mut disk, "block", CONSOLE, CLIENT)
 }
 
-struct Sized(Disk, u64);
+/// The device with what it reported once at start.
+struct Sized {
+    disk: Disk,
+    sectors: u64,
+    identity: Identity,
+}
 
 impl block::Disk for Sized {
     fn sectors(&self) -> u64 {
-        self.1
+        self.sectors
     }
 
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
-        self.0
+        self.disk
             .request(if write { WRITE } else { READ }, sector, data)
     }
 
     fn flush(&mut self) -> Result<(), Error> {
-        if self.0.flushes {
-            self.0.request(FLUSH, 0, &mut [])
+        if self.disk.flushes {
+            self.disk.request(FLUSH, 0, &mut [])
         } else {
             Ok(())
         }
+    }
+
+    fn identity(&self) -> Identity {
+        self.identity
     }
 }
