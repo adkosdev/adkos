@@ -49,6 +49,8 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
+/// Set in the argument, above the interrupt count, in test mode.
+const TEST_MODE: u64 = 1 << 8;
 const INTERRUPT: u64 = 5;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
@@ -222,7 +224,10 @@ impl Pool {
     }
 }
 
-fn run(interrupts: bool) -> Result<(), Error> {
+/// Drives the card and serves the sockets. The address is asked for with
+/// DHCP only once a program sends a request, or at once in test mode
+/// (`wanted`), so a machine nobody uses the network on sends nothing.
+fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
     let (mut card, mac) = match Card::open(interrupts) {
         Ok(opened) => opened,
         Err(failure) => {
@@ -254,7 +259,8 @@ fn run(interrupts: bool) -> Result<(), Error> {
     let mut asked = None;
     loop {
         let now = clock();
-        if stack.lease().is_none() && asked.is_none_or(|at| now.wrapping_sub(at) >= RETRY) {
+        let due = asked.is_none_or(|at| now.wrapping_sub(at) >= RETRY);
+        if wanted && stack.lease().is_none() && due {
             asked = Some(now);
             let len = stack.start(&mut outgoing);
             card.send(filled(&outgoing, len))?;
@@ -273,6 +279,7 @@ fn run(interrupts: bool) -> Result<(), Error> {
             out: &mut outgoing,
             resolver: &mut resolver,
             issued: &mut issued,
+            wanted: &mut wanted,
         };
         let mut index = 0;
         while index < clients.len() {
@@ -311,6 +318,8 @@ struct Net<'a> {
     out: &'a mut [u8; FRAME],
     resolver: &'a mut Resolver,
     issued: &'a mut Owner,
+    /// Whether a program has asked for something on the network.
+    wanted: &'a mut bool,
 }
 
 /// A call that waits for something to happen, kept as its message.
@@ -506,6 +515,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             return Served::Busy;
         }
     };
+    *net.wanted = *net.wanted || !matches!(request, Request::Open(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
         Request::Open(socket::OpenRequest {
@@ -792,7 +802,7 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let failed = run(argument == 1).is_err();
+    let failed = run(argument & !TEST_MODE == 1, argument & TEST_MODE != 0).is_err();
     if virtio::reset(DEVICE).is_err() || failed {
         return 1;
     }
