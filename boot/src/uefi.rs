@@ -308,7 +308,7 @@ struct BootServicesTable {
     raise_tpl: usize,
     restore_tpl: usize,
     allocate_pages: unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> Status,
-    free_pages: usize,
+    free_pages: unsafe extern "efiapi" fn(u64, usize) -> Status,
     get_memory_map:
         unsafe extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> Status,
     allocate_pool: unsafe extern "efiapi" fn(u32, usize, *mut *mut u8) -> Status,
@@ -1042,6 +1042,17 @@ impl Firmware {
         );
         // SAFETY: the firmware just allocated `pages` pages at `pointer` for the loader only.
         Ok(unsafe { core::slice::from_raw_parts_mut(pointer, len) })
+    }
+
+    /// Gives back `pages` to the firmware.
+    ///
+    /// # Safety
+    ///
+    /// `pages` must be a whole allocation of [`Self::allocate_pages`].
+    pub unsafe fn free_pages(&self, pages: &'static mut [u8]) {
+        let address = pages.as_mut_ptr().expose_provenance() as u64;
+        // SAFETY: the caller passes a whole allocation, taken here, so nothing refers to it after.
+        let _ = unsafe { (self.boot_services.free_pages)(address, pages.len() / PAGE_SIZE) };
     }
 
     /// The handles that carry the protocol `guid`.

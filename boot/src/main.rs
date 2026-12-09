@@ -348,14 +348,14 @@ fn measure_mark(firmware: &Firmware, event: &[u8], what: &'static str) -> Result
     Ok(())
 }
 
-struct Image {
-    kernel: &'static [u8],
-    initrd: &'static [u8],
+struct Image<'a> {
+    kernel: &'a [u8],
+    initrd: &'a [u8],
     /// The loader the release was signed with: in a slot, the copy it holds;
     /// on the ESP, the file at the removable-media path.
-    loader: &'static [u8],
-    release: &'static [u8; RELEASE],
-    signature: &'static [u8; adkos_sign::SIGNATURE],
+    loader: &'a [u8],
+    release: &'a [u8; RELEASE],
+    signature: &'a [u8; adkos_sign::SIGNATURE],
     confirmed: bool,
     token: u64,
     /// Whether the slot lies on an install image: a disk without a data
@@ -365,7 +365,7 @@ struct Image {
     mode: adkos_gpt::installed::Mode,
 }
 
-fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
+fn esp_image(firmware: &Firmware) -> Result<Image<'static>, BootError> {
     let kernel = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
@@ -400,7 +400,12 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
 /// floor recorded in UEFI variables and `kept`, the floor the TPM keeps;
 /// answers the floor in force, raised to the image's own when it is
 /// confirmed.
-fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Result<u64, BootError> {
+fn check(
+    firmware: &Firmware,
+    list: &List<'_>,
+    image: &Image<'_>,
+    kept: u64,
+) -> Result<u64, BootError> {
     let mut message = [0; BOOT_DOMAIN.len() + RELEASE + SIGNED_PARTS * HASH];
     let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
     let (record, hashes) = rest.split_at_mut(RELEASE);
@@ -441,14 +446,14 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image, kept: u64) -> Resu
     Ok(in_force)
 }
 
-struct Layout {
-    executable: Executable<'static>,
+struct Layout<'a> {
+    executable: Executable<'a>,
     base: u64,
     pages: usize,
     room: u64,
 }
 
-fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
+fn layout(file: &[u8]) -> Result<Layout<'_>, BootError> {
     let executable = Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {

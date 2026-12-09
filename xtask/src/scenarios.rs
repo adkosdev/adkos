@@ -2089,21 +2089,18 @@ const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
     }
 }
 
-/// A boot that refuses a slot gets 256 MiB, because the loader keeps the
-/// refused image allocated until the kernel starts: two debug images and the
-/// firmware do not always fit in the 128 MiB of the other boots.
 fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let seed = build::signing_seed()?;
     let other = Machine::new(esp.to_path_buf())
         .disk()
         .with_extension("other");
-    let machine = |memory_mib| {
+    let machine = || {
         Machine::new(esp.to_path_buf())
-            .memory(memory_mib)
+            .memory(128)
             .installed()
             .kept_disk()
     };
-    let disk = machine(128).disk();
+    let disk = machine().disk();
     qemu::encrypted_installed_disk(esp)?;
     fs::copy(&disk, &other)?;
     build::sign_release(esp, &seed, (1, 0))?;
@@ -2120,7 +2117,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     )?;
     slots::write_slots(&other, &[(&new, slot(9, 0, true))])?;
     slots::clear_esp(&other)?;
-    let mut session = machine(256).other_disk(other.clone()).boot()?;
+    let mut session = machine().other_disk(other.clone()).boot()?;
     session.expect("adkos-boot: slot 2 refused: release signature is invalid")?;
     session.expect("adkos-boot: base version=1 floor=0")?;
     session.reject("adkos-boot: base version=2")?;
@@ -2136,7 +2133,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
         &disk,
         &[(&old, slot(1, 0, true)), (&new, slot(2, 1, false))],
     )?;
-    let mut session = machine(128).boot()?;
+    let mut session = machine().boot()?;
     session.expect("adkos-boot: base version=2 floor=0")?;
     session.expect("adkos-boot: slot 2 on trial")?;
     session.expect("adkos-boot: tries left=0")?;
@@ -2145,7 +2142,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     if slots::states(&disk)?[1] != slot(2, 0, true) {
         return Err("the new slot was not confirmed".into());
     }
-    let mut session = machine(128).boot()?;
+    let mut session = machine().boot()?;
     session.expect("adkos-boot: base version=2 floor=2")?;
     session.expect("adkos-boot: slot 2 confirmed")?;
     opens_the_scratch_disk(&mut session)?;
@@ -2153,7 +2150,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     session.reject("files confirmed")?;
     drop(session);
     slots::set(&disk, 1, slot(3, 1, false))?;
-    let mut session = machine(256).boot()?;
+    let mut session = machine().boot()?;
     session.expect("adkos-boot: slot 1 refused: base version 1 is below the security floor 2")?;
     session.expect("adkos-boot: slot 2 confirmed")?;
     session.expect("adkos: drivers started").map(drop)
