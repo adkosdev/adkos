@@ -985,7 +985,9 @@ claim it as a BAR.
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size and the start of sector 0, then serves the `block` protocol of
+  size, the start of sector 0, the disk's model and the last four characters
+  of its serial number (`block ok sectors=… first=… model=… serial=…`; the
+  whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
   `flush` travel on a lane (`user::lane`, the `lane` protocol of
   `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
@@ -995,7 +997,12 @@ claim it as a BAR.
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. `flush` answers once the disk's
+  and move each request in one command. `identity`, asked on the channel
+  and never on the lane, answers the model and serial number each driver
+  read once at start: `nvme` from the Identify Controller data, `ahci` from
+  `IDENTIFY DEVICE`, and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
+  gives a serial number and no model (none if the device refuses it); the
+  scenarios give every scratch disk the serial number `adkos`. `flush` answers once the disk's
   write cache is on stable storage: a virtio flush request when the device
   offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
   nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each

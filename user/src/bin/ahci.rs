@@ -4,7 +4,7 @@
 
 use adkos_user::{
     Dma, Error, Registers, barrier,
-    block::{self, SECTOR},
+    block::{self, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
     pause, write,
@@ -68,6 +68,10 @@ const FIS_WORDS: u32 = 5;
 const WRITES: u32 = 1 << 6;
 const ONE_REGION: u32 = 1 << 16;
 const IDENTIFY: u8 = 0xec;
+/// Where the serial number (words 10 to 19) and the model number (words 27
+/// to 46) start in the `IDENTIFY` data.
+const SERIAL_AT: usize = DATA + 2 * 10;
+const MODEL_AT: usize = DATA + 2 * 27;
 const READ_EXT: u8 = 0x25;
 const WRITE_EXT: u8 = 0x35;
 const FLUSH_CACHE_EXT: u8 = 0xea;
@@ -82,6 +86,7 @@ struct Port {
     memory: Dma,
     index: u32,
     sectors: u64,
+    identity: Identity,
     line: Option<u64>,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
@@ -120,6 +125,7 @@ impl Port {
             memory,
             index,
             sectors: 0,
+            identity: Identity::default(),
             line: None,
             stuck: false,
         };
@@ -185,7 +191,15 @@ impl Port {
             return Err(Error::WrongObject);
         }
         self.sectors = sectors;
+        self.identity = self.read_identity();
         Ok(())
+    }
+
+    /// The model and serial numbers in the `IDENTIFY` data just read.
+    fn read_identity(&self) -> Identity {
+        let model = self.memory.read::<MODEL>(MODEL_AT).map(ata_string);
+        let serial = self.memory.read::<SERIAL>(SERIAL_AT).map(ata_string);
+        Identity::new(&model.unwrap_or([0; MODEL]), &serial.unwrap_or([0; SERIAL]))
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
@@ -275,6 +289,19 @@ impl block::Disk for Port {
     fn flush(&mut self) -> Result<(), Error> {
         self.issue(FLUSH_CACHE_EXT, 0, 0, false)
     }
+
+    fn identity(&self) -> Identity {
+        self.identity
+    }
+}
+
+/// An ATA string in reading order: ATA stores two characters in each
+/// little-endian word, the first in the high byte.
+fn ata_string<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
+    for pair in bytes.chunks_exact_mut(2) {
+        pair.swap(0, 1);
+    }
+    bytes
 }
 
 fn halves(value: u64) -> [u32; 2] {

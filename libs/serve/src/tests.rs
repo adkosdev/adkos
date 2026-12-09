@@ -504,3 +504,27 @@ fn a_window_reaches_only_its_own_sectors() {
     window.first = u64::MAX;
     assert_eq!(window.transfer(false, 0, &mut data), Err(Error::BadAddress));
 }
+
+#[test]
+fn identity_is_trimmed_ascii_and_stays_off_the_lane() {
+    use crate::block::Identity;
+    let identity = Identity::new(b"  QEMU NVMe Ctrl \0\0", b"ad\xffkos    ");
+    assert_eq!(identity.model(), b"QEMU NVMe Ctrl");
+    assert_eq!(identity.serial(), b"ad?kos");
+    let long = Identity::new(&[b'm'; 50], &[b's'; 30]);
+    assert_eq!(long.model().len(), block::MODEL);
+    assert_eq!(long.serial().len(), block::SERIAL);
+    assert_eq!(Identity::new(b"   ", b"\0\0").serial(), b"");
+    let mut disk = Memory(vec![0; block::SECTOR], false);
+    let none: Option<&Lent> = None;
+    let mut data = [0; MAX_BYTES];
+    let request = block::Request::Identity(block::IdentityRequest::default());
+    assert_eq!(
+        crate::block::answer(&mut disk, none, false, request, &mut data),
+        Answer::Identity(Identity::default())
+    );
+    assert_eq!(
+        crate::block::answer(&mut disk, none, true, request, &mut data),
+        Answer::Failed(block::Failure::Refused)
+    );
+}

@@ -2,8 +2,8 @@
 
 use adkos_abi::Error;
 use adkos_proto::block::{
-    BufferRequest, Failure, MAX_DATA, MAX_SECTORS, ReadRequest, Request, SECTOR, WriteRequest,
-    on_lane,
+    BufferRequest, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR, SERIAL,
+    WriteRequest, on_lane,
 };
 
 /// The most bytes one call moves.
@@ -15,6 +15,83 @@ pub trait Disk {
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
     /// Puts every write answered so far on stable storage.
     fn flush(&mut self) -> Result<(), Error>;
+    /// The disk's model name and serial number; none unless the driver
+    /// read them from the disk.
+    fn identity(&self) -> Identity {
+        Identity::default()
+    }
+}
+
+/// A disk's model name and serial number, as `identity` answers them:
+/// printable ASCII, without leading or trailing spaces or NULs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    model: Field<MODEL>,
+    serial: Field<SERIAL>,
+}
+
+impl Identity {
+    /// Takes `model` and `serial` as the disk reports them, padded with
+    /// spaces or NULs; a byte past the field's length is dropped and a byte
+    /// that is not printable ASCII becomes `?`.
+    #[must_use]
+    pub fn new(model: &[u8], serial: &[u8]) -> Self {
+        Self {
+            model: Field::new(model),
+            serial: Field::new(serial),
+        }
+    }
+
+    #[must_use]
+    pub fn model(&self) -> &[u8] {
+        self.model.bytes()
+    }
+
+    #[must_use]
+    pub fn serial(&self) -> &[u8] {
+        self.serial.bytes()
+    }
+}
+
+impl Default for Identity {
+    fn default() -> Self {
+        Self::new(&[], &[])
+    }
+}
+
+/// Up to `N` bytes of identify text, kept without an allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Field<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Field<N> {
+    fn new(reported: &[u8]) -> Self {
+        let padding = |byte: &u8| *byte == b' ' || *byte == 0;
+        let start = reported.iter().position(|byte| !padding(byte));
+        let end = reported.iter().rposition(|byte| !padding(byte));
+        let text = start
+            .zip(end)
+            .and_then(|(start, end)| reported.get(start..=end))
+            .unwrap_or_default();
+        let mut bytes = [0; N];
+        for (to, from) in bytes.iter_mut().zip(text) {
+            *to = if from.is_ascii_graphic() || *from == b' ' {
+                *from
+            } else {
+                b'?'
+            };
+        }
+        Self {
+            bytes,
+            len: text.len().min(N),
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
 }
 
 /// The sectors `first..first + sectors` of `disk`, served as a disk of their
@@ -47,6 +124,10 @@ impl<D: Disk> Disk for Window<D> {
     fn flush(&mut self) -> Result<(), Error> {
         self.disk.flush()
     }
+
+    fn identity(&self) -> Identity {
+        self.disk.identity()
+    }
 }
 
 /// The page a client lends for sectors to move through.
@@ -67,6 +148,7 @@ pub enum Answer<'d> {
     Read(&'d [u8]),
     Written,
     Flushed,
+    Identity(Identity),
     Failed(Failure),
     /// A method of a later level that this code does not serve.
     Unknown,
@@ -98,6 +180,7 @@ pub fn answer<'d>(
             .flush()
             .map(|()| Answer::Flushed)
             .map_err(|_| Failure::Failed),
+        Request::Identity(_) => return Answer::Identity(disk.identity()),
         _ => return Answer::Unknown,
     };
     answer.unwrap_or_else(Answer::Failed)
