@@ -164,7 +164,15 @@ in part B is a new format version, never an edit of a frozen one.
 found through the firmware's tables, reaches the shell and runs in `ci-full`
 the boot scenarios that need no device DMA. The SMMUv3 driver, with one DMA
 domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
-in stage 3.
+in stage 3. Where the firmware enters the kernel at EL2 and the CPU has the
+virtualization host extensions (VHE, Armv8.1), the kernel stays at EL2, so
+that it can host the virtual machines of stage 3 without moving; on a CPU
+without VHE, or when it boots at EL1 as a guest, the same image runs at EL1
+and hosts no virtual machines. Common code names only the `*_EL1` system
+registers, which VHE redirects to EL2, chooses its timer at boot (the EL2
+virtual timer where there is one) and drives the GIC through its version 3
+system registers. On `riscv64` (item 26) the kernel runs in HS mode for the
+same reason.
 
 **Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
 items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
@@ -194,6 +202,25 @@ None of it loosens the IOMMU rules of the
 - AVX-512 and AMX on `x86_64`, and SVE on `aarch64`, usable by capsules, with
   their state saved per process (item 12); AMX's large tile state only for a
   process that asks for it.
+
+**Ready for virtual machines.** Stage 3 lets the kernel host virtual
+machines, so that software built for other systems runs unchanged with its own
+system inside one. Part A designs what would otherwise have to change then:
+
+- One memory object can be mapped into a process, into a device's DMA domain
+  and into a guest's address space, with the same rights and charged to the
+  same quota (items 5 and 7).
+- The signed profile (item 10) can grant a capsule the right to create
+  virtual machines, and route a device to such a capsule for its guest.
+- The `display` class and the surfaces of `screen` take buffers from another
+  capsule (a range of a memory object) with their pixel format and layout
+  modifier, fences that say when a buffer is ready and when it is free again,
+  and child surfaces placed relative to their parent, such as menus.
+- The vector state saved per process (item 12) is the state a virtual CPU
+  saves too.
+- The test mode report lists what the CPU offers for virtualization (VMX with
+  EPT, SVM with NPT, APIC virtualization; VHE and the GIC version on
+  `aarch64`).
 
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
@@ -234,10 +261,12 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); core scheduling, so SMT siblings come online running threads of only one process at a time; time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
-**Two ways to bring programs, and no others.** adkos emulates no other
-system, and the project ships no POSIX layer, no Linux or Windows ABI and no
-`libc` underneath. A program comes either as Rust built for adkos or as
-WebAssembly built for WASI.
+**Two ways to bring programs, and whole systems in virtual machines.** adkos
+emulates the interfaces of no other system, and the project ships no POSIX
+layer, no Linux or Windows ABI and no `libc` underneath. A program comes
+either as Rust built for adkos or as WebAssembly built for WASI. Software
+built for another system is not translated either: it runs unchanged, on
+that system's own kernel, inside a virtual machine (below and item 28).
 Both start once the stable IDL of item 6 and the capsule work of item 14 are
 done, Rust's standard library first, since the WebAssembly runtime builds on
 it.
@@ -301,6 +330,50 @@ WASI runtimes elsewhere:
 - Bulk reads and writes go through the same lanes as native programs, so a
   WASI program's I/O takes the same path as a native one's.
 
+**Virtual machines.** The kernel hosts virtual machines with as little code
+as the hardware allows, and everything else runs in capsules:
+
+- The kernel has two kinds of object for it. A `vm` is a guest address space
+  (EPT on Intel, NPT on AMD, stage 2 on `aarch64`, the G-stage on `riscv64`)
+  into which memory objects are mapped with rights; it and its page tables are
+  charged to the quota of the capsule that made it. A `vcpu` runs the guest
+  and returns each exit (an access to unmapped MMIO or ports, a halt, a guest
+  page fault) as a packet. A region the guest writes, such as a virtio
+  doorbell, can be bound to an event that wakes the capsule serving it, and an
+  event to a virtual interrupt, so a device talks to its guest without going
+  through the monitor. The virtual CPU's interrupt controller and timer (APIC
+  virtualization or AVIC, the virtual GIC, AIA) and its vector state stay in
+  the kernel; no device is emulated there. Each architecture keeps its part
+  in its own layer, and exit packets carry that architecture's data
+  unchanged.
+- Guests add mitigations to those of stage 1: an L1 data cache flush and
+  VERW on entry where the CPU needs them, and IBPB before returning to the
+  monitor after a guest ran
+  ([VMSCAPE](https://docs.kernel.org/admin-guide/hw-vuln/vmscape.html)). A
+  virtual CPU never shares a core with another domain (item 17).
+- The monitor is a capsule of kind `vm` ([capsules](capsules.md#capsules))
+  holding only the `vm`, its `vcpu`s, the guest's memory and channels to its
+  devices. Each virtual device (virtio block, net, fs, gpu, sound, vsock,
+  console, rng and balloon) is a capsule of its own holding only what it
+  serves, as crosvm runs each device in a process of its own, so a guest
+  that breaks a device holds only that device's handles. The project writes
+  and maintains a reference monitor outside the base, built on the rust-vmm
+  crates through `cargo vet`, with Firecracker and Cloud Hypervisor as its
+  reference design, since both run only on Linux as they are; it boots a
+  Linux kernel directly through PVH, without firmware.
+- No memory is merged between guests by scanning for equal pages (as KSM
+  does), since merged pages leak across guests through timing and Rowhammer
+  ([Flip Feng Shui](https://vusec.net/projects/flip-feng-shui)). Pages are
+  shared only explicitly, as read-only images copied on write, and only
+  between guests of one user and one level of trust.
+- A device, or an SR-IOV virtual function or partition with a DMA domain of
+  its own, can be granted to a guest as a capability, as to a driver: only
+  where the IOMMU isolates it, with its whole ACS group, a function reset
+  before and after, and its interrupts through interrupt remapping. Test mode
+  starts no guest.
+- Virtualization is not a [hardware minimum](FOUNDATIONS.md#hardware-target):
+  a machine without it runs everything else and no guests.
+
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
 library tests that apply to it in CI; the WebAssembly capsule passes the
 official WASI test suite in CI; the signed image boots on every platform of the table and passes
@@ -308,6 +381,7 @@ the server scenarios (disk, network, vsock where the platform offers it, an upda
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
 server scenarios, with its drivers' DMA through SMMUv3; KVM, Firecracker and Cloud Hypervisor
 run in CI, and Hyper-V, VMware and AWS Nitro are checked by hand to close the stage;
+a Linux guest and adkos itself boot in the reference monitor, on `x86_64` and on `aarch64` in QEMU with nested virtualization, and pass their scenarios in CI;
 no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC target of item 12 is met; no critical debt is open.
 
 ## Stage 4: real hardware
@@ -316,13 +390,19 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC ta
 20. Every class driver of the [standards table](architecture.md#drivers-by-standard-not-by-product), proved on real machines, each with its class added to `idl/device.adl` first, including xHCI SuperSpeed hubs, USB mass storage over bulk-only and UAS mounted as a volume, CDC-NCM, CDC-ECM, RNDIS and MBIM networking, USB HID beyond the keyboard (mice, touchpads, consumer keys), I2C-HID, HID over SPI and HID sensors, CCID smart cards and FIDO2 keys, USB Audio, UVC, Bluetooth HCI, SDHCI, UFS, EDID, USB4 behind the IOMMU, Intel HD Audio, the ACPI embedded controller, CPPC and signed UEFI capsule updates. Each standard that QEMU emulates (SDHCI, UAS, USB network, CCID, HD Audio, UFS) is also tested there in CI.
 21. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](architecture.md#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits; timer slack on waits with a deadline, so wakeups gather, and background capsules frozen by the session until a message or one of their deadlines arrives (the [mobile lifecycle](FOUNDATIONS.md#native-applications)); on hybrid CPUs, background work placed on the efficient cores from the capacities and hints of [Using all available hardware](architecture.md#using-all-available-hardware); and suspend to RAM (S3) where the firmware offers it, otherwise suspend to idle, reaching S0ix where the platform supports it, with every driver reaching its low-power state. Each is kept only if no benchmark median gets worse.
 
+**Virtual machines on hardware.** Interrupts posted to running guests (APIC
+virtualization or AVIC, GICv4, and posted interrupts through the IOMMU for
+granted devices), large pages in guest address spaces, and an idle guest
+that never wakes its host core.
+
 **Exit**: items 19 to 21 done; three distinct physical machines (at least
 one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
 that fit them plus the server scenarios of stage 3 that need no hypervisor
 (all but vsock) on their own disks, and on the network through a USB adapter
 of a standard class (CDC-ECM/NCM or RNDIS), since their Ethernet chips have no
-base driver; cycle counts and energy are
-measured on them and recorded; no critical debt is open.
+base driver; one of them hosts a Linux guest with a device granted to it;
+cycle counts and energy are measured on them and recorded; no critical debt
+is open.
 
 ## On top of the base
 
@@ -332,3 +412,11 @@ measured on them and recorded; no critical debt is open.
 25. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
 26. Second and third architectures on hardware: `aarch64`, already in QEMU from stages 2 and 3, with Devicetree beside ACPI, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target) (UEFI firmware, GIC, generic timer, PL011 serial, PSCI, SMMUv3), with pointer authentication and branch target identification; then `riscv64` (SBI, PLIC and AIA, the RISC-V IOMMU).
 27. The official store, used from the shell first: the base shell searches, installs, updates, rolls back and removes apps with the actions of `pkg` ([shell](shell.md#packages-and-adk)), with no other tool and no desktop, and a graphical store comes later as a capsule without privileges over the protocol that `pkg` uses. The official source is the one the default profile names, run by the project on its own servers, where anyone who passes publisher verification (below) may publish. It is never the only one allowed: by default any user installs apps and adds other sources, with a warning, since every capsule is isolated, and a profile may fix the list, as a managed device or a future parental control does ([profiles](capsules.md#profiles)). One app has one listing: publishers pass a verification, designed with this item, that at least proves their domain or code host account, as Flathub does, and they pay nothing; short names are unique, generic words belong to no one, a person decides on a name close to an existing one, and an installed app follows its identifier and key, never its name again. The store runs the automatic checks and a person reviews what they cannot catch, as [updates](updates.md#for-developers) says. Closed source apps are allowed and labelled as the publisher's binary.
+28. Software from other systems, unchanged, in virtual machines on the monitor of stage 3, so that the day the base is complete existing apps and services already run on it, each guest confined to what its capsule was granted. Server images (OCI) come first, since they need no compositor; the rest follows item 25.
+    - **Images**: a signed, minimal Linux kernel with an agent, as one package of item 11, under any distribution the user picks, kept in the user's encrypted volume; each OCI image in a micro virtual machine of its own, its signature checked first; Windows from the user's own licence and image, with UEFI firmware, a virtual TPM whose state is sealed under the user's key, and devices Windows already drives (VMBus, USB classes, a CRB TPM); and Android from a signed AOSP image, one guest per user, since Android isolates its own apps.
+    - **Windows as windows**: each guest window is a surface of the compositor beside native ones, marked with its origin, never a guest desktop: Wayland through virtio-gpu's cross-domain context for Linux, one virtual display per task for Android, and for Windows a guest service that copies each window into shared memory and takes its input from the compositor, with RemoteApp over vsock until it exists. Buffers are lent, never copied, wherever the guest renders into its own memory.
+    - **Open in a second or two**: a guest is paused, shrunk by free page reporting or saved to the user's volume after its first boot, and resumed rather than booted, its saved working set read ahead before it runs ([REAP](https://arxiv.org/abs/2101.09355v3)); the session picks the state from free memory and battery. Linux guests also start from shared read-only templates; Windows and Android are never cloned, since they keep their identity.
+    - **Through the system, by the user's own action**: files by the powerbox and by drag and drop, each a grant of what was dropped; paste only on a real key press the compositor saw; "open with" both ways; printing to one virtual IPP Everywhere printer whose jobs reach a print service; notifications into the system's own; camera, microphone, screen capture and USB devices only with a grant on the trusted path and an indicator while in use; and the network only through the sockets the capsule may open, with no identifier of the machine.
+    - **Graphics in four levels**: software rendering in the guest everywhere; zero-copy windows; virtio-gpu native context, where a vendor's GPU capsule of item 22 serves the `compute` class; and a whole GPU, or an SR-IOV virtual function or partition, granted to one guest under the rules of stage 3, its frames reaching the compositor through shared memory, or the whole screen while a key on the trusted path takes it back.
+    - **Other architectures**: only the program is translated, inside a guest of the machine's own architecture (FEX or Box64 for `x86_64` programs on `aarch64`, user-mode QEMU the other way), never the whole machine, and never in the base.
+    - **Later**: guests confidential even to adkos (SEV-SNP, TDX, Arm CCA), and a saved guest resumed on another machine of the same user through the node service of item 18.

@@ -167,6 +167,10 @@ Linux, not through a compatibility layer such as DDE or LinuxKPI, and not as
 binary modules. Each would bring millions of unaudited lines of C, a hypervisor
 or emulation layer on hot paths, and a dependency on another project's
 internals. Fewer machines are supported, but each one fully under our control.
+A virtual machine that runs another system's apps on its own kernel
+([roadmap](roadmap.md#stage-3-servers-and-virtual-machines)) is not a driver
+VM: its guest drives only the virtual devices of its monitor, or a device the
+owner granted to it alone behind the IOMMU, and never a device of the base.
 
 The base has a driver for every open, documented hardware standard, because
 one driver then covers every compliant device from every vendor. A standard
