@@ -34,8 +34,9 @@ capsule manifest:
   to restart it and what to do when it keeps failing.
 - **Kind**: `app`, `launcher`, `service`, `driver` or `vm`. The kind only
   limits what may be asked for (only a driver, or a `vm` for its guest, may
-  need a device, and only a `vm` may create virtual machines, roadmap
-  stage 3); it adds no mechanism.
+  need a device, and only a `vm` may create virtual machines, planned for
+  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines)); it adds no
+  mechanism.
 
 The manifest is a ceiling, not a grant. A capsule receives the intersection of
 its manifest, its profile and what the user picks in the powerbox, as handles
