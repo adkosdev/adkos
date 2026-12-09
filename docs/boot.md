@@ -328,6 +328,7 @@ All addresses are virtual, inside the physical memory window.
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
+| `mode` | From version 12: 1 when the disk booted was installed in the `no-iommu` mode ([modes](installer.md#modes)); any other value, or an older version, means `strict` |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -1289,7 +1290,10 @@ offering to seal the disk again, and it refuses to seal during such a boot.
 It extends PCR 13 with `adkos install image` too when the slot it boots lies
 on a disk without a data partition (`install image measured into pcr 13`),
 so install mode never runs with the secret's PCRs, even on an installed disk
-whose data partition entry was removed.
+whose data partition entry was removed, and with `adkos-mode-no-iommu` on a
+disk installed in that mode (`mode no-iommu measured into pcr 13`; see
+[modes](installer.md#modes)). A data partition naming no known mode stops
+the boot.
 The loader also extends PCR 14 with the TPM's release index (see
 [signed images](#signed-images)). The seal binds PCR 14 as the loader will
 extend it with the values `users` writes to the index when it seals, and

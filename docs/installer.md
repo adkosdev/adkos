@@ -168,6 +168,27 @@ Asked to install on a disk, it:
 `files` never mounts a plain volume, every seal is made in the current
 format, and `users` stages Secure Boot on every boot with it off.
 
+## Modes
+
+A machine is installed in one of two modes, kept for good: `strict`, the
+default, where every device sits behind an IOMMU as the base requires, and
+`no-iommu`, for machines that have none, which is not secure against a
+device or its driver and is always shown as such (the shell warns before
+the confirmation of `install disk <name> --no-iommu`). Test mode is the
+third, a boot option for diagnosis rather than a way to install.
+
+The installer writes the mode in bits 48 to 63 of the data partition's
+attributes: 0 for `strict`, 1 for `no-iommu`. The GPT is not
+authenticated, so the attribute only tells the loader what to measure: it
+extends PCR 13 with `adkos-mode-no-iommu` on a `no-iommu` disk and with
+nothing on a `strict` one, stops on any other value, and passes the mode
+in the boot information. A disk sealed in one mode therefore never opens
+in the other. Still to come, in this order: a second mode byte in the
+`adkos-crypt4` volume header beside the sealer byte, which `users`
+compares with the measured mode before it seals again, and until which a
+`no-iommu` disk does not open on its second boot; and the kernel giving
+drivers DMA without an IOMMU in `no-iommu` mode.
+
 ## Disks made before the installer
 
 Disks made by `cargo xtask` before this (sealed in older formats, or plain)

@@ -4,7 +4,9 @@ use core::ops::Range;
 use std::vec;
 use std::vec::Vec;
 
-use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table, unique};
+use super::{
+    ALIGN, KINDS, Mode, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table, unique,
+};
 use crate::{BLOCK, Disk, Header, TABLE_BUFFER, Table};
 
 struct Memory(Vec<u8>);
@@ -167,4 +169,14 @@ fn a_unique_guid_is_marked_random() {
     assert_eq!(guid[7], 0x4f);
     assert_eq!(guid[8], 0xbf);
     assert_eq!(unique([0; 16])[7..9], [0x40, 0x80]);
+}
+
+#[test]
+fn a_mode_reads_back_and_an_unknown_one_is_refused() {
+    for mode in [Mode::Strict, Mode::NoIommu] {
+        assert_eq!(Mode::from_attributes(mode.attributes() | 1), Some(mode));
+    }
+    assert_eq!(Mode::Strict.attributes(), 0);
+    assert_eq!(Mode::from_attributes(2 << 48), None);
+    assert_eq!(Mode::from_attributes(1 << 63), None);
 }

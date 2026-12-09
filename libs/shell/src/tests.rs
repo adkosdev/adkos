@@ -380,11 +380,17 @@ fn install_disk_takes_a_name_and_flags() {
     let plain = Install {
         disk: "nvme0",
         dry: false,
+        no_iommu: false,
     };
     assert_eq!(install("install disk nvme0"), Some(Ok(plain)));
     assert_eq!(install("install disk nvme0 --force"), Some(Ok(plain)));
     let dry = Install { dry: true, ..plain };
     assert_eq!(install("install disk nvme0 --dry"), Some(Ok(dry)));
+    let no_iommu = Install {
+        no_iommu: true,
+        ..plain
+    };
+    assert_eq!(install("install disk nvme0 --no-iommu"), Some(Ok(no_iommu)));
     for wrong in [
         "install",
         "install disk",

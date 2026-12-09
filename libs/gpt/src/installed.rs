@@ -90,6 +90,39 @@ pub fn rest(disk_blocks: u64, sizes: [u64; PARTITIONS - 1]) -> Option<u64> {
     usable.checked_sub(data).filter(|&left| left > 0)
 }
 
+/// How a machine guards device memory, chosen at install and kept in bits
+/// 48 to 63 of the data partition's attributes, which the loader measures
+/// ([installer](../../../docs/installer.md#modes)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Every device behind an IOMMU, as the base requires: the default.
+    Strict,
+    /// Without an IOMMU, for machines that have none: not secure against a
+    /// device or its driver.
+    NoIommu,
+}
+
+const MODE_SHIFT: u32 = 48;
+
+impl Mode {
+    /// The mode `attributes` of a data partition name, `None` for a value
+    /// no mode has.
+    #[must_use]
+    pub const fn from_attributes(attributes: u64) -> Option<Self> {
+        match attributes >> MODE_SHIFT {
+            0 => Some(Self::Strict),
+            1 => Some(Self::NoIommu),
+            _ => None,
+        }
+    }
+
+    /// The data partition's attributes for this mode.
+    #[must_use]
+    pub const fn attributes(self) -> u64 {
+        (self as u64) << MODE_SHIFT
+    }
+}
+
 /// The GUID that `random` makes, marked as a random one (version 4 and the
 /// RFC 9562 variant) in GPT's byte order.
 #[must_use]

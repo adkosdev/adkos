@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -21,6 +21,10 @@ const SECURE_BOOT_VERSION: u32 = 9;
 const LOADER_VERSION: u32 = 10;
 /// The first version that says whether the loader booted an install image.
 const INSTALL_VERSION: u32 = 11;
+/// The first version with [`BootInfo::mode`].
+const MODE_VERSION: u32 = 12;
+/// [`BootInfo::mode`] of a machine installed without an IOMMU.
+pub const NO_IOMMU: u32 = 1;
 /// The largest TPM event log the loader copies and the kernel accepts:
 /// firmware usually reserves 64 KiB for it.
 pub const MAX_EVENT_LOG: usize = 1 << 20;
@@ -67,6 +71,9 @@ pub struct BootInfo {
     /// 1 when the loader booted an install image: a disk with base slots but
     /// no data partition. See [`Self::install_image`].
     pub install_image: u32,
+    /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
+    /// mode, 0 in the `strict` one. See [`Self::no_iommu`].
+    pub mode: u32,
 }
 
 impl BootInfo {
@@ -98,6 +105,7 @@ impl BootInfo {
             event_log: Span { address: 0, len: 0 },
             loader: Span { address: 0, len: 0 },
             install_image: 0,
+            mode: 0,
         }
     }
 
@@ -154,6 +162,13 @@ impl BootInfo {
     #[must_use]
     pub const fn install_image(&self) -> bool {
         self.version >= INSTALL_VERSION && self.install_image == 1
+    }
+
+    /// Whether the disk booted was installed without an IOMMU; never from a
+    /// loader that predates the field.
+    #[must_use]
+    pub const fn no_iommu(&self) -> bool {
+        self.version >= MODE_VERSION && self.mode == NO_IOMMU
     }
 
     #[must_use]
@@ -817,6 +832,27 @@ mod tests {
         info.install_image = 1;
         info.version = INSTALL_VERSION - 1;
         assert!(!info.install_image());
+    }
+
+    #[test]
+    fn no_iommu_is_read_only_from_a_loader_that_writes_it() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert!(!info.no_iommu());
+        info.mode = NO_IOMMU;
+        assert!(info.no_iommu());
+        info.mode = 2;
+        assert!(!info.no_iommu());
+        info.mode = NO_IOMMU;
+        info.version = MODE_VERSION - 1;
+        assert!(!info.no_iommu());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use core::fmt::Write;
 
+use adkos_gpt::installed::Mode;
 use adkos_gpt::{BLOCK, DATA, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
@@ -39,6 +40,11 @@ pub fn boot(
         without_slots(firmware, "no slot partitions");
         return Ok(None);
     }
+    let data = table.of_kind(DATA).next();
+    let mode = data.map_or(Some(Mode::Strict), |(_, data)| {
+        Mode::from_attributes(data.attributes)
+    });
+    let place = (data.is_none(), mode.ok_or(BootError::ModeUnknown)?);
     let mut indices = [0; MAX_SLOTS];
     let mut slots = [Slot::from_attributes(0); MAX_SLOTS];
     let mut count = 0usize;
@@ -75,7 +81,7 @@ pub fn boot(
         #[expect(clippy::indexing_slicing, reason = "start returns an index into slots")]
         let (index, chosen) = (indices[chosen], &mut slots[chosen]);
         let slot = *chosen;
-        let result = read(firmware, &mut disk, &table, index, slot.successful)
+        let result = read(firmware, &mut disk, &table, index, slot.successful, place)
             .and_then(|image| check(firmware, list, &image, kept).map(|floor| (image, floor)));
         match result {
             Ok(chosen) => {
@@ -116,12 +122,16 @@ pub fn boot(
     }
 }
 
+/// Reads the base slot at `index` in `table`, on a disk whose data
+/// partition is missing or not and names the mode, as the last argument
+/// gives.
 fn read(
     firmware: &Firmware,
     disk: &mut impl Disk,
     table: &Table<'_>,
     index: usize,
     confirmed: bool,
+    (without_data, mode): (bool, Mode),
 ) -> Result<Image, BootError> {
     let partition = table.partition(index).ok_or(BootError::SlotTable)?;
     let mut first = [0; BLOCK];
@@ -189,6 +199,7 @@ fn read(
             .ok_or(BootError::SlotImage)?,
         confirmed,
         token: partition.token(),
-        without_data: table.of_kind(DATA).next().is_none(),
+        without_data,
+        mode,
     })
 }

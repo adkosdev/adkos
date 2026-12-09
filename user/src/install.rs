@@ -2,7 +2,7 @@
 //! disk, and where the partitions of an installed disk go
 //! ([installer](../../docs/installer.md)).
 
-use adkos_gpt::installed::{self, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
+use adkos_gpt::installed::{self, Mode, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::install::MAX_NAME;
 use adkos_serve::block::{Identity, shown};
 
@@ -76,14 +76,15 @@ pub fn confirms(expected: &[u8], typed: &str) -> bool {
 /// The partitions of an installed disk of `sectors`, in the order of
 /// [`KINDS`]: an ESP of `esp` sectors, base slots of `slot` sectors and at
 /// least [`SLOT_BLOCKS`], staging, and the data partition taking the rest,
-/// with `uniques` as their unique GUIDs and base slot A confirmed, so the
-/// disk boots it. `None` when the disk is too small.
+/// with `uniques` as their unique GUIDs, base slot A confirmed, so the disk
+/// boots it, and the data partition naming `mode`. `None` when the disk is
+/// too small.
 #[must_use]
 pub fn parts(
     sectors: u64,
-    esp: u64,
-    slot: u64,
+    (esp, slot): (u64, u64),
     uniques: [[u8; 16]; PARTITIONS],
+    mode: Mode,
 ) -> Option<[Part; PARTITIONS]> {
     let slot = slot.max(SLOT_BLOCKS);
     let data = installed::rest(sectors, [esp, slot, slot, STAGING_BLOCKS])?;
@@ -97,6 +98,7 @@ pub fn parts(
         part.unique = unique;
     }
     parts[1].attributes = installed::CONFIRMED.attributes(0);
+    parts[4].attributes = mode.attributes();
     Some(parts)
 }
 

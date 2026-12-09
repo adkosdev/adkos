@@ -22,6 +22,7 @@ use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
+use adkos_gpt::installed::Mode;
 use adkos_keys::List;
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
@@ -55,7 +56,8 @@ enum BootError {
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
     OptionsUnmeasured(Status),
-    InstallImageUnmeasured(Status),
+    MarkUnmeasured(&'static str, Status),
+    ModeUnknown,
     ReleaseUnmeasured(Status),
     InitrdUnreadable(Status),
     SignatureUnreadable(Status),
@@ -92,9 +94,10 @@ impl fmt::Display for BootError {
             Self::OptionsUnmeasured(status) => {
                 write!(formatter, "cannot measure {COMMAND_LINE_PATH} ({status})")
             }
-            Self::InstallImageUnmeasured(status) => {
-                write!(formatter, "cannot measure the install image ({status})")
+            Self::MarkUnmeasured(what, status) => {
+                write!(formatter, "cannot measure the {what} ({status})")
             }
+            Self::ModeUnknown => write!(formatter, "the data partition names no known mode"),
             Self::ReleaseUnmeasured(status) => {
                 write!(formatter, "cannot measure the release index ({status})")
             }
@@ -141,7 +144,7 @@ impl BootError {
             | Self::LoaderUnreadable(status)
             | Self::CommandLineUnreadable(status)
             | Self::OptionsUnmeasured(status)
-            | Self::InstallImageUnmeasured(status)
+            | Self::MarkUnmeasured(_, status)
             | Self::ReleaseUnmeasured(status)
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
@@ -150,6 +153,7 @@ impl BootError {
             | Self::Firmware(status) => *status,
             Self::KernelInvalid(_)
             | Self::SlotTable
+            | Self::ModeUnknown
             | Self::SlotUnrecorded
             | Self::NoBootableSlot => Status::LOAD_ERROR,
             Self::NoExecuteMissing => Status::UNSUPPORTED,
@@ -202,7 +206,12 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
         measure_options(&firmware, command_line)?;
-        measure_install_image(&firmware, verified.install_image)?;
+        if verified.install_image {
+            measure_mark(&firmware, b"adkos install image", "install image")?;
+        }
+        if verified.mode == Mode::NoIommu {
+            measure_mark(&firmware, b"adkos-mode-no-iommu", "mode no-iommu")?;
+        }
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
     match prepared {
@@ -229,6 +238,7 @@ struct Verified {
     base_slot: u64,
     /// Whether the disk booted has base slots but no data partition.
     install_image: bool,
+    mode: Mode,
     release: Release,
 }
 
@@ -290,6 +300,7 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         loader: image.loader,
         base_slot: image.token,
         install_image: image.without_data,
+        mode: image.mode,
         release,
     })
 }
@@ -314,22 +325,19 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
     Ok(())
 }
 
-/// Extends PCR 13 when the slot booted lies on an install image, so the TPM
-/// keeps the machine secret from install mode as from a boot with options,
-/// also on an installed disk whose data partition was removed. A refused
-/// measurement stops the boot.
-fn measure_install_image(firmware: &Firmware, install_image: bool) -> Result<(), BootError> {
-    const EVENT: &[u8] = b"adkos install image";
-    if !install_image {
-        return Ok(());
-    }
+/// Extends PCR 13 with `event`, which marks a boot the TPM keeps the
+/// machine secret of a `strict` installed disk from, as from a boot with
+/// options: an install image, also an installed disk whose data partition
+/// was removed, or the `no-iommu` mode, whose disks are sealed with it. A
+/// refused measurement stops the boot.
+fn measure_mark(firmware: &Firmware, event: &[u8], what: &'static str) -> Result<(), BootError> {
     let measured = firmware
-        .measure(OPTIONS_PCR, EVENT, EVENT)
-        .map_err(BootError::InstallImageUnmeasured)?;
+        .measure(OPTIONS_PCR, event, event)
+        .map_err(|status| BootError::MarkUnmeasured(what, status))?;
     if measured {
         let _ = writeln!(
             Console(firmware),
-            "adkos-boot: install image measured into pcr {OPTIONS_PCR}"
+            "adkos-boot: {what} measured into pcr {OPTIONS_PCR}"
         );
     }
     Ok(())
@@ -348,6 +356,8 @@ struct Image {
     /// Whether the slot lies on an install image: a disk without a data
     /// partition.
     without_data: bool,
+    /// The mode the data partition names, `strict` without one.
+    mode: Mode,
 }
 
 fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
@@ -377,6 +387,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         confirmed: true,
         token: 0,
         without_data: false,
+        mode: Mode::Strict,
     })
 }
 
