@@ -1,25 +1,27 @@
 # Closes a pull request from outside the project that misses the minimum in
 # CONTRIBUTING.md. See docs/runner.md.
 #
-# `pull_request_target` runs the workflow and the script as they are on the
-# base branch, never the pull request's code, which is not checked out. The
-# token can write only to pull requests, and the script only comments and closes.
+# It runs on a schedule over the open pull requests, from main, and reads
+# them only through the API: no pull request's code is checked out or run.
+# The token can write only to pull requests, and the script only comments and
+# closes.
 name: contribution-gate
 
 on:
-  pull_request_target:
-    types: [opened, reopened, edited, synchronize, ready_for_review]
+  schedule:
+    # Every 15 minutes, off the hour: GitHub delays scheduled runs at busy times.
+    - cron: "4,19,34,49 * * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: contribution-gate-${{ github.event.pull_request.number }}
+  group: contribution-gate
 
 jobs:
   gate:
-    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
