@@ -348,6 +348,11 @@ the shared check once instead of every scenario.
 
 ## Administration without root
 
+- The owner creates an account but never learns its password or recovery
+  key: the account waits for its first unlock, where its user types the
+  one-use code the owner was shown and sets their own password, and that
+  code opens nothing afterwards:
+  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`.
 - Planned: administration as a capability asked for through the trusted
   path, and the device phrase of [authority](authority.md), item 10 of the
   [roadmap](roadmap.md#roadmap).

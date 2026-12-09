@@ -55,13 +55,18 @@ protocol account = 8 @since(0) {
         /// The boot has options, which keep the TPM's secret: remove them, or
         /// open the disk with its recovery code.
         boot_options = 22,
+        /// The account waits for its first unlock: the code typed was right,
+        /// and `claim` with it and a new password unlocks the account.
+        first_unlock = 23,
     }
 
-    /// Creates an account and unlocks it; answers its recovery code, shown once.
-    /// `proof` is the disk password or the disk recovery code: only the
-    /// machine's owner adds accounts.
-    @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>, proof: string<MAX_SECRET>)
-        -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
+    /// Creates an account that waits for its first unlock, with no password
+    /// or key yet; answers the one-use code its user types at that unlock,
+    /// shown once. `proof` is the disk password or the disk recovery code:
+    /// only the machine's owner adds accounts, and the owner never learns
+    /// the password or the recovery code its user then sets.
+    @0 create(name: string<MAX_NAME>, proof: string<MAX_SECRET>)
+        -> (code: string<MAX_CODE>) ! Failure;
     @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle) ! Failure;
     /// The plain contents of an item of the session's account.
     @3 get(item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
@@ -102,4 +107,10 @@ protocol account = 8 @since(0) {
     /// server: `users` makes a new disk secret and answers it, shown once.
     @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
         -> (secret: string<DISK_CODE>) ! Failure;
+    /// The first unlock of an account `create` made: with the `code` it
+    /// answered, sets the user's own `password` and a new key, which the
+    /// code no longer opens, then unlocks; answers the account's recovery
+    /// code, shown once to the user alone.
+    @17 claim(name: string<MAX_NAME>, code: string<MAX_CODE>, password: string<MAX_SECRET>)
+        -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
 }

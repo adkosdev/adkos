@@ -695,7 +695,6 @@ fn account_call<'r>(
         Account::Create => accounts::Request::Create(
             accounts::CreateRequest::default()
                 .with_name(name)
-                .with_password(new)
                 .with_proof(old),
         ),
         Account::Unlock => accounts::Request::Unlock(
@@ -825,7 +824,7 @@ fn user(
         _ => "",
     };
     let new = match request.action {
-        Account::Create | Account::Password | Account::Recover => {
+        Account::Password | Account::Recover => {
             let asked = format_args!("new password for {name}:");
             match ask_new(console, asked, &mut new, &mut again)? {
                 Some(new) => new,
@@ -843,6 +842,44 @@ fn user(
     };
     match answer_account(request, &call, channel, session, reply, console) {
         Ok(written) => written,
+        Err(accounts::Fault::Failed(accounts::Failure::FirstUnlock)) => {
+            first_unlock(name, old, session, reply, console)
+        }
+        Err(fault) => refused(fault, console),
+    }
+}
+
+/// The first unlock of an account the owner created: `code` is the one-use
+/// code typed at the password prompt. The user sets their own password and
+/// alone sees the account's recovery key.
+fn first_unlock(
+    name: &str,
+    code: &str,
+    session: &mut Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let (mut new, mut again) = ([0; LINE], [0; LINE]);
+    let asked = format_args!("first unlock: your own password for {name}:");
+    let Some(password) = ask_new(console, asked, &mut new, &mut again)? else {
+        return writeln!(console, "error: passwords differ");
+    };
+    let call = accounts::Request::Claim(
+        accounts::ClaimRequest::default()
+            .with_name(Text(name))
+            .with_code(Text(code))
+            .with_password(Text(password)),
+    );
+    let mut slot = 0;
+    match accounts::call::<accounts::ClaimResponse<'_>>(USERS, &call, reply, &mut slot) {
+        Ok(claimed) => {
+            session.start(name, claimed.session.0);
+            writeln!(
+                console,
+                "unlocked {name}\nrecovery key {}",
+                claimed.recovery.0
+            )
+        }
         Err(fault) => refused(fault, console),
     }
 }
@@ -871,11 +908,10 @@ fn answer_account(
         Account::Create => {
             let created =
                 accounts::call::<accounts::CreateResponse<'_>>(channel, call, reply, &mut slot)?;
-            session.start(name, created.session.0);
             writeln!(
                 console,
-                "created {name}\nrecovery key {}",
-                created.recovery.0
+                "created {name}: at their first unlock they type this code, then their own password\nfirst unlock code {}",
+                created.code.0
             )
         }
         Account::Unlock | Account::Recover => {

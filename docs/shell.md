@@ -634,8 +634,11 @@ Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
 `recover` or `remove` manages an encrypted user; the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
-password or recovery code, or for `remove` also the user's own password),
-and `set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
+password or recovery code, or for `remove` also the user's own password).
+`create` prints a one-use code: the new user types it at their first
+`unlock` and then sets their own password, and only they see their
+recovery key ([boot.md](boot.md#encrypted-users-and-the-tpm)).
+`set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>`, for the
 one user unlocked, whose session the shell holds, write (in the "only while
 unlocked" or "after first unlock" class), read and erase that user's sealed
 files (see

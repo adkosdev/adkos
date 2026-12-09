@@ -1538,8 +1538,8 @@ While `files` waits for its answer, `users` serves the shell, which asks
   for a server`. On a personal machine the person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `volume::strong_pin` (eight characters with letters and
-  digits), and `setup` creates that first account with it, as `do
-  /user/<name> create` does, so the shell prints the account's recovery key
+  digits), and `setup` creates that first account with it, already claimed since
+  its own user typed the password, so the shell prints the account's recovery key
   and the disk recovery code. On a server the name is empty: `users` makes a
   random 256-bit disk secret and the shell prints it once (`disk secret:`)
   with the disk recovery code; no account is created. Both are shown only
@@ -1637,7 +1637,7 @@ one to itself:
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
 restarts, for background work, which has no reader yet) and `get
-/user/<name>/<file>`. Unlocking (and `create` and `recover`, which unlock)
+/user/<name>/<file>`. Unlocking (and `recover`, which unlocks)
 answers a session: a new channel to `users` on which alone that user's files
 are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:
@@ -1649,8 +1649,18 @@ user locked. Secrets never go on the command line: after
 one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
 `do` on a user is echoed only up to its action, so a password typed after it,
-or in its place, by mistake is not shown. Creating a user prints its recovery key once;
-`recover` uses it to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
+or in its place, by mistake is not shown. `create` takes the owner's proof
+and nothing else: `users` makes the account with no password and no key,
+only a `pending` record that wraps a throwaway key under a one-use code
+(with the machine secret, as a password is), and the shell prints that
+code once (`first unlock code`). The owner gives it to the user, who types
+it at their first `unlock`; `users` answers `first unlock`, the shell asks
+the user for their own password, twice, and `claim` makes the account's
+key, wraps it under that password and a new recovery key, removes the
+`pending` record and unlocks. The shell prints that recovery key once, to
+the user alone, so the owner who created the account can neither open it
+nor read what it seals, and the one-use code opens nothing afterwards.
+`recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
