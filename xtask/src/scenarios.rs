@@ -1060,7 +1060,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// Booted from an install image, a disk with a base slot but no data
 /// partition, on a machine without an IOMMU, the loader measures it into
 /// PCR 13 and `install` runs in place of `files` and `users`, its disks
-/// driven with DMA: no disk is opened, and the shell is ready without one.
+/// driven with DMA after the kernel warns of it: no disk is opened, and the shell is ready without one.
 /// `sys/machine` says the machine has a TPM and no IOMMU, so `check sys`
 /// and `install disk` in `strict` mode stop, and say to install with
 /// `--no-iommu`. `ls disk`
@@ -1083,6 +1083,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     crate::slots::write_install_image(&disk, esp)?;
     let mut session = machine.boot()?;
     session.sees("adkos-boot: install image measured into pcr 13")?;
+    session.sees(NO_IOMMU_WARNING)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("ls /sys/machine\r")?;
     session.sees("adkos: process 9 says name=machine tpm=yes iommu=no remapping=no")?;

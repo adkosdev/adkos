@@ -354,7 +354,11 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
   `scenario boots_the_install_image`.
 - The install image does the same, so it installs on a machine without an
-  IOMMU, which `sys/machine` reports: `scenario boots_the_install_image`.
+  IOMMU, which `sys/machine` reports, and the installer checks the TPM and
+  the IOMMU each mode needs:
+  `kernel/src/lib.rs::an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none`,
+  `libs/shell/src/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
+  `scenario boots_the_install_image`.
 
 ## Proofs and fuzzing
 

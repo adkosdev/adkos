@@ -214,7 +214,7 @@ information names a mode it does not know. In `no-iommu` mode it warns on
 every boot, before the disk prompt (`no-iommu mode, not secure: any device
 or its driver can reach all memory`), and gives drivers DMA without an
 IOMMU only on a machine that has none: a machine with one keeps every
-rule of `strict`. The install image does the same, so it can install on
+rule of `strict`. The install image does the same, warning too, so it can install on
 such a machine; it opens no secret, and the slot it copies is checked
 against its signature on every boot.
 

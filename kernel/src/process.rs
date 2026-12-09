@@ -407,7 +407,8 @@ pub struct System {
 /// the base requires, which the installer checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Machine {
-    /// A TPM 2.0 the kernel found and passes to `users`.
+    /// A TPM 2.0 interface the firmware's tables list, which the kernel
+    /// passes to `users`; whether the TPM answers, `users` finds out.
     pub tpm: bool,
     /// An IOMMU the firmware lists.
     pub iommu: bool,

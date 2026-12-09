@@ -185,10 +185,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let options = boot.command_line.split_whitespace();
     let mode = mode(boot.command_line, boot.install_image, boot.install_mode);
     let selftest = mode == Mode::SelfTest;
-    warn_of_mode(platform, selftest, boot.install_mode)?;
-    if mode == Mode::Install || boot.install_mode == Some(adkos_bootinfo::NO_IOMMU) {
-        platform.allow_dma_without_iommu();
-    }
+    apply_mode(platform, mode, boot.install_mode)?;
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -292,21 +289,26 @@ pub enum Mode {
     Closed = 3,
 }
 
-/// Warns that a boot in test mode, or of a disk installed in `no-iommu` or
-/// an unknown mode, is not a normal one.
-fn warn_of_mode(
-    platform: &mut impl Platform,
-    selftest: bool,
-    install_mode: Option<u32>,
-) -> fmt::Result {
-    if selftest {
+/// Warns that a boot in test mode, of a disk installed in an unknown mode,
+/// or with DMA without an IOMMU is not a normal one. A disk installed in
+/// `no-iommu` mode and an install image get DMA without an IOMMU, on a
+/// machine that has none.
+fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32>) -> fmt::Result {
+    if mode == Mode::SelfTest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
-    match install_mode {
-        None => writeln!(platform, "{UNKNOWN_MODE_WARNING}"),
-        Some(adkos_bootinfo::NO_IOMMU) => writeln!(platform, "{NO_IOMMU_WARNING}"),
-        Some(_) => Ok(()),
+    if install_mode.is_none() {
+        writeln!(platform, "{UNKNOWN_MODE_WARNING}")?;
     }
+    let no_iommu = install_mode == Some(adkos_bootinfo::NO_IOMMU);
+    let install_without_iommu = mode == Mode::Install && !platform.iommu().0;
+    if no_iommu || install_without_iommu {
+        writeln!(platform, "{NO_IOMMU_WARNING}")?;
+    }
+    if no_iommu || mode == Mode::Install {
+        platform.allow_dma_without_iommu();
+    }
+    Ok(())
 }
 
 /// The self-test when the boot options in `command_line` ask for it, else
@@ -537,7 +539,8 @@ const SELFTEST_OPTION: &str = "selftest";
 /// Shown at the start of a boot in test mode, which is for diagnosis only.
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
-/// Shown at the start of every boot of a disk installed in `no-iommu` mode.
+/// Shown at the start of every boot of a disk installed in `no-iommu` mode,
+/// and of an install image on a machine without an IOMMU.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
 /// Shown at the start of a boot whose disk names an unknown install mode.
@@ -2755,6 +2758,25 @@ mod tests {
                 allowed
             );
         }
+    }
+
+    #[test]
+    fn an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none() {
+        for (iommu, warned) in [(None, true), (Some(vec![4]), false)] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            let strict = Some(adkos_bootinfo::STRICT);
+            apply_mode(&mut platform, Mode::Install, strict).unwrap();
+            assert!(platform.dma == DmaRules::WithoutIommu);
+            assert_eq!(platform.console.contains(NO_IOMMU_WARNING), warned);
+        }
+        let mut platform = FakePlatform::new();
+        apply_mode(&mut platform, Mode::Normal, Some(adkos_bootinfo::STRICT)).unwrap();
+        assert!(platform.dma == DmaRules::Strict && platform.console.is_empty());
+        apply_mode(&mut platform, Mode::Normal, None).unwrap();
+        assert!(platform.console.contains(UNKNOWN_MODE_WARNING));
     }
 
     #[test]
