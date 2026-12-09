@@ -1044,40 +1044,50 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// one. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
-/// other's.
+/// other's. `install disk` writes the other once confirmed, and that disk
+/// then boots as an installed one, to the first boot's questions; the
+/// firmware forgets its boot options first, which OVMF would otherwise try
+/// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
     let target = esp.with_extension("target.img");
-    fs::File::create(&target)?.set_len(512 << 20)?;
+    fs::File::create(&target)?.set_len(1 << 30)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
         .kept_disk()
         .other_disk(target.clone());
-    crate::slots::write_install_image(&machine.disk(), esp)?;
+    let disk = machine.disk();
+    crate::slots::write_install_image(&disk, esp)?;
     let mut session = machine.boot()?;
     session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=536870912 serial=et01 own=no model=")?;
+    session.sees("adkos: process 9 says name=virtio0 size=1073741824 serial=et01 own=no model=")?;
     session.type_serial("install disk virtio1\rinstall disk virtio0 --dry\r")?;
     session.sees("adkos: process 9 says error: Failed(Own)")?;
     session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
     session.sees("adkos: process 9 says kind=data first=")?;
     session.type_serial("install disk virtio0\r")?;
     session.sees(
-        "adkos: process 9 says this erases virtio0 (536870912 bytes); to go on, type the end",
+        "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
     session.type_serial("install disk virtio0\r")?;
     session.sees("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
-    session.sees("adkos: process 9 says error: Failed(Failed)")?;
+    session.sees("adkos: process 9 says installed on virtio0")?;
     session.reject("process 18 says")?;
     drop(session);
-    fs::remove_file(&target)?;
-    Ok(())
+    fs::rename(&target, &disk)?;
+    let installed = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::remove_file(installed.variables())?;
+    let mut session = installed.boot()?;
+    session.sees(
+        "adkos: process 9 says new disk: type the first user's name, or nothing for a server",
+    )?;
+    session.reject("install image")
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,

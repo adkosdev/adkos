@@ -238,7 +238,7 @@ neither can forge a field), and free space, `ls disk <name>` and
 shows the partitions it would write as records `kind first sectors`, or
 refuses a disk it could not confirm, and
 `install disk <name>` asks for the confirmation below, typed back as
-`ls disk` shows it.
+`ls disk` shows it, then writes the disk and says `installed on <name>`.
 
 The confirmation asks for as many final characters of the serial number as
 it takes to tell that disk from every other one attached, four at least.

@@ -4,8 +4,8 @@
 //! disks and the token of the base slot the loader booted, as for `files`,
 //! 0 when it booted the ESP files. It finds its own disk, the one holding
 //! that slot, and answers the shell's `install` protocol: `disks` lists
-//! every disk attached and `install` checks the confirmation and answers
-//! where the partitions go.
+//! every disk attached, and `install` checks the confirmation, writes the
+//! installed disk and answers where its partitions went.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -15,13 +15,16 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use adkos_gpt::installed::{self, PARTITIONS, unique};
 use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
 use adkos_proto::install::{
     self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
 };
 use adkos_serve::block::bus_name;
-use adkos_user::install::{Found, KINDS, confirms, layout};
-use adkos_user::{MAX_MESSAGE, Text, block, protocol};
+use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
+use adkos_user::install::{Found, KINDS, confirms, layout, parts};
+use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
+use adkos_vault::area;
 use adkos_wire::{self as wire, List, status};
 
 adkos_user::entry!(main);
@@ -29,25 +32,42 @@ adkos_user::entry!(main);
 const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
+/// The sectors a GPT takes at each end of a disk: the protective MBR or
+/// the backup header, a header, and 128 entries.
+const GPT_SECTORS: u64 = 34;
 
-/// The sizes in sectors of the install image's ESP and of the base slot it
-/// booted, which every installed disk copies.
+/// Where the install image's ESP and the base slot it booted lie on its
+/// own disk, the `disk`th found; every installed disk copies them.
 #[derive(Clone, Copy)]
 struct Image {
-    esp: u64,
-    slot: u64,
+    disk: usize,
+    esp: Extent,
+    slot: Extent,
+}
+
+#[derive(Clone, Copy)]
+struct Extent {
+    first: u64,
+    sectors: u64,
+}
+
+/// The disks attached, with the client of each, and the install image.
+struct Attached {
+    disks: Vec<Found>,
+    clients: Vec<block::Client>,
+    image: Option<Image>,
 }
 
 fn main(argument: u64) -> u64 {
-    let (disks, image) = find(argument & 0xff, argument >> 8);
-    serve(&disks, image)
+    serve(&find(argument & 0xff, argument >> 8))
 }
 
 /// The disks among the first `count` that answer, each named by its bus and
 /// order on it, and the install image found on the one that holds the base
 /// slot whose token is `token`.
-fn find(count: u64, token: u64) -> (Vec<Found>, Option<Image>) {
+fn find(count: u64, token: u64) -> Attached {
     let mut found: Vec<Found> = Vec::new();
+    let mut clients = Vec::new();
     let mut image = None;
     for index in 0..count.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
@@ -64,7 +84,7 @@ fn find(count: u64, token: u64) -> (Vec<Found>, Option<Image>) {
         if write!(name, "{}{order}", bus_name(identity.bus)).is_err() {
             continue;
         }
-        let own = image_on(&client, sectors, token);
+        let own = image_on(&client, sectors, token, found.len());
         image = image.or(own);
         found.push(Found {
             name,
@@ -72,12 +92,17 @@ fn find(count: u64, token: u64) -> (Vec<Found>, Option<Image>) {
             identity,
             own: own.is_some(),
         });
+        clients.push(client);
     }
-    (found, image)
+    Attached {
+        disks: found,
+        clients,
+        image,
+    }
 }
 
 /// Answers the shell until its channel closes.
-fn serve(disks: &[Found], image: Option<Image>) -> u64 {
+fn serve(attached: &Attached) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
     let levels = (install::SINCE, install::SINCE);
@@ -94,9 +119,9 @@ fn serve(disks: &[Found], image: Option<Image>) -> u64 {
             Err(_) => return 1,
         };
         let sent = match Request::decode(&header, body, &[], level) {
-            Ok(Request::Disks(_)) => answer_disks(&header, disks, level),
+            Ok(Request::Disks(_)) => answer_disks(&header, &attached.disks, level),
             Ok(Request::Install(request)) => {
-                let answer = plan(&request, disks, image);
+                let answer = plan(&request, attached);
                 answer_install(&header, answer.as_ref(), level)
             }
             Ok(_) | Err(wire::Error::Method) => {
@@ -133,32 +158,131 @@ fn answer_disks(
     protocol::answer(SHELL, header, Ok(&response), level)
 }
 
-/// Where the partitions go on the disk `request` names, once it is
-/// confirmed unless `dry`; even `dry` refuses a disk the person cannot
-/// confirm. Writing them comes in the next step of the
-/// installer, so a confirmed install answers `failed` for now.
+/// Installs on the disk `request` names once it is confirmed, and answers
+/// where the partitions went; with `dry`, only where they would go. Even
+/// `dry` refuses a disk the person cannot confirm.
 fn plan(
     request: &InstallRequest<'_>,
-    disks: &[Found],
-    image: Option<Image>,
+    attached: &Attached,
 ) -> Result<[(u64, u64); KINDS.len()], Failure> {
-    let disk = disks
+    let (index, disk) = attached
+        .disks
         .iter()
-        .find(|disk| disk.name.as_bytes() == request.name.0.as_bytes())
+        .enumerate()
+        .find(|(_, disk)| disk.name.as_bytes() == request.name.0.as_bytes())
         .ok_or(Failure::NotFound)?;
     if disk.own {
         return Err(Failure::Own);
     }
-    let image = image.ok_or(Failure::Failed)?;
-    let layout = layout(disk.sectors, image.esp, image.slot).ok_or(Failure::TooSmall)?;
-    let expected = disk.confirmation(disks).ok_or(Failure::Alike)?;
+    let image = attached.image.ok_or(Failure::Failed)?;
+    let blank = parts(
+        disk.sectors,
+        image.esp.sectors,
+        image.slot.sectors,
+        [[0; 16]; PARTITIONS],
+    );
+    let planned = blank
+        .and_then(|blank| layout(&blank, &mut [0; installed::TABLE]))
+        .ok_or(Failure::TooSmall)?;
+    let expected = disk.confirmation(&attached.disks).ok_or(Failure::Alike)?;
     if request.dry {
-        return Ok(layout);
+        return Ok(planned);
     }
     if !confirms(expected, request.confirmation.0) {
         return Err(Failure::Unconfirmed);
     }
-    Err(Failure::Failed)
+    let (Some(from), Some(to)) = (
+        attached.clients.get(image.disk),
+        attached.clients.get(index),
+    ) else {
+        return Err(Failure::Failed);
+    };
+    write(from, (to, disk.sectors), image).ok_or(Failure::Failed)
+}
+
+/// Writes an installed disk on `to`, of `sectors`, from the install image
+/// on `from`, and answers where its partitions went. It first erases the
+/// GPT at both ends and writes the new one last, so a disk cut off midway
+/// holds no partition: it is installed again.
+fn write(
+    from: &block::Client,
+    (to, sectors): (&block::Client, u64),
+    image: Image,
+) -> Option<[(u64, u64); PARTITIONS]> {
+    let mut random = [[0; 16]; PARTITIONS + 1];
+    entropy(random.as_flattened_mut()).ok()?;
+    let [guid, uniques @ ..] = random.map(unique);
+    let installed = parts(sectors, image.esp.sectors, image.slot.sectors, uniques)?;
+    let mut entries = [0; installed::TABLE];
+    let written = layout(&installed, &mut entries)?;
+    let [esp, slot_a, slot_b, staging, data] = written;
+    let erased = clear(to, 0, GPT_SECTORS, &[])
+        && clear(to, sectors.checked_sub(GPT_SECTORS)?, GPT_SECTORS, &[])
+        && to.flush();
+    let copied = erased
+        && copy(from, image.esp.first, (to, esp.0), image.esp.sectors)
+        && copy(from, image.slot.first, (to, slot_a.0), image.slot.sectors)
+        && clear(to, slot_b.0, 1, &[])
+        && clear(to, staging.0, area::SECTORS as u64, &[])
+        && clear(to, data.0, area::SECTORS as u64, area::SCRATCH)
+        && to.flush();
+    if !copied {
+        return None;
+    }
+    installed::seal(
+        &mut Whole {
+            client: to,
+            sectors,
+        },
+        &entries,
+        guid,
+    )?;
+    to.flush().then_some(written)
+}
+
+/// Copies `sectors` from `first` on `from` to `at` on `to`.
+fn copy(from: &block::Client, first: u64, (to, at): (&block::Client, u64), sectors: u64) -> bool {
+    let mut chunk = [0; MAX_BYTES];
+    pieces(sectors).all(|(done, bytes)| {
+        let (Some(piece), Some(source), Some(target)) = (
+            chunk.get_mut(..bytes),
+            first.checked_add(done),
+            at.checked_add(done),
+        ) else {
+            return false;
+        };
+        from.transfer(false, source, piece) && to.transfer(true, target, piece)
+    })
+}
+
+/// Writes `start` and then zeros over `sectors` from `first` on `to`.
+fn clear(to: &block::Client, first: u64, sectors: u64, start: &[u8]) -> bool {
+    let mut chunk = [0; MAX_BYTES];
+    let Some(head) = chunk.get_mut(..start.len()) else {
+        return false;
+    };
+    head.copy_from_slice(start);
+    pieces(sectors).all(|(done, bytes)| {
+        let (Some(piece), Some(target)) = (chunk.get_mut(..bytes), first.checked_add(done)) else {
+            return false;
+        };
+        let written = to.transfer(true, target, piece);
+        chunk.fill(0);
+        written
+    })
+}
+
+/// The pieces of `sectors`, each at most one transfer: the sectors before
+/// it and its bytes.
+fn pieces(sectors: u64) -> impl Iterator<Item = (u64, usize)> {
+    let most = MAX_SECTORS as u64;
+    (0..sectors).step_by(MAX_SECTORS).map(move |done| {
+        let count = sectors.saturating_sub(done).min(most);
+        (
+            done,
+            usize::try_from(count).unwrap_or(0).saturating_mul(SECTOR),
+        )
+    })
 }
 
 fn answer_install(
@@ -190,24 +314,31 @@ fn text(bytes: &[u8]) -> &str {
     core::str::from_utf8(bytes).unwrap_or_default()
 }
 
-/// The install image on the disk behind `client`, if its GPT lists the base
-/// slot whose token is `token` and a sole ESP, which makes it the install
-/// image's own disk. No slot has the token 0.
-fn image_on(client: &block::Client, sectors: u64, token: u64) -> Option<Image> {
+/// The install image on the disk behind `client`, the `disk`th found, if
+/// its GPT lists the base slot whose token is `token` and a sole ESP, which
+/// makes it the install image's own disk. No slot has the token 0.
+fn image_on(client: &block::Client, sectors: u64, token: u64, disk: usize) -> Option<Image> {
     let mut buffer = alloc::vec![0; TABLE_BUFFER];
-    let mut disk = Whole { client, sectors };
-    let table = Table::load(&mut disk, &mut buffer)?;
+    let mut whole = Whole { client, sectors };
+    let table = Table::load(&mut whole, &mut buffer)?;
     let (_, slot) = table.slots().find(|(_, slot)| slot.token() == token)?;
     let esp = table.sole(ESP)?;
     Some(Image {
-        esp: size(&esp)?,
-        slot: size(&slot)?,
+        disk,
+        esp: extent(&esp)?,
+        slot: extent(&slot)?,
     })
 }
 
-/// How many sectors `partition` takes.
-fn size(partition: &Partition) -> Option<u64> {
-    partition.last.checked_sub(partition.first)?.checked_add(1)
+fn extent(partition: &Partition) -> Option<Extent> {
+    let sectors = partition
+        .last
+        .checked_sub(partition.first)?
+        .checked_add(1)?;
+    Some(Extent {
+        first: partition.first,
+        sectors,
+    })
 }
 
 /// A whole disk, read and written one sector at a time.

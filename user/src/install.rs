@@ -2,7 +2,8 @@
 //! disk, and where the partitions of an installed disk go
 //! ([installer](../../docs/installer.md)).
 
-use adkos_gpt::installed::{self, PARTITIONS, Part, STAGING_BLOCKS};
+use adkos_gpt::Slot;
+use adkos_gpt::installed::{self, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::install::MAX_NAME;
 use adkos_serve::block::{Identity, shown};
 
@@ -73,28 +74,54 @@ pub fn confirms(expected: &[u8], typed: &str) -> bool {
     !expected.is_empty() && expected.iter().map(|&byte| shown(byte)).eq(typed.bytes())
 }
 
-/// Where each partition of [`KINDS`] starts and how many sectors it takes
-/// on a disk of `sectors`, for an ESP of `esp` sectors and base slots of
-/// `slot`, the data partition taking the rest. `None` when the disk is too
-/// small.
+/// The partitions of an installed disk of `sectors`, in the order of
+/// [`KINDS`]: an ESP of `esp` sectors, base slots of `slot` sectors and at
+/// least [`SLOT_BLOCKS`], staging, and the data partition taking the rest,
+/// with `uniques` as their unique GUIDs and base slot A confirmed, so the
+/// disk boots it. `None` when the disk is too small.
 #[must_use]
-pub fn layout(sectors: u64, esp: u64, slot: u64) -> Option<[(u64, u64); PARTITIONS]> {
-    let sizes = [esp, slot, slot, STAGING_BLOCKS];
-    let data = installed::rest(sectors, sizes)?;
+pub fn parts(
+    sectors: u64,
+    esp: u64,
+    slot: u64,
+    uniques: [[u8; 16]; PARTITIONS],
+) -> Option<[Part; PARTITIONS]> {
+    let slot = slot.max(SLOT_BLOCKS);
+    let data = installed::rest(sectors, [esp, slot, slot, STAGING_BLOCKS])?;
     let blocks = [esp, slot, slot, STAGING_BLOCKS, data];
-    let parts = blocks.map(|blocks| Part {
+    let mut parts = blocks.map(|blocks| Part {
         blocks,
         unique: [0; 16],
         attributes: 0,
     });
-    let mut entries = [0; installed::TABLE];
-    let (starts, _) = installed::table(&mut entries, &parts)?;
+    for (part, unique) in parts.iter_mut().zip(uniques) {
+        part.unique = unique;
+    }
+    parts[1].attributes = CONFIRMED.attributes(0);
+    Some(parts)
+}
+
+/// Fills `entries` with `parts` and answers where each starts and how many
+/// sectors it takes.
+#[must_use]
+pub fn layout(
+    parts: &[Part; PARTITIONS],
+    entries: &mut [u8; installed::TABLE],
+) -> Option<[(u64, u64); PARTITIONS]> {
+    let (starts, _) = installed::table(entries, parts)?;
     let mut layout = [(0, 0); PARTITIONS];
-    for ((place, first), blocks) in layout.iter_mut().zip(starts).zip(blocks) {
-        *place = (first, blocks);
+    for ((place, first), part) in layout.iter_mut().zip(starts).zip(parts) {
+        *place = (first, part.blocks);
     }
     Some(layout)
 }
+
+const CONFIRMED: Slot = Slot {
+    priority: 1,
+    tries: 0,
+    successful: true,
+    trying: false,
+};
 
 #[cfg(test)]
 mod tests;

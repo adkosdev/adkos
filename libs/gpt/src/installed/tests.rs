@@ -4,7 +4,7 @@ use core::ops::Range;
 use std::vec;
 use std::vec::Vec;
 
-use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table};
+use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table, unique};
 use crate::{BLOCK, Disk, Header, TABLE_BUFFER, Table};
 
 struct Memory(Vec<u8>);
@@ -159,4 +159,12 @@ fn an_install_image_lays_out_only_its_first_partitions() {
     assert_eq!(table(&mut entries, &[]), None);
     let too_many = [all[0]; PARTITIONS + 1];
     assert_eq!(table(&mut entries, &too_many), None);
+}
+
+#[test]
+fn a_unique_guid_is_marked_random() {
+    let guid = unique([0xff; 16]);
+    assert_eq!(guid[7], 0x4f);
+    assert_eq!(guid[8], 0xbf);
+    assert_eq!(unique([0; 16])[7..9], [0x40, 0x80]);
 }
