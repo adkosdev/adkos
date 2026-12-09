@@ -88,14 +88,14 @@ system pauses the system until it restarts, instead of crashing it.
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
-- `x86_64` first; then `aarch64`, first on QEMU `virt` and then on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64`, after the four stages of the roadmap (roadmap item 26).
+- `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
 - Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only.
 
 ## Real hardware first
 
 QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
-the test machine from stage 2 and on several machines in stage 4:
+the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
 - **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
@@ -113,7 +113,7 @@ the test machine from stage 2 and on several machines in stage 4:
 - **Test a matrix, not a machine.** Boot scenarios cover several CPU models
   (with and without x2APIC), memory sizes above and below 4 GiB, several CPU
   counts and machines without ACPI. Real machines are tested from USB, on the
-  [test machine](roadmap.md#test-machine) from stage 2 of the roadmap.
+  [reference machines](roadmap.md#reference-machines) from stage 1 of the roadmap.
 
 ## Hardware model: generic parts
 

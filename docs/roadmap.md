@@ -4,12 +4,15 @@ Part of the [foundations](FOUNDATIONS.md).
 
 The base is finished in four stages, in this order: the real technical debt,
 the base complete in QEMU, the server platforms, and real hardware. A stage is
-closed only when its exit criterion is met and its full review is done (see
-[Quality and verification](FOUNDATIONS.md#quality-and-verification)); then the next one
-starts. One thing does not wait:
-a [test machine](#test-machine) runs alongside from stage 2, because emulators
-hide timing, firmware and ACPI bugs. What is built on top of the base comes
-after the four stages.
+closed only when its exit criterion is met and its closing checks are done:
+the full review of the debt and the documentation, a test mode report from
+every [reference machine](#reference-machines), since emulators hide timing,
+firmware and ACPI bugs, and a review that tries to break `main`, made by a
+reviewer other than the authors of the code, with its findings fixed (see
+[Quality and verification](FOUNDATIONS.md#quality-and-verification)); then the
+next one starts. Each exit is written when its stage starts; what does not
+block it moves to the next stage as a row of [Known debt](debt.md#known-debt).
+What is built on top of the base comes after the four stages.
 
 ## Done
 
@@ -104,7 +107,14 @@ text (started: [guarantees](guarantees.md) lists them with their tests and
 
 **Critical debt from later items**, done in this stage ahead of the rest of those items, except what only closes on disks the installer makes: the loader signed for UEFI Secure Boot with a key of each machine's own ([Secure Boot](secure-boot.md)), and the machine secret sealed to the measured loader, PCR 7 and no boot options; the loader taking over the IOMMU at ExitBootServices, with RMRR mappings for the firmware's own devices, and the kernel adopting its AMD-Vi tables, and a boot refused when the ACPI tables list a PCI segment other than 0; the key list version and security floor kept in a TPM NV index only the loader can write, with the seal depending on them; a seal policy that needs a secret a device on a discrete TPM's bus does not have, sealing through an encrypted session and the boot counter read through an authenticated one (all from item 11); and ECAM on segment 0 with ACS read and enabled, and no DMA for a device that shares a group with another whose ports lack it (from item 19).
 
-**Exit**: items 1 to 4, the critical debt from later items and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
+**Test mode on as many machines as possible**, also in this stage: the
+`selftest` boot option reaches the keyboard, the screen and a USB stick for its
+report on as many physical and virtual machines as it can (every xHCI
+controller, USB 3 hubs, a PS/2 keyboard found through ACPI, framebuffers in any
+pixel format), and every rule relaxed to reach more hardware is relaxed only
+in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
+
+**Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the release index gaps
 and the TPM bus rows that only the installer can close, which become the
 first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass and the nightly run is
@@ -112,31 +122,77 @@ clean seven nights in a row.
 
 ## Stage 2: the base complete in QEMU
 
-The whole base on `x86_64`, checked in QEMU.
+The whole base on `x86_64`, checked in QEMU, with `aarch64` following it in
+QEMU from this stage on, so that no part of the base is written for one
+architecture and rewritten for the next.
 
-It starts with what of the stage 1 critical debt only closes on disks the installer makes (the first part of item 10, as [installer](installer.md) designs it), then a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
+**Before the rewrites.** The stage opens with what of the stage 1 critical
+debt only closes on disks the installer makes (the first part of item 10, as
+[installer](installer.md) designs it), then with work that the rewrites below
+would otherwise have to do twice:
 
-5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
+- An audit for hidden doors: connections nobody asked for, keys fixed in the
+  code, debug or test paths that skip a security check outside test mode, and
+  any path through which the base, a service or the machine's owner could read
+  a user's data. Each finding is fixed with a regression test, or becomes a row
+  of [Known debt](debt.md#known-debt).
+- Reproducible builds with vendored host crates: two builds of the same commit
+  give the same bytes, and the build takes a stored profile as an input, so
+  profile-guided optimisation (PGO) stays reproducible.
+- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: timer
+  calibration from CPUID leaf 0x15 or the HPET instead of the PIT, PCI
+  configuration only through ECAM with the `0xcf8`/`0xcfc` ports gone from the
+  kernel and the loader, and the serial console found through the ACPI SPCR
+  table, as an MMIO or port UART, instead of COM1 at a fixed port. The PS/2
+  keyboard stays until another path exists.
+- Every architecture prepared: the memory map constants and the DMA barriers
+  moved into each architecture's layer, `riscv64` added to the portable lint
+  beside `aarch64`, and [architecture](architecture.md) updated.
+- The shell rebuilt to the design of [shell](shell.md).
+
+**Formats first.** The rest of the stage runs in two parts. Part A fixes what
+cannot be changed once data or programs depend on it: the boundary study
+below, the stable IDL of item 6, the final on-disk format of item 8, and the
+formats of the signed profile, key slots and updates of items 10 and 11. Each
+format is reviewed by a reviewer other than its authors before it is frozen,
+and part A closes when all of them are frozen. Part B then builds on them:
+items 5, 7, 9, 12, 13 and 14 and the rest of items 10 and 11. A format changed
+in part B is a new format version, never an edit of a frozen one.
+
+**`aarch64` in QEMU.** By the end of the stage, the kernel boots on QEMU
+`virt` through UEFI, with the GIC, the generic timer, PSCI and a PL011 UART
+found through the firmware's tables, reaches the shell and runs in `ci-full`
+the boot scenarios that need no device DMA. The SMMUv3 driver, with one DMA
+domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
+in stage 3.
+
+Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
+
+5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
 6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, and `compute` by drivers on top of the base.
 7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`; user stacks sized by the program instead of fixed.
-8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format with 4 KiB blocks and 32-byte keyed tags on sealed volumes, made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory, the unkeyed hash of old volumes, the linear search for free inodes and a first setup that a power loss leaves unmountable.
+8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format with 4 KiB blocks and 32-byte keyed tags on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory, the unkeyed hash of old volumes, the linear search for free inodes and a first setup that a power loss leaves unmountable.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app; [scripts](shell.md#scripts) in the shell's own language, run by hand or scheduled under `svc`, for server administration; the device phrase and owners of [authority](authority.md), with the phrase replacing the disk's recovery code; removing a user and resetting the machine destroy a key held in the TPM, as Apple and Android erase, so that neither the phrase nor any other secret opens what they erased; each user's recovery key printable and replaceable; disk slots for every user, rewritten when a password changes, and no fixed limit of unlocked users. An installer first asks for a normal or an advanced installation. The normal one is short and needs no technical knowledge: it checks the machine and, when the IOMMU or the TPM is off, explains on the screen how to turn it on in the firmware setup; when either is missing, it says the machine is below the [hardware minimums](FOUNDATIONS.md#hardware-target) and stops; then it picks the disk, shows the device phrase and asks for three of its words at random, and offers to create the first user, who becomes the owner, or to go on without users, the phrase then acting as owner. The advanced one adds fine settings (slot and volume sizes, network, keyboard layout) for those who need them, but never goes below the security minimums: the disk is always encrypted (`files` never mounts a plain volume), and the installer refuses a machine without a TPM and an IOMMU, as item 11 then makes every boot do. A server installs from a profile signed by an administrator's key, with no screens, and shows its phrase once on the serial console.
-11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; reproducible builds with vendored host crates; keys as kernel objects behind a key service; the loader signed for UEFI Secure Boot; the TPM's dictionary-attack counters; the loader taking over the IOMMU before ExitBootServices, with the RMRR mappings the boot display and USB controllers need, and passing its randomness to the kernel in the boot information; a machine without a TPM 2.0, a [hardware minimum](FOUNDATIONS.md#hardware-target), refused, after AMD firmware TPMs are driven and with a message on the screen that says why a boot is refused or limited and how to turn the IOMMU or the TPM on. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system. The loader's signature, its IOMMU takeover, the TPM binding of the floor and the TPM bus are critical debt, done in stage 1, except what only closes on disks the installer makes, which opens stage 2.)
-12. Measurement first: steps 1 and 2 of the [performance path](architecture.md#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it, with programs' read-only data protected after relocation and vector state saved per process. IPC is measured on the [test machine](#test-machine), with the system started on one CPU (a boot option this item adds), against a numeric target: the median round trip of a call and its reply between two processes within twice the round trip (call plus reply-receive, about twice the per-message figure of step 1) of seL4's own IPC benchmark on the same CPU, and below the median round trip of a pipe ping-pong between two Linux processes pinned to one core on the same machine. The item is done when the measurement runs and the gap is recorded; the direct switch from caller to server without the scheduler (step 4) and adaptive polling per CPU (step 7) close it in item 17, and stage 3 closes only when the target is met. Efficiency is measured too: a scenario that boots in 64 MiB, and in the least memory the firmware allows, reports the memory in use and sets the memory target of the smallest server profile, and the wakeups per second of an idle system are counted.
+11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; keys as kernel objects behind a key service; the loader signed for UEFI Secure Boot; the TPM's dictionary-attack counters; the loader taking over the IOMMU before ExitBootServices, with the RMRR mappings the boot display and USB controllers need, and passing its randomness to the kernel in the boot information; a machine without a TPM 2.0, a [hardware minimum](FOUNDATIONS.md#hardware-target), refused, after AMD firmware TPMs are driven and with a message on the screen that says why a boot is refused or limited and how to turn the IOMMU or the TPM on. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system. The loader's signature, its IOMMU takeover, the TPM binding of the floor and the TPM bus are critical debt, done in stage 1, except what only closes on disks the installer makes, which opens part A of stage 2.)
+12. Measurement first: steps 1 and 2 of the [performance path](architecture.md#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, among them AES-XTS for the disk through the vector AES instructions (VAES) where the CPU has them, AES-NI otherwise and the constant-time circuit as the fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it, with programs' read-only data protected after relocation and vector state saved per process. IPC is measured on one of the [reference machines](#reference-machines), with the system started on one CPU (a boot option this item adds), against a numeric target: the median round trip of a call and its reply between two processes within twice the round trip (call plus reply-receive, about twice the per-message figure of step 1) of seL4's own IPC benchmark on the same CPU, and below the median round trip of a pipe ping-pong between two Linux processes pinned to one core on the same machine. The item is done when the measurement runs and the gap is recorded; the direct switch from caller to server without the scheduler (step 4) and adaptive polling per CPU (step 7) close it in item 17, and stage 3 closes only when the target is met. Efficiency is measured too: a scenario that boots in 64 MiB, and in the least memory the firmware allows, reports the memory in use and sets the memory target of the smallest server profile, and the wakeups per second of an idle system are counted.
 13. Deeper verification: the `unsafe` blocks outside the three allowed places moved into them, and the coverage gaps of [Known debt](debt.md#known-debt) closed (Kani bounds, the Loom pair, leak detection, the KASAN quarantine, coverage of the user runtime and timing checks for every primitive that handles a secret and is meant to run in constant time); a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://doi.org/10.1145/3731569.3764856) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 14. Steps 1 to 3 of the capsule work ([capsules](capsules.md#order-of-work): the manifest, the session applying a profile's routes and quotas, and the `launch` protocol) and a minimal `adk` on cargo: `new` with the `service` template, `build`, `test` and `run` in QEMU, with errors that name the manifest line to change, as designed in [developing](developers.md). Each template is a working example, and CI builds, tests and runs all of them, so they never drift from the base. The `driver` template comes with the device manager of item 15, the `app` and `kiosk` templates with the compositor and UI toolkit of item 25, and the host simulator, `sign` and the rest of `adk` with item 24.
 
-**Exit**: the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
+**Exit**: the work before the rewrites done; part A's formats frozen after their review; the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
 first](architecture.md#real-hardware-first); the nightly run is clean seven nights in a
 row; the benchmark baseline and the IPC gap to the target of item 12 are
-recorded; no critical debt is open.
+recorded; `aarch64` boots on QEMU `virt` and passes its scenarios in `ci-full`;
+no critical debt is open.
 
-## Test machine
+## Reference machines
 
-From stage 2 on, one physical `x86_64` machine with UEFI, an IOMMU and a TPM
-boots `main` from USB every week and runs the scenarios that fit it. What
+From stage 1 on, a set of physical machines (today a laptop, a tower and a
+mini PC, all `x86_64`, and an `aarch64` machine once one is available) boots
+`main` from USB in test mode, and every stage closes with a test mode report
+from each of them. From stage 2 on, one of them with UEFI, an IOMMU and a TPM
+also boots `main` every week and runs the scenarios that fit it. What
 fails there is recorded in Known debt, as critical when it meets the
 definition in [Known debt](debt.md#known-debt).
 
@@ -151,7 +207,8 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 
 **Exit**: items 15 to 18 done; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
-clock that does not drift over a day); KVM, Firecracker and Cloud Hypervisor
+clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
+server scenarios, with its drivers' DMA through SMMUv3; KVM, Firecracker and Cloud Hypervisor
 run in CI, and Hyper-V, VMware and AWS Nitro are checked by hand to close the stage;
 no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC target of item 12 is met; no critical debt is open.
 
@@ -175,6 +232,6 @@ measured on them and recorded; no critical debt is open.
 23. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
 24. The rest of the `adk` tool, on top of the minimal version of item 14: the host simulator, `sign` and the other commands designed in [developing](developers.md); the capsule lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
 25. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
-26. Second and third architectures: `aarch64` with Devicetree and ACPI, first on QEMU `virt` and then on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target) (UEFI firmware, GIC, generic timer, PL011 serial, PSCI, SMMUv3), with pointer authentication and branch target identification; then `riscv64` (SBI, PLIC and AIA, the RISC-V IOMMU).
+26. Second and third architectures on hardware: `aarch64`, already in QEMU from stages 2 and 3, with Devicetree beside ACPI, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target) (UEFI firmware, GIC, generic timer, PL011 serial, PSCI, SMMUv3), with pointer authentication and branch target identification; then `riscv64` (SBI, PLIC and AIA, the RISC-V IOMMU).
 27. A minimal POSIX layer as an optional capsule outside the base: an API for porting C and Rust programs (files, sockets, time, and threads once the base has threads in user space), translated to the base's protocols and confined to the capsule's capabilities. It is not Linux, emulates no Linux ABI or system calls, and adds no `fork`, signals or global namespace to the base ([left out on purpose](FOUNDATIONS.md#native-applications)).
 28. The official store, used from the shell first: the base shell searches, installs, updates, rolls back and removes apps with the actions of `pkg` ([shell](shell.md#packages-and-adk)), with no other tool and no desktop, and a graphical store comes later as a capsule without privileges over the protocol that `pkg` uses. The official source is the one the default profile names, run by the project on its own servers, where anyone who passes publisher verification (below) may publish. It is never the only one allowed: by default any user installs apps and adds other sources, with a warning, since every capsule is isolated, and a profile may fix the list, as a managed device or a future parental control does ([profiles](capsules.md#profiles)). One app has one listing: publishers pass a verification, designed with this item, that at least proves their domain or code host account, as Flathub does, and they pay nothing; short names are unique, generic words belong to no one, a person decides on a name close to an existing one, and an installed app follows its identifier and key, never its name again. The store runs the automatic checks and a person reviews what they cannot catch, as [updates](updates.md#for-developers) says. Closed source apps are allowed and labelled as the publisher's binary.
