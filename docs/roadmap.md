@@ -278,15 +278,26 @@ WASI runtimes elsewhere:
 - Ahead of time only, never just in time: no process ever turns pages it
   wrote into code. A module is compiled to native code by Cranelift,
   Wasmtime's optimising compiler, when its package is installed, in a base
-  service of its own that treats the module as untrusted input. The service
-  signs the code with a key of the machine sealed in the TPM, bound to the
-  package and capsule it was compiled for, and the kernel maps it executable
-  only after checking that signature, as it does for a signed program image.
-  A module that arrives while a program runs goes to the same service; where
-  it cannot be compiled and signed, it runs in Pulley, Wasmtime's interpreter,
-  which needs no executable pages. The service and its key get a review that
-  tries to break them, as the boundary of stage 2 does, and their own tests in
-  [guarantees](guarantees.md).
+  service of its own that holds no handle but the module it reads and the
+  code it writes, and treats the module as untrusted input. The service tags
+  the code with HMAC-SHA512 under a 256-bit key of the machine that the TPM
+  never guards alone (derived, as the disk key is, from what the TPM seals
+  and a factor it does not hold), over the hashes of the module and the code,
+  the package and capsule it was compiled for, the compiler's version and the
+  CPU features it used. The kernel maps such code executable only into a
+  WebAssembly capsule instance of the package and capsule the tag names,
+  never as a program image, and refuses code from a compiler version below a
+  floor that a fix of Cranelift raises, so the affected modules are compiled
+  again.
+- This adds to the trusted base: Cranelift is trusted to compile safe code,
+  since a miscompiled module could leave Wasmtime's sandbox, though only into
+  its own process and grants; and a compromised service could tag any code,
+  which still runs only as a WASI program with that program's grants. Both
+  get a review that tries to break them, as the boundary of stage 2 does, and
+  their own tests in [guarantees](guarantees.md).
+- A module that arrives while a program runs goes to the same service. Where
+  it cannot be compiled and tagged, as in test mode, which opens no key, it
+  runs in Pulley, Wasmtime's interpreter, which needs no executable pages.
 - Bulk reads and writes go through the same lanes as native programs, so a
   WASI program's I/O takes the same path as a native one's.
 
