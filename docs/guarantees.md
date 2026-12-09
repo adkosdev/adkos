@@ -353,6 +353,8 @@ the shared check once instead of every scenario.
   `libs/iommu/src/tests.rs::only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one`,
   `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
   `scenario boots_the_install_image`.
+- The install image does the same, so it installs on a machine without an
+  IOMMU, which `sys/machine` reports: `scenario boots_the_install_image`.
 
 ## Proofs and fuzzing
 

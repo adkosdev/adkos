@@ -114,6 +114,9 @@ pub trait Platform: Write + pci::Config {
     /// The `no-iommu` install mode: DMA for every device on a machine
     /// without an IOMMU, while a machine with one keeps every rule.
     fn allow_dma_without_iommu(&mut self);
+    /// Whether the firmware lists an IOMMU, and whether every unit remaps
+    /// interrupts.
+    fn iommu(&mut self) -> (bool, bool);
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
@@ -183,7 +186,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let mode = mode(boot.command_line, boot.install_image, boot.install_mode);
     let selftest = mode == Mode::SelfTest;
     warn_of_mode(platform, selftest, boot.install_mode)?;
-    if boot.install_mode == Some(adkos_bootinfo::NO_IOMMU) {
+    if mode == Mode::Install || boot.install_mode == Some(adkos_bootinfo::NO_IOMMU) {
         platform.allow_dma_without_iommu();
     }
     let summary = MemorySummary::of(boot.memory);
@@ -746,6 +749,17 @@ fn claim(
     claimed
 }
 
+/// Keeps what the boot archive, the loader and the machine tell programs:
+/// the programs and their keys, the release, the Secure Boot state, the
+/// event log, the loader and `machine`.
+fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Machine) {
+    let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
+    system.programs(boot.initrd, program_keys);
+    system.keep_release(boot.release);
+    system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
+    system.keep_machine(machine);
+}
+
 fn start_drivers(
     platform: &mut impl Platform,
     boot: &Boot<'_>,
@@ -776,6 +790,7 @@ fn start_drivers(
         &functions,
         serial_console(mode),
     );
+    let machine = process::Machine::new(tpm.is_some(), platform.iommu());
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -785,10 +800,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         terminal(system, keys, reader, serial_console(mode));
-        let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
-        system.programs(initrd, program_keys);
-        system.keep_release(boot.release);
-        system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
+        keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -1802,6 +1814,10 @@ mod tests {
 
         fn only_relaxed(&mut self, _: &process::Pci) -> bool {
             self.dma == DmaRules::Relaxed && self.iommu.is_none()
+        }
+
+        fn iommu(&mut self) -> (bool, bool) {
+            (self.iommu.is_some(), self.iommu.is_some())
         }
 
         fn allow_dma_without_iommu(&mut self) {

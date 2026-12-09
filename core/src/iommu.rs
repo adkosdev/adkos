@@ -360,6 +360,13 @@ pub fn mark_present(parsed: bool) {
     }
 }
 
+/// Whether the firmware lists an IOMMU, and whether every unit remaps
+/// interrupts.
+pub fn found() -> (bool, bool) {
+    let state = IOMMU.lock();
+    (state.present, state.remapping)
+}
+
 /// Whether `pci` would get no DMA in a normal boot, and gets it only
 /// because test mode relaxed the rules.
 pub fn only_relaxed(pci: &Pci) -> bool {

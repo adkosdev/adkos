@@ -193,6 +193,16 @@ impl System {
                     let (keys, floor) = (release.keys, release.floor);
                     let _ = writeln!(out, "name=release keys={keys} floor={floor}");
                 }
+                if let Some(machine) = self.machine {
+                    let answer = |found: bool| if found { "yes" } else { "no" };
+                    let _ = writeln!(
+                        out,
+                        "name=machine tpm={} iommu={} remapping={}",
+                        answer(machine.tpm),
+                        answer(machine.iommu),
+                        answer(machine.remapping)
+                    );
+                }
                 if let Some(state) = self.secure_boot {
                     let (enabled, setup) = (state.enabled, state.setup_mode);
                     let log = self.event_log.len();

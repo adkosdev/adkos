@@ -400,6 +400,32 @@ pub struct System {
     secure_boot: Option<adkos_bootinfo::SecureBoot>,
     event_log: &'static [u8],
     loader: &'static [u8],
+    machine: Option<Machine>,
+}
+
+/// What `sys/machine` shows: whether the machine has the TPM and the IOMMU
+/// the base requires, which the installer checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    /// A TPM 2.0 the kernel found and passes to `users`.
+    pub tpm: bool,
+    /// An IOMMU the firmware lists.
+    pub iommu: bool,
+    /// Whether every IOMMU unit remaps interrupts, which DMA needs.
+    pub remapping: bool,
+}
+
+impl Machine {
+    /// A machine with a TPM if `tpm`, and an IOMMU and interrupt remapping
+    /// as [`crate::Platform::iommu`] reports them.
+    #[must_use]
+    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool)) -> Self {
+        Self {
+            tpm,
+            iommu,
+            remapping,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -440,6 +466,7 @@ impl System {
             secure_boot: None,
             event_log: &[],
             loader: &[],
+            machine: None,
         }
     }
 
@@ -593,6 +620,11 @@ impl System {
     /// which `sys/release` shows.
     pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
         self.release = release;
+    }
+
+    /// Keeps what `sys/machine` shows.
+    pub const fn keep_machine(&mut self, machine: Machine) {
+        self.machine = Some(machine);
     }
 
     /// Keeps the firmware's Secure Boot state, which `sys/secureboot`

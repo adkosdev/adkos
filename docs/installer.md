@@ -151,8 +151,11 @@ in QEMU, from a virtual disk.
 
 Asked to install on a disk, it:
 
-1. checks the machine: TPM 2.0 and IOMMU on, or it stops and says how to
-   turn them on (the screens come with the rest of item 10);
+1. checks the machine as the kernel's `sys/machine` describes it: a TPM
+   2.0, and in `strict` mode an IOMMU that remaps interrupts, while
+   `--no-iommu` is refused on a machine that has an IOMMU; otherwise it
+   stops and says how to turn them on (the screens come with the rest of
+   item 10);
 2. erases the GPT at both ends of the disk, copies its own ESP and the
    base slot it booted into slot A, clears the header of slot B and the
    staging area, and writes the data partition's scratch magic, the base
@@ -211,7 +214,9 @@ information names a mode it does not know. In `no-iommu` mode it warns on
 every boot, before the disk prompt (`no-iommu mode, not secure: any device
 or its driver can reach all memory`), and gives drivers DMA without an
 IOMMU only on a machine that has none: a machine with one keeps every
-rule of `strict`.
+rule of `strict`. The install image does the same, so it can install on
+such a machine; it opens no secret, and the slot it copies is checked
+against its signature on every boot.
 
 ## Disks made before the installer
 
@@ -275,7 +280,8 @@ Each step is a small pull request with its own scenario.
    `install disk`, which checks the confirmation and with `--dry` shows the
    partitions); writing the disk (done: the `boots_the_install_image`
    scenario installs on a second disk in QEMU and boots it to the first
-   boot's questions); and the machine checks. Refusing plain volumes and old seals (old
+   boot's questions); and the machine checks (done: `check sys`, and
+   `install disk` stops the same way). Refusing plain volumes and old seals (old
    seals, boot records and plain volumes done: `users` refuses the first
    two and `files` skips the last, see
    [Disks made before the installer](#disks-made-before-the-installer)).

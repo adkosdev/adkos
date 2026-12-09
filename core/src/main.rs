@@ -204,6 +204,10 @@ impl Platform for Machine {
         iommu::allow_without_iommu();
     }
 
+    fn iommu(&mut self) -> (bool, bool) {
+        iommu::found()
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16

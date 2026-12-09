@@ -194,6 +194,39 @@ pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     }))
 }
 
+/// Whether `line` is `check sys`, which says whether adkos can be installed
+/// on this machine.
+#[must_use]
+pub fn checks_the_machine(line: &str) -> bool {
+    line.split_whitespace().eq(["check", "sys"])
+}
+
+/// What stops an install on the machine that `records`, the answer to
+/// `sys/machine`, describes, and how to fix it: in `strict` mode, or in
+/// `no-iommu` mode if `no_iommu`. `None` when nothing does.
+#[must_use]
+pub fn machine_problem(records: &str, no_iommu: bool) -> Option<&'static str> {
+    let Some(machine) = records
+        .lines()
+        .find(|line| line.split(' ').next() == Some("name=machine"))
+    else {
+        return Some("the kernel does not say what the machine has");
+    };
+    let has = |field: &str| machine.split(' ').any(|pair| pair == field);
+    if !has("tpm=yes") {
+        Some("no TPM 2.0: turn it on in the firmware setup, often called TPM, PTT or fTPM")
+    } else if no_iommu && has("iommu=yes") {
+        Some("this machine has an IOMMU: install without --no-iommu")
+    } else if !no_iommu && (!has("iommu=yes") || !has("remapping=yes")) {
+        Some(
+            "no IOMMU with interrupt remapping: turn on VT-d or AMD-Vi in the firmware setup, \
+or install with --no-iommu on a machine that has none",
+        )
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Account {
     Create,
