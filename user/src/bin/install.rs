@@ -1,9 +1,10 @@
 //! Started by the `install` boot option in place of `files`, with its
 //! grants: the console, the shell's channel and the disks
 //! ([installer](../../../docs/installer.md)). Its argument is the number of
-//! disks and the token of the base slot the loader booted, as for `files`.
-//! It finds its own disk, the one holding that slot, and lists every disk on
-//! the console; installing on one comes with the `install` protocol.
+//! disks and the token of the base slot the loader booted, as for `files`,
+//! 0 when it booted the ESP files. It finds its own disk, the one holding
+//! that slot, and lists every disk on the console; installing on one comes
+//! with the `install` protocol.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -32,21 +33,25 @@ fn main(argument: u64) -> u64 {
             continue;
         };
         let own = holds_slot(&client, sectors, token);
-        let mut line = Text::<96>::new();
-        let shown = write!(
-            line,
-            "install disk={index} sectors={sectors} own={}",
-            if own { "yes" } else { "no" }
-        );
-        if shown.is_err() || write(CONSOLE, line.as_bytes()).is_err() {
+        if show(index, sectors, own).is_err() {
             return 1;
         }
     }
     0
 }
 
+/// Writes `install disk=<index> sectors=<sectors> own=<yes|no>` on the
+/// console.
+fn show(index: u64, sectors: u64, own: bool) -> Result<(), ()> {
+    let mut line = Text::<96>::new();
+    let own = if own { "yes" } else { "no" };
+    write!(line, "install disk={index} sectors={sectors} own={own}").map_err(drop)?;
+    write(CONSOLE, line.as_bytes()).map(drop).map_err(drop)
+}
+
 /// Whether the GPT of the disk behind `client` lists the base slot whose
-/// token is `token`, which makes it the install image's own disk.
+/// token is `token`, which makes it the install image's own disk. No slot
+/// has the token 0.
 fn holds_slot(client: &block::Client, sectors: u64, token: u64) -> bool {
     let mut buffer = alloc::vec![0; TABLE_BUFFER];
     let mut disk = Whole { client, sectors };
@@ -65,7 +70,9 @@ impl adkos_gpt::Disk for Whole<'_> {
         data.chunks_mut(BLOCK).zip(block..).all(|(chunk, at)| {
             let mut sector = [0; BLOCK];
             let read = self.client.transfer(false, at, &mut sector);
-            chunk.copy_from_slice(sector.get(..chunk.len()).unwrap_or_default());
+            for (to, from) in chunk.iter_mut().zip(sector) {
+                *to = from;
+            }
             read
         })
     }
@@ -73,10 +80,10 @@ impl adkos_gpt::Disk for Whole<'_> {
     fn write(&mut self, block: u64, data: &[u8]) -> bool {
         data.chunks(BLOCK).zip(block..).all(|(chunk, at)| {
             let mut sector = [0; BLOCK];
-            sector.get_mut(..chunk.len()).is_some_and(|start| {
-                start.copy_from_slice(chunk);
-                true
-            }) && self.client.transfer(true, at, &mut sector)
+            for (to, from) in sector.iter_mut().zip(chunk) {
+                *to = *from;
+            }
+            self.client.transfer(true, at, &mut sector)
         })
     }
 

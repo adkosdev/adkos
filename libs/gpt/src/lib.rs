@@ -183,9 +183,9 @@ pub struct Partition {
     pub attributes: u64,
 }
 
-/// The bits of a boot token: the loader names the slot on trial with it and
-/// `files` confirms only that slot, so a trial mark left by an earlier boot is
-/// never confirmed. 0 means no slot is on trial.
+/// The bits of a boot token: the loader names the slot it booted with it and
+/// `files` confirms only a trying slot with that token, so a trial mark left
+/// by an earlier boot is never confirmed. 0 means the ESP files booted.
 pub const TOKEN_BITS: u32 = 56;
 
 impl Partition {

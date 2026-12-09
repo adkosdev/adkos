@@ -145,7 +145,9 @@ pub struct Boot<'a> {
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
     pub program_keys: &'static [u8],
-    /// Token of the base slot on trial, handed to `files` so it confirms only that slot.
+    /// Token of the base slot booted, 0 for the ESP files: handed to `files`,
+    /// which confirms only a trying slot with it, or to `install`, which finds
+    /// its own disk by it.
     pub base_slot: u64,
     /// The machine's name from the firmware, printable ASCII; empty if unknown.
     pub machine: &'a [u8],
@@ -759,7 +761,7 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let files_ends = users(system, tpm);
+        let files_ends = users(system, tpm, mode);
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
         let reports = (mode == Mode::SelfTest).then(|| grant_selftest(system, done, text));
@@ -789,7 +791,7 @@ fn start_drivers(
                 system.grant(id, sockets, both);
             }
         }
-        let _ = files_ends.map(|end| system.grant(FILES, end, both));
+        let _ = files_ends.map(|ends| ends.map(|end| system.grant(FILES, end, both)));
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
         }
@@ -912,10 +914,16 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
 
-/// Grants `users` its handles and answers the ends of its channels that
-/// `files` serves: the file system, and the staging partition, which only
-/// a machine with a TPM uses.
-fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> [process::Object; 2] {
+/// Grants `users` its handles and the shell its channel to `users`, and
+/// answers the ends of its channels that `files` serves: the file system,
+/// and the staging partition, which only a machine with a TPM uses. Outside
+/// a normal boot it answers none, so `install`, which runs as [`FILES`],
+/// gets no channel to `users`.
+fn users(
+    system: &mut process::System,
+    tpm: Option<(u64, bool)>,
+    mode: Mode,
+) -> Option<[process::Object; 2]> {
     use process::{Object, Record, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
@@ -936,7 +944,7 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> [process::Ob
         system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
         system.grant(USERS, stager, both);
     }
-    [storage, staging]
+    (mode == Mode::Normal).then_some([storage, staging])
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's
@@ -1071,8 +1079,6 @@ fn usb_controller(
         .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)))
 }
 
-/// `files` gets the number of block devices in the low byte and the base slot
-/// token above it.
 /// `xhci`'s argument: its interrupt count, with [`REPORTS_CLIENT`] in test
 /// mode, where it serves the reports zone of a USB stick.
 fn usb_argument(interrupts: u64, mode: Mode) -> u64 {
@@ -1083,6 +1089,8 @@ fn usb_argument(interrupts: u64, mode: Mode) -> u64 {
     }
 }
 
+/// `files`, or `install`, gets the number of block devices in the low byte
+/// and the base slot token above it.
 fn files_argument(blocks: usize, base_slot: u64) -> u64 {
     let blocks = u64::try_from(blocks).unwrap_or(u64::MAX).min(0xff);
     blocks | (base_slot & ((1 << 56) - 1)) << 8
@@ -1856,6 +1864,14 @@ mod tests {
         assert_eq!(mode("stress install"), Mode::Install);
         assert_eq!(mode("install selftest"), Mode::SelfTest);
         assert_eq!(mode("installer"), Mode::Normal);
+    }
+
+    #[test]
+    fn only_a_normal_boot_gives_files_its_channels_to_users() {
+        let mut system = process::System::new();
+        assert!(users(&mut system, None, Mode::Normal).is_some());
+        assert!(users(&mut system, None, Mode::Install).is_none());
+        assert!(users(&mut system, None, Mode::SelfTest).is_none());
     }
 
     #[test]
