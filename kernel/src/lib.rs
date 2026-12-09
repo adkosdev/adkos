@@ -114,6 +114,9 @@ pub trait Platform: Write + pci::Config {
     /// The `no-iommu` install mode: DMA for every device on a machine
     /// without an IOMMU, while a machine with one keeps every rule.
     fn allow_dma_without_iommu(&mut self);
+    /// Whether the firmware lists an IOMMU, and whether every unit remaps
+    /// interrupts.
+    fn iommu(&mut self) -> (bool, bool);
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
@@ -182,10 +185,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let options = boot.command_line.split_whitespace();
     let mode = mode(boot.command_line, boot.install_image, boot.install_mode);
     let selftest = mode == Mode::SelfTest;
-    warn_of_mode(platform, selftest, boot.install_mode)?;
-    if boot.install_mode == Some(adkos_bootinfo::NO_IOMMU) {
-        platform.allow_dma_without_iommu();
-    }
+    apply_mode(platform, mode, boot.install_mode)?;
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -291,21 +291,26 @@ pub enum Mode {
     Closed = 3,
 }
 
-/// Warns that a boot in test mode, or of a disk installed in `no-iommu` or
-/// an unknown mode, is not a normal one.
-fn warn_of_mode(
-    platform: &mut impl Platform,
-    selftest: bool,
-    install_mode: Option<u32>,
-) -> fmt::Result {
-    if selftest {
+/// Warns that a boot in test mode, of a disk installed in an unknown mode,
+/// or with DMA without an IOMMU is not a normal one. A disk installed in
+/// `no-iommu` mode and an install image get DMA without an IOMMU, on a
+/// machine that has none.
+fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32>) -> fmt::Result {
+    if mode == Mode::SelfTest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
-    match install_mode {
-        None => writeln!(platform, "{UNKNOWN_MODE_WARNING}"),
-        Some(adkos_bootinfo::NO_IOMMU) => writeln!(platform, "{NO_IOMMU_WARNING}"),
-        Some(_) => Ok(()),
+    if install_mode.is_none() {
+        writeln!(platform, "{UNKNOWN_MODE_WARNING}")?;
     }
+    let no_iommu = install_mode == Some(adkos_bootinfo::NO_IOMMU);
+    let install_without_iommu = mode == Mode::Install && !platform.iommu().0;
+    if no_iommu || install_without_iommu {
+        writeln!(platform, "{NO_IOMMU_WARNING}")?;
+    }
+    if no_iommu || mode == Mode::Install {
+        platform.allow_dma_without_iommu();
+    }
+    Ok(())
 }
 
 /// The self-test when the boot options in `command_line` ask for it, else
@@ -537,7 +542,8 @@ const SELFTEST_OPTION: &str = "selftest";
 /// Shown at the start of a boot in test mode, which is for diagnosis only.
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
-/// Shown at the start of every boot of a disk installed in `no-iommu` mode.
+/// Shown at the start of every boot of a disk installed in `no-iommu` mode,
+/// and of an install image on a machine without an IOMMU.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
 /// Shown at the start of a boot whose disk names an unknown install mode.
@@ -751,6 +757,17 @@ fn claim(
     claimed
 }
 
+/// Keeps what the boot archive, the loader and the machine tell programs:
+/// the programs and their keys, the release, the Secure Boot state, the
+/// event log, the loader and `machine`.
+fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Machine) {
+    let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
+    system.programs(boot.initrd, program_keys);
+    system.keep_release(boot.release);
+    system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
+    system.keep_machine(machine);
+}
+
 fn start_drivers(
     platform: &mut impl Platform,
     boot: &Boot<'_>,
@@ -776,6 +793,7 @@ fn start_drivers(
         .collect::<Result<Vec<_>, _>>()?;
     let (isolated, interrupts) =
         protect(platform, &mut claims, &hardware, &functions, testing(mode));
+    let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -786,10 +804,7 @@ fn start_drivers(
         }
         system.set_testing(testing(mode));
         terminal(system, keys, reader, testing(mode));
-        let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
-        system.programs(initrd, program_keys);
-        system.keep_release(boot.release);
-        system.keep_secure_boot(boot.secure_boot, boot.event_log, boot.loader);
+        keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -1813,6 +1828,10 @@ mod tests {
             self.dma == DmaRules::Relaxed && self.iommu.is_none()
         }
 
+        fn iommu(&mut self) -> (bool, bool) {
+            (self.iommu.is_some(), self.iommu.is_some())
+        }
+
         fn allow_dma_without_iommu(&mut self) {
             if self.dma == DmaRules::Strict {
                 self.dma = DmaRules::WithoutIommu;
@@ -2764,6 +2783,25 @@ mod tests {
                 allowed
             );
         }
+    }
+
+    #[test]
+    fn an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none() {
+        for (iommu, warned) in [(None, true), (Some(vec![4]), false)] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            let strict = Some(adkos_bootinfo::STRICT);
+            apply_mode(&mut platform, Mode::Install, strict).unwrap();
+            assert!(platform.dma == DmaRules::WithoutIommu);
+            assert_eq!(platform.console.contains(NO_IOMMU_WARNING), warned);
+        }
+        let mut platform = FakePlatform::new();
+        apply_mode(&mut platform, Mode::Normal, Some(adkos_bootinfo::STRICT)).unwrap();
+        assert!(platform.dma == DmaRules::Strict && platform.console.is_empty());
+        apply_mode(&mut platform, Mode::Normal, None).unwrap();
+        assert!(platform.console.contains(UNKNOWN_MODE_WARNING));
     }
 
     #[test]

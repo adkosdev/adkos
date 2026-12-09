@@ -15,8 +15,8 @@ use adkos_proto::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
-    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account, connection,
-    disk_record, install, launch, names,
+    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
+    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -138,10 +138,24 @@ fn ask_disks<'r>(
     )
 }
 
-/// `install disk`: shows the partitions `install` would write, and unless
+/// The kernel's `sys/machine` record, which says whether the machine has
+/// the TPM and the IOMMU the base requires.
+fn machine(reply: &mut [u8; MAX_MESSAGE]) -> Result<&str, Error> {
+    query(NAMESPACE, "/sys/machine", reply)
+        .map(|records| core::str::from_utf8(records).unwrap_or_default())
+}
+
+/// `install disk`: stops on a machine without what its mode needs (see
+/// [`machine_problem`]), shows the partitions `install` would write, and unless
 /// `--dry` asks the person to type back what names the disk for good and
 /// installs.
 fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
+    let mut reply = [0; MAX_MESSAGE];
+    match machine(&mut reply).map(|records| machine_problem(records, request.no_iommu)) {
+        Ok(None) => {}
+        Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
+        Err(error) => return writeln!(console, "error: {error:?}"),
+    }
     if let Err(fault) = ask_install(request, None, console) {
         return writeln!(console, "error: {fault:?}");
     }
@@ -1156,6 +1170,13 @@ fn execute(
         Some(Ok(found)) => return lookup(found, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
+    }
+    if checks_the_machine(line) {
+        return match machine(reply).map(|records| machine_problem(records, false)) {
+            Ok(None) => writeln!(console, "the machine can be installed on"),
+            Ok(Some(problem)) => writeln!(console, "error: {problem}"),
+            Err(error) => writeln!(console, "error: {error:?}"),
+        };
     }
     match install(line) {
         Some(Ok(request)) => return install_disk(&request, console),
