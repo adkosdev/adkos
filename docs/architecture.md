@@ -243,7 +243,7 @@ Fuchsia). It cannot make all hardware work by itself:
   decoding. Accelerated graphics will start with virtio-gpu in VMs, then one
   documented vendor (AMD or Intel).
 - **Wi-Fi and Bluetooth**: chip-specific, often closed, and many need binary
-  firmware blobs. The base defines `wireless` and an official capsule brings
+  firmware blobs. The base defines `wireless` and one shared capsule brings
   802.11 and WPA for every Wi-Fi driver, but each chip still needs its own
   driver capsule.
 - **Firmware bugs**: ACPI tables and Devicetrees are often wrong. We need a

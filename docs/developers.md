@@ -82,7 +82,8 @@ ordinary host process and serves its routed protocols in the same process.
 
 ### 3. Templates
 
-`adk new --template` with `app` (graphical), `service`, `driver` and `kiosk`
+`adk new --template` with `app` (graphical), `cli` (a program for the shell),
+`service`, `driver` and `kiosk`
 (one capsule and its profile). Each comes with the smallest manifest that
 works, unit tests, a simulator test, a QEMU scenario, a CI workflow that runs
 `adk test` on every supported level, and a `.gitignore` that keeps keys out.
