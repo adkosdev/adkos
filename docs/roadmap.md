@@ -166,6 +166,16 @@ the boot scenarios that need no device DMA. The SMMUv3 driver, with one DMA
 domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
 in stage 3.
 
+**Designed for Rust's `std` and async crates.** The interfaces of the base
+that programs use (the system call queue and waits on several handles,
+events, files, sockets and time) are designed so that Rust's `std`, `mio` and
+`crossterm` map onto them directly in stage 3, with no translation layer: a
+wait over many handles that returns a token per ready handle, as `mio`'s
+`Poll` expects; files and sockets with the operations and errors that `std`
+names; monotonic and wall clocks with the guarantees of `std::time`; and the
+console's keys, resizes and size as events on the terminal protocol. Where an
+interface is chosen in part A, this is part of its review.
+
 **Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
 items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
 a vendor's driver capsule, AMD's or NVIDIA's among them, fits later without
@@ -256,6 +266,12 @@ proposed upstream to Rust, so that it can come with the toolchain, and the
 templates of `adk new` move to it from the `no_std` runtime of
 [writing programs](programs.md).
 
+**Reference adaptations.** Beside `std`, the project writes and maintains the
+adkos backends of two crates that much of the Rust ecosystem builds on, and
+offers them upstream: `mio`, so that `tokio` and the asynchronous crates on top
+of it run unchanged, and `crossterm`, so that terminal programs do. Each is
+checked in CI by the parts of its crate's own tests that apply.
+
 **WebAssembly capsule.** The project ships and maintains one reference
 capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
 (Preview 2, the component model) unchanged, so a program written in Rust, C or
@@ -302,7 +318,8 @@ WASI runtimes elsewhere:
   WASI program's I/O takes the same path as a native one's.
 
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
-library tests that apply to it in CI; the WebAssembly capsule passes the
+library tests that apply to it in CI, and the `mio` and `crossterm` backends
+the parts of theirs; the WebAssembly capsule passes the
 official WASI test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
