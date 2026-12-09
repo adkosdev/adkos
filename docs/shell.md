@@ -472,21 +472,23 @@ owning service grants with some rights.
 ## Packages and `adk`
 
 On the machine, packages are objects of the shell, like everything else:
-`search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
-`update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
+`search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`, `update
+pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
 ([names](naming.md#capsules)) is looked up in every source the profile names
 or the owner added (`new pkg source url=... key=...`, or opening a source
-file; [sources](capsules.md#profiles)); before anything is installed the shell shows the publisher,
-the identifier and the capabilities asked for, and several matches give a
-numbered list, the official source first. All sources form one catalogue:
-every package in `search` and `ls pkg` shows the source it comes from and is
-marked when that source is not the official one, and `search editor
-source=<name>` keeps one source. The latest version from the official source
-is the default; `ls pkg org.example.editor versions` lists the other versions
-and sources, and any of them can be installed by naming it, as a graphical
-store on top of `pkg` can offer too. `rm pkg nginx` removes the app and its data, after
-showing how much data that is; `rm pkg nginx data=keep` keeps the data. The
-base is the package `base`, and its new version applies at the next restart
+file; [sources](capsules.md#profiles)); before anything is installed the shell
+shows the publisher, the identifier and the capabilities asked for, and
+several matches give a numbered list, the official source first. All sources
+form one catalogue: every package in `search` and `ls pkg` shows the source it
+comes from and is marked when that source is not the official one, and `search
+editor source=<name>` keeps one source. The latest version from the official
+source is the default; `ls pkg org.example.editor versions` lists the other
+versions and sources, and any of them can be installed by naming it, as a
+graphical store on top of `pkg` can offer too. The same identifier under
+another publisher key is another capsule ([names](naming.md#capsules)) and is
+listed apart. `rm pkg nginx` removes the app and its data, after showing how
+much data that is; `rm pkg nginx data=keep` keeps the data. The base is the
+package `base`, and its new version applies at the next restart
 ([updates](updates.md)). There is no separate package tool: `adk` is the
 developer's tool on top of cargo ([developing](developers.md)), and it runs on
 the developer's machine, not in the base.

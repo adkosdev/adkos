@@ -28,9 +28,10 @@ Every rule below answers a real failure of another system; the
   specification](https://github.com/opencontainers/distribution-spec), or in
   an OCI layout directory, such as a USB stick for a machine without a
   network. A registry is only a mirror: trust comes from the signatures, TUF
-  and the transparency log, never from the registry, its tags or its JSON,
-  which only the update client reads. Downloads need no account and carry
-  nothing that identifies the machine.
+  and the transparency log, never from the registry, its tags or its JSON.
+  The client fetches each blob by the hash its signed manifest names, a hash
+  of at least 384 bits, and parses nothing the registry wrote. Downloads
+  need no account and carry nothing that identifies the machine.
 
 ## Atomicity and rollback
 
