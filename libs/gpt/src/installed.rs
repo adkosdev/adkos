@@ -106,6 +106,9 @@ pub enum Mode {
 const MODE_SHIFT: u32 = 48;
 
 impl Mode {
+    /// Every mode, `strict` first.
+    pub const ALL: [Self; 2] = [Self::Strict, Self::NoIommu];
+
     /// The mode `attributes` of a data partition name, `None` for a value
     /// no mode has.
     #[must_use]
@@ -124,12 +127,23 @@ impl Mode {
     }
 
     /// The value of this mode in the boot information and in a volume's
-    /// record of it.
+    /// record of it; 255 is reserved.
     #[must_use]
-    pub const fn value(self) -> u32 {
+    pub const fn value(self) -> u8 {
         match self {
             Self::Strict => 0,
             Self::NoIommu => 1,
+        }
+    }
+
+    /// The mode whose [`Self::value`] is `value`, `None` for one no mode
+    /// has.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Strict),
+            1 => Some(Self::NoIommu),
+            _ => None,
         }
     }
 

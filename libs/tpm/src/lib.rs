@@ -84,8 +84,8 @@ pub const RELEASE_PCR: u32 = 14;
 /// The PCRs a secret is sealed to, in the order the TPM reports them: the
 /// loader the firmware ran, the Secure Boot state, the root key the loader
 /// measured, the boot options, the release index the loader read and PCR
-/// 15, which `users` caps after unsealing. PCRs 13 and 15 are sealed at
-/// their reset value.
+/// 15, which `users` caps after unsealing. PCR 15 is sealed at its reset
+/// value, and PCR 13 as the disk's mode leaves it (see [`options_pcr`]).
 pub const SEALED_PCRS: [u32; 6] = [
     BOOT_MANAGER,
     SECURE_BOOT,
@@ -279,14 +279,20 @@ pub struct Requirement<'a> {
 }
 
 /// The policy digest of `PolicyPCR` on PCRs 4, 7 and 12 at `measured`, in
-/// that order, PCR 14 as the loader extends it with the release `values`,
-/// and PCRs 13 and 15 at their reset value in the `hash` bank, then
-/// [`policy_release`] and `PolicyAuthValue`.
+/// that order, PCR 13 at `options` (see [`options_pcr`]), PCR 14 as the
+/// loader extends it with the release `values`, and PCR 15 at its reset
+/// value in the `hash` bank, then [`policy_release`] and
+/// `PolicyAuthValue`.
 #[must_use]
-pub fn policy(hash: Hash, measured: &[Vec<u8>; 3], release: Requirement<'_>) -> Vec<u8> {
+pub fn policy(
+    hash: Hash,
+    measured: &[Vec<u8>; 3],
+    options: &[u8],
+    release: Requirement<'_>,
+) -> Vec<u8> {
     let zeros = vec![0; hash.size()];
     let loaded = release_pcr(hash, release.values);
-    let values = hash.digest(&[&measured.concat()[..], &zeros, &loaded, &zeros].concat());
+    let values = hash.digest(&[&measured.concat()[..], options, &loaded, &zeros].concat());
     let pcrs = hash.digest(
         &[
             &zeros[..],
@@ -309,7 +315,7 @@ pub struct ReleasePolicy {
 }
 
 impl ReleasePolicy {
-    /// The policy of a seal to `release`: [`policy`] with the values the
+    /// The policy of a seal to `release` with PCR 13 at `options`: [`policy`] with the values the
     /// index holds, or, while a raise moves the index to `raised`,
     /// `PolicyOR` of that and [`policy`] with the raised values, so the seal
     /// opens under either until the index is raised, and then under the
@@ -318,10 +324,11 @@ impl ReleasePolicy {
     pub fn new(
         hash: Hash,
         measured: &[Vec<u8>; 3],
+        options: &[u8],
         release: Requirement<'_>,
         raised: Option<(u64, u64)>,
     ) -> Self {
-        let held = policy(hash, measured, release);
+        let held = policy(hash, measured, options, release);
         let Some(raised) = raised else {
             return Self {
                 digest: held,
@@ -331,6 +338,7 @@ impl ReleasePolicy {
         let raised = policy(
             hash,
             measured,
+            options,
             Requirement {
                 values: raised,
                 ..release
@@ -359,6 +367,18 @@ impl ReleasePolicy {
 pub fn either_policy(hash: Hash, branches: [&[u8]; 2]) -> Vec<u8> {
     let zeros = vec![0; hash.size()];
     hash.digest(&[&zeros[..], &POLICY_OR.to_be_bytes(), &branches.concat()].concat())
+}
+
+/// PCR 13 in the `hash` bank as a sealed boot leaves it: its reset value,
+/// or once the loader has extended it with `mark` alone, the mark of the
+/// mode the machine was installed in.
+#[must_use]
+pub fn options_pcr(hash: Hash, mark: Option<&[u8]>) -> Vec<u8> {
+    let zeros = vec![0; hash.size()];
+    match mark {
+        Some(mark) => hash.digest(&[&zeros[..], &hash.digest(mark)].concat()),
+        None => zeros,
+    }
 }
 
 /// PCR 14 in the `hash` bank once the loader has extended it, from its

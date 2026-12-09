@@ -298,7 +298,7 @@ impl Handoff {
         info.event_log = event_log;
         info.loader = loader;
         info.install_image = u32::from(install_image);
-        info.mode = mode.value();
+        info.mode = u32::from(mode.value());
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
