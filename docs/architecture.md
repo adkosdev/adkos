@@ -372,8 +372,9 @@ The same base serves clusters, HPC and large models, building on
 6. **CXL memory tiers** on top of NUMA.
 7. **Accelerators** through `ComputeDevice`: Tenstorrent first, being open and
    documented. Closed firmware for AMD and Intel accelerators is loaded on the
-   device as signed data and never runs on the CPU; NVIDIA is left out for its
-   maintenance cost.
+   device as signed data and never runs on the CPU; the base keeps no NVIDIA driver for its
+   maintenance cost, but a vendor's own capsule serves the class like any
+   other (roadmap stage 2 prepares the base for it).
 
 Items 1 to 4 build on the SMP base and go with the throughput work of stage 3
 (roadmap item 17); items 5 to 7 come on top of the base (roadmap item 23).
