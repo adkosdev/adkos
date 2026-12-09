@@ -22,6 +22,7 @@ adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
 adkos-ring = { path = "../libs/ring" }
+adkos-vault = { path = "../libs/vault" }
 adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
 [profile.release]
@@ -100,6 +101,13 @@ bench = false
 [[bin]]
 name = "usb_descriptors"
 path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_header"
+path = "fuzz_targets/vault_header.rs"
 test = false
 doc = false
 bench = false

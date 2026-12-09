@@ -38,6 +38,7 @@ dependencies = [
  "adkos-proto",
  "adkos-ring",
  "adkos-serve",
+ "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
 ]
@@ -106,6 +107,13 @@ dependencies = [
  "libcrux-sha2",
  "libcrux-sha3",
  "sha2",
+]
+
+[[package]]
+name = "adkos-vault"
+version = "0.1.0"
+dependencies = [
+ "adkos-crypto",
 ]
 
 [[package]]
