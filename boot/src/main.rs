@@ -255,13 +255,13 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         .read_file(KEYS_PATH)
         .map_err(BootError::KeysUnreadable)?;
     let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
-    let recorded = firmware.key_version().unwrap_or(0);
+    let recorded = firmware.key_version(PUBLIC_KEY).unwrap_or(0);
     let lowest = u64::from(recorded).max(index.keys);
     if u64::from(list.version) < lowest {
         return Err(BootError::KeysRolledBack(list.version, lowest));
     }
     adkos_keys::raise(recorded.into(), list.version.into(), || {
-        firmware.set_key_version(list.version)
+        firmware.set_key_version(PUBLIC_KEY, list.version)
     })
     .map_err(|_| BootError::KeysUnrecorded)?;
     let _ = writeln!(
@@ -427,16 +427,18 @@ fn check(
     if floor > version {
         return Err(BootError::ReleaseInvalid);
     }
-    let recorded = firmware.base_floor().unwrap_or(0);
+    let recorded = firmware.base_floor(PUBLIC_KEY).unwrap_or(0);
     let lowest = recorded.max(kept);
     if version < lowest {
         return Err(BootError::BelowFloor(version, lowest));
     }
     layout(image.kernel)?;
     let wanted = if image.confirmed { floor } else { recorded };
-    let in_force = adkos_keys::raise(recorded, wanted, || firmware.set_base_floor(wanted))
-        .map_err(|_| BootError::FloorUnrecorded)?
-        .max(kept);
+    let in_force = adkos_keys::raise(recorded, wanted, || {
+        firmware.set_base_floor(PUBLIC_KEY, wanted)
+    })
+    .map_err(|_| BootError::FloorUnrecorded)?
+    .max(kept);
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: base version={version} floor={in_force}"
