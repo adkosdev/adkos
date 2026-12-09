@@ -18,8 +18,10 @@ on a production or kiosk profile.
    what the template uses (`screen` and `input`) and `min_level` set to the
    newest released level.
 2. **Write**: ordinary Rust, `#![forbid(unsafe_code)]`, on adkos's own `std`
-   once its target exists (roadmap stage 3; WebAssembly built for WASI is the
-   only other way to bring a program). The SDK generated from
+   once its target exists (roadmap stage 3). WebAssembly built for WASI is the
+   only other way to bring a program; software built for another system is
+   not ported but runs unchanged in a virtual machine
+   ([item 28](roadmap.md#on-top-of-the-base)). The SDK generated from
    the IDL exposes only what exists at `min_level`, because every item carries
    its `@since`, so a call that is too new does not compile.
 3. **Test**: `adk test` runs the unit tests on the host (under Miri too when a
