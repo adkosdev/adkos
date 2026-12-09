@@ -1,6 +1,6 @@
 use core::fmt::Write;
 
-use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
+use adkos_gpt::{BLOCK, DATA, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, PAGE_SIZE};
@@ -189,5 +189,6 @@ fn read(
             .ok_or(BootError::SlotImage)?,
         confirmed,
         token: partition.token(),
+        without_data: table.of_kind(DATA).next().is_none(),
     })
 }

@@ -1038,19 +1038,23 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// With the `install` boot option, `install` runs in place of `files` and
-/// `users`: no disk is opened, and the shell is ready without one. `ls disk`
+/// Booted from an install image, a disk with a base slot but no data
+/// partition, the loader measures it into PCR 13 and `install` runs in place
+/// of `files` and `users`: no disk is opened, and the shell is ready without
+/// one. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
 /// other's.
 fn boots_the_install_image(esp: &Path) -> Result {
-    fs::write(esp.join(COMMAND_LINE_PATH), "install\n")?;
     let target = esp.with_extension("target.img");
     fs::File::create(&target)?.set_len(512 << 20)?;
     let machine = Machine::new(esp.to_path_buf())
-        .installed()
+        .tpm()
+        .kept_disk()
         .other_disk(target.clone());
+    crate::slots::write_install_image(&machine.disk(), esp)?;
     let mut session = machine.boot()?;
+    session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;

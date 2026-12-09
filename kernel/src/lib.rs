@@ -163,13 +163,15 @@ pub struct Boot<'a> {
     /// The loader the release signature covers; empty if the loader did
     /// not pass it.
     pub loader: &'static [u8],
+    /// Whether the loader booted an install image, which starts `install`.
+    pub install_image: bool,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     log_origin(platform, &boot)?;
     let options = boot.command_line.split_whitespace();
-    let mode = mode(boot.command_line);
+    let mode = mode(boot.command_line, boot.install_image);
     let selftest = mode == Mode::SelfTest;
     if selftest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
@@ -228,7 +230,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    let known = [STRESS_OPTION, SELFTEST_OPTION, INSTALL_OPTION, ECHO_OPTION];
+    let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
@@ -269,18 +271,18 @@ pub enum Mode {
     Normal = 0,
     /// `selftest`, which shows every check; no disk is driven.
     SelfTest = 1,
-    /// `install`, which installs adkos on another disk; no volume is opened
-    /// and no account exists ([installer](../../docs/installer.md)).
+    /// `install`, on an install image: no volume is opened and no account
+    /// exists ([installer](../../docs/installer.md)).
     Install = 2,
 }
 
-/// The mode the boot options in `command_line` ask for; `selftest` wins over
-/// `install`.
+/// The self-test when the boot options in `command_line` ask for it, else
+/// install mode when the loader booted an install image, else a normal boot.
 #[must_use]
-pub fn mode(command_line: &str) -> Mode {
+pub fn mode(command_line: &str, install_image: bool) -> Mode {
     if has_option(command_line, SELFTEST_OPTION) {
         Mode::SelfTest
-    } else if has_option(command_line, INSTALL_OPTION) {
+    } else if install_image {
         Mode::Install
     } else {
         Mode::Normal
@@ -290,7 +292,7 @@ pub fn mode(command_line: &str) -> Mode {
 /// Whether the boot options in `command_line` ask for the self-test.
 #[must_use]
 pub fn selftest(command_line: &str) -> bool {
-    mode(command_line) == Mode::SelfTest
+    has_option(command_line, SELFTEST_OPTION)
 }
 
 fn has_option(command_line: &str, option: &str) -> bool {
@@ -496,9 +498,6 @@ const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
 const SELFTEST_OPTION: &str = "selftest";
-/// The boot option of the install image, which starts `install` in place of
-/// `files` and `users`.
-const INSTALL_OPTION: &str = "install";
 /// Shown at the start of a boot in test mode, which is for diagnosis only.
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
@@ -1747,6 +1746,7 @@ mod tests {
                 }),
                 event_log: &[],
                 loader: &[],
+                install_image: false,
             },
         )
     }
@@ -1769,6 +1769,7 @@ mod tests {
                 secure_boot: None,
                 event_log: &[],
                 loader: &[],
+                install_image: false,
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
@@ -1862,9 +1863,9 @@ mod tests {
         let started = services(&[], false, false, Mode::Install);
         assert!(started.contains(&(FILES, "install")));
         assert!(!started.iter().any(|&(id, _)| id == USERS || id == SELFTEST));
-        assert_eq!(mode("stress install"), Mode::Install);
-        assert_eq!(mode("install selftest"), Mode::SelfTest);
-        assert_eq!(mode("installer"), Mode::Normal);
+        assert_eq!(mode("stress", true), Mode::Install);
+        assert_eq!(mode("selftest", true), Mode::SelfTest);
+        assert_eq!(mode("install", false), Mode::Normal);
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub struct Handoff {
     secure_boot: SecureBoot,
     event_log: Span,
     loader: Span,
+    install_image: bool,
     takeover: Takeover,
     kept: &'static [Kept],
 }
@@ -143,6 +144,7 @@ pub fn prepare(
         secure_boot: firmware.secure_boot(),
         event_log,
         loader: span(offset, verified.loader),
+        install_image: verified.install_image,
         takeover,
         kept,
     })
@@ -258,6 +260,7 @@ impl Handoff {
             secure_boot,
             event_log,
             loader,
+            install_image,
             takeover,
             kept,
         } = self;
@@ -290,6 +293,7 @@ impl Handoff {
         info.secure_boot = secure_boot;
         info.event_log = event_log;
         info.loader = loader;
+        info.install_image = u32::from(install_image);
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
