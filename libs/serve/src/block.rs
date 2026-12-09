@@ -22,9 +22,14 @@ pub trait Disk {
     }
 }
 
+/// How many final characters of a serial number a log or console line may
+/// show.
+pub const SERIAL_SHOWN: usize = 4;
+
 /// A disk's model name and serial number, as `identity` answers them:
-/// printable ASCII, without leading or trailing spaces or NULs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// printable ASCII, without leading or trailing spaces or NULs. Its `Debug`
+/// shows only the end of the serial number, as `serial_end` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     model: Field<MODEL>,
     serial: Field<SERIAL>,
@@ -33,7 +38,7 @@ pub struct Identity {
 impl Identity {
     /// Takes `model` and `serial` as the disk reports them, padded with
     /// spaces or NULs; a byte past the field's length is dropped and a byte
-    /// that is not printable ASCII becomes `?`.
+    /// that is not printable ASCII, such as a control character, becomes `?`.
     #[must_use]
     pub fn new(model: &[u8], serial: &[u8]) -> Self {
         Self {
@@ -42,14 +47,42 @@ impl Identity {
         }
     }
 
+    /// The model name, empty if the disk reports none.
     #[must_use]
     pub fn model(&self) -> &[u8] {
         self.model.bytes()
     }
 
+    /// The whole serial number, empty if the disk reports none. Only the
+    /// person confirming a step on the disk may see it, never a log.
     #[must_use]
     pub fn serial(&self) -> &[u8] {
         self.serial.bytes()
+    }
+
+    /// The last `SERIAL_SHOWN` characters of the serial number, which is all
+    /// a log may show of it; empty for a serial number that short.
+    #[must_use]
+    pub fn serial_end(&self) -> &[u8] {
+        let serial = self.serial();
+        serial
+            .len()
+            .checked_sub(SERIAL_SHOWN)
+            .filter(|&start| start > 0)
+            .and_then(|start| serial.get(start..))
+            .unwrap_or_default()
+    }
+}
+
+impl core::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Identity")
+            .field("model", &format_args!("{}", self.model().escape_ascii()))
+            .field(
+                "serial_end",
+                &format_args!("{}", self.serial_end().escape_ascii()),
+            )
+            .finish_non_exhaustive()
     }
 }
 
@@ -60,7 +93,7 @@ impl Default for Identity {
 }
 
 /// Up to `N` bytes of identify text, kept without an allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Field<const N: usize> {
     bytes: [u8; N],
     len: usize,
@@ -68,6 +101,7 @@ struct Field<const N: usize> {
 
 impl<const N: usize> Field<N> {
     fn new(reported: &[u8]) -> Self {
+        let reported = reported.get(..N).unwrap_or(reported);
         let padding = |byte: &u8| *byte == b' ' || *byte == 0;
         let start = reported.iter().position(|byte| !padding(byte));
         let end = reported.iter().rposition(|byte| !padding(byte));
@@ -85,7 +119,7 @@ impl<const N: usize> Field<N> {
         }
         Self {
             bytes,
-            len: text.len().min(N),
+            len: text.len(),
         }
     }
 

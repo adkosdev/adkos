@@ -15,9 +15,6 @@ use super::{
 use adkos_serve::block::{Answer, Page};
 pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
 
-/// How many characters of a serial number the console line shows.
-const SERIAL_SHOWN: usize = 4;
-
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
 
@@ -365,20 +362,9 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
     write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
     let identity = disk.identity();
     let model = core::str::from_utf8(identity.model()).unwrap_or_default();
-    let serial = core::str::from_utf8(serial_end(identity.serial())).unwrap_or_default();
-    write!(line, " model={model} serial={serial}").ok()?;
+    let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
+    write!(line, " serial={serial} model={model}").ok()?;
     super::write(console, line.as_bytes()).ok().map(drop)
-}
-
-/// The last four characters of `serial`, which is all a log may show of it;
-/// none of a serial that short.
-fn serial_end(serial: &[u8]) -> &[u8] {
-    serial
-        .len()
-        .checked_sub(SERIAL_SHOWN)
-        .filter(|&start| start > 0)
-        .and_then(|start| serial.get(start..))
-        .unwrap_or_default()
 }
 
 /// Serves the block protocol to `client` until it hangs up. A client

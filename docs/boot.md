@@ -986,7 +986,7 @@ claim it as a BAR.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
-  of its serial number (`block ok sectors=… first=… model=… serial=…`; the
+  of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
   `flush` travel on a lane (`user::lane`, the `lane` protocol of
