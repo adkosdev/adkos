@@ -314,49 +314,66 @@ impl Change<'_> {
 #[must_use]
 pub fn compare<'a>(before: &Parsed<'a>, after: &Parsed<'a>) -> Vec<Change<'a>> {
     let (first, second) = (fields(before), fields(after));
-    let find = |list: &[Field<'a>], field: &Field<'a>| {
-        list.iter()
-            .find(|other| (other.0, other.1, other.2) == (field.0, field.1, field.2))
-            .map(|other| other.3)
-    };
     let mut changes: Vec<Change<'a>> = first
         .iter()
         .map(|field| Change {
-            section: field.0,
-            key: field.1,
-            before: Some(field.3),
-            after: find(&second, field),
+            section: field.section,
+            key: field.key,
+            before: Some(field.value),
+            after: field.value_in(&second),
         })
         .filter(|change| change.before != change.after)
         .collect();
     changes.extend(
         second
             .iter()
-            .filter(|field| find(&first, field).is_none())
+            .filter(|field| field.value_in(&first).is_none())
             .map(|field| Change {
-                section: field.0,
-                key: field.1,
+                section: field.section,
+                key: field.key,
                 before: None,
-                after: Some(field.3),
+                after: Some(field.value),
             }),
     );
     changes
 }
 
-/// A field of a summary: its section, its key, how many times the key came
-/// before it in the section, and its value.
-type Field<'a> = (&'a str, &'a str, usize, &'a str);
+/// A field of a summary.
+struct Field<'a> {
+    section: &'a str,
+    key: &'a str,
+    /// How many times the key came before it in the section.
+    repetition: usize,
+    value: &'a str,
+}
+
+impl<'a> Field<'a> {
+    /// The value of the same key and repetition in `list`, if it has one.
+    fn value_in(&self, list: &[Field<'a>]) -> Option<&'a str> {
+        list.iter()
+            .find(|other| {
+                (other.section, other.key, other.repetition)
+                    == (self.section, self.key, self.repetition)
+            })
+            .map(|other| other.value)
+    }
+}
 
 /// Every field of `parsed`, in order.
 fn fields<'a>(parsed: &Parsed<'a>) -> Vec<Field<'a>> {
     let mut list: Vec<Field<'a>> = Vec::new();
-    for &(section, ref fields) in &parsed.sections {
+    for (section, fields) in &parsed.sections {
         for &(key, value) in fields {
-            let seen = list
+            let repetition = list
                 .iter()
-                .filter(|field| field.0 == section && field.1 == key)
+                .filter(|field| field.section == *section && field.key == key)
                 .count();
-            list.push((section, key, seen, value));
+            list.push(Field {
+                section,
+                key,
+                repetition,
+                value,
+            });
         }
     }
     list
