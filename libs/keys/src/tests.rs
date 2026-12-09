@@ -92,3 +92,16 @@ fn raise_records_only_newer_values_and_fails_when_it_cannot() {
     assert_eq!(raise(3, 4, || true), Ok(4));
     assert_eq!(raise(3, 4, || false), Err(Unrecorded));
 }
+
+#[test]
+fn each_root_keeps_its_own_rollback_namespace() {
+    let expected = [
+        0xfe, 0xc3, 0xbd, 0xfe, 0x2f, 0x30, 0x9e, 0x70, 0x37, 0x60, 0xbf, 0xaf, 0xa6, 0xaf, 0x4f,
+        0xce,
+    ];
+    assert_eq!(rollback_namespace(&[0x11; ROOT_PUBLIC_KEY]), expected);
+    assert_ne!(
+        rollback_namespace(&[0x11; ROOT_PUBLIC_KEY]),
+        rollback_namespace(&[0x22; ROOT_PUBLIC_KEY])
+    );
+}
