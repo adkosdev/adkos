@@ -635,7 +635,7 @@ fn starts_drivers(
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
-        "{disk} ok sectors=2048 first=adkos-crypt3 serial=dkos model={model}"
+        "{disk} ok sectors=2048 first=adkos-crypt4 serial=dkos model={model}"
     ))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;

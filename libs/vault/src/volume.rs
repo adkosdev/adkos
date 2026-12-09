@@ -14,8 +14,9 @@ use crate::{Key, RECORD, WRAP_RANDOM, unlock, wrap};
 pub const MAGIC: &[u8] = b"adkos-slots-1\0";
 pub const MAX_SLOTS: usize = 8;
 pub const MIN_PIN: usize = 8;
-/// The largest volume header: the secret sealed in the TPM, its length and
-/// the slot header, room for eight PIN or recovery slots and one network slot.
+/// The largest volume header: what sealed the machine secret, the sealed
+/// blob, its length and the slot header, room for eight PIN or recovery
+/// slots and one network slot.
 pub const MAX_HEADER: usize = 3072;
 /// The random bytes of a recovery code or of a server's disk secret.
 pub const CODE: usize = 32;
@@ -43,6 +44,30 @@ pub const MAX_BOOT: usize = 2 + 2 * 64;
 const WRITER: u8 = 7;
 /// The longest key name: a hash identifier and a SHA-512 digest.
 pub const MAX_WRITER: usize = 2 + 64;
+
+/// What sealed the machine secret in a volume header, so that other
+/// mechanisms can be added without changing the format again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sealer {
+    /// Nothing: the machine has no TPM and the sealed blob is empty.
+    None = 0,
+    /// A TPM 2.0, whose sealed blob follows.
+    Tpm2 = 1,
+}
+
+impl Sealer {
+    fn from_byte(byte: u8) -> Option<Self> {
+        [Self::None, Self::Tpm2]
+            .into_iter()
+            .find(|sealer| *sealer as u8 == byte)
+    }
+
+    /// Whether a header of this sealer may hold `blob`: nothing sealed
+    /// holds no blob, and a seal holds one.
+    fn holds(self, blob: &[u8]) -> bool {
+        (self == Self::None) == blob.is_empty()
+    }
+}
 
 /// What a slot asks for besides its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,24 +413,30 @@ fn hex_digit(byte: u8) -> Option<u8> {
         .and_then(|value| u8::try_from(value).ok())
 }
 
-/// The volume header: the length of `sealed`, the blob the TPM sealed (empty
-/// without a TPM), and the slot header from [`encode`]; `None` past
-/// [`MAX_HEADER`].
+/// The volume header: `sealer`, the length of `blob`, the blob it sealed
+/// (empty with [`Sealer::None`] alone), and the slot header from [`encode`];
+/// `None` past [`MAX_HEADER`] or with a blob that `sealer` cannot hold.
 #[must_use]
-pub fn pack(sealed: &[u8], slots: &[u8]) -> Option<Vec<u8>> {
-    let len = u16::try_from(sealed.len()).ok()?;
-    let header = [&len.to_le_bytes()[..], sealed, slots].concat();
+pub fn pack(sealer: Sealer, blob: &[u8], slots: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(blob.len())
+        .ok()
+        .filter(|_| sealer.holds(blob))?;
+    let header = [&[sealer as u8][..], &len.to_le_bytes(), blob, slots].concat();
     (header.len() <= MAX_HEADER).then_some(header)
 }
 
-/// The sealed blob and the slot header that [`pack`] joined.
+/// The sealer, the sealed blob and the slot header that [`pack`] joined, or
+/// `None` for an unknown sealer or a blob it cannot hold.
 #[must_use]
-pub fn unpack(header: &[u8]) -> Option<(&[u8], &[u8])> {
+pub fn unpack(header: &[u8]) -> Option<(Sealer, &[u8], &[u8])> {
     if header.len() > MAX_HEADER {
         return None;
     }
-    let (&len, rest) = header.split_first_chunk::<SEALED_LEN>()?;
-    rest.split_at_checked(usize::from(u16::from_le_bytes(len)))
+    let (&byte, rest) = header.split_first()?;
+    let sealer = Sealer::from_byte(byte)?;
+    let (&len, rest) = rest.split_first_chunk::<SEALED_LEN>()?;
+    let (blob, slots) = rest.split_at_checked(usize::from(u16::from_le_bytes(len)))?;
+    sealer.holds(blob).then_some((sealer, blob, slots))
 }
 
 /// The key that authenticates the blocks of a volume opened with `key`,

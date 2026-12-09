@@ -40,14 +40,17 @@ Every format carries its own number in its magic or domain string,
 independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-2`, `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the
 USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt3` and its key slots `adkos-slots-1`. A format is
+encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
 not convert a volume in place, so a volume made before an update is still read
 by the previous release, which a rollback may return to (`adkfs` mounts format
-4 this way). A volume made in the new format is not readable there. The one
-exception is a format that breaks a principle: `files` refuses the first
-encrypted disk, `adkos-crypt`, whose key came from the TPM alone.
+4 this way). A volume made in the new format is not readable there. The
+exceptions are a format that breaks a principle, such as the first encrypted
+disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
+disks made before the installer writes real ones (`adkos-crypt2` and
+`adkos-crypt3`): `files` refuses them all, and such a disk is installed
+again.
 
 ## Capsules
 

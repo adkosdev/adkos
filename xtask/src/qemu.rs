@@ -941,7 +941,7 @@ fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
 /// The header of [`encrypted_volume`]: no seal, as without a TPM, and a
 /// slot for [`DISK_PASSWORD`] and one for a recovery code nobody keeps.
 fn volume_header(key: &adkos_vault::Key) -> Result<Vec<u8>> {
-    use adkos_vault::volume::{self, Factor};
+    use adkos_vault::volume::{self, Factor, Sealer};
     let code = crate::build::random::<{ volume::CODE }>()?;
     let slot = |factor, secret: &[u8]| -> Result<Vec<u8>> {
         let random = crate::build::random()?;
@@ -953,7 +953,7 @@ fn volume_header(key: &adkos_vault::Key) -> Result<Vec<u8>> {
         slot(Factor::Recovery, &code)?,
     ];
     let encoded = volume::encode(key, &slots).ok_or("cannot encode the volume slots")?;
-    Ok(volume::pack(&[], &encoded).ok_or("volume header too large")?)
+    Ok(volume::pack(Sealer::None, &[], &encoded).ok_or("volume header too large")?)
 }
 
 /// Adds `/bin/hello` signed, and `/bin/bad` whose signature does not match,

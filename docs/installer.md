@@ -21,7 +21,7 @@ with a protective MBR, the same on x86-64 and AArch64:
 | ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI` or `BOOTAA64.EFI`) and nothing else |
 | Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
-| Data | adkos data | the rest | The encrypted volume (`adkos-crypt3`), as on a whole disk today |
+| Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
 
 `libs/gpt`'s `installed` module lays out this table and writes it with the
 protective MBR, for `cargo xtask` and the installer alike.
@@ -153,7 +153,10 @@ format, and `users` stages Secure Boot on every boot with it off.
 
 Disks made by `cargo xtask` before this (sealed in older formats, or plain)
 are not converted: the boot that finds one says it is not supported and
-stops, and the machine is installed again. For a sealed disk this is done:
+stops, and the machine is installed again. A disk whose header area is in an
+older format (`adkos-crypt3`, `adkos-crypt2` or `adkos-crypt`) is refused
+by `files` (`files refused an encrypted volume of an older format`). For a
+sealed disk this is done:
 a seal without an auth value or the release index, a seal whose header
 does not record the release index's writer, or a header holding a boot
 record of one digest of PCRs 4 and 7, makes `users` refuse the volume

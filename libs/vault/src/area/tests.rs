@@ -82,14 +82,17 @@ fn a_disk_is_known_by_how_it_starts() {
     assert_eq!(kind(&area(b"adkfs\0\0\x05", &[])), Kind::Unknown);
     assert_eq!(kind(&area(&[], &[])), Kind::Unknown);
     assert_eq!(kind(&area(SCRATCH, &copy)), Kind::Scratch);
-    assert_eq!(kind(&area(b"adkos-crypt\0", &[])), Kind::First);
-    let previous = [PREVIOUS, &6u16.to_le_bytes(), b"header"].concat();
-    assert_eq!(
-        kind(&area(&previous, &[])),
-        Kind::Previous(Some(&b"header"[..]))
-    );
-    let too_long = [PREVIOUS, &u16::MAX.to_le_bytes()].concat();
-    assert_eq!(kind(&area(&too_long, &[])), Kind::Previous(None));
+}
+
+#[test]
+fn older_formats_are_refused_as_older() {
+    let copy = encode(3, b"header").unwrap();
+    for magic in [&b"adkos-crypt3\0"[..], b"adkos-crypt2\0", b"adkos-crypt\0"] {
+        let mut older = copy;
+        older[..magic.len()].copy_from_slice(magic);
+        assert_eq!(kind(&area(&older, &older)), Kind::Older, "{magic:?}");
+    }
+    assert_eq!(kind(&area(b"adkos-crypt5\0", &[])), Kind::Unknown);
 }
 
 #[test]

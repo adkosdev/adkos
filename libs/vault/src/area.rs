@@ -1,5 +1,5 @@
 //! The start of a disk that `files` serves, and the header area of an
-//! encrypted one, format `adkos-crypt3`: two copies of eight sectors, each
+//! encrypted one, format `adkos-crypt4`: two copies of eight sectors, each
 //! with the magic, a generation, the header's length, the header and a
 //! SHA-384 checksum of all that. A reader takes the whole copy with the
 //! highest generation, so a header can be replaced by writing over the older
@@ -11,17 +11,17 @@ use adkos_crypto::sha384;
 use crate::volume::MAX_HEADER;
 
 /// The magic that starts each copy of the header area.
-pub const MAGIC: &[u8] = b"adkos-crypt3\0";
-/// The magic of the previous format, `adkos-crypt2`: one copy of the header
-/// over the first eight sectors, then the file system. It is still opened.
-pub const PREVIOUS: &[u8] = b"adkos-crypt2\0";
-/// The magic of the first format, whose key came from the TPM alone: refused.
-pub const FIRST: &[u8] = b"adkos-crypt\0";
+pub const MAGIC: &[u8] = b"adkos-crypt4\0";
+/// The magics of older formats, which are refused: `adkos-crypt3`, whose
+/// volume header did not name what sealed its blob, `adkos-crypt2`, with one
+/// copy of the header, and the first, whose key came from the TPM alone.
+/// The NUL ends each magic, so none is a prefix of another.
+pub const OLDER: [&[u8]; 3] = [b"adkos-crypt3\0", b"adkos-crypt2\0", b"adkos-crypt\0"];
 /// The magic of a disk to format encrypted.
 pub const SCRATCH: &[u8] = b"adkos-scratch";
 pub const SECTOR: usize = 512;
-/// The sectors of one copy, and of the previous format's single header.
-pub const COPY_SECTORS: usize = 8;
+/// The sectors of one copy.
+const COPY_SECTORS: usize = 8;
 pub const COPY: usize = COPY_SECTORS * SECTOR;
 /// The sectors of the whole area, where the file system starts.
 pub const SECTORS: usize = 2 * COPY_SECTORS;
@@ -30,7 +30,6 @@ const LENGTH: usize = 2;
 const CHECKSUM: usize = 48;
 const FIXED: usize = MAGIC.len() + GENERATION + LENGTH;
 const _: () = assert!(FIXED + MAX_HEADER + CHECKSUM <= COPY);
-const _: () = assert!(PREVIOUS.len() + LENGTH + MAX_HEADER <= COPY);
 
 /// What a disk holds, from its first [`SECTORS`] sectors.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,11 +38,9 @@ pub enum Kind<'a> {
     Scratch,
     /// An encrypted volume in the current format, with its newest header.
     Current(Newest<'a>),
-    /// An encrypted volume in the previous format, with its header, or
-    /// `None` when it does not fit.
-    Previous(Option<&'a [u8]>),
-    /// An encrypted volume in the first format.
-    First,
+    /// An encrypted volume in an older format, which is not mounted: it is
+    /// installed again.
+    Older,
     /// Anything else, which is not mounted: every volume is encrypted.
     Unknown,
 }
@@ -62,14 +59,11 @@ pub struct Newest<'a> {
 /// second.
 #[must_use]
 pub fn kind(start: &[u8]) -> Kind<'_> {
-    if start.starts_with(FIRST) {
-        return Kind::First;
+    if OLDER.iter().any(|magic| start.starts_with(magic)) {
+        return Kind::Older;
     }
     if start.starts_with(SCRATCH) {
         return Kind::Scratch;
-    }
-    if let Some(rest) = start.strip_prefix(PREVIOUS) {
-        return Kind::Previous(sized(rest));
     }
     newest(start).map_or(Kind::Unknown, Kind::Current)
 }

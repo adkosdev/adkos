@@ -148,9 +148,9 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for NewResponse<'a> {
     }
 }
 
-/// The key of a volume, from the header stored in it. When `replaceable`,
-/// `files` can store a new header, which `users` answers after sealing a
-/// new machine secret, or an empty one to keep the stored header. With
+/// The key of a volume, from the header stored in it, and a new header
+/// for `files` to store, which `users` answers after sealing a new
+/// machine secret, or an empty one to keep the stored header. With
 /// `adopt` the TPM's boot counter is new and the volume takes `epoch` as
 /// its own.
 ///
@@ -162,7 +162,6 @@ pub const OPEN: u32 = 2;
 #[non_exhaustive]
 pub struct OpenRequest<'a> {
     pub header: wire::Bytes<'a, MAX_HEADER>,
-    pub replaceable: bool,
 }
 
 impl<'a> OpenRequest<'a> {
@@ -172,26 +171,17 @@ impl<'a> OpenRequest<'a> {
         self.header = header;
         self
     }
-
-    /// Sets `replaceable`.
-    #[must_use]
-    pub const fn with_replaceable(mut self, replaceable: bool) -> Self {
-        self.replaceable = replaceable;
-        self
-    }
 }
 
 impl<'a> wire::Wire<'a> for OpenRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.header, encoder)?;
-        wire::Wire::encode(&self.replaceable, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             header: wire::Wire::decode(decoder)?,
-            replaceable: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -201,7 +191,6 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             header: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            replaceable: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -499,9 +488,7 @@ mod tests {
             NewResponse::default()
         );
         assert_eq!(
-            OpenRequest::default()
-                .with_header(<wire::Bytes<'_, MAX_HEADER>>::default())
-                .with_replaceable(<bool>::default()),
+            OpenRequest::default().with_header(<wire::Bytes<'_, MAX_HEADER>>::default()),
             OpenRequest::default()
         );
         assert_eq!(
