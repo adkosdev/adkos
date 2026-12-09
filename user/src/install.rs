@@ -3,10 +3,10 @@
 //! ([installer](../../docs/installer.md)).
 
 use adkos_gpt::installed::{self, PARTITIONS, Part, STAGING_BLOCKS};
-use adkos_serve::block::Identity;
+use adkos_proto::install::MAX_NAME;
+use adkos_serve::block::{Identity, shown};
 
 use super::Text;
-use adkos_proto::install::MAX_NAME;
 
 /// The names of the partitions of an installed disk, in the order of
 /// [`installed::KINDS`].
@@ -29,30 +29,29 @@ impl Found {
         self.name.as_bytes() == other.name.as_bytes()
     }
 
-    /// The end of its serial number that tells it from `others`.
+    /// The end of its serial number that tells it from the other `disks`.
     #[must_use]
-    pub fn telling_end<'a>(&'a self, others: &'a [Self]) -> &'a [u8] {
-        let others = others.iter().filter(|other| !other.is(self));
+    pub fn telling_end<'a>(&'a self, disks: &'a [Self]) -> &'a [u8] {
+        let others = disks.iter().filter(|other| !other.is(self));
         self.identity
             .telling_end(others.map(|other| &other.identity))
     }
 
     /// What the person types back to install on this disk: the end of its
-    /// serial number that tells it from `others`, else its model, else its
-    /// name. `None` when there is no such end and another disk has the same
-    /// model and size, so neither tells the person which disk it is.
+    /// serial number that tells it from the other `disks`, else its model,
+    /// else its name. `None` when there is no such end and another disk
+    /// shows the same model and has the same size, so neither tells the
+    /// person which disk it is.
     #[must_use]
-    pub fn confirmation<'a>(&'a self, others: &'a [Self]) -> Option<&'a [u8]> {
-        let end = self.telling_end(others);
+    pub fn confirmation<'a>(&'a self, disks: &'a [Self]) -> Option<&'a [u8]> {
+        let end = self.telling_end(disks);
         if !end.is_empty() {
             return Some(end);
         }
-        let alike = others.iter().any(|other| {
-            !other.is(self)
-                && other.sectors == self.sectors
-                && other.identity.model() == self.identity.model()
-        });
         let model = self.identity.model();
+        let alike = disks.iter().any(|other| {
+            !other.is(self) && other.sectors == self.sectors && same(other.identity.model(), model)
+        });
         match (alike, model.is_empty()) {
             (true, _) => None,
             (false, false) => Some(model),
@@ -61,14 +60,17 @@ impl Found {
     }
 }
 
-/// Whether `typed` is `expected`, with each space of `expected` typed as `_`
-/// since the shell shows it that way.
+/// Whether `one` and `other` look the same on the console.
+fn same(one: &[u8], other: &[u8]) -> bool {
+    one.iter()
+        .map(|&byte| shown(byte))
+        .eq(other.iter().map(|&byte| shown(byte)))
+}
+
+/// Whether `typed` is `expected` as the console shows it, each space as `_`.
 #[must_use]
 pub fn confirms(expected: &[u8], typed: &str) -> bool {
-    let shown = expected
-        .iter()
-        .map(|&byte| if byte == b' ' { b'_' } else { byte });
-    !expected.is_empty() && shown.eq(typed.bytes())
+    !expected.is_empty() && expected.iter().map(|&byte| shown(byte)).eq(typed.bytes())
 }
 
 /// Where each partition of [`KINDS`] starts and how many sectors it takes

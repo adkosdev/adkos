@@ -134,7 +134,8 @@ fn answer_disks(
 }
 
 /// Where the partitions go on the disk `request` names, once it is
-/// confirmed unless `dry`. Writing them comes in the next step of the
+/// confirmed unless `dry`; even `dry` refuses a disk the person cannot
+/// confirm. Writing them comes in the next step of the
 /// installer, so a confirmed install answers `failed` for now.
 fn plan(
     request: &InstallRequest<'_>,
@@ -150,10 +151,10 @@ fn plan(
     }
     let image = image.ok_or(Failure::Failed)?;
     let layout = layout(disk.sectors, image.esp, image.slot).ok_or(Failure::TooSmall)?;
+    let expected = disk.confirmation(disks).ok_or(Failure::Alike)?;
     if request.dry {
         return Ok(layout);
     }
-    let expected = disk.confirmation(disks).ok_or(Failure::Alike)?;
     if !confirms(expected, request.confirmation.0) {
         return Err(Failure::Unconfirmed);
     }

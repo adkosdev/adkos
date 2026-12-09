@@ -312,7 +312,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DisksResponse<'a> {
 /// it: the end of its serial number that `disks` shows, typed back with
 /// any space as `_`, or for a disk whose end is empty its model, or its
 /// name when it reports no model. With `dry` it writes nothing and needs
-/// no confirmation. Either way it answers the partitions it writes.
+/// no confirmation, but still refuses a disk it would refuse as `alike`.
+/// Either way it answers the partitions it writes.
 ///
 /// Fails with [`Failure`].
 pub const INSTALL: u32 = 2;

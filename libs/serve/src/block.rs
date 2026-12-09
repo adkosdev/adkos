@@ -71,10 +71,10 @@ impl Identity {
     }
 
     /// The fewest final characters of the serial number, `SERIAL_SHOWN` at
-    /// least, that no serial number of `others` ends with, so the person
-    /// tells this disk from them by its end alone. Empty when that would
-    /// show the whole serial number or none does, as when two disks report
-    /// the same one.
+    /// least, that no serial number of `others` ends with as [`shown`], so
+    /// the person tells this disk from them by its end alone. Empty when
+    /// that would show the whole serial number or none does, as when two
+    /// disks report the same one.
     #[must_use]
     pub fn telling_end<'o>(&self, others: impl IntoIterator<Item = &'o Self>) -> &[u8] {
         let shared = others
@@ -98,13 +98,20 @@ impl Identity {
     }
 }
 
-/// How many final bytes `one` and `other` share.
+/// How many final bytes `one` and `other` share as a console shows them.
 fn shared_end(one: &[u8], other: &[u8]) -> usize {
     one.iter()
         .rev()
         .zip(other.iter().rev())
-        .take_while(|(a, b)| a == b)
+        .take_while(|&(&a, &b)| shown(a) == shown(b))
         .count()
+}
+
+/// A byte of a model or serial number as a console shows it, a space as `_`,
+/// so that no field it is written in can be split.
+#[must_use]
+pub const fn shown(byte: u8) -> u8 {
+    if byte == b' ' { b'_' } else { byte }
 }
 
 /// The word that names a disk on `bus`, before its order on that bus.

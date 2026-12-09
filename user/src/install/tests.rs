@@ -65,3 +65,25 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     assert_eq!(first + data, sectors - 33);
     assert_eq!(layout(first, esp, slot), None);
 }
+
+#[test]
+fn a_space_and_an_underscore_do_not_tell_disks_apart() {
+    let disks = [
+        disk("nvme0", 100, b"Disk A", b"ZZZZ1 23"),
+        disk("nvme1", 200, b"Disk B", b"ZZZZ1_23"),
+    ];
+    let [first, second] = &disks;
+    let shown: std::string::String = second
+        .telling_end(&disks)
+        .iter()
+        .map(|&byte| char::from(byte))
+        .collect();
+    let typed = if shown.is_empty() { "Disk_B" } else { &shown };
+    let expected = first.confirmation(&disks).unwrap();
+    assert!(!confirms(expected, typed), "{shown}");
+    let twins = [
+        disk("nvme0", 100, b"Disk A", b""),
+        disk("nvme1", 100, b"Disk_A", b""),
+    ];
+    assert_eq!(twins[0].confirmation(&twins), None);
+}

@@ -235,7 +235,8 @@ a space in the serial number's end or the model written as `_`, so
 neither can forge a field), and free space, `ls disk <name>` and
 `get disk <name> serial` come later
 ([installer](installer.md#the-installer)). `install disk <name> --dry`
-shows the partitions it would write as records `kind first sectors`, and
+shows the partitions it would write as records `kind first sectors`, or
+refuses a disk it could not confirm, and
 `install disk <name>` asks for the confirmation below, typed back as
 `ls disk` shows it.
 
