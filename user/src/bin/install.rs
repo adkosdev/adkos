@@ -1,4 +1,4 @@
-//! Started by the `install` boot option in place of `files`, with its
+//! Started on an install image in place of `files`, with its
 //! grants: the console, the shell's channel and the disks
 //! ([installer](../../../docs/installer.md)). Its argument is the number of
 //! disks and the token of the base slot the loader booted, as for `files`,

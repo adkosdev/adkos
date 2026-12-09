@@ -108,14 +108,20 @@ same installed disk straight to the target disk; the installer itself runs
 in QEMU, from a virtual disk.
 
 - **The install image** is an installed disk without staging and data
-  partitions: the ESP, whose boot options hold `install`, and base slot A
-  with the release, laid out by `adkos_gpt::installed`, so its ESP and slot
-  start where they start on the installed disk and copy as they are.
-  `cargo xtask` builds it for each architecture.
-- **Install mode.** The `install` boot option makes the kernel start the
-  `install` service in place of `files` and `users`, as `selftest` does for
-  its own mode, and grant it every disk; no volume is opened and no account
-  exists. The install image's own disk is the one holding the slot the
+  partitions: the ESP and base slot A with the release, laid out by
+  `adkos_gpt::installed`, so its ESP and slot start where they start on the
+  installed disk and copy as they are. Its ESP holds no boot options, so
+  the copy on the installed disk holds none either and the TPM still keeps
+  the machine secret for it (PCR 13). `cargo xtask` builds it for each
+  architecture.
+- **Install mode.** When the disk the loader booted a slot from has no data
+  partition, the loader says so in the boot information
+  (`BootInfo::install_image`), and the kernel starts the `install` service
+  in place of `files` and `users` and grants it every disk; no volume is
+  opened and no account exists. `selftest` wins over it. A person who
+  removes the data partition of an installed disk boots install mode, which
+  opens nothing and asks for the confirmation before writing; erasing a
+  disk with physical access was always possible. The install image's own disk is the one holding the slot the
   loader booted (the slot token, as `files` finds it).
 - **Talking to the person.** The shell asks `install` over the `install`
   protocol (`idl/install.adl`), on the channel `files` serves it in a

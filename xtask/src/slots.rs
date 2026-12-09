@@ -91,6 +91,16 @@ impl Disk for File {
 /// the base, not the 256 MiB the installer gives them, to keep test disks
 /// small; the file is sparse.
 pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
+    write_disk(path, esp, Some(volume))
+}
+
+/// Writes an install image: the ESP and base slot A of an installed disk,
+/// where they start on one, and no other partition.
+pub fn write_install_image(path: &Path, esp: &Path) -> Result {
+    write_disk(path, esp, None)
+}
+
+fn write_disk(path: &Path, esp: &Path, volume: Option<&[u8]>) -> Result {
     let base = image(esp)?;
     let slot_blocks = blocks(&base).next_multiple_of(installed::ALIGN);
     let confirmed = Slot {
@@ -104,22 +114,30 @@ pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
         slot_blocks,
         slot_blocks,
         installed::STAGING_BLOCKS,
-        blocks(volume),
+        volume.map_or(0, blocks),
     ];
     let attributes = [0, confirmed.attributes(0), 0, 0, 0];
-    let parts = core::array::from_fn(|index| installed::Part {
-        blocks: sizes[index],
-        unique: INSTALLED_UNIQUE[index],
-        attributes: attributes[index],
-    });
+    let parts: [installed::Part; installed::PARTITIONS] =
+        core::array::from_fn(|index| installed::Part {
+            blocks: sizes[index],
+            unique: INSTALLED_UNIQUE[index],
+            attributes: attributes[index],
+        });
+    let laid_out = if volume.is_some() {
+        &parts[..]
+    } else {
+        &parts[..2]
+    };
     let mut entries = [0; installed::TABLE];
     let (starts, size) =
-        installed::table(&mut entries, &parts).ok_or("cannot lay out an installed disk")?;
+        installed::table(&mut entries, laid_out).ok_or("cannot lay out an installed disk")?;
     let mut disk = Sparse::create(path, size)?;
     let esp_image = crate::fat::image(esp, u32::try_from(starts[0])?)?;
     disk.fill(starts[0], &esp_image)?;
     disk.fill(starts[1], &base)?;
-    disk.fill(starts[4], volume)?;
+    if let Some(volume) = volume {
+        disk.fill(starts[4], volume)?;
+    }
     installed::seal(&mut disk, &entries, *b"adkos-installed\0").ok_or("cannot seal the table")?;
     Ok(())
 }

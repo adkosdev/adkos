@@ -146,3 +146,17 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     assert_eq!(blocks, disk);
     assert_eq!(rest(20480 + 33, [100, 3000, 3000, 8192]), None);
 }
+
+#[test]
+fn an_install_image_lays_out_only_its_first_partitions() {
+    let mut entries = [0; TABLE];
+    let all = parts([100, 200, 200, 50, 300]);
+    let (whole, _) = table(&mut entries, &all).unwrap();
+    let (image, blocks) = table(&mut entries, all.get(..2).unwrap()).unwrap();
+    assert_eq!(image.get(..2), whole.get(..2));
+    assert_eq!(image.get(2..), Some(&[0; 3][..]));
+    assert!(blocks < whole[2]);
+    assert_eq!(table(&mut entries, &[]), None);
+    let too_many = [all[0]; PARTITIONS + 1];
+    assert_eq!(table(&mut entries, &too_many), None);
+}

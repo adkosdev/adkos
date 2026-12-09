@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -19,6 +19,8 @@ const RELEASE_VERSION: u32 = 8;
 const SECURE_BOOT_VERSION: u32 = 9;
 /// The first version with the loader the release was signed with.
 const LOADER_VERSION: u32 = 10;
+/// The first version that says whether the loader booted an install image.
+const INSTALL_VERSION: u32 = 11;
 /// The largest TPM event log the loader copies and the kernel accepts:
 /// firmware usually reserves 64 KiB for it.
 pub const MAX_EVENT_LOG: usize = 1 << 20;
@@ -62,6 +64,9 @@ pub struct BootInfo {
     /// The loader the release signature covers: the copy in the base slot,
     /// or the file at the removable-media path on the ESP. See [`Self::loader`].
     pub loader: Span,
+    /// 1 when the loader booted an install image: a disk with base slots but
+    /// no data partition. See [`Self::install_image`].
+    pub install_image: u32,
 }
 
 impl BootInfo {
@@ -92,6 +97,7 @@ impl BootInfo {
             secure_boot: SecureBoot::UNKNOWN,
             event_log: Span { address: 0, len: 0 },
             loader: Span { address: 0, len: 0 },
+            install_image: 0,
         }
     }
 
@@ -141,6 +147,13 @@ impl BootInfo {
         let len = self.loader.len;
         (self.version >= LOADER_VERSION && len != 0 && len <= MAX_LOADER as u64)
             .then_some(self.loader)
+    }
+
+    /// Whether the loader booted an install image; never from a loader that
+    /// predates the field.
+    #[must_use]
+    pub const fn install_image(&self) -> bool {
+        self.version >= INSTALL_VERSION && self.install_image == 1
     }
 
     #[must_use]
@@ -783,6 +796,27 @@ mod tests {
         info.loader.len = 64;
         info.version = LOADER_VERSION - 1;
         assert_eq!(info.loader(), None);
+    }
+
+    #[test]
+    fn an_install_image_is_read_only_from_a_loader_that_writes_it() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert!(!info.install_image());
+        info.install_image = 1;
+        assert!(info.install_image());
+        info.install_image = 2;
+        assert!(!info.install_image());
+        info.install_image = 1;
+        info.version = INSTALL_VERSION - 1;
+        assert!(!info.install_image());
     }
 
     #[test]

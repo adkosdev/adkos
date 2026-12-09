@@ -221,6 +221,8 @@ struct Verified {
     keys: &'static [u8],
     loader: &'static [u8],
     base_slot: u64,
+    /// Whether the disk booted has base slots but no data partition.
+    install_image: bool,
     release: Release,
 }
 
@@ -281,6 +283,7 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         keys,
         loader: image.loader,
         base_slot: image.token,
+        install_image: image.without_data,
         release,
     })
 }
@@ -315,6 +318,8 @@ struct Image {
     signature: &'static [u8; adkos_sign::SIGNATURE],
     confirmed: bool,
     token: u64,
+    /// Whether the disk holding the slot has no data partition.
+    without_data: bool,
 }
 
 fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
@@ -343,6 +348,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         signature,
         confirmed: true,
         token: 0,
+        without_data: false,
     })
 }
 

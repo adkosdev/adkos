@@ -343,7 +343,15 @@ Space separated. Unknown options are reported and ignored.
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
-| `install` | Install mode, on the install image: `install` runs as process 14 in place of `files`, with its grants but none of the channels to `users`, which does not start, so no volume is opened, no account exists and a base slot on trial is not confirmed; the DMA rules stay those of a normal boot; the shell's argument is 2 and it is ready without the disk (see the [installer](installer.md#the-installer)). `selftest` wins over it |
+
+Install mode is not a boot option: the loader reports in the boot information
+that the disk it booted a slot from has no data partition, the install image
+([installer](installer.md#the-installer)). `install` then runs as process 14
+in place of `files`, with its grants but none of the channels to `users`,
+which does not start, so no volume is opened, no account exists and a base
+slot on trial is not confirmed; the DMA rules stay those of a normal boot; the
+shell's argument is 2 and it is ready without the disk. `selftest` wins over
+it.
 
 ## Self-test
 
