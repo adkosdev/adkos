@@ -4,8 +4,8 @@ How a machine gets adkos on its disk, and the disk layout every machine then
 shares. This is a design, built in the steps of the order of work below. It
 is the first part of item 10 of the [roadmap](roadmap.md), done ahead of the
 rest because the
-critical rows of [Known debt](debt.md#known-debt) on the boot chain, the
-release index and the TPM bus close only on disks it made. The screens of
+rows of [Known debt](debt.md#known-debt) on the boot chain, the release
+index and the TPM bus close only on disks it made. The screens of
 the normal and advanced installation, the device phrase and server profiles
 come with the rest of item 10.
 
