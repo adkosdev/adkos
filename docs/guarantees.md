@@ -350,6 +350,13 @@ the shared check once instead of every scenario.
   `libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring`,
   `libs/wire/src/proofs.rs::hostile_handles_never_break_the_decoder`,
   `libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal`.
+- The kernel's walk of a device's PCI configuration space ends, reads and
+  writes only that device's dwords and hands out only MSI and MSI-X
+  capability offsets that fit, whatever the device answers; scans, BAR sizing
+  and bridge windows hold against any configuration space:
+  `kernel/src/pci.rs::the_msi_walk_ends_and_stays_inside_the_config_space`,
+  `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`,
+  `fuzz pci_config`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

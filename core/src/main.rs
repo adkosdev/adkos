@@ -29,6 +29,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
+use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
@@ -116,6 +117,16 @@ impl Write for Machine {
     }
 }
 
+impl Config for Machine {
+    fn pci_read(&mut self, address: u32) -> u32 {
+        pci::read((address >> 8) as u16, (address & 0xfc) as u16)
+    }
+
+    fn pci_write(&mut self, address: u32, value: u32) {
+        pci::write((address >> 8) as u16, (address & 0xfc) as u16, value);
+    }
+}
+
 impl Platform for Machine {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE] {
         let address = self.direct_map::<[u8; FRAME_SIZE]>(frame.address());
@@ -171,14 +182,6 @@ impl Platform for Machine {
 
     fn system(&mut self, work: &mut dyn FnMut(&mut System)) {
         work(&mut user::SYSTEM.lock());
-    }
-
-    fn pci_read(&mut self, address: u32) -> u32 {
-        pci::read((address >> 8) as u16, (address & 0xfc) as u16)
-    }
-
-    fn pci_write(&mut self, address: u32, value: u32) {
-        pci::write((address >> 8) as u16, (address & 0xfc) as u16, value);
     }
 
     fn isolate(&mut self, pci: &adkos_kernel::process::Pci) -> bool {

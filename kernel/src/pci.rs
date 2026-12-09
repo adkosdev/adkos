@@ -3,7 +3,6 @@ use core::ops::RangeInclusive;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 
-use crate::Platform;
 use crate::process::Pci;
 
 const ENABLE: u32 = 1 << 31;
@@ -55,6 +54,15 @@ const HOST_BRIDGE_CLASS: u16 = 0x0600;
 pub const USB_CLASS: u16 = 0x0c03;
 const XHCI_INTERFACE: u32 = 0x30;
 
+/// Access to PCI configuration space: the dword at `address`, in the layout
+/// of the configuration address port (enable bit, bus, device, function and
+/// a dword-aligned offset below 256). A device answers reads as it likes, so
+/// nothing read here is trusted.
+pub trait Config {
+    fn pci_read(&mut self, address: u32) -> u32;
+    fn pci_write(&mut self, address: u32, value: u32);
+}
+
 const fn address(pci: &Pci, offset: u8) -> u32 {
     ENABLE
         | (pci.bus as u32) << 16
@@ -84,7 +92,7 @@ pub fn bus_master(
 /// Turns bus mastering on, or turns it off together with memory and I/O decoding, so that a
 /// device refused DMA neither sends it nor answers the peer-to-peer writes of a device in its
 /// group, which never reach the IOMMU.
-pub fn allow_dma(platform: &mut impl Platform, pci: &Pci, allowed: bool) {
+pub fn allow_dma(platform: &mut impl Config, pci: &Pci, allowed: bool) {
     let command = read_command(platform, pci);
     let command = if allowed {
         command | BUS_MASTER
@@ -94,20 +102,20 @@ pub fn allow_dma(platform: &mut impl Platform, pci: &Pci, allowed: bool) {
     write_command(platform, pci, command);
 }
 
-fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
+fn read(platform: &mut impl Config, pci: &Pci, offset: u8) -> u32 {
     platform.pci_read(address(pci, offset))
 }
 
 /// The command register, the low 16 bits of the dword at offset 4 (PCI Local
 /// Bus Specification, "Command Register"): bit 0 I/O space, bit 1 memory
 /// space, bit 2 bus master, bit 10 interrupt disable.
-fn read_command(platform: &mut impl Platform, pci: &Pci) -> u32 {
+fn read_command(platform: &mut impl Config, pci: &Pci) -> u32 {
     read(platform, pci, COMMAND) & 0xffff
 }
 
 /// Writes the command register. The status register above it is written as
 /// zero, which clears none of its write-one-to-clear bits.
-fn write_command(platform: &mut impl Platform, pci: &Pci, command: u32) {
+fn write_command(platform: &mut impl Config, pci: &Pci, command: u32) {
     platform.pci_write(address(pci, COMMAND), command);
 }
 
@@ -140,7 +148,7 @@ impl Bar {
 
 /// Lists every function on segment 0; with `past_gaps` also a multi-function
 /// device's functions after a missing one.
-pub fn enumerate(platform: &mut impl Platform, past_gaps: bool) -> Vec<Pci> {
+pub fn enumerate(platform: &mut impl Config, past_gaps: bool) -> Vec<Pci> {
     let mut found = Vec::new();
     each_function(platform, past_gaps, |_, pci| found.push(pci));
     found
@@ -148,7 +156,7 @@ pub fn enumerate(platform: &mut impl Platform, past_gaps: bool) -> Vec<Pci> {
 
 /// Whether `pci` is a USB controller with the xHCI programming interface,
 /// rather than an EHCI, OHCI or UHCI one that no driver speaks.
-pub fn is_xhci(platform: &mut impl Platform, pci: &Pci) -> bool {
+pub fn is_xhci(platform: &mut impl Config, pci: &Pci) -> bool {
     pci.class == USB_CLASS && read(platform, pci, CLASS) >> 8 & 0xff == XHCI_INTERFACE
 }
 
@@ -156,7 +164,7 @@ pub fn is_xhci(platform: &mut impl Platform, pci: &Pci) -> bool {
 /// reaches memory before the kernel isolates it for a driver, and returns how many it stopped.
 /// It allocates nothing, so it runs before the kernel has memory. Bridges keep forwarding, since
 /// their endpoints are stopped.
-pub fn stop_dma(platform: &mut impl Platform, framebuffer: bool) -> usize {
+pub fn stop_dma(platform: &mut impl Config, framebuffer: bool) -> usize {
     let mut stopped = 0_usize;
     each_function(platform, true, |platform, pci| {
         let endpoint = read(platform, &pci, HEADER) & HEADER_LAYOUT == 0;
@@ -185,18 +193,14 @@ pub const fn is_display(class: u16) -> bool {
 /// Visits every function on segment 0. With `past_gaps` a multi-function device's functions
 /// after a missing one are visited too; without it the scan stops at the gap, as drivers are
 /// offered today.
-fn each_function<P: Platform>(
-    platform: &mut P,
-    past_gaps: bool,
-    mut found: impl FnMut(&mut P, Pci),
-) {
+fn each_function<P: Config>(platform: &mut P, past_gaps: bool, mut found: impl FnMut(&mut P, Pci)) {
     for bus in 0..=u8::MAX {
         each_function_on(platform, bus, past_gaps, &mut found);
     }
 }
 
 /// Visits every function on `bus`, as [`each_function`] does.
-fn each_function_on<P: Platform>(
+fn each_function_on<P: Config>(
     platform: &mut P,
     bus: u8,
     past_gaps: bool,
@@ -238,7 +242,7 @@ fn each_function_on<P: Platform>(
 /// range below port `0x1000`, past port `0xffff` or whose size is not
 /// a power of two is refused, so a device cannot hand its driver the
 /// chipset's ports.
-pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
+pub fn size_io(platform: &mut impl Config, pci: &Pci) -> Option<(u16, u16)> {
     let bar = Bar(read(platform, pci, BAR0));
     if !bar.is_io() {
         return None;
@@ -257,7 +261,7 @@ pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
 }
 
 /// Turns on the device's I/O decoding.
-pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
+pub fn decode_io(platform: &mut impl Config, pci: &Pci) {
     let command = read_command(platform, pci);
     write_command(platform, pci, command | IO_SPACE);
 }
@@ -266,7 +270,7 @@ pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
 /// for [`decode_memory`] to turn on once the range is claimed; a BAR that is
 /// not a memory BAR, or has no size that is a power of two, leaves the
 /// command register as it was.
-pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
+pub fn size_memory(platform: &mut impl Config, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
     if Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
@@ -286,7 +290,7 @@ pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(
 /// nothing for a bridge, an IOMMU, whose registers the kernel reserves
 /// itself, or a host bridge, which may stop forwarding to memory while its
 /// decoding is off.
-pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)> {
+pub fn ranges(platform: &mut impl Config, pci: &Pci) -> Vec<(Space, u64, u64)> {
     let mut found = Vec::new();
     let skipped = [IOMMU_CLASS, HOST_BRIDGE_CLASS].contains(&pci.class);
     if read(platform, pci, HEADER) & HEADER_LAYOUT != 0 || skipped {
@@ -307,7 +311,7 @@ pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)>
 
 /// The range the expansion ROM of an endpoint whose decoding is off decodes,
 /// its BAR restored; none if turned off, as firmware may leave a stale base.
-fn size_rom(platform: &mut impl Platform, pci: &Pci) -> Option<(Space, u64, u64)> {
+fn size_rom(platform: &mut impl Config, pci: &Pci) -> Option<(Space, u64, u64)> {
     let value = read(platform, pci, EXPANSION_ROM);
     platform.pci_write(address(pci, EXPANSION_ROM), u32::MAX);
     let mask = read(platform, pci, EXPANSION_ROM) & ROM_ADDRESS;
@@ -320,7 +324,7 @@ fn size_rom(platform: &mut impl Platform, pci: &Pci) -> Option<(Space, u64, u64)
 
 /// Sizes BAR `bar` of a device whose decoding is off, restores its value,
 /// and returns what it decodes, if anything, and the offset of the next BAR.
-fn size_bar(platform: &mut impl Platform, pci: &Pci, bar: u8) -> (Option<(Space, u64, u64)>, u8) {
+fn size_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> (Option<(Space, u64, u64)>, u8) {
     let mut size = |offset: u8| {
         let value = read(platform, pci, offset);
         platform.pci_write(address(pci, offset), u32::MAX);
@@ -349,7 +353,7 @@ fn size_bar(platform: &mut impl Platform, pci: &Pci, bar: u8) -> (Option<(Space,
 }
 
 /// Turns on the device's memory decoding.
-pub fn decode_memory(platform: &mut impl Platform, pci: &Pci) {
+pub fn decode_memory(platform: &mut impl Config, pci: &Pci) {
     let command = read_command(platform, pci);
     write_command(platform, pci, command | MEMORY_SPACE);
 }
@@ -368,7 +372,7 @@ pub enum Space {
 /// buses. A device on bus 0 is part of the chipset; one whose bus no bridge
 /// leads to is refused.
 pub fn inside_bridges(
-    platform: &mut impl Platform,
+    platform: &mut impl Config,
     pci: &Pci,
     (space, base, size): (Space, u64, u64),
 ) -> bool {
@@ -396,7 +400,7 @@ pub fn inside_bridges(
 /// The first bridge on `bus` whose buses include `target`, and its secondary
 /// bus. Every function on `bus` is visited, past gaps too. The secondary bus
 /// must lie above `bus`, so that walking down always ends.
-fn downstream(platform: &mut impl Platform, bus: u8, target: u8) -> Option<(Pci, u8)> {
+fn downstream(platform: &mut impl Config, bus: u8, target: u8) -> Option<(Pci, u8)> {
     let mut found = None;
     each_function_on(platform, bus, true, &mut |platform, bridge| {
         let [_, secondary, subordinate, _] = read(platform, &bridge, BUSES).to_le_bytes();
@@ -419,7 +423,7 @@ const fn isa_forwarded(base: u64, last: u64) -> bool {
 /// does one at address 0, which is also what a window the bridge does not
 /// implement reads as. A bridge whose decoding of `space` is off forwards
 /// nothing in it.
-fn windows(platform: &mut impl Platform, bridge: &Pci, space: Space) -> [(u64, u64); 2] {
+fn windows(platform: &mut impl Config, bridge: &Pci, space: Space) -> [(u64, u64); 2] {
     const NOTHING: (u64, u64) = (1, 0);
     let decoding = if space == Space::Io {
         IO_SPACE
@@ -514,7 +518,7 @@ impl Claims {
 
 /// Finds the capability `id` and its header, if its `size` bytes fit in the
 /// standard config space.
-fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Option<(u8, u32)> {
+fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Option<(u8, u32)> {
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
@@ -534,7 +538,7 @@ fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Op
 
 /// The offset of the MSI-X capability of `pci` and the address of the first
 /// entry of its table, read without changing the device.
-pub fn message_table(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
+pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)> {
     let (at, _) = capability(platform, pci, MSIX, 12)?;
     let location = read(platform, pci, at.saturating_add(4));
     let bar = BAR0.saturating_add(((location & 7) as u8).saturating_mul(4));
@@ -557,19 +561,19 @@ pub fn message_table(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64
 
 /// Turns on the memory decoding of `pci` and its MSI-X capability at `at`,
 /// with every entry masked until [`finish_message_interrupts`].
-pub fn start_message_interrupts(platform: &mut impl Platform, pci: &Pci, at: u8) {
+pub fn start_message_interrupts(platform: &mut impl Config, pci: &Pci, at: u8) {
     let header = read(platform, pci, at);
     decode_memory(platform, pci);
     platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
 }
 
-pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
+pub fn message_capability(platform: &mut impl Config, pci: &Pci) -> Option<u8> {
     let (at, header) = capability(platform, pci, MSI, 12)?;
     let size = if header & MSI_WIDE == 0 { 12 } else { 16 };
     (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some(at)
 }
 
-pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, data: u32) {
+pub fn enable_message(platform: &mut impl Config, pci: &Pci, at: u8, address: u64, data: u32) {
     let header = read(platform, pci, at);
     let low = u32::try_from(address & u64::from(u32::MAX)).unwrap_or(0);
     let high = u32::try_from(address >> 32).unwrap_or(0);
@@ -586,7 +590,7 @@ pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: 
     platform.pci_write(self::address(pci, at), header & !MSI_MULTIPLE | MSI_ENABLE);
 }
 
-pub fn finish_message_interrupts(platform: &mut impl Platform, pci: &Pci, at: u8, enabled: bool) {
+pub fn finish_message_interrupts(platform: &mut impl Config, pci: &Pci, at: u8, enabled: bool) {
     let header = read(platform, pci, at) & !FUNCTION_MASK;
     let header = if enabled {
         header
@@ -611,4 +615,71 @@ pub fn ecam_address(base: u64, buses: RangeInclusive<u8>, source: u16, offset: u
     (buses.contains(&bus) && offset < 0x1000 && offset.is_multiple_of(4))
         .then(|| base.checked_add(u64::from(source) << 12 | u64::from(offset)))
         .flatten()
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A device that answers every read with any value, and checks that the
+    /// kernel only ever touches the dwords of `pci`. `last` is the latest
+    /// answer, the capability header once a walk has found one.
+    struct AnyDevice {
+        pci: Pci,
+        last: u32,
+    }
+
+    impl AnyDevice {
+        fn check(&self, at: u32) {
+            assert_eq!(at & !0xff, address(&self.pci, 0));
+            assert_eq!(at & 3, 0);
+        }
+    }
+
+    impl Config for AnyDevice {
+        fn pci_read(&mut self, address: u32) -> u32 {
+            self.check(address);
+            self.last = kani::any();
+            self.last
+        }
+
+        fn pci_write(&mut self, address: u32, _value: u32) {
+            self.check(address);
+        }
+    }
+
+    fn any_device() -> AnyDevice {
+        AnyDevice {
+            pci: Pci {
+                bus: kani::any(),
+                device: kani::any::<u8>() & 31,
+                function: kani::any::<u8>() & 7,
+                vendor: kani::any(),
+                id: kani::any(),
+                class: kani::any(),
+            },
+            last: 0,
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(50)]
+    fn the_msi_walk_ends_and_stays_inside_the_config_space() {
+        let mut device = any_device();
+        let pci = device.pci;
+        if let Some(at) = message_capability(&mut device, &pci) {
+            let size = if device.last & MSI_WIDE == 0 { 12 } else { 16 };
+            assert!(at >= 0x40 && at % 4 == 0 && u16::from(at) + size <= CONFIG_SIZE);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(50)]
+    fn the_msix_walk_ends_and_stays_inside_the_config_space() {
+        let mut device = any_device();
+        let pci = device.pci;
+        if let Some((at, _)) = message_table(&mut device, &pci) {
+            assert!(at >= 0x40 && at % 4 == 0 && u16::from(at) + 12 <= CONFIG_SIZE);
+        }
+    }
 }

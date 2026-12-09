@@ -7,6 +7,10 @@ name = "adkos-abi"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-bootinfo"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-crypto"
 version = "0.1.0"
 dependencies = [
@@ -28,12 +32,38 @@ version = "0.0.0"
 dependencies = [
  "adkos-abi",
  "adkos-fs",
+ "adkos-kernel",
  "adkos-net",
  "adkos-proto",
  "adkos-ring",
  "adkos-serve",
  "adkos-wire",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "adkos-initrd"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-kernel"
+version = "0.1.0"
+dependencies = [
+ "adkos-abi",
+ "adkos-bootinfo",
+ "adkos-initrd",
+ "adkos-keys",
+ "adkos-proto",
+ "adkos-sign",
+ "adkos-wire",
+ "chacha20",
+]
+
+[[package]]
+name = "adkos-keys"
+version = "0.1.0"
+dependencies = [
+ "adkos-sign",
 ]
 
 [[package]]
