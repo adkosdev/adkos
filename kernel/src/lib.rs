@@ -649,19 +649,19 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 }
 
 /// The devices to drive, the number of disks and whether there is a network
-/// card. Test mode drives no disk, turns the decoding and bus mastering of
-/// each one off, and relaxes the DMA rules.
+/// card. Test mode relaxes the DMA rules; it and a closed boot drive no
+/// disk, and turn the decoding and bus mastering of each one off.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
-    selftest: bool,
+    mode: Mode,
 ) -> (Vec<Driven>, usize, bool) {
-    if selftest {
+    if mode == Mode::SelfTest {
         platform.relax_dma();
     }
     let (mut hardware, blocks, net) = hardware(platform, functions, claims);
-    if !selftest {
+    if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
     for (_, _, pci) in hardware.iter().filter(|entry| is_disk(entry.0)) {
@@ -758,8 +758,7 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     log_functions(platform, &functions);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
-    let (hardware, blocks, net) =
-        drivable(platform, &functions, &mut claims, mode == Mode::SelfTest);
+    let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
@@ -1696,7 +1695,9 @@ mod tests {
         }
 
         fn allow_dma_without_iommu(&mut self) {
-            self.dma = DmaRules::WithoutIommu;
+            if self.dma == DmaRules::Strict {
+                self.dma = DmaRules::WithoutIommu;
+            }
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1868,19 +1869,17 @@ mod tests {
             class: 0,
         };
         let command = 0x8000_1004;
-        for (selftest, decoding) in [(false, 1), (true, 0)] {
+        for (mode, decoding) in [(Mode::Normal, 1), (Mode::SelfTest, 0), (Mode::Closed, 0)] {
             let mut platform = FakePlatform::new();
             platform.config.insert(0x8000_1010, 0xc001);
             platform.masks.insert(0x8000_1010, 0xffff_ffe1);
             platform.config.insert(command, 0);
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, selftest);
-            assert_eq!(
-                (driven.len(), blocks),
-                if selftest { (0, 0) } else { (1, 1) }
-            );
+            let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
+            let disks = usize::from(mode == Mode::Normal);
+            assert_eq!((driven.len(), blocks), (disks, disks));
             assert_eq!(platform.config[&command], decoding);
-            assert_eq!(platform.dma == DmaRules::Relaxed, selftest);
+            assert_eq!(platform.dma == DmaRules::Relaxed, mode == Mode::SelfTest);
         }
     }
 

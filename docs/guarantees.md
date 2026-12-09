@@ -336,6 +336,7 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed`.
 - In `no-iommu` mode the kernel warns on every boot and gives a device DMA
   without an IOMMU only on a machine that has none:
+  `libs/iommu/src/tests.rs::only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one`,
   `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
   `scenario boots_the_install_image`.
 

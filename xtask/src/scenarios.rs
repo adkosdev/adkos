@@ -1098,11 +1098,12 @@ fn boots_the_install_image(esp: &Path) -> Result {
 }
 
 /// The disk installed in `no-iommu` mode at `disk` opens with its password
-/// on its next boot; once its data partition says `strict`, the password is
+/// on its next boot, on a machine without an IOMMU; once its data partition says `strict`, the password is
 /// refused as it is with boot options, and the recovery code opens the disk
 /// without offering to seal it again in that mode.
 fn opens_and_refuses_another_mode(esp: &Path, disk: &Path, code: &str) -> Result {
-    let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    let machine = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    let mut session = machine.iommu(None).boot()?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
     session.expect("adkos: process 9 says disk open")?;
     drop(session);
