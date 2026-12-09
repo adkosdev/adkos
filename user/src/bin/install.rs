@@ -4,7 +4,8 @@
 //! disks and the token of the base slot the loader booted, as for `files`,
 //! 0 when it booted the ESP files. It finds its own disk, the one holding
 //! that slot, and answers the shell's `install` protocol: `disks` lists
-//! every disk attached.
+//! every disk attached and `install` checks the confirmation and answers
+//! where the partitions go.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,11 +15,13 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use adkos_gpt::{BLOCK, TABLE_BUFFER, Table};
-use adkos_proto::install::{self, DisksResponse, Request};
+use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
+use adkos_proto::install::{
+    self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
+};
 use adkos_serve::block::bus_name;
-use adkos_user::block::{self, Identity};
-use adkos_user::{MAX_MESSAGE, Text, protocol};
+use adkos_user::install::{Found, KINDS, confirms, layout};
+use adkos_user::{MAX_MESSAGE, Text, block, protocol};
 use adkos_wire::{self as wire, List, status};
 
 adkos_user::entry!(main);
@@ -27,23 +30,25 @@ const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 
-/// A disk attached, as `disks` lists it.
-struct Found {
-    name: Text<{ install::MAX_NAME }>,
-    sectors: u64,
-    identity: Identity,
-    own: bool,
+/// The sizes in sectors of the install image's ESP and of the base slot it
+/// booted, which every installed disk copies.
+#[derive(Clone, Copy)]
+struct Image {
+    esp: u64,
+    slot: u64,
 }
 
 fn main(argument: u64) -> u64 {
-    let disks = find(argument & 0xff, argument >> 8);
-    serve(&disks)
+    let (disks, image) = find(argument & 0xff, argument >> 8);
+    serve(&disks, image)
 }
 
 /// The disks among the first `count` that answer, each named by its bus and
-/// order on it, and whether it holds the base slot whose token is `token`.
-fn find(count: u64, token: u64) -> Vec<Found> {
+/// order on it, and the install image found on the one that holds the base
+/// slot whose token is `token`.
+fn find(count: u64, token: u64) -> (Vec<Found>, Option<Image>) {
     let mut found: Vec<Found> = Vec::new();
+    let mut image = None;
     for index in 0..count.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
             continue;
@@ -59,19 +64,20 @@ fn find(count: u64, token: u64) -> Vec<Found> {
         if write!(name, "{}{order}", bus_name(identity.bus)).is_err() {
             continue;
         }
-        let own = holds_slot(&client, sectors, token);
+        let own = image_on(&client, sectors, token);
+        image = image.or(own);
         found.push(Found {
             name,
             sectors,
             identity,
-            own,
+            own: own.is_some(),
         });
     }
-    found
+    (found, image)
 }
 
 /// Answers the shell until its channel closes.
-fn serve(disks: &[Found]) -> u64 {
+fn serve(disks: &[Found], image: Option<Image>) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
     let levels = (install::SINCE, install::SINCE);
@@ -89,6 +95,10 @@ fn serve(disks: &[Found]) -> u64 {
         };
         let sent = match Request::decode(&header, body, &[], level) {
             Ok(Request::Disks(_)) => answer_disks(&header, disks, level),
+            Ok(Request::Install(request)) => {
+                let answer = plan(&request, disks, image);
+                answer_install(&header, answer.as_ref(), level)
+            }
             Ok(_) | Err(wire::Error::Method) => {
                 protocol::answer::<u32>(SHELL, &header, Err(status::UNKNOWN_METHOD), level)
             }
@@ -108,18 +118,12 @@ fn answer_disks(
     level: u32,
 ) -> Result<u64, adkos_user::Error> {
     let mut listed = List::default();
-    for (index, disk) in disks.iter().enumerate() {
-        let others = disks
-            .iter()
-            .enumerate()
-            .filter(|&(other, _)| other != index)
-            .map(|(_, other)| &other.identity);
-        let text = |bytes| core::str::from_utf8(bytes).unwrap_or_default();
+    for disk in disks {
         let entry = install::Disk::default()
             .with_name(wire::Text(text(disk.name.as_bytes())))
             .with_sectors(disk.sectors)
             .with_model(wire::Text(text(disk.identity.model())))
-            .with_serial(wire::Text(text(disk.identity.telling_end(others))))
+            .with_serial(wire::Text(text(disk.telling_end(disks))))
             .with_own(disk.own);
         if listed.push(entry).is_err() {
             break;
@@ -129,14 +133,81 @@ fn answer_disks(
     protocol::answer(SHELL, header, Ok(&response), level)
 }
 
-/// Whether the GPT of the disk behind `client` lists the base slot whose
-/// token is `token`, which makes it the install image's own disk. No slot
-/// has the token 0.
-fn holds_slot(client: &block::Client, sectors: u64, token: u64) -> bool {
+/// Where the partitions go on the disk `request` names, once it is
+/// confirmed unless `dry`; even `dry` refuses a disk the person cannot
+/// confirm. Writing them comes in the next step of the
+/// installer, so a confirmed install answers `failed` for now.
+fn plan(
+    request: &InstallRequest<'_>,
+    disks: &[Found],
+    image: Option<Image>,
+) -> Result<[(u64, u64); KINDS.len()], Failure> {
+    let disk = disks
+        .iter()
+        .find(|disk| disk.name.as_bytes() == request.name.0.as_bytes())
+        .ok_or(Failure::NotFound)?;
+    if disk.own {
+        return Err(Failure::Own);
+    }
+    let image = image.ok_or(Failure::Failed)?;
+    let layout = layout(disk.sectors, image.esp, image.slot).ok_or(Failure::TooSmall)?;
+    let expected = disk.confirmation(disks).ok_or(Failure::Alike)?;
+    if request.dry {
+        return Ok(layout);
+    }
+    if !confirms(expected, request.confirmation.0) {
+        return Err(Failure::Unconfirmed);
+    }
+    Err(Failure::Failed)
+}
+
+fn answer_install(
+    header: &wire::Header,
+    answer: Result<&[(u64, u64); KINDS.len()], &Failure>,
+    level: u32,
+) -> Result<u64, adkos_user::Error> {
+    let layout = match answer {
+        Ok(layout) => layout,
+        Err(failure) => {
+            return protocol::answer::<u32>(SHELL, header, Err(failure.value()), level);
+        }
+    };
+    let mut partitions = List::default();
+    for (kind, &(first, sectors)) in KINDS.iter().zip(layout) {
+        let partition = install::Partition::default()
+            .with_kind(wire::Text(kind))
+            .with_first(first)
+            .with_sectors(sectors);
+        if partitions.push(partition).is_err() {
+            break;
+        }
+    }
+    let response = InstallResponse::default().with_partitions(partitions);
+    protocol::answer(SHELL, header, Ok(&response), level)
+}
+
+fn text(bytes: &[u8]) -> &str {
+    core::str::from_utf8(bytes).unwrap_or_default()
+}
+
+/// The install image on the disk behind `client`, if its GPT lists the base
+/// slot whose token is `token` and a sole ESP, which makes it the install
+/// image's own disk. No slot has the token 0.
+fn image_on(client: &block::Client, sectors: u64, token: u64) -> Option<Image> {
     let mut buffer = alloc::vec![0; TABLE_BUFFER];
     let mut disk = Whole { client, sectors };
-    Table::load(&mut disk, &mut buffer)
-        .is_some_and(|table| table.slots().any(|(_, slot)| slot.token() == token))
+    let table = Table::load(&mut disk, &mut buffer)?;
+    let (_, slot) = table.slots().find(|(_, slot)| slot.token() == token)?;
+    let esp = table.sole(ESP)?;
+    Some(Image {
+        esp: size(&esp)?,
+        slot: size(&slot)?,
+    })
+}
+
+/// How many sectors `partition` takes.
+fn size(partition: &Partition) -> Option<u64> {
+    partition.last.checked_sub(partition.first)?.checked_add(1)
 }
 
 /// A whole disk, read and written one sector at a time.

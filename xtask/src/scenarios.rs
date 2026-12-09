@@ -1046,7 +1046,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 fn boots_the_install_image(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "install\n")?;
     let target = esp.with_extension("target.img");
-    fs::File::create(&target)?.set_len(64 << 20)?;
+    fs::File::create(&target)?.set_len(512 << 20)?;
     let machine = Machine::new(esp.to_path_buf())
         .installed()
         .other_disk(target.clone());
@@ -1055,7 +1055,21 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
-    session.sees("adkos: process 9 says name=virtio0 size=67108864 serial=et01 own=no model=")?;
+    session.sees("adkos: process 9 says name=virtio0 size=536870912 serial=et01 own=no model=")?;
+    session.type_serial("install disk virtio1\rinstall disk virtio0 --dry\r")?;
+    session.sees("adkos: process 9 says error: Failed(Own)")?;
+    session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
+    session.sees("adkos: process 9 says kind=data first=")?;
+    session.type_serial("install disk virtio0\r")?;
+    session.sees(
+        "adkos: process 9 says this erases virtio0 (536870912 bytes); to go on, type the end",
+    )?;
+    session.type_serial("0000\r")?;
+    session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
+    session.type_serial("install disk virtio0\r")?;
+    session.sees("adkos: process 9 says this erases virtio0")?;
+    session.type_serial("et01\r")?;
+    session.sees("adkos: process 9 says error: Failed(Failed)")?;
     session.reject("process 18 says")?;
     drop(session);
     fs::remove_file(&target)?;

@@ -15,8 +15,8 @@ use adkos_proto::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
-    Account, Command, Echo, Host, Launch, Names, Peer, Request, Verb, account, connection,
-    disk_record, launch, names,
+    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account, connection,
+    disk_record, install, launch, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -108,15 +108,8 @@ fn show(line: &[u8]) -> bool {
 /// The records of `ls disk`, one per disk, which `install` answers in
 /// install mode.
 fn disks() -> Result<String, protocol::Fault<()>> {
-    let request = install::Request::Disks(install::DisksRequest::default());
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    let answer: install::DisksResponse<'_> = protocol::ask(
-        FILES,
-        |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
-        (&mut reply, &mut slot),
-        install::SINCE,
-        |_| None,
-    )?;
+    let answer = ask_disks(&mut reply, &mut slot)?;
     let mut records = String::new();
     for disk in answer.disks.as_slice() {
         let size = disk.sectors.saturating_mul(SECTOR);
@@ -129,6 +122,95 @@ fn disks() -> Result<String, protocol::Fault<()>> {
         );
     }
     Ok(records)
+}
+
+fn ask_disks<'r>(
+    reply: &'r mut [u8; MAX_MESSAGE],
+    slot: &'r mut u64,
+) -> Result<install::DisksResponse<'r>, protocol::Fault<()>> {
+    let request = install::Request::Disks(install::DisksRequest::default());
+    protocol::ask(
+        FILES,
+        |bytes, handles| request.encode(protocol::CALL, install::SINCE, bytes, handles),
+        (reply, slot),
+        install::SINCE,
+        |_| None,
+    )
+}
+
+/// `install disk`: shows the partitions `install` would write, and unless
+/// `--dry` asks the person to type back what names the disk for good and
+/// installs.
+fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
+    if let Err(fault) = ask_install(request.disk, None, console) {
+        return writeln!(console, "error: {fault:?}");
+    }
+    if request.dry {
+        return Ok(());
+    }
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let listed = match ask_disks(&mut reply, &mut slot) {
+        Ok(listed) => listed,
+        Err(fault) => return writeln!(console, "error: {fault:?}"),
+    };
+    let Some(disk) = listed
+        .disks
+        .as_slice()
+        .iter()
+        .find(|disk| disk.name.0 == request.disk)
+    else {
+        return writeln!(console, "error: Failed(NotFound)");
+    };
+    let what = match (disk.serial.0.is_empty(), disk.model.0.is_empty()) {
+        (false, _) => "the end of its serial number that ls disk shows",
+        (true, false) => "its model as ls disk shows it",
+        (true, true) => "its name",
+    };
+    let size = disk.sectors.saturating_mul(SECTOR);
+    writeln!(
+        console,
+        "this erases {} ({size} bytes); to go on, type {what}:",
+        request.disk
+    )?;
+    let mut typed = [0; LINE];
+    let confirmation = ask_line(&mut typed, true)?;
+    match ask_install(request.disk, Some(confirmation), console) {
+        Ok(()) => writeln!(console, "installed on {}", request.disk),
+        Err(fault) => writeln!(console, "error: {fault:?}"),
+    }
+}
+
+/// Asks `install` to install on `disk` once `confirmation` names it, or
+/// without one only for the partitions it would write, and shows those.
+fn ask_install(
+    disk: &str,
+    confirmation: Option<&str>,
+    console: &mut Console,
+) -> Result<(), protocol::Fault<install::Failure>> {
+    let call = install::Request::Install(
+        install::InstallRequest::default()
+            .with_name(Text(disk))
+            .with_confirmation(Text(confirmation.unwrap_or_default()))
+            .with_dry(confirmation.is_none()),
+    );
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let planned: install::InstallResponse<'_> = protocol::ask(
+        FILES,
+        |bytes, handles| call.encode(protocol::CALL, install::SINCE, bytes, handles),
+        (&mut reply, &mut slot),
+        install::SINCE,
+        install::Failure::from_value,
+    )?;
+    if confirmation.is_none() {
+        for part in planned.partitions.as_slice() {
+            let _ = writeln!(
+                console,
+                "kind={} first={} sectors={}",
+                part.kind.0, part.first, part.sectors
+            );
+        }
+    }
+    Ok(())
 }
 
 /// What a file command answers: the records of a listing or the bytes of a file.
@@ -1023,6 +1105,11 @@ fn execute(
     }
     match names(line) {
         Some(Ok(found)) => return lookup(found, console),
+        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        None => {}
+    }
+    match install(line) {
+        Some(Ok(request)) => return install_disk(&request, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }

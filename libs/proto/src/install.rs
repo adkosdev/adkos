@@ -17,6 +17,84 @@ pub const MODEL: usize = 40;
 
 pub const SERIAL: usize = 20;
 
+pub const PARTITIONS: usize = 5;
+
+pub const MAX_KIND: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Failure {
+    /// No disk attached has that name.
+    #[default]
+    NotFound,
+    /// The install image's own disk, which it cannot install on.
+    Own,
+    /// The confirmation is not what names the disk.
+    Unconfirmed,
+    /// The disk reports no serial number that tells it apart, and
+    /// another disk attached has the same model and size: the person
+    /// cannot tell which one the name means.
+    Alike,
+    /// The disk cannot hold the partitions.
+    TooSmall,
+    /// A read or write failed, or installing is not built yet.
+    Failed,
+}
+
+impl Failure {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::NotFound => 1,
+            Self::Own => 2,
+            Self::Unconfirmed => 3,
+            Self::Alike => 4,
+            Self::TooSmall => 5,
+            Self::Failed => 6,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::NotFound),
+            2 => Some(Self::Own),
+            3 => Some(Self::Unconfirmed),
+            4 => Some(Self::Alike),
+            5 => Some(Self::TooSmall),
+            6 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Failure {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true]) {
+            1 => Self::Own,
+            2 => Self::Unconfirmed,
+            3 => Self::Alike,
+            4 => Self::TooSmall,
+            5 => Self::Failed,
+            _ => Self::NotFound,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Disk<'a> {
@@ -105,6 +183,67 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Disk<'a> {
     }
 }
 
+/// A partition `install` writes, `kind` naming it: `esp`, `slot-a`,
+/// `slot-b`, `staging` or `data`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Partition<'a> {
+    pub kind: wire::Text<'a, MAX_KIND>,
+    pub first: u64,
+    pub sectors: u64,
+}
+
+impl<'a> Partition<'a> {
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: wire::Text<'a, MAX_KIND>) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `first`.
+    #[must_use]
+    pub const fn with_first(mut self, first: u64) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// Sets `sectors`.
+    #[must_use]
+    pub const fn with_sectors(mut self, sectors: u64) -> Self {
+        self.sectors = sectors;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Partition<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.kind, encoder)?;
+        wire::Wire::encode(&self.first, encoder)?;
+        wire::Wire::encode(&self.sectors, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            kind: wire::Wire::decode(decoder)?,
+            first: wire::Wire::decode(decoder)?,
+            sectors: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Partition<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            first: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every disk attached, in the order the kernel granted them to
 /// `install`, which numbers each among the disks of its bus.
 pub const DISKS: u32 = 1;
@@ -169,27 +308,140 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DisksResponse<'a> {
     }
 }
 
+/// Installs adkos on the disk `name`, once `confirmation` is what names
+/// it: the end of its serial number that `disks` shows, typed back with
+/// any space as `_`, or for a disk whose end is empty its model, or its
+/// name when it reports no model. With `dry` it writes nothing and needs
+/// no confirmation, but still refuses a disk it would refuse as `alike`.
+/// Either way it answers the partitions it writes.
+///
+/// Fails with [`Failure`].
+pub const INSTALL: u32 = 2;
+
+/// The request of [`INSTALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct InstallRequest<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+    pub confirmation: wire::Text<'a, MODEL>,
+    pub dry: bool,
+}
+
+impl<'a> InstallRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `confirmation`.
+    #[must_use]
+    pub const fn with_confirmation(mut self, confirmation: wire::Text<'a, MODEL>) -> Self {
+        self.confirmation = confirmation;
+        self
+    }
+
+    /// Sets `dry`.
+    #[must_use]
+    pub const fn with_dry(mut self, dry: bool) -> Self {
+        self.dry = dry;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for InstallRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.confirmation, encoder)?;
+        wire::Wire::encode(&self.dry, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            confirmation: wire::Wire::decode(decoder)?,
+            dry: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for InstallRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            confirmation: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            dry: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The response to [`INSTALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct InstallResponse<'a> {
+    pub partitions: wire::List<Partition<'a>, PARTITIONS>,
+}
+
+impl<'a> InstallResponse<'a> {
+    /// Sets `partitions`.
+    #[must_use]
+    pub const fn with_partitions(
+        mut self,
+        partitions: wire::List<Partition<'a>, PARTITIONS>,
+    ) -> Self {
+        self.partitions = partitions;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for InstallResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.partitions, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            partitions: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for InstallResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            partitions: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Request {
+pub enum Request<'a> {
     Disks(DisksRequest),
+    Install(InstallRequest<'a>),
 }
 
-impl Request {
+impl<'a> Request<'a> {
     /// The ordinal in the header.
     #[must_use]
     pub const fn method(&self) -> u32 {
         match self {
             Self::Disks(_) => DISKS,
+            Self::Install(_) => INSTALL,
         }
     }
 
     /// Decodes a message of this protocol at the negotiated `level`.
     pub fn decode(
         header: &wire::Header,
-        body: &[u8],
-        handles: &[u64],
+        body: &'a [u8],
+        handles: &'a [u64],
         level: u32,
     ) -> Result<Self, wire::Error> {
         if header.protocol != PROTOCOL || header.kind != wire::Kind::Request {
@@ -197,6 +449,7 @@ impl Request {
         }
         match header.method {
             DISKS => wire::decode(body, handles, level).map(Self::Disks),
+            INSTALL => wire::decode(body, handles, level).map(Self::Install),
             _ => Err(wire::Error::Method),
         }
     }
@@ -217,14 +470,18 @@ impl Request {
         };
         match self {
             Self::Disks(body) => wire::message(header, body, level, bytes, handles),
+            Self::Install(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
 
 #[cfg(feature = "arbitrary")]
-impl wire::arbitrary::Arbitrary<'_> for Request {
-    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
-        Self::Disks(wire::arbitrary::Arbitrary::arbitrary(source, level))
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Install(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Disks(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
     }
 }
 
@@ -250,15 +507,36 @@ mod tests {
     #[test]
     fn every_value_round_trips_at_the_first_and_latest_level() {
         for level in [SINCE, LATEST] {
+            round_trip!(Failure::NotFound, level);
+            round_trip!(Failure::Own, level);
+            round_trip!(Failure::Unconfirmed, level);
+            round_trip!(Failure::Alike, level);
+            round_trip!(Failure::TooSmall, level);
+            round_trip!(Failure::Failed, level);
             round_trip!(Disk::default(), level);
+            round_trip!(Partition::default(), level);
             round_trip!(DisksRequest, level);
             round_trip!(DisksResponse::default(), level);
+            round_trip!(InstallRequest::default(), level);
+            round_trip!(InstallResponse::default(), level);
         }
     }
 
     #[test]
+    fn what_a_level_lacks_is_refused_there() {
+        assert_eq!(Failure::from_value(0), None);
+        assert_eq!(
+            wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+    }
+
+    #[test]
     fn every_request_decodes_by_its_ordinal() {
-        let messages = [Request::Disks(DisksRequest)];
+        let messages = [
+            Request::Disks(DisksRequest),
+            Request::Install(InstallRequest::default()),
+        ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
             let mut handles = [0; wire::MAX_HANDLES];
@@ -298,8 +576,27 @@ mod tests {
             Disk::default()
         );
         assert_eq!(
+            Partition::default()
+                .with_kind(<wire::Text<'_, MAX_KIND>>::default())
+                .with_first(<u64>::default())
+                .with_sectors(<u64>::default()),
+            Partition::default()
+        );
+        assert_eq!(
             DisksResponse::default().with_disks(<wire::List<Disk<'_>, MAX_DISKS>>::default()),
             DisksResponse::default()
+        );
+        assert_eq!(
+            InstallRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_confirmation(<wire::Text<'_, MODEL>>::default())
+                .with_dry(<bool>::default()),
+            InstallRequest::default()
+        );
+        assert_eq!(
+            InstallResponse::default()
+                .with_partitions(<wire::List<Partition<'_>, PARTITIONS>>::default()),
+            InstallResponse::default()
         );
     }
 }

@@ -10,6 +10,7 @@ pub mod checks;
 pub mod driver;
 pub mod file;
 pub mod input;
+pub mod install;
 pub mod lane;
 pub mod nvme;
 pub mod protocol;
