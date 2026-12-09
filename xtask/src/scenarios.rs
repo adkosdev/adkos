@@ -1041,18 +1041,22 @@ fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
     Err(format!("the screen does not show {lines:?}").into())
 }
 
+/// Two USB controllers are each driven, and keys typed on a keyboard on the
+/// second reach the shell.
 fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf())
         .option("-device", "qemu-xhci,id=usb")
-        .option("-device", "usb-kbd,bus=usb.0")
+        .option("-device", "qemu-xhci,id=second")
+        .option("-device", "usb-kbd,bus=second.0")
         .boot()?;
     session.sees("adkos: process 17 says xhci ok ports=8")?;
-    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    session.sees("adkos: process 26 says xhci ok ports=8")?;
+    session.sees("adkos: process 26 says xhci keyboard port=")?;
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
-    session.sees("adkos: process 17 says xhci first key")?;
+    session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
 }
@@ -1173,12 +1177,14 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 /// With the `selftest` boot option, the boot warns that it is in test mode,
 /// starts no disk driver, `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
-/// then a summary; the shell is ready only after the report is saved.
+/// then a summary; the shell is ready only after the report is saved, on
+/// the stick of the second of two USB controllers.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let machine = Machine::new(esp.to_path_buf())
         .cpus(2)
+        .option("-device", "qemu-xhci,id=empty")
         .usb_storage()
         .kept_disk();
     let stick = machine.disk();
@@ -1208,9 +1214,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
     session.sees(&format!(
-        "adkos: process 17 says xhci reports zone sectors={}",
+        "adkos: process 26 says xhci reports zone sectors={}",
         REPORTS_ZONE.end - REPORTS_ZONE.start
     ))?;
+    session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("adkos: process 14 says files")?;
@@ -1412,12 +1419,14 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
     }
 }
 
-/// Answers the first boot's questions on a new encrypted disk: a password
-/// too weak for the disk is refused, then `ana` is created with
+/// Answers the first boot's questions on a new encrypted disk: no name and
+/// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
 fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
-    let asked =
-        "adkos: process 9 says new disk: type the first user's name, or nothing for a server";
+    let asked = "adkos: process 9 says new disk: type the first user's name";
+    session.expect(asked)?;
+    session.type_serial("\r")?;
+    session.expect("adkos: process 9 says error: type a name")?;
     session.expect(asked)?;
     session.type_serial("ana\rhunter2\rhunter2\r")?;
     session.expect("adkos: process 9 says password for ana, which also opens the disk:")?;
@@ -1743,8 +1752,10 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
-/// machine's key, the second enrols it, the third runs the signed loader
-/// with Secure Boot on, and the loader without its signature is refused.
+/// machine's key and says how to turn Secure Boot on, the second enrols it,
+/// the third runs the signed loader with Secure Boot on and gives no warning,
+/// nor does any later boot, and the loader without its signature is
+/// refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
@@ -1758,6 +1769,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     first.sees("adkos: secure-boot off")?;
     let (_, code) = sets_up_the_disk(&mut first)?;
     let key = signing_key(&mut first)?;
+    first.sees("adkos: process 18 says secure boot off, not safe from another loader")?;
     drop(first);
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
@@ -1765,6 +1777,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
     reseals_after_enrolment(&mut third, &code, &key)?;
+    runs_under_own_key(&mut third)?;
     drop(third);
     let mut fourth = machine().kept_disk().boot()?;
     opens_the_disk(&mut fourth, DISK_PASSWORD)?;
@@ -1772,6 +1785,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if certified_key(&mut fourth)? != key {
         return Err("the enrolled secure boot key changed".into());
     }
+    runs_under_own_key(&mut fourth)?;
     drop(fourth);
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
@@ -1780,11 +1794,23 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     unsigned.reject("adkos-boot:")
 }
 
+/// Checks that `users` found the machine's own Secure Boot key enrolled,
+/// in place of a warning.
+fn runs_under_own_key(session: &mut Session) -> Result {
+    session.sees("adkos: process 18 says users secure boot on own key")?;
+    session.reject("not safe from another loader")
+}
+
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the
-/// disk password is answered by the recovery prompt; the recovery code
-/// and the password seal the disk to this boot, and the enrolled Secure
+/// disk password is answered by the recovery prompt, which refuses an
+/// empty new password; the recovery code and the password seal the disk
+/// to this boot, and the enrolled Secure
 /// Boot key, the one with the fingerprint `key`, is kept.
 fn reseals_after_enrolment(session: &mut Session, code: &str, key: &str) -> Result {
+    opens_the_disk(session, DISK_PASSWORD)?;
+    session.expect(RESEAL_PROMPT)?;
+    session.type_serial(&format!("{code}\r\r\r"))?;
+    session.expect("adkos: process 9 says error: type a password")?;
     opens_the_disk(session, DISK_PASSWORD)?;
     session.expect(RESEAL_PROMPT)?;
     session.type_serial(&format!("{code}\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
@@ -2063,18 +2089,21 @@ const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
     }
 }
 
+/// A boot that refuses a slot gets 256 MiB, because the loader keeps the
+/// refused image allocated until the kernel starts: two debug images and the
+/// firmware do not always fit in the 128 MiB of the other boots.
 fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let seed = build::signing_seed()?;
     let other = Machine::new(esp.to_path_buf())
         .disk()
         .with_extension("other");
-    let machine = || {
+    let machine = |memory_mib| {
         Machine::new(esp.to_path_buf())
-            .memory(128)
+            .memory(memory_mib)
             .installed()
             .kept_disk()
     };
-    let disk = machine().disk();
+    let disk = machine(128).disk();
     qemu::encrypted_installed_disk(esp)?;
     fs::copy(&disk, &other)?;
     build::sign_release(esp, &seed, (1, 0))?;
@@ -2091,7 +2120,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     )?;
     slots::write_slots(&other, &[(&new, slot(9, 0, true))])?;
     slots::clear_esp(&other)?;
-    let mut session = machine().other_disk(other.clone()).boot()?;
+    let mut session = machine(256).other_disk(other.clone()).boot()?;
     session.expect("adkos-boot: slot 2 refused: release signature is invalid")?;
     session.expect("adkos-boot: base version=1 floor=0")?;
     session.reject("adkos-boot: base version=2")?;
@@ -2107,7 +2136,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
         &disk,
         &[(&old, slot(1, 0, true)), (&new, slot(2, 1, false))],
     )?;
-    let mut session = machine().boot()?;
+    let mut session = machine(128).boot()?;
     session.expect("adkos-boot: base version=2 floor=0")?;
     session.expect("adkos-boot: slot 2 on trial")?;
     session.expect("adkos-boot: tries left=0")?;
@@ -2116,7 +2145,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     if slots::states(&disk)?[1] != slot(2, 0, true) {
         return Err("the new slot was not confirmed".into());
     }
-    let mut session = machine().boot()?;
+    let mut session = machine(128).boot()?;
     session.expect("adkos-boot: base version=2 floor=2")?;
     session.expect("adkos-boot: slot 2 confirmed")?;
     opens_the_scratch_disk(&mut session)?;
@@ -2124,7 +2153,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     session.reject("files confirmed")?;
     drop(session);
     slots::set(&disk, 1, slot(3, 1, false))?;
-    let mut session = machine().boot()?;
+    let mut session = machine(256).boot()?;
     session.expect("adkos-boot: slot 1 refused: base version 1 is below the security floor 2")?;
     session.expect("adkos-boot: slot 2 confirmed")?;
     session.expect("adkos: drivers started").map(drop)

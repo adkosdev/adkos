@@ -1,10 +1,11 @@
 //! Started by the `selftest` boot option once every check has run: reads the
 //! boot log, shows each check it reports as `ok` or `FAIL`, on the screen and
 //! the console, then each expected check that is missing as a failure, and a
-//! summary. Its argument is the shell's process id. Once the log has gone
-//! quiet it adds the log, without the shell's lines and with network
-//! addresses scrubbed, as a report to
-//! the reports zone of the USB stick, if there is one, and says whether it
+//! summary. Its argument is the shell's process id in the low 32 bits and
+//! the number of its reports channels, one per USB controller, above them.
+//! Once the log has gone quiet it adds the log, without the shell's lines
+//! and with network addresses scrubbed, as a report to the reports zone of
+//! the USB stick on the first controller that has one, and says whether it
 //! did. Then it tells the shell, which waits for it in test mode.
 #![no_std]
 #![no_main]
@@ -24,9 +25,9 @@ adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const LOG: u64 = 1;
-const REPORTS: u64 = 2;
-const DONE: u64 = 3;
-const SCREEN: u64 = 4;
+const DONE: u64 = 2;
+/// The first reports channel; the screen's comes after the last.
+const REPORTS: u64 = 3;
 /// How long the log must stay unchanged before the report is saved.
 const QUIET: u64 = 3000;
 /// The longest the report waits for the log to go quiet.
@@ -35,14 +36,21 @@ const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const PLAIN: &str = "\x1b[0m";
 
-#[derive(Default)]
 struct Tally {
     checks: u64,
     failed: u64,
+    screen: u64,
 }
 
-fn main(shell: u64) -> u64 {
-    let mut tally = Tally::default();
+fn main(argument: u64) -> u64 {
+    let shell = argument & u64::from(u32::MAX);
+    let reports = REPORTS..REPORTS.saturating_add(argument >> 32);
+    let screen = reports.end;
+    let mut tally = Tally {
+        checks: 0,
+        failed: 0,
+        screen,
+    };
     let log = read_all().unwrap_or_else(|_| {
         tally.add("log", false);
         Vec::new()
@@ -58,13 +66,16 @@ fn main(shell: u64) -> u64 {
     for missing in EXPECTED.iter().filter(|name| !seen.contains(name)) {
         tally.add(&format!("{missing} missing"), false);
     }
-    show(&format!("selftest time ms={}", clock()));
-    show(&format!(
-        "selftest done checks={} failed={}",
-        tally.checks, tally.failed
-    ));
-    show("saving the report");
-    let saved = match save(shell) {
+    show(screen, &format!("selftest time ms={}", clock()));
+    show(
+        screen,
+        &format!(
+            "selftest done checks={} failed={}",
+            tally.checks, tally.failed
+        ),
+    );
+    show(screen, "saving the report");
+    let saved = match save(shell, reports) {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
         Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
@@ -72,7 +83,7 @@ fn main(shell: u64) -> u64 {
         Err(Saving::Report(Fault::Disk)) => "report not saved: the stick failed",
         Err(Saving::Log) => "report not saved: the log could not be read",
     };
-    show(saved);
+    show(screen, saved);
     let _ = send(DONE, b"done", None);
     0
 }
@@ -84,15 +95,22 @@ enum Saving {
     Report(Fault),
 }
 
-/// Adds the boot log to the stick's reports zone once it stops growing.
+/// Adds the boot log, once it stops growing, to the reports zone served on
+/// the first of the `reports` channels whose controller has a stick with one.
 /// The shell's lines are left out, since they can hold what its user was
 /// shown, such as a recovery key, and network addresses are scrubbed.
-fn save(shell: u64) -> Result<(), Saving> {
+fn save(shell: u64, mut reports: core::ops::Range<u64>) -> Result<(), Saving> {
     let log = report::leave_out(&quiet_log().map_err(|_| Saving::Log)?, shell);
     let log = report::scrub(&log);
-    let client = Client::open(REPORTS).map_err(|_| Saving::NoStick)?;
-    let sectors = client.sectors().ok_or(Saving::NoStick)?;
-    report::append(&mut Stick { client, sectors }, &log).map_err(Saving::Report)
+    let mut stick = reports.find_map(stick).ok_or(Saving::NoStick)?;
+    report::append(&mut stick, &log).map_err(Saving::Report)
+}
+
+/// The reports zone served on `channel`, unless its driver found none.
+fn stick(channel: u64) -> Option<Stick> {
+    let client = Client::open(channel).ok()?;
+    let sectors = client.sectors()?;
+    Some(Stick { client, sectors })
 }
 
 /// The boot log once it has not changed for `QUIET` milliseconds, or after
@@ -162,11 +180,11 @@ impl Tally {
         };
         let _ = write(CONSOLE, format!("{verdict} {name}").as_bytes());
         let shown = format!("{color}{verdict}{PLAIN} {name}\n");
-        let _ = screen::text(SCREEN, shown.as_bytes());
+        let _ = screen::text(self.screen, shown.as_bytes());
     }
 }
 
-fn show(line: &str) {
+fn show(screen: u64, line: &str) {
     let _ = write(CONSOLE, line.as_bytes());
-    let _ = screen::text(SCREEN, format!("{line}\n").as_bytes());
+    let _ = screen::text(screen, format!("{line}\n").as_bytes());
 }

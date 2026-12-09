@@ -114,7 +114,17 @@ highest floor it has recorded, kept in the `AdkosBaseFloor` UEFI variable
 the security floor M`; a higher floor raises it. The floor is not the version:
 a release that fixes nothing urgent keeps the old floor, so the previous
 release can still boot, and one that closes a vulnerability raises it so no
-earlier release ever runs again ([updates](updates.md)). Both variables are
+earlier release ever runs again ([updates](updates.md)). Both variables live
+under a vendor GUID of their root key's own, the first 16 bytes of the
+SHA-384 of `adkos rollback variables v1`, a zero byte and the root key
+(`adkos_keys::rollback_namespace`), so an unaltered loader with another
+root key, such as a stick of another build, never reads or raises them and
+does not stop the installed system from booting. A hostile program the
+firmware runs can still compute the GUID and raise them (see Known debt).
+Variables kept under the single GUID of loaders before this change are left
+in place and never read: a machine without a TPM starts again from version
+0 and floor 0 on the first boot of a loader that keeps them per root, which
+is accepted because no release came before it. Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
@@ -423,14 +433,16 @@ sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `driver
 It then saves the whole log as a report on the USB stick. The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
-stick creates and fills with zeros. With `selftest` the kernel gives
-`selftest` a channel and `xhci` its other end; `xhci` looks for the zone on
-the first mass storage device it finds and serves the block protocol on that
+stick creates and fills with zeros. With `selftest` the kernel gives each
+`xhci` a channel of its own and `selftest` their other ends, in controller
+order, with their number above the shell's process id in its argument, so
+no two drivers ever answer on one channel. Each `xhci` looks for the zone on
+the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds it to the zone without the shell's lines, which can hold what
-its user was shown, such as a recovery key (the kernel passes the shell's
-process id as `selftest`'s argument) and with every MAC address and IPv4
+most), adds it to the zone of the first channel whose driver serves one,
+without the shell's lines, which can hold what its user was shown, such as
+a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
 `report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
@@ -1086,17 +1098,21 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
-to `xhci`: the first that the IOMMU can isolate once the disks and the
-network device are, or else the first whose registers it can claim. Functions
-past a gap in a device's functions count here, because a chipset often puts
-its USB and SATA controllers in one group that cannot be split, while the
-CPU's own USB controller isolates and often follows a missing function. EHCI,
+The kernel starts one `xhci` per xHCI controller (class 0x0c03, interface
+0x30, BAR 0), up to four, as processes 17, 26, 27 and 28: every controller
+that gets DMA once the disks and the network device are isolated, or else
+only the first whose registers it can claim, which then logs why it cannot
+work. Functions past a gap in a device's functions count here, because the
+CPU's own USB controller often follows a missing function. A chipset often
+puts its USB and SATA controllers in one group that cannot be split: the
+disk controller is isolated first, so a normal boot gives that USB
+controller no DMA, while test mode, which relaxes that rule and starts no
+disk driver, drives it (see [Self-test](#self-test)). EHCI,
 OHCI and UHCI controllers get no driver, so their registers are reserved like
 those of any function no driver takes. The controller
 comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
-both without knowing where they come from. The driver:
+every keyboard without knowing where they come from. The driver:
 
 - takes the controller from the firmware (USB legacy support capability),
   resets it, sets up to eight device slots, the device context array (with the
@@ -1124,9 +1140,10 @@ both without knowing where they come from. The driver:
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
 was given none. The `types_on_a_usb_keyboard`
-scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
-types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
-key` and the shell's echo of the line.
+scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
+expects both driven, waits for `xhci keyboard port=` from the second, types
+`get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
+and the shell's echo of the line.
 
 Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
 keyboard found is used), and bulk-only
@@ -1579,16 +1596,17 @@ While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
 `failed` need nothing.
 
-- `new`: the shell prints `new disk: type the first user's name, or nothing
-  for a server`. On a personal machine the person types a name and a
+- `new`: the shell prints `new disk: type the first user's name`, the same
+  on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `volume::strong_pin` (eight characters with letters and
   digits), and `setup` creates that first account with it, already claimed since
   its own user typed the password, so the shell prints the account's recovery key
-  and the disk recovery code. On a server the name is empty: `users` makes a
-  random 256-bit disk secret and the shell prints it once (`disk secret:`)
-  with the disk recovery code; no account is created. Both are shown only
-  then.
+  and the disk recovery code, both shown only then. `users` also sets up a
+  server, with an empty name: it makes a random 256-bit disk secret and
+  creates no account; the shell does not offer it, which the advanced
+  install will, with a disk PIN apart from the first user's password
+  ([installer](installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
   code` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
@@ -1611,10 +1629,10 @@ While `files` waits for its answer, `users` serves the shell, which asks
   kept apart has another length and never matches. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
-  twice, or nothing for a server, and sends them with `reseal`. `users` opens
+  twice, refusing an empty one, and sends them with `reseal`. `users` opens
   the recovery slot (a wrong code counts as a wrong disk secret), seals a new
   machine secret to the TPM, builds a header with the same volume key, a slot
-  for the new password (or a new server secret, which the shell prints once)
+  for the new password (or, for an empty one, a new server secret)
   with that secret, and the recovery slot, and answers `open` with it. The
   old password's slot is dropped, since it needs the old secret. When the TPM
   still holds the boot counter, the volume is checked against it as on any

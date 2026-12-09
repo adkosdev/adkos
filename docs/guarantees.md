@@ -343,6 +343,10 @@ the shared check once instead of every scenario.
   boot archive, only signed programs from disk; the image that ships leaves
   `shout` and `fetch` out of the archive:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
+- Each `xhci` serves the reports zone on a channel of its own, so no two
+  drivers answer on one channel (`selftest` saves to the first channel that
+  serves a zone, so a stick on an earlier controller still takes the report):
+  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
 
 ## Install modes
 
@@ -480,6 +484,9 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::a_boot_record_keeps_the_loader_apart`,
   `libs/tpm/src/tests.rs::a_secure_boot_keys_name_follows_from_its_modulus`,
   `xtask/src/scenarios.rs::reseals_after_enrolment`.
+- A boot with Secure Boot off tells the owner how to enrol the machine's
+  own key, and a boot under that key gives no warning:
+  `scenario enrols_its_own_secure_boot_key_with_a_tpm`.
 - Planned: FIDO2 keys and passkeys, a row of [Known debt](debt.md#known-debt).
 
 ## Key service

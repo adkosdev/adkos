@@ -1049,24 +1049,19 @@ fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
     Ok(core::str::from_utf8(typed).unwrap_or_default().trim())
 }
 
-/// Sets up a new disk: a personal machine with its first user, whose
-/// password opens the disk, or a server, whose disk secret `users` makes.
+/// Sets up a new disk with its first user, whose password also opens the
+/// disk, with the TPM: one secret, the same on every machine.
 fn set_up_disk(console: &mut Console) -> fmt::Result {
-    writeln!(
-        console,
-        "new disk: type the first user's name, or nothing for a server"
-    )?;
+    writeln!(console, "new disk: type the first user's name")?;
     let mut name = [0; LINE];
     let name = ask_line(&mut name, true)?;
+    if name.is_empty() {
+        return writeln!(console, "error: type a name");
+    }
     let (mut password, mut again) = ([0; LINE], [0; LINE]);
-    let password = if name.is_empty() {
-        ""
-    } else {
-        let asked = format_args!("password for {name}, which also opens the disk:");
-        match ask_new(console, asked, &mut password, &mut again)? {
-            Some(password) => password,
-            None => return writeln!(console, "error: passwords differ"),
-        }
+    let asked = format_args!("password for {name}, which also opens the disk:");
+    let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
+        return writeln!(console, "error: passwords differ");
     };
     let request = accounts::Request::Setup(
         accounts::SetupRequest::default()
@@ -1075,8 +1070,6 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
     );
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
     match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
-        Ok(set) if name.is_empty() => writeln!(console, "disk secret: {}", set.secret.0)
-            .and_then(|()| writeln!(console, "disk recovery code: {}", set.recovery.0)),
         Ok(set) => {
             if set.account.0.is_empty() {
                 writeln!(console, "error: {name} not created")?;
@@ -1106,8 +1099,7 @@ fn start_disk(console: &mut Console) -> fmt::Result {
 }
 
 /// Opens a disk whose TPM no longer releases its secret with the recovery
-/// code and seals it to this machine again, with a new disk password, or a
-/// new server secret when none is typed.
+/// code and seals it to this machine again, with a new disk password.
 fn reseal_disk(console: &mut Console) -> fmt::Result {
     let mut code = [0; LINE];
     let code = ask_secret(
@@ -1118,10 +1110,13 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
         &mut code,
     )?;
     let (mut password, mut again) = ([0; LINE], [0; LINE]);
-    let asked = format_args!("new disk password, or nothing for a server:");
+    let asked = format_args!("new disk password:");
     let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
         return writeln!(console, "error: passwords differ");
     };
+    if password.is_empty() {
+        return writeln!(console, "error: type a password");
+    }
     let request = accounts::Request::Reseal(
         accounts::ResealRequest::default()
             .with_code(Text(code))
@@ -1129,12 +1124,7 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
     );
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
     match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
-        Ok(sealed) if sealed.secret.0.is_empty() => writeln!(console, "disk open and sealed again"),
-        Ok(sealed) => writeln!(
-            console,
-            "disk open and sealed again\ndisk secret: {}",
-            sealed.secret.0
-        ),
+        Ok(_) => writeln!(console, "disk open and sealed again"),
         Err(fault) => refused(fault, console),
     }
 }
