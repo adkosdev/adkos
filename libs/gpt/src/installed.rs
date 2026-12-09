@@ -3,7 +3,7 @@
 //! x86-64 and on 64-bit Arm. `cargo xtask` and the installer both write it with
 //! [`table`] and [`seal`].
 
-use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot};
+use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot, Table};
 
 /// The partitions, in order: the ESP, base slots A and B, staging and data.
 pub const KINDS: [[u8; 16]; PARTITIONS] = [ESP, SLOT, SLOT, STAGING, DATA];
@@ -121,6 +121,30 @@ impl Mode {
     pub const fn attributes(self) -> u64 {
         (self as u64) << MODE_SHIFT
     }
+}
+
+/// The data partition of `table`, its first of that type: whether the
+/// disk lacks one, which makes it an install image, and the mode it names,
+/// `strict` without one. `None` for a value no mode has.
+#[must_use]
+pub fn data(table: &Table<'_>) -> Option<Data> {
+    let Some((_, partition)) = table.of_kind(DATA).next() else {
+        return Some(Data {
+            missing: true,
+            mode: Mode::Strict,
+        });
+    };
+    Some(Data {
+        missing: false,
+        mode: Mode::from_attributes(partition.attributes)?,
+    })
+}
+
+/// What the loader learns from a disk's data partition: see [`data`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Data {
+    pub missing: bool,
+    pub mode: Mode,
 }
 
 /// The GUID that `random` makes, marked as a random one (version 4 and the

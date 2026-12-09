@@ -82,7 +82,8 @@ pub fn confirms(expected: &[u8], typed: &str) -> bool {
 #[must_use]
 pub fn parts(
     sectors: u64,
-    (esp, slot): (u64, u64),
+    esp: u64,
+    slot: u64,
     uniques: [[u8; 16]; PARTITIONS],
     mode: Mode,
 ) -> Option<[Part; PARTITIONS]> {
@@ -100,6 +101,16 @@ pub fn parts(
     parts[1].attributes = installed::CONFIRMED.attributes(0);
     parts[4].attributes = mode.attributes();
     Some(parts)
+}
+
+/// The mode `asked` names, `None` for one this installer does not know.
+#[must_use]
+pub const fn mode(asked: adkos_proto::install::Mode) -> Option<Mode> {
+    match asked {
+        adkos_proto::install::Mode::Strict => Some(Mode::Strict),
+        adkos_proto::install::Mode::NoIommu => Some(Mode::NoIommu),
+        _ => None,
+    }
 }
 
 /// Fills `entries` with `parts` and answers where each starts and how many

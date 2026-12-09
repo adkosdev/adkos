@@ -182,12 +182,14 @@ attributes: 0 for `strict`, 1 for `no-iommu`. The GPT is not
 authenticated, so the attribute only tells the loader what to measure: it
 extends PCR 13 with `adkos-mode-no-iommu` on a `no-iommu` disk and with
 nothing on a `strict` one, stops on any other value, and passes the mode
-in the boot information. A disk sealed in one mode therefore never opens
-in the other. Still to come, in this order: a second mode byte in the
-`adkos-crypt4` volume header beside the sealer byte, which `users`
-compares with the measured mode before it seals again, and until which a
-`no-iommu` disk does not open on its second boot; and the kernel giving
-drivers DMA without an IOMMU in `no-iommu` mode.
+in the boot information. A `strict` disk's secret is therefore never
+released to a boot that measured the other mode. Still to come, in this
+order ([Known debt](debt.md#known-debt)): `users` sealing a `no-iommu`
+disk to PCR 13 holding that mark, which it refuses today as it refuses a
+boot with options, so such a disk cannot be set up yet; a second mode
+byte in the `adkos-crypt4` volume header beside the sealer byte, which
+`users` compares with the measured mode before it seals again; and the
+kernel giving drivers DMA without an IOMMU in `no-iommu` mode.
 
 ## Disks made before the installer
 

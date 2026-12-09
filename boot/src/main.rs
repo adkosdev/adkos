@@ -328,8 +328,8 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
 /// Extends PCR 13 with `event`, which marks a boot the TPM keeps the
 /// machine secret of a `strict` installed disk from, as from a boot with
 /// options: an install image, also an installed disk whose data partition
-/// was removed, or the `no-iommu` mode, whose disks are sealed with it. A
-/// refused measurement stops the boot.
+/// was removed, or the `no-iommu` mode. A refused measurement stops the
+/// boot.
 fn measure_mark(firmware: &Firmware, event: &[u8], what: &'static str) -> Result<(), BootError> {
     let measured = firmware
         .measure(OPTIONS_PCR, event, event)

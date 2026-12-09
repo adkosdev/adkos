@@ -23,7 +23,7 @@ use adkos_proto::install::{
 use adkos_secure_boot::staging;
 use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
-use adkos_user::install::{Found, KINDS, confirms, layout, parts, sole};
+use adkos_user::install::{Found, KINDS, confirms, layout, mode, parts, sole};
 use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
 use adkos_vault::area;
 use adkos_wire::{self as wire, List, status};
@@ -177,13 +177,9 @@ fn install(
         return Err(Failure::Own);
     }
     let image = attached.image.ok_or(Failure::Failed)?;
-    let mode = if request.mode == install::Mode::NoIommu {
-        Mode::NoIommu
-    } else {
-        Mode::Strict
-    };
-    let sizes = (image.esp.sectors, image.slot.sectors);
-    let blank = parts(disk.sectors, sizes, [[0; 16]; PARTITIONS], mode);
+    let mode = mode(request.mode).ok_or(Failure::Failed)?;
+    let (esp, slot) = (image.esp.sectors, image.slot.sectors);
+    let blank = parts(disk.sectors, esp, slot, [[0; 16]; PARTITIONS], mode);
     let planned = blank
         .and_then(|blank| layout(&blank, &mut [0; installed::TABLE]))
         .ok_or(Failure::TooSmall)?;
@@ -218,8 +214,8 @@ fn write(
     let mut random = [[0; 16]; PARTITIONS + 1];
     entropy(random.as_flattened_mut()).ok()?;
     let [guid, uniques @ ..] = random.map(unique);
-    let sizes = (image.esp.sectors, image.slot.sectors);
-    let installed = parts(sectors, sizes, uniques, mode)?;
+    let (esp_sectors, slot_sectors) = (image.esp.sectors, image.slot.sectors);
+    let installed = parts(sectors, esp_sectors, slot_sectors, uniques, mode)?;
     let mut entries = [0; installed::TABLE];
     let written = layout(&installed, &mut entries)?;
     let [esp, slot_a, slot_b, staging, data] = written;

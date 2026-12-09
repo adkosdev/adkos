@@ -23,6 +23,9 @@ const LOADER_VERSION: u32 = 10;
 const INSTALL_VERSION: u32 = 11;
 /// The first version with [`BootInfo::mode`].
 const MODE_VERSION: u32 = 12;
+/// [`BootInfo::mode`] of a machine installed with every device behind an
+/// IOMMU.
+pub const STRICT: u32 = 0;
 /// [`BootInfo::mode`] of a machine installed without an IOMMU.
 pub const NO_IOMMU: u32 = 1;
 /// The largest TPM event log the loader copies and the kernel accepts:
@@ -105,7 +108,7 @@ impl BootInfo {
             event_log: Span { address: 0, len: 0 },
             loader: Span { address: 0, len: 0 },
             install_image: 0,
-            mode: 0,
+            mode: STRICT,
         }
     }
 

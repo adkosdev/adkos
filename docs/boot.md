@@ -1292,7 +1292,8 @@ on a disk without a data partition (`install image measured into pcr 13`),
 so install mode never runs with the secret's PCRs, even on an installed disk
 whose data partition entry was removed, and with `adkos-mode-no-iommu` on a
 disk installed in that mode (`mode no-iommu measured into pcr 13`; see
-[modes](installer.md#modes)). A data partition naming no known mode stops
+[modes](installer.md#modes)), so a `strict` disk's secret is never released
+to it. A data partition naming no known mode stops
 the boot.
 The loader also extends PCR 14 with the TPM's release index (see
 [signed images](#signed-images)). The seal binds PCR 14 as the loader will

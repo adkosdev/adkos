@@ -60,7 +60,7 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     let sectors = 1 << 21;
     let mut entries = [0; installed::TABLE];
     let planned = layout(
-        &parts(sectors, (esp, slot), [[0; 16]; 5], Mode::Strict).unwrap(),
+        &parts(sectors, esp, slot, [[0; 16]; 5], Mode::Strict).unwrap(),
         &mut entries,
     );
     let planned = planned.unwrap();
@@ -70,13 +70,13 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     let (first, data) = planned[4];
     assert_eq!(first % ALIGN, 0);
     assert_eq!(first + data, sectors - 33);
-    assert_eq!(parts(first, (esp, slot), [[0; 16]; 5], Mode::Strict), None);
+    assert_eq!(parts(first, esp, slot, [[0; 16]; 5], Mode::Strict), None);
 }
 
 #[test]
 fn slot_a_is_confirmed_and_a_larger_slot_is_kept() {
     let uniques = [[0; 16], [1; 16], [2; 16], [3; 16], [4; 16]];
-    let laid = parts(1 << 22, (4096, SLOT_BLOCKS + 1), uniques, Mode::NoIommu).unwrap();
+    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
     assert_eq!(laid[2].blocks, SLOT_BLOCKS + 1);
     assert_eq!(laid[3].unique, [3; 16]);
     let slot = Slot::from_attributes(laid[1].attributes);
