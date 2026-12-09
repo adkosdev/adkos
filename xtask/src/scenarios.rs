@@ -1412,12 +1412,14 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
     }
 }
 
-/// Answers the first boot's questions on a new encrypted disk: a password
-/// too weak for the disk is refused, then `ana` is created with
+/// Answers the first boot's questions on a new encrypted disk: no name and
+/// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
 fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
-    let asked =
-        "adkos: process 9 says new disk: type the first user's name, or nothing for a server";
+    let asked = "adkos: process 9 says new disk: type the first user's name";
+    session.expect(asked)?;
+    session.type_serial("\r")?;
+    session.expect("adkos: process 9 says error: type a name")?;
     session.expect(asked)?;
     session.type_serial("ana\rhunter2\rhunter2\r")?;
     session.expect("adkos: process 9 says password for ana, which also opens the disk:")?;
