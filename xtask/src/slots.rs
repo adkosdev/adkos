@@ -136,6 +136,22 @@ fn write_disk(path: &Path, esp: &Path, volume: Option<&[u8]>) -> Result {
     Ok(())
 }
 
+/// Sets the attributes of the data partition of the installed disk at
+/// `path` to `mode`, as someone with the disk in hand could.
+pub fn set_mode(path: &Path, mode: installed::Mode) -> Result {
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let mut table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let (index, _) = table
+        .of_kind(adkos_gpt::DATA)
+        .next()
+        .ok_or("no data partition")?;
+    if !table.set(&mut disk, index, mode.attributes()) {
+        return Err("cannot write the table".into());
+    }
+    Ok(())
+}
+
 /// Writes the ESP image of `esp` again into the installed disk at `path`,
 /// keeping everything else, so that a kept disk boots the loader and options
 /// `esp` holds now, as a machine with the ESP drive did.

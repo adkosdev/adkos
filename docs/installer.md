@@ -191,21 +191,22 @@ extend PCR 13 as a mark does, and the events come in a fixed order:
 options, install image, mode. A `strict` disk's secret is therefore never
 released to a boot that measured the other mode.
 
-Still to come, in this order ([Known debt](debt.md#known-debt)):
+`users` reads the mode back from PCR 13, the reset value for `strict` and
+one extend with the mark for any other, and refuses anything else as a
+boot with options. It seals a disk to PCR 13 as that mode leaves it,
+computed rather than read, and the volume header records the mode in a
+slot of its own that the header's MAC covers, as the boot and writer
+records are (a header without one is `strict`), since a byte outside the
+MAC could be flipped along with the attribute. Before it seals again,
+after the recovery code or to raise the release index, `users` compares
+that record with the measured mode and refuses a mismatch in either
+direction (`tampered`), so a flipped attribute cannot move a disk to the
+other mode.
 
-1. `users` sealing a `no-iommu` disk to PCR 13 holding exactly that mark,
-   computed rather than read, which it refuses today as it refuses a boot
-   with options, so such a disk cannot be set up yet;
-2. the volume's record of its mode, authenticated under the volume key as
-   its boot and writer records are (absent meaning `strict`), since a byte
-   beside the sealer byte could be flipped with the attribute: after the
-   disk opens with the recovery code, `users` compares the record with
-   the measured mode and refuses to seal again on a mismatch in either
-   direction, so a flipped attribute cannot downgrade a disk;
-3. the kernel refusing an unknown mode and, in `no-iommu` mode, giving
-   drivers DMA without an IOMMU only where the machine has none, still
-   using one wherever it exists, and warning on every boot before the
-   disk is opened.
+Still to come ([Known debt](debt.md#known-debt)): the kernel refusing an
+unknown mode and, in `no-iommu` mode, giving drivers DMA without an IOMMU
+only where the machine has none, still using one wherever it exists, and
+warning on every boot before the disk is opened.
 
 ## Disks made before the installer
 

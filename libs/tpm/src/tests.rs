@@ -118,6 +118,7 @@ fn the_seal_policy_binds_the_boot_and_the_release_index_with_no_options_and_pcr_
     let policy = policy(
         Hash::Sha256,
         &[vec![3; 32], vec![4; 32], vec![5; 32]],
+        &[0; 32],
         RELEASED,
     );
     assert_eq!(
@@ -308,6 +309,7 @@ fn policy_of_sha384() -> Vec<u8> {
     policy(
         Hash::Sha384,
         &[vec![3; 48], vec![4; 48], vec![5; 48]],
+        &[0; 48],
         RELEASED,
     )
 }
@@ -761,23 +763,24 @@ fn policy_or_matches_the_specification() {
 #[test]
 fn a_raise_seals_to_either_the_held_or_the_raised_values() {
     let measured = [vec![3; 32], vec![4; 32], vec![5; 32]];
-    let held = policy(Hash::Sha256, &measured, RELEASED);
+    let held = policy(Hash::Sha256, &measured, &[0; 32], RELEASED);
     let raised_requirement = Requirement {
         values: (4, 6),
         ..RELEASED
     };
-    let raised = policy(Hash::Sha256, &measured, raised_requirement);
-    let during = ReleasePolicy::new(Hash::Sha256, &measured, RELEASED, Some((4, 6)));
+    let raised = policy(Hash::Sha256, &measured, &[0; 32], raised_requirement);
+    let during = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, Some((4, 6)));
     assert_eq!(during.digest, either_policy(Hash::Sha256, [&held, &raised]));
     assert_eq!(during.format(), Format::Either([&held[..], &raised[..]]));
     assert_ne!(during.digest, held);
     assert_ne!(during.digest, raised);
-    let without = ReleasePolicy::new(Hash::Sha256, &measured, RELEASED, None);
+    let without = ReleasePolicy::new(Hash::Sha256, &measured, &[0; 32], RELEASED, None);
     assert_eq!(without.digest, held);
     assert_eq!(without.format(), Format::Release);
     let strong = ReleasePolicy::new(
         Hash::Sha384,
         &[vec![3; 48], vec![4; 48], vec![5; 48]],
+        &[0; 48],
         RELEASED,
         None,
     );
@@ -1369,4 +1372,18 @@ fn a_signature_is_taken_only_with_the_tpm_hmac_on(hash: Hash) {
     assert_eq!(read(answer(SIGN, &trailing, &session.key)), Err(MALFORMED));
     let refused = response(0x9a2, &[]);
     assert!(read(refused).is_err());
+}
+
+#[test]
+fn a_mode_mark_moves_pcr_13_as_one_extend_from_its_reset_value() {
+    assert_eq!(options_pcr(Hash::Sha256, None), vec![0; 32]);
+    let mark = b"adkos-mode-no-iommu";
+    let expected = Hash::Sha384.digest(&[&[0; 48][..], &Hash::Sha384.digest(mark)].concat());
+    assert_eq!(options_pcr(Hash::Sha384, Some(mark)), expected);
+    let measured = [vec![3; 32], vec![4; 32], vec![5; 32]];
+    let marked = options_pcr(Hash::Sha256, Some(mark));
+    assert_ne!(
+        policy(Hash::Sha256, &measured, &marked, RELEASED),
+        policy(Hash::Sha256, &measured, &[0; 32], RELEASED)
+    );
 }

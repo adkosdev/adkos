@@ -320,3 +320,26 @@ fn the_release_writer_is_authentic_only_under_the_volume_key() {
     assert_eq!(authentic_writer(&without, &KEY), None);
     assert_eq!(writer_slot(&[0; MAX_WRITER + 1]), None);
 }
+
+#[test]
+fn the_mode_record_is_authenticated_and_strict_when_absent() {
+    let random = [5; super::WRAP_RANDOM];
+    let code = slot(
+        Factor::Recovery,
+        &[3; super::CODE],
+        &[],
+        &random,
+        &KEY,
+        CHEAP,
+    )
+    .unwrap();
+    let without = encode(&KEY, &[code.clone()]).unwrap();
+    assert_eq!(authentic_mode(&without, &KEY), Some(0));
+    let header = encode(&KEY, &[code, mode_slot(1)]).unwrap();
+    assert_eq!(authentic_mode(&header, &KEY), Some(1));
+    assert_eq!(authentic_mode(&header, &[9; crate::KEY]), None);
+    let mut forged = header.clone();
+    let at = forged.len() - TAG - 1;
+    forged[at] ^= 1;
+    assert_eq!(authentic_mode(&forged, &KEY), None);
+}

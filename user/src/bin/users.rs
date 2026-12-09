@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use adkos_gpt::installed::Mode;
 use adkos_proto::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile};
@@ -401,7 +402,7 @@ impl Tpm {
         let sealed = adkos_tpm::unpin(blob)
             .filter(|sealed| sealed.format != Format::Key)
             .ok_or("corrupt seal")?;
-        self.no_options(sealed.profile.hash)?;
+        self.measured_mode(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
         let secret = if sealed.pinned == primary.name {
             self.release_object(&primary, &sealed, auth)
@@ -422,7 +423,7 @@ impl Tpm {
         let sealed = adkos_tpm::unpin(blob)
             .filter(|sealed| sealed.format != Format::Key)
             .ok_or("corrupt seal")?;
-        self.no_options(sealed.profile.hash)?;
+        self.measured_mode(sealed.profile.hash)?;
         let primary = self.primary(sealed.profile)?;
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         if sealed.pinned == primary.name {
@@ -432,12 +433,11 @@ impl Tpm {
         }
     }
 
-    fn no_options(&mut self, hash: Hash) -> Result<(), Failure> {
+    /// The mode the loader measured into PCR 13 in the `hash` bank; a boot
+    /// with options, or with anything else there, is refused.
+    fn measured_mode(&mut self, hash: Hash) -> Result<Mode, Failure> {
         let [.., options, _, _] = self.pcrs(hash)?;
-        if options.iter().any(|&byte| byte != 0) {
-            return Err("boot options");
-        }
-        Ok(())
+        mode_of(hash, &options)
     }
 
     fn release_object(
@@ -456,7 +456,8 @@ impl Tpm {
     /// Seals `secret` to the loader the firmware ran (PCR 4), the Secure Boot
     /// state (PCR 7), the root key the loader measured (PCR 12), the
     /// `release` index (PCR 14 as the loader will measure it, and the index
-    /// itself), and PCRs 13 and 15 at their reset value, in the bank
+    /// itself), PCR 13 as the loader leaves it in the mode the boot
+    /// measured and PCR 15 at its reset value, in the bank
     /// [`Self::bank`] picks, under a primary with AES-256 when the TPM has
     /// it, and tells the console which. A boot that left PCR 4 or 12
     /// unmeasured is refused, since another system could reach the same
@@ -469,14 +470,15 @@ impl Tpm {
         &mut self,
         secret: &[u8; SECRET],
         auth: &[u8],
-        (hash, boot): &(Hash, [Vec<u8>; 3]),
+        boot: &Sealable,
         release: adkos_tpm::Requirement<'_>,
         raised: Option<(u64, u64)>,
     ) -> Result<Vec<u8>, Failure> {
-        let hash = *hash;
+        let hash = boot.hash;
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let policy = adkos_tpm::ReleasePolicy::new(hash, boot, release, raised);
+        let options = adkos_tpm::options_pcr(hash, boot.mode.mark());
+        let policy = adkos_tpm::ReleasePolicy::new(hash, &boot.measured, &options, release, raised);
         let object = self.create(&primary, hash, PATIENCE, |parent| {
             adkos_tpm::create_sealed(parent, secret, auth, &policy.digest, hash)
         });
@@ -501,25 +503,27 @@ impl Tpm {
         ))
     }
 
-    /// The bank [`Self::bank`] picks and PCRs 4, 7 and 12 there, when this
-    /// boot may seal: PCR 15 is not extended yet, there are no boot options,
-    /// and PCRs 4 and 12 were measured, since another system could reach
-    /// unmeasured values.
-    fn sealable(&mut self) -> Result<(Hash, [Vec<u8>; 3]), Failure> {
+    /// The bank [`Self::bank`] picks, PCRs 4, 7 and 12 there and the mode
+    /// the loader measured, when this boot may seal: PCR 15 is not extended
+    /// yet, there are no boot options, and PCRs 4 and 12 were measured,
+    /// since another system could reach unmeasured values.
+    fn sealable(&mut self) -> Result<Sealable, Failure> {
         let (hash, [manager, secure, measured, options, _, cap]) = self.bank()?;
         if cap.iter().any(|&byte| byte != 0) {
             return Err("pcr 15 in use");
         }
-        if options.iter().any(|&byte| byte != 0) {
-            return Err("boot options");
-        }
+        let mode = mode_of(hash, &options)?;
         if [&manager, &measured]
             .iter()
             .any(|value| value.iter().all(|&byte| byte == 0))
         {
             return Err("boot not measured");
         }
-        Ok((hash, [manager, secure, measured]))
+        Ok(Sealable {
+            hash,
+            measured: [manager, secure, measured],
+            mode,
+        })
     }
 
     /// Creates a Secure Boot key used with `auth`, under a primary of the
@@ -1197,6 +1201,16 @@ struct Seal {
     sealer: Sealer,
     sealed: Vec<u8>,
     writer: Option<Vec<u8>>,
+    /// The mode the boot that sealed measured, which the header records.
+    mode: Mode,
+}
+
+/// A boot that may seal: the bank, PCRs 4, 7 and 12 there and the mode
+/// the loader measured into PCR 13.
+struct Sealable {
+    hash: Hash,
+    measured: [Vec<u8>; 3],
+    mode: Mode,
 }
 
 /// A seal a reseal replaces, with the name of the Secure Boot key its
@@ -1678,6 +1692,9 @@ impl Service {
         if let Some(writer) = &seal.writer {
             slot_list.push(slots::writer_slot(writer).ok_or("no memory")?);
         }
+        if seal.mode != Mode::Strict {
+            slot_list.push(slots::mode_slot(mode_byte(seal.mode)));
+        }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
         slots::pack(seal.sealer, &seal.sealed, &slot_header).ok_or("too large")
     }
@@ -1741,6 +1758,15 @@ impl Service {
         Ok(Answer::Resealed(resealed.secret.unwrap_or_default()))
     }
 
+    /// The mode this boot measured, `strict` without a TPM.
+    fn boot_mode(&mut self) -> Result<Mode, Failure> {
+        let Some(tpm) = self.tpm.as_mut() else {
+            return Ok(Mode::Strict);
+        };
+        let (hash, _) = tpm.bank()?;
+        tpm.measured_mode(hash)
+    }
+
     /// Opens the locked disk with the recovery code `typed` for a reseal,
     /// on the boot its header records; answers the volume key and the code,
     /// and the seal the reseal replaces with the writer the header records.
@@ -1755,6 +1781,10 @@ impl Service {
         let staging_key = staging_key(&opened.key);
         let boot = slots::authentic_boot(header, &opened.key);
         if !self.may_reseal(boot, writer, Some(&staging_key)) {
+            return Err("tampered");
+        }
+        let recorded = slots::authentic_mode(header, &opened.key).ok_or("tampered")?;
+        if recorded != mode_byte(self.boot_mode()?) {
             return Err("tampered");
         }
         Ok((opened, OldSeal { sealed, writer }))
@@ -1986,8 +2016,10 @@ impl Service {
             writer,
             values: index,
         };
+        let recorded = slots::authentic_mode(slot_header, key)?;
         let sealed = tpm
             .sealable()
+            .and_then(|boot| same_mode(boot, recorded))
             .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised));
         let sealed = match sealed {
             Ok(sealed) => sealed,
@@ -2063,6 +2095,7 @@ impl Service {
                 sealer: Sealer::None,
                 sealed: Vec::new(),
                 writer: None,
+                mode: Mode::Strict,
             });
         };
         let boot = tpm.sealable()?;
@@ -2086,6 +2119,7 @@ impl Service {
             sealer: Sealer::Tpm2,
             sealed,
             writer: Some(writer.name),
+            mode: boot.mode,
         })
     }
 
@@ -2655,6 +2689,31 @@ fn code(failure: Failure) -> account::Failure {
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
         _ => Code::Unavailable,
+    }
+}
+
+/// The mode whose PCR 13 value in the `hash` bank is `options`: the reset
+/// value for `strict`, one extend with its mark for any other; a boot with
+/// options matches none.
+fn mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
+    [Mode::Strict, Mode::NoIommu]
+        .into_iter()
+        .find(|mode| adkos_tpm::options_pcr(hash, mode.mark()) == options)
+        .ok_or("boot options")
+}
+
+/// The byte a volume header records for `mode`.
+fn mode_byte(mode: Mode) -> u8 {
+    u8::try_from(mode.value()).unwrap_or(u8::MAX)
+}
+
+/// `boot`, when it measured the mode the volume header `recorded`; a
+/// header can only be sealed again in its own mode.
+fn same_mode(boot: Sealable, recorded: u8) -> Result<Sealable, Failure> {
+    if mode_byte(boot.mode) == recorded {
+        Ok(boot)
+    } else {
+        Err("tampered")
     }
 }
 

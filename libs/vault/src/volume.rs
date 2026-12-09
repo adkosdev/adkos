@@ -44,6 +44,11 @@ pub const MAX_BOOT: usize = 2 + 2 * 64;
 const WRITER: u8 = 7;
 /// The longest key name: a hash identifier and a SHA-512 digest.
 pub const MAX_WRITER: usize = 2 + 64;
+/// The kind of the slot that records the mode the machine was installed
+/// in ([modes](../../../docs/installer.md#modes)), one byte; a header
+/// without one records the `strict` mode, 0. Like [`BOOT`], it wraps no
+/// key.
+const MODE: u8 = 8;
 
 /// What sealed the machine secret in a volume header, so that other
 /// mechanisms can be added without changing the format again.
@@ -173,6 +178,13 @@ pub fn writer_slot(writer: &[u8]) -> Option<Vec<u8>> {
     record_slot(WRITER, writer, MAX_WRITER)
 }
 
+/// A slot that records `mode`, the value of the mode the machine was
+/// installed in. The header's MAC covers it.
+#[must_use]
+pub fn mode_slot(mode: u8) -> Vec<u8> {
+    [MODE, VERSION, 1, 0, mode].to_vec()
+}
+
 fn record_slot(kind: u8, record: &[u8], max: usize) -> Option<Vec<u8>> {
     let len = u16::try_from(record.len())
         .ok()
@@ -216,12 +228,33 @@ pub fn authentic_writer<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
     authentic(header, key, WRITER)
 }
 
+/// The mode recorded in `header`, `strict` (0) when it records none, once
+/// the header's MAC checks under the volume `key`; `None` for a forged
+/// header or a record that is not one byte.
+#[must_use]
+pub fn authentic_mode(header: &[u8], key: &Key) -> Option<u8> {
+    if !checks(header, key) {
+        return None;
+    }
+    match recorded(header, MODE) {
+        None => Some(0),
+        Some(&[mode]) => Some(mode),
+        Some(_) => None,
+    }
+}
+
 fn authentic<'h>(header: &'h [u8], key: &Key, kind: u8) -> Option<&'h [u8]> {
-    let (_, body) = parse(header)?;
-    let (signed, stored) = header.split_at_checked(body)?;
-    tags_match(&mac(key, signed), stored.try_into().ok()?)
+    checks(header, key)
         .then(|| recorded(header, kind))
         .flatten()
+}
+
+/// Whether the MAC of `header` checks under the volume `key`.
+fn checks(header: &[u8], key: &Key) -> bool {
+    parse(header)
+        .and_then(|(_, body)| header.split_at_checked(body))
+        .and_then(|(signed, stored)| Some(tags_match(&mac(key, signed), stored.try_into().ok()?)))
+        .unwrap_or(false)
 }
 
 fn mac(key: &Key, body: &[u8]) -> [u8; TAG] {

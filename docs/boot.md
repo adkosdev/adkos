@@ -1274,8 +1274,10 @@ and, during development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
 `PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
-loader will measure the release index and PCRs 13 and 15 at their reset
-value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
+loader will measure the release index, PCR 13 at its reset value or, on a
+disk installed in the `no-iommu` mode, as the loader leaves it with that
+mode's mark alone (computed, never read back; see
+[modes](installer.md#modes)), and PCR 15 at its reset value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
 starts into PCR 4 before running it, so the seal holds only for the loader
 that made it: any other system, booted from the ESP or a USB stick, has its
 own loader in PCR 4 before it can run a single instruction, and extending
