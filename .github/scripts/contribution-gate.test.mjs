@@ -5,7 +5,9 @@ import {
   MAX_CHANGED_LINES,
   changedLines,
   closingComment,
+  gateAll,
   isExternal,
+  openPullRequests,
   problems,
   restClient,
   run,
@@ -172,4 +174,26 @@ test("the REST client sends the token and fails on an error status", async () =>
 
 test("one page of the files API holds every file the gate reads", () => {
   assert.ok(MAX_CHANGED_FILES <= 100);
+});
+
+test("every page of open pull requests is read", async () => {
+  const pages = { 1: Array(100).fill({ number: 1 }), 2: [{ number: 2 }] };
+  const api = async (_method, path) => pages[new URL(path, "https://x").searchParams.get("page")];
+  assert.equal((await openPullRequests(api, "owner/repo")).length, 101);
+});
+
+test("gateAll checks only pull requests that may be from outside", async () => {
+  const checked = [];
+  const listed = [
+    { number: 7, user: { type: "User" }, author_association: "CONTRIBUTOR" },
+    { number: 8, user: { type: "User" }, author_association: "MEMBER" },
+    { number: 9, user: { type: "Bot" }, author_association: "NONE" },
+  ];
+  const api = async (method, path) => {
+    if (path.includes("/pulls?")) return listed;
+    checked.push(path);
+    return { state: "closed" };
+  };
+  await gateAll({ api, repository: "owner/repo", serverUrl: "https://github.com" });
+  assert.deepEqual(checked, [BASE]);
 });

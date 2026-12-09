@@ -4,8 +4,6 @@
  * `contribution-gate.yml` closes a pull request that misses it.
  */
 
-import { readFile } from "node:fs/promises";
-
 /** Lines a pull request may add and delete, lock files and audits aside. */
 export const MAX_CHANGED_LINES = 500;
 
@@ -128,13 +126,29 @@ export function restClient(apiUrl, token) {
   };
 }
 
+/** The open pull requests of `repository`, all pages. */
+export async function openPullRequests(api, repository) {
+  const all = [];
+  for (let page = 1; ; page++) {
+    const batch = await api("GET", `/repos/${repository}/pulls?state=open&per_page=100&page=${page}`);
+    all.push(...batch);
+    if (batch.length < 100) return all;
+  }
+}
+
+/** Runs the gate on every open pull request that may be from outside the project. */
+export async function gateAll({ api, repository, serverUrl }) {
+  const candidates = (await openPullRequests(api, repository)).filter((pr) => isExternal(pr));
+  for (const pr of candidates) {
+    await run({ api, repository, number: pr.number, serverUrl });
+  }
+}
+
 /** The entry point of the workflow, which passes everything in the environment. */
 export async function main(env = process.env) {
-  const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
-  await run({
+  await gateAll({
     api: restClient(env.GITHUB_API_URL, env.GITHUB_TOKEN),
     repository: env.GITHUB_REPOSITORY,
-    number: event.pull_request.number,
     serverUrl: env.GITHUB_SERVER_URL,
   });
 }

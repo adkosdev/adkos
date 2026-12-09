@@ -16,7 +16,7 @@ the mitigations themselves are exercised only on runners that have them.
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
-| `contribution-gate` | a pull request from outside the project is opened, reopened, edited, pushed to or marked ready | `.github/scripts/contribution-gate.mjs` | seconds |
+| `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
@@ -65,9 +65,11 @@ request could run its own code on that machine.
 - The workflows only read the repository (`permissions: contents: read`), keep
   no credentials in the checkout and use no secrets.
 - `contribution-gate` is the one exception: it may comment on and close pull
-  requests. It runs on `pull_request_target`, so it needs no approval and
-  runs the workflow and script from the base branch; it reads the pull
-  request through the API and never checks out its code. It skips owners,
+  requests. Every 15 minutes it runs from `main` over the open pull
+  requests, reads them only through the API and never checks out their code.
+  It does not use `pull_request_target`, which GitHub blocks by default in
+  public repositories because a mistake there runs a stranger's code with
+  write access. It skips owners,
   members, collaborators, anyone with write access, bots and drafts, and
   closes any other pull request whose template "What and why" is missing or
   shorter than 40 characters, that changes more than 500 lines (`Cargo.lock`
