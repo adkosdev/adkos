@@ -1756,7 +1756,7 @@ on that user's session, only while it is the one unlocked, and `users` opens
 the sealed file, writes at the offset (at most its size, at most 256 bytes in
 all) and seals it again in the same class; any request that names a path, or
 comes from a child given no file,
-answers `Denied`. `shout`, an allowed program, tries another path, then
+answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
 

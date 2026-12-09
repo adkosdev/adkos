@@ -784,6 +784,7 @@ fn start_drivers(
         for &id in &ids {
             system.create(id, service(free, &ids, id));
         }
+        system.set_testing(testing(mode));
         terminal(system, keys, reader, testing(mode));
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
@@ -950,8 +951,9 @@ fn grant_selftest(
 
 /// Whether this boot is for testing: test mode, or an image built with the
 /// `scenarios` feature, which boot scenarios drive. Only then is the serial
-/// port a full console, showing what programs write and taking keys, and
-/// are the test options (`stress`, `echo`, `fault=`) taken. Otherwise the
+/// port a full console, showing what programs write and taking keys, can
+/// the shell run the test programs of the boot archive, and are the test
+/// options (`stress`, `echo`, `fault=`) taken. Otherwise the
 /// serial port shows the kernel's own messages alone, so no secret, account
 /// or file a program shows leaves the machine through it, and no one types
 /// through it.
@@ -981,7 +983,6 @@ fn terminal(
     } else {
         system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
     }
-    system.set_testing(console);
     system.grant(INPUT, keys, Rights::WRITE);
     system.grant(SHELL, reader, Rights::READ);
     system.grant(SHELL, Object::Console, Rights::ALL);

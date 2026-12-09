@@ -579,10 +579,11 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    /// Whether the system is in test mode. Only then does what programs
-    /// write to the console reach it, and can a launcher start the test
-    /// programs built into the initrd; outside it, as it starts, the console
-    /// carries the kernel's own messages alone.
+    /// Whether the system is testing: its own boot checks, or a boot for
+    /// testing. Only then does what programs write to the console reach it,
+    /// and can a launcher start the test programs built into the initrd;
+    /// outside it, as it starts, the console carries the kernel's own
+    /// messages alone.
     pub const fn set_testing(&mut self, testing: bool) {
         self.testing = testing;
     }
