@@ -87,9 +87,15 @@ system above the base, the same format on a server, a laptop and a kiosk.
   comes from outside any source, such as an OCI image, is a local package:
   signed by a key of that machine, used only there, and run only inside a
   guest of its own ([roadmap](roadmap.md#stage-3-servers-and-virtual-machines)).
-- **Users**: a section per user may narrow, never widen, the sources,
-  powerbox and hours of the rest of the profile, as parental control needs.
-  The owner sets those limits but reads none of that user's data.
+- **Users**: a section per user may narrow, never widen, the rest of the
+  profile: the hours the machine may be used, which capsules may run, which
+  protocols and rights each may receive (so a tool loses only the parts it
+  reaches through them, such as the network, printing or a folder), the
+  network, and whether the user may install. The session enforces it when it
+  grants handles and starts capsules, so no capsule can skip it. One
+  mechanism serves a family, a company and a kiosk; the screens to set it up
+  are a capsule on top, with an official one installed by default. Whoever
+  sets the rules reads none of that user's data.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
