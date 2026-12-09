@@ -87,7 +87,7 @@ const BASE_PAGES: u64 = 7;
 /// lists them; the specification allows up to 1023.
 const MAX_SCRATCH: usize = PAGE / 8;
 /// The pages of one scratchpad allocation, the most one DMA mapping holds.
-const SCRATCH_CHUNK: usize = 16;
+const SCRATCH_CHUNK: usize = adkos_abi::MAX_DMA_PAGES as usize;
 const MAX_DEVICES: u32 = 8;
 const MAX_DEPTH: u32 = 5;
 const DEVICE_PAGES: u64 = 2;
@@ -306,8 +306,9 @@ const fn bus_address(memory: &Dma, at: usize) -> u64 {
 }
 
 /// The `pages` scratchpad pages the controller asks for, in allocations of
-/// at most [`SCRATCH_CHUNK`] pages; scratchpad pages have the controller's
-/// page size, so one that does not take 4 KiB pages gets none.
+/// at most [`SCRATCH_CHUNK`] pages. Scratchpad pages have the controller's
+/// page size, so a controller that asks for more than [`MAX_SCRATCH`] pages,
+/// or for any without taking 4 KiB pages, is refused.
 fn scratchpad(pages: usize, sizes: u32) -> Result<Vec<Dma>, Error> {
     if pages > MAX_SCRATCH || (pages > 0 && sizes & 1 == 0) {
         return Err(Error::NoMemory);
