@@ -280,7 +280,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
 | `cargo machete` | `ci-fast` | no crate of the workspace, `fuzz/` or `loom/` declares a dependency it never names | a dependency named but not needed |
-| `cargo vet` | `ci-fast` | every external crate version has a person's audit, ours or one imported from Mozilla, Google, the Bytecode Alliance, ISRG or Zcash, a trusted publisher, or a listed exemption; a crate that ships needs `safe-to-deploy`, host tooling `safe-to-run` | exempted crates, and what an auditor missed |
+| `cargo vet` | `ci-fast` | every external crate version has a person's audit, ours or one imported from Mozilla, Google, the Bytecode Alliance, ISRG, Zcash, Actix, Ariel OS, Embark Studios or Fermyon (the organizations listed in `cargo vet`'s registry), a trusted publisher, or a listed exemption; a crate that ships needs `safe-to-deploy`, host tooling `safe-to-run` | exempted crates, and what an auditor missed |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
