@@ -32,6 +32,7 @@ version = "0.0.0"
 dependencies = [
  "adkos-abi",
  "adkos-fs",
+ "adkos-hid",
  "adkos-kernel",
  "adkos-net",
  "adkos-proto",
@@ -40,6 +41,10 @@ dependencies = [
  "adkos-wire",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "adkos-hid"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-initrd"

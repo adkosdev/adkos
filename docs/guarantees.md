@@ -329,6 +329,9 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
   `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
+- Outside test mode the kernel ignores the test boot options, so a written
+  ESP cannot make it fault on purpose, run the stress check or open the
+  `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 
 ## Install modes
 
@@ -371,6 +374,15 @@ the shared check once instead of every scenario.
   `kernel/src/pci.rs::the_msi_walk_ends_and_stays_inside_the_config_space`,
   `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`,
   `fuzz pci_config`.
+- What a hostile USB device answers (configuration, hub and device
+  descriptors, bulk-only status wrappers and READ CAPACITY) never panics the
+  `xhci` driver's parsers, and a keyboard or storage interface is accepted
+  only with real endpoints, never the control endpoint 0 and never with
+  empty packets:
+  `libs/hid/src/proofs.rs::a_hostile_keyboard_never_gets_the_control_endpoint_or_empty_packets`,
+  `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
+  `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
+  `fuzz usb_descriptors`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

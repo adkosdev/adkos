@@ -16,9 +16,10 @@ adkos-wire.workspace = true
 chacha20.workspace = true
 
 [features]
-# The serial port as a full console outside test mode, for boot scenarios
-# only; images that ship are built without it.
-serial-console = []
+# A build for the boot scenarios: the serial port is a full console and the
+# test options are taken outside test mode too. Images that ship are built
+# without it.
+scenarios = []
 
 [lints]
 workspace = true

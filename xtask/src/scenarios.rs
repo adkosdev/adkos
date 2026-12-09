@@ -1176,7 +1176,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: firmware clock 20")?;
     session.sees("adkos: board ")?;
     session.sees("adkos: cpu ")?;
-    session.sees("adkos: tpm none table=no")?;
+    session.sees("adkos: tpm interface=none table=no")?;
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;

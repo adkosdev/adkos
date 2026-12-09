@@ -133,6 +133,16 @@ sealed from now on, as far as the TPM allows:
    gains such a device nothing: every volume is encrypted, so `files` never
    mounts a plain one.
 
+A device already on the bus when the disk is first set up, placed by someone
+who had the machine before it was installed, can still answer for the TPM
+and offer a primary of its own, and so learn the machine secret. This is
+accepted until stage 2: it gets only the TPM's half, and the disk still
+needs the password through Argon2id; a firmware TPM has no bus to reach. It
+closes in item 11, with remote attestation, by checking the TPM's
+endorsement key certificate against its manufacturer's and proving that the
+storage primary lives in that TPM (`TPM2_ActivateCredential`) before the
+first seal.
+
 ## Order of work
 
 1. Command parameter encryption for `TPM2_Create`, and the Secure Boot key
