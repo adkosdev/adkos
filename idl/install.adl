@@ -21,6 +21,7 @@ protocol install = 18 @since(0) {
         own: bool;
     }
 
-    /// Every disk attached, in the order of their names.
+    /// Every disk attached, in the order the kernel granted them to
+    /// `install`, which numbers each among the disks of its bus.
     @1 disks() -> (disks: vec<Disk, MAX_DISKS>);
 }

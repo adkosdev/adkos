@@ -130,8 +130,8 @@ in QEMU, from a virtual disk.
   at least; the whole serial number stays in `install`. `install disk
   <name>` asks to type that end back on the trusted path, or for a disk
   that reports no serial number, or one whose end would be all of it, its
-  model, size and name, refused while another disk attached matches all
-  three. `--force` does not skip the
+  model, size and name, refused while another disk attached has the same
+  model and size. `--force` does not skip the
   confirmation and a script cannot give it ([levels of
   danger](shell.md#levels-of-danger)). `install disk <name> --dry` shows
   what would be written, and `check sys` is the check of step 1. A simple

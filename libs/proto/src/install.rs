@@ -105,7 +105,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Disk<'a> {
     }
 }
 
-/// Every disk attached, in the order of their names.
+/// Every disk attached, in the order the kernel granted them to
+/// `install`, which numbers each among the disks of its bus.
 pub const DISKS: u32 = 1;
 
 /// The request of [`DISKS`].

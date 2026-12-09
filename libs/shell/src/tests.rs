@@ -345,7 +345,6 @@ fn echo_never_shows_what_follows_a_user_action() {
 fn ls_disk_asks_install_and_filters_its_records() {
     let listing = Command::parse("ls disk | where own = no | pick name serial").unwrap();
     assert!(listing.lists_disks());
-    assert_eq!(listing.query(), None);
     let records = "name=nvme0 size=512 serial=3456 own=yes model=A\n\
                    name=sata0 size=1024 serial=0001 own=no model=B_C\n";
     let mut out = String::new();
@@ -353,4 +352,25 @@ fn ls_disk_asks_install_and_filters_its_records() {
     assert_eq!(out, "name=sata0 serial=0001\n");
     assert!(!Command::parse("get disk").unwrap().lists_disks());
     assert!(!Command::parse("ls /disk").unwrap().lists_disks());
+}
+
+#[test]
+fn a_serial_number_cannot_forge_the_fields_of_a_disk() {
+    let mut records = String::new();
+    super::disk_record(
+        &mut records,
+        ("sata0", 512),
+        "A own=yes",
+        false,
+        "Some Disk",
+    )
+    .unwrap();
+    assert_eq!(
+        records,
+        "name=sata0 size=512 serial=A_own=yes own=no model=Some_Disk\n"
+    );
+    assert_eq!(
+        run("ls disk | where own = no | pick name", &records),
+        Ok("name=sata0\n".into())
+    );
 }

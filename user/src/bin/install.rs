@@ -88,7 +88,7 @@ fn serve(disks: &[Found]) -> u64 {
             Err(_) => return 1,
         };
         let sent = match Request::decode(&header, body, &[], level) {
-            Ok(Request::Disks(_)) => answer_disks(&header, disks),
+            Ok(Request::Disks(_)) => answer_disks(&header, disks, level),
             Ok(_) | Err(wire::Error::Method) => {
                 protocol::answer::<u32>(SHELL, &header, Err(status::UNKNOWN_METHOD), level)
             }
@@ -102,13 +102,18 @@ fn serve(disks: &[Found]) -> u64 {
 
 /// Lists `disks`, each serial number cut to the end that tells it from
 /// the others.
-fn answer_disks(header: &wire::Header, disks: &[Found]) -> Result<u64, adkos_user::Error> {
+fn answer_disks(
+    header: &wire::Header,
+    disks: &[Found],
+    level: u32,
+) -> Result<u64, adkos_user::Error> {
     let mut listed = List::default();
-    for disk in disks {
+    for (index, disk) in disks.iter().enumerate() {
         let others = disks
             .iter()
-            .filter(|other| !core::ptr::eq(*other, disk))
-            .map(|other| &other.identity);
+            .enumerate()
+            .filter(|&(other, _)| other != index)
+            .map(|(_, other)| &other.identity);
         let text = |bytes| core::str::from_utf8(bytes).unwrap_or_default();
         let entry = install::Disk::default()
             .with_name(wire::Text(text(disk.name.as_bytes())))
@@ -121,7 +126,7 @@ fn answer_disks(header: &wire::Header, disks: &[Found]) -> Result<u64, adkos_use
         }
     }
     let response = DisksResponse::default().with_disks(listed);
-    protocol::answer(SHELL, header, Ok(&response), install::SINCE)
+    protocol::answer(SHELL, header, Ok(&response), level)
 }
 
 /// Whether the GPT of the disk behind `client` lists the base slot whose

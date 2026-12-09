@@ -231,18 +231,20 @@ serial number that tells it from every other disk attached; the whole serial num
 leaves the machine. `ls disk <name>` lists its partitions and volumes.
 Today only `install` answers `ls disk`, in install mode, with the records
 `name size serial own model` (`own=yes` for the install image's own disk,
-the model's spaces written as `_`), and free space, `ls disk <name>` and
+a space in the serial number's end or the model written as `_`, so
+neither can forge a field), and free space, `ls disk <name>` and
 `get disk <name> serial` come later
 ([installer](installer.md#the-installer)).
 
 The confirmation asks for as many final characters of the serial number as
 it takes to tell that disk from every other one attached, four at least.
-A disk that reports no serial number is confirmed by its model, size and
-name; if another disk attached matches all three, the step is refused
-until one of them is removed. `erase` on a disk without a key of adkos's
-own writes a new empty table over it, so its old contents are not
-readable through the system, which flash storage does not guarantee
-underneath.
+A disk that reports no serial number, or whose end would be all of it, is
+confirmed by its model, size and name; if another disk attached has the
+same model and size, the step is refused until one of them is removed,
+since a name alone does not tell the person which disk it is. `erase` on
+a disk without a key of adkos's own writes a new empty table over it, so
+its old contents are not readable through the system, which flash storage
+does not guarantee underneath.
 
 ## Time
 

@@ -359,9 +359,6 @@ impl<'a> Command<'a> {
 
     #[must_use]
     pub fn query(&self) -> Option<&'a str> {
-        if self.lists_disks() {
-            return None;
-        }
         match self.verb {
             Verb::Ls => Some(self.path.unwrap_or("/")),
             Verb::Help | Verb::Get => self.path,
@@ -499,6 +496,29 @@ fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
         write!(out, " {name}")?;
     }
     Ok(writeln!(out)?)
+}
+
+/// Writes one record of `ls disk`: `name size serial own model`, the size
+/// in bytes. A space in the end of the serial number or in the model is
+/// written as `_`, so neither can split the record into fields of its own.
+pub fn disk_record(
+    out: &mut impl Write,
+    (name, size): (&str, u64),
+    serial: &str,
+    own: bool,
+    model: &str,
+) -> fmt::Result {
+    let own = if own { "yes" } else { "no" };
+    write!(out, "name={name} size={size} serial=")?;
+    without_spaces(serial, out)?;
+    write!(out, " own={own} model=")?;
+    without_spaces(model, out)?;
+    writeln!(out)
+}
+
+fn without_spaces(text: &str, out: &mut impl Write) -> fmt::Result {
+    text.chars()
+        .try_for_each(|c| out.write_char(if c == ' ' { '_' } else { c }))
 }
 
 fn field<'a>(record: &'a str, name: &str) -> Option<&'a str> {

@@ -15,8 +15,8 @@ use adkos_proto::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
-    Account, Command, Echo, Host, Launch, Names, Peer, Request, Verb, account, connection, launch,
-    names,
+    Account, Command, Echo, Host, Launch, Names, Peer, Request, Verb, account, connection,
+    disk_record, launch, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -106,8 +106,7 @@ fn show(line: &[u8]) -> bool {
 }
 
 /// The records of `ls disk`, one per disk, which `install` answers in
-/// install mode. A model's spaces become `_`, since a record's fields are
-/// separated by spaces.
+/// install mode.
 fn disks() -> Result<String, protocol::Fault<()>> {
     let request = install::Request::Disks(install::DisksRequest::default());
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
@@ -120,14 +119,13 @@ fn disks() -> Result<String, protocol::Fault<()>> {
     )?;
     let mut records = String::new();
     for disk in answer.disks.as_slice() {
-        let own = if disk.own { "yes" } else { "no" };
-        let _ = writeln!(
-            records,
-            "name={} size={} serial={} own={own} model={}",
-            disk.name.0,
-            disk.sectors.saturating_mul(SECTOR),
+        let size = disk.sectors.saturating_mul(SECTOR);
+        let _ = disk_record(
+            &mut records,
+            (disk.name.0, size),
             disk.serial.0,
-            disk.model.0.replace(' ', "_"),
+            disk.own,
+            disk.model.0,
         );
     }
     Ok(records)
