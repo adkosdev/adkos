@@ -1436,10 +1436,14 @@ so a later kind, such as one for a post-quantum TPM, needs no new format.
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`new` or `open`, then
 `advance` after an `open` checked against the boot counter, below). `users`
-owns the volume header and `files` stores it without reading it: the length
-of the TPM's sealed blob (two bytes, little-endian), the blob (empty without a
-TPM) and the slot header (`volume::pack` and `volume::unpack`), at most
-`MAX_HEADER`, 3072 bytes: eight PIN or recovery slots take 1103 bytes and a
+owns the volume header and `files` stores it without reading it: one byte
+naming what sealed the machine secret (0 for nothing, on a machine without a
+TPM, whose blob is then empty; 1 for a TPM 2.0), the length of the sealed
+blob (two bytes, little-endian), the blob and the slot header
+(`volume::pack` and `volume::unpack`), at most `MAX_HEADER`, 3072 bytes. An
+unknown sealer, or 0 with a blob, is refused, and a sealing mechanism of
+another architecture (such as s390x Secure Execution) takes a new value
+without a new format. Eight PIN or recovery slots take 1103 bytes and a
 sealed blob at most 498, which leaves room for a network slot of about 1.2 KB
 in place of one of them; the eight-slot limit is the slot header's own. So
 `new` answers the key, the header and the epoch, and `open` takes the header.
@@ -1448,7 +1452,7 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   encrypted: `users` makes and seals a new machine secret, draws a random
   volume key and builds a header with two slots, one for the disk secret
   (with the TPM secret, or alone without a TPM) and one for a recovery code;
-  `files` writes the header area (`adkos-crypt3`, `libs/vault`'s `area`):
+  `files` writes the header area (`adkos-crypt4`, `libs/vault`'s `area`):
   two copies of eight sectors (4 KiB each, enough for `MAX_HEADER`), each
   with the magic, a NUL, a generation (four bytes), the header's length (two
   bytes), the header and a SHA-384 checksum of all that. A new disk gets
@@ -1466,12 +1470,12 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   shell opens one of its slots, and mounts only if it is sealed, so an
   encrypted volume of format 5 or older is refused rather than read
   unauthenticated;
-- a disk in the previous format, `adkos-crypt2` (one copy of the header,
-  with no generation or checksum, and the file system from sector 8 on), is
-  opened the same way; its header is never rewritten;
-- a disk that starts with the earlier magic `adkos-crypt`, whose key came
-  from the TPM alone, is refused (`files refused an encrypted volume of an
-  older format`) and left as it is: only an earlier release opens it;
+- a disk in an older format is refused (`files refused an encrypted volume
+  of an older format`) and left as it is, to be installed again:
+  `adkos-crypt3`, whose volume header does not name its sealer,
+  `adkos-crypt2`, with one copy of the header, and the first, `adkos-crypt`,
+  whose key came from the TPM alone. Each magic ends with a NUL, so none is
+  a prefix of another;
 - any other disk, a plain `adkfs` volume included, is skipped: every volume
   is encrypted, so a disk swapped in, or a block driver that forges one,
   cannot stand in for the encrypted disk. When no disk holds a volume,

@@ -12,12 +12,12 @@ protocol volume = 9 @since(0) {
 
     /// A key for a new volume, and the header to store in it.
     @1 new() -> (key: bytes<KEY>, header: bytes<MAX_HEADER>, epoch: u64) ! Failure;
-    /// The key of a volume, from the header stored in it. When `replaceable`,
-    /// `files` can store a new header, which `users` answers after sealing a
-    /// new machine secret, or an empty one to keep the stored header. With
+    /// The key of a volume, from the header stored in it, and a new header
+    /// for `files` to store, which `users` answers after sealing a new
+    /// machine secret, or an empty one to keep the stored header. With
     /// `adopt` the TPM's boot counter is new and the volume takes `epoch` as
     /// its own.
-    @2 open(header: bytes<MAX_HEADER>, replaceable: bool)
+    @2 open(header: bytes<MAX_HEADER>)
         -> (key: bytes<KEY>, epoch: u64, header: bytes<MAX_HEADER>, adopt: bool) ! Failure;
     /// Moves the boot counter on, once the opened volume records the next
     /// epoch, and answers its new value.

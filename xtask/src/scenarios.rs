@@ -626,7 +626,7 @@ fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize
     if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
-    session.sees(&format!("{disk} ok sectors=2048 first=adkos-crypt3"))?;
+    session.sees(&format!("{disk} ok sectors=2048 first=adkos-crypt4"))?;
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;

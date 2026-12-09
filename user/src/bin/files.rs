@@ -396,38 +396,29 @@ fn open(
 ) -> Option<Fs<Volume>> {
     match kind {
         Kind::Scratch => format_encrypted(users, disk, sectors, staging),
-        Kind::Current(newest) => {
-            mount_encrypted(users, disk, (newest.header, Some(newest)), staging)
-        }
-        Kind::Previous(header) => {
-            mount_encrypted(users, disk, (header.unwrap_or_default(), None), staging)
-        }
-        Kind::First | Kind::Unknown => None,
+        Kind::Current(newest) => mount_encrypted(users, disk, newest, staging),
+        Kind::Older | Kind::Unknown => None,
     }
 }
 
-/// Asks `users` for the key that opens `header`, then mounts the volume if
-/// it is sealed and in step with the boot counter. When `users` sealed a new
-/// machine secret, the header it answers replaces `stored` once the volume
-/// has recorded the epoch, so a cut in between leaves the old header, which
-/// is sealed again on the next boot. A new boot counter is adopted as the
-/// volume's epoch. A disk in the previous format, without `stored`, cannot
-/// take a new header and is never sealed again.
+/// Asks `users` for the key that opens the header `stored`, then mounts the
+/// volume if it is sealed and in step with the boot counter. When `users`
+/// sealed a new machine secret, the header it answers replaces `stored` once
+/// the volume has recorded the epoch, so a cut in between leaves the old
+/// header, which is sealed again on the next boot. A new boot counter is
+/// adopted as the volume's epoch.
 fn mount_encrypted(
     users: u64,
     disk: Disk,
-    (header, stored): (&[u8], Option<&area::Newest<'_>>),
+    stored: &area::Newest<'_>,
     staging: Option<&mut StagingClient>,
 ) -> Option<Fs<Volume>> {
-    let first = stored.map_or(area::COPY_SECTORS, |_| area::SECTORS) as u64;
-    let request = volume::OpenRequest::default()
-        .with_header(Bytes(header))
-        .with_replaceable(stored.is_some());
+    let request = volume::OpenRequest::default().with_header(Bytes(stored.header));
     let answer = ask(users, &volume::Request::Open(request), staging)?;
     let volume = Volume {
         disk,
         cipher: Xts::new(&answer.key),
-        first,
+        first: area::SECTORS as u64,
     };
     let mounted = Fs::mount_sealed(volume, block_seal_key(&answer.key));
     if matches!(mounted, Err(Error::Denied)) {
@@ -448,17 +439,15 @@ fn mount_encrypted(
 
 /// Writes `header` over the older copy of the header area, before the
 /// volume, and flushes it; tells the console either way.
-fn replace_header(fs: &mut Fs<Volume>, stored: Option<&area::Newest<'_>>, header: &[u8]) -> bool {
+fn replace_header(fs: &mut Fs<Volume>, stored: &area::Newest<'_>, header: &[u8]) -> bool {
     let disk = &mut fs.device_mut().disk;
-    let replaced = stored
-        .and_then(|stored| area::replace(stored, header))
-        .is_some_and(|(at, copy)| {
-            let sectors = copy.as_chunks::<BLOCK>().0;
-            (at..)
-                .zip(sectors)
-                .all(|(at, sector)| disk.write(at as u64, sector))
-                && disk.flush()
-        });
+    let replaced = area::replace(stored, header).is_some_and(|(at, copy)| {
+        let sectors = copy.as_chunks::<BLOCK>().0;
+        (at..)
+            .zip(sectors)
+            .all(|(at, sector)| disk.write(at as u64, sector))
+            && disk.flush()
+    });
     let line: &[u8] = if replaced {
         b"files replaced the volume header"
     } else {
@@ -547,7 +536,7 @@ fn mount_first(
         let kind = area::kind(start.as_flattened());
         match kind {
             Kind::Unknown => continue,
-            Kind::First => {
+            Kind::Older => {
                 let _ = write(
                     CONSOLE,
                     b"files refused an encrypted volume of an older format",

@@ -149,28 +149,54 @@ fn a_typo_in_any_group_is_caught() {
 }
 
 #[test]
-fn headers_pack_the_sealed_blob_before_the_slots() {
+fn headers_pack_the_sealer_and_its_blob_before_the_slots() {
     let slots = desktop();
-    let header = pack(b"sealed blob", &slots).unwrap();
-    assert_eq!(unpack(&header), Some((&b"sealed blob"[..], &slots[..])));
-    let bare = pack(&[], &slots).unwrap();
-    assert_eq!(unpack(&bare), Some((&[][..], &slots[..])));
+    let header = pack(Sealer::Tpm2, b"sealed blob", &slots).unwrap();
+    assert_eq!(header[0], 1);
     assert_eq!(
-        open(unpack(&bare).unwrap().1, Factor::Recovery, CODE, &[], CHEAP),
+        unpack(&header),
+        Some((Sealer::Tpm2, &b"sealed blob"[..], &slots[..]))
+    );
+    let bare = pack(Sealer::None, &[], &slots).unwrap();
+    assert_eq!(bare[0], 0);
+    assert_eq!(unpack(&bare), Some((Sealer::None, &[][..], &slots[..])));
+    assert_eq!(
+        open(unpack(&bare).unwrap().2, Factor::Recovery, CODE, &[], CHEAP),
         Some(KEY)
     );
-    assert!(pack(&[0; MAX_HEADER], &[]).is_none());
-    assert!(pack(&[0; MAX_HEADER - 2], &[]).is_some());
-    assert_eq!(unpack(&[5, 0, 1, 2]), None);
-    assert_eq!(unpack(&[1]), None);
+    assert!(pack(Sealer::Tpm2, &[0; MAX_HEADER], &[]).is_none());
+    assert!(pack(Sealer::Tpm2, &[0; MAX_HEADER - 3], &[]).is_some());
+    assert!(pack(Sealer::Tpm2, &[0; MAX_HEADER - 2], &[]).is_none());
+    assert_eq!(unpack(&[1, 5, 0, 1, 2]), None);
+    assert_eq!(unpack(&[1, 1]), None);
+    assert_eq!(unpack(&[]), None);
     assert_eq!(unpack(&[0; MAX_HEADER + 1]), None);
+}
+
+#[test]
+fn an_unknown_sealer_is_refused() {
+    let header = pack(Sealer::Tpm2, b"sealed blob", &desktop()).unwrap();
+    for byte in [2, 3, 0x80, u8::MAX] {
+        let mut unknown = header.clone();
+        unknown[0] = byte;
+        assert_eq!(unpack(&unknown), None, "sealer {byte}");
+    }
+}
+
+#[test]
+fn nothing_sealed_holds_no_blob() {
+    let slots = desktop();
+    assert_eq!(pack(Sealer::None, b"sealed blob", &slots), None);
+    let mut header = pack(Sealer::Tpm2, b"sealed blob", &slots).unwrap();
+    header[0] = Sealer::None as u8;
+    assert_eq!(unpack(&header), None);
 }
 
 #[test]
 fn eight_slots_and_a_network_slot_fit_the_header() {
     let slot_header = MAGIC.len() + 1 + MAX_SLOTS * (4 + crate::RECORD) + TAG;
     let network_slot = 1200;
-    assert!(2 + 498 + slot_header + network_slot <= MAX_HEADER);
+    assert!(3 + 498 + slot_header + network_slot <= MAX_HEADER);
 }
 
 /// A volume with a PIN slot for `pin` and a recovery slot for `code`.

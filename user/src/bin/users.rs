@@ -16,7 +16,7 @@ use adkos_user::{
     protocol, sleep, volume, wait_any, write,
 };
 use adkos_vault::attempts::{self, Attempts};
-use adkos_vault::volume::{self as slots, Factor};
+use adkos_vault::volume::{self as slots, Factor, Sealer};
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
 };
@@ -1106,12 +1106,9 @@ struct Locked {
     request: wire::Header,
     header: Vec<u8>,
     /// Whether the recovery code may seal the disk again: the TPM refuses
-    /// the secret as changed, `files` can store a new header, and this boot
-    /// is the one the header records or the first after enrolment (see
-    /// [`Service::reseal`]).
+    /// the secret as changed, and this boot is the one the header records
+    /// or the first after enrolment (see [`Service::reseal`]).
     resealable: bool,
-    /// Whether `files` can store a new header.
-    replaceable: bool,
     /// The machine secret, or why the TPM did not release it; [`PENDING`]
     /// until the disk secret is typed, which the seal's auth value needs.
     machine: Result<[u8; SECRET], Failure>,
@@ -1129,11 +1126,12 @@ struct Built {
     auth: [u8; SECRET],
 }
 
-/// A new machine secret, its sealed blob (empty without a TPM), and the
-/// name of the Secure Boot key that writes the release index the seal
-/// requires.
+/// A new machine secret, what sealed it, its sealed blob (empty without a
+/// TPM), and the name of the Secure Boot key that writes the release index
+/// the seal requires.
 struct Seal {
     machine: [u8; SECRET],
+    sealer: Sealer,
     sealed: Vec<u8>,
     writer: Option<Vec<u8>>,
 }
@@ -1233,7 +1231,7 @@ impl Service {
         match request {
             Ok((header, volume::Request::New(_))) => self.disk = Disk::New(header),
             Ok((header, volume::Request::Open(open))) => {
-                self.lock_volume(header, open.header.0, open.replaceable);
+                self.lock_volume(header, open.header.0);
             }
             Ok((header, _)) => {
                 refuse_files(&header);
@@ -1386,8 +1384,8 @@ impl Service {
     /// Keeps an `open` request waiting for the shell, with the TPM's secret
     /// released from its header already; a header that does not parse is
     /// refused at once.
-    fn lock_volume(&mut self, request: wire::Header, header: &[u8], replaceable: bool) {
-        let Some((sealed, slot_header)) = slots::unpack(header) else {
+    fn lock_volume(&mut self, request: wire::Header, header: &[u8]) {
+        let Some((_, sealed, slot_header)) = slots::unpack(header) else {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("tampered"));
         };
@@ -1404,14 +1402,12 @@ impl Service {
         } else {
             self.ready(sealed).and(Err(PENDING))
         };
-        let resealable = replaceable
-            && matches!(machine, Err("locked" | "tpm key changed"))
+        let resealable = matches!(machine, Err("locked" | "tpm key changed"))
             && writer.is_some_and(|writer| self.may_reseal(boot, writer, None));
         self.disk = Disk::Locked(Locked {
             request,
             header: Vec::from(header),
             resealable,
-            replaceable,
             machine,
         });
     }
@@ -1620,7 +1616,7 @@ impl Service {
             slot_list.push(slots::writer_slot(writer).ok_or("no memory")?);
         }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
-        slots::pack(&seal.sealed, &slot_header).ok_or("too large")
+        slots::pack(seal.sealer, &seal.sealed, &slot_header).ok_or("too large")
     }
 
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
@@ -1690,7 +1686,7 @@ impl Service {
         locked: &'l Locked,
         typed: &str,
     ) -> Result<(Opened, OldSeal<'l>), Failure> {
-        let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+        let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         let opened = self.open_by_code(header, typed)?;
         let writer = slots::authentic_writer(header, &opened.key).ok_or("tampered")?;
         let staging_key = staging_key(&opened.key);
@@ -1831,14 +1827,13 @@ impl Service {
         if locked.machine != Err(PENDING) || slots::parse_code(typed.as_bytes()).is_some() {
             return Ok(());
         }
-        let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+        let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
         match self.release(sealed, auth) {
             Ok(machine) => locked.machine = Ok(machine),
             Err("locked")
-                if locked.replaceable
-                    && slots::recorded_writer(header).is_some_and(|writer| {
-                        self.may_reseal(slots::recorded_boot(header), writer, None)
-                    }) =>
+                if slots::recorded_writer(header).is_some_and(|writer| {
+                    self.may_reseal(slots::recorded_boot(header), writer, None)
+                }) =>
             {
                 locked.resealable = true;
                 return Err("reseal");
@@ -1885,7 +1880,7 @@ impl Service {
             }
             return self.fail(failure);
         }
-        let sealed = slots::unpack(header).map_or(&[][..], |(sealed, _)| sealed);
+        let sealed = slots::unpack(header).map_or(&[][..], |(_, sealed, _)| sealed);
         let machine = self.mounted(sealed, auth, locked.machine);
         let header = header.clone();
         self.raise = raised.and_then(|(_, raise)| raise);
@@ -1894,7 +1889,7 @@ impl Service {
     }
 
     /// The header of the volume `locked`, opened with `key`, sealed again
-    /// when `files` can store it: to open under either the values the TPM's
+    /// for `files` to store: to open under either the values the TPM's
     /// release index holds or raised ones, when the loader enforced values
     /// above those in the index (an update raised them), with the writer and
     /// values to raise the index to once the volume is mounted; or to the
@@ -1912,8 +1907,8 @@ impl Service {
             .machine
             .as_ref()
             .ok()
-            .filter(|_| locked.replaceable && self.pinned.is_some())?;
-        let (sealed, slot_header) = slots::unpack(&locked.header)?;
+            .filter(|_| self.pinned.is_some())?;
+        let (_, sealed, slot_header) = slots::unpack(&locked.header)?;
         let writer = slots::authentic_writer(slot_header, key)?;
         let tpm = self.tpm.as_mut()?;
         let format = adkos_tpm::unpin(sealed)?.format;
@@ -1938,7 +1933,7 @@ impl Service {
                 return None;
             }
         };
-        let header = slots::pack(&sealed, slot_header)?;
+        let header = slots::pack(Sealer::Tpm2, &sealed, slot_header)?;
         let raise = raised.map(|values| Raise {
             writer: Vec::from(writer),
             values,
@@ -2002,6 +1997,7 @@ impl Service {
         let Some(tpm) = self.tpm.as_mut() else {
             return Ok(Seal {
                 machine,
+                sealer: Sealer::None,
                 sealed: Vec::new(),
                 writer: None,
             });
@@ -2024,6 +2020,7 @@ impl Service {
         self.pinned = Pinned::of(&sealed);
         Ok(Seal {
             machine,
+            sealer: Sealer::Tpm2,
             sealed,
             writer: Some(writer.name),
         })
@@ -2285,7 +2282,7 @@ impl Service {
         if waiting(self.disk_attempts) {
             return Err("too many attempts, wait");
         }
-        let (sealed, slots) = slots::unpack(header).ok_or("tampered")?;
+        let (_, sealed, slots) = slots::unpack(header).ok_or("tampered")?;
         let machine = (!sealed.is_empty()).then_some(machine);
         if !slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
             self.disk_attempts = (self.disk_attempts.0.saturating_add(1), clock());
@@ -2515,7 +2512,7 @@ fn refuse_files(request: &wire::Header) {
 /// secret, with the TPM's secret when the header holds one, or as the
 /// recovery code when it parses as one.
 fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
-    let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+    let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
     let code = slots::parse_code(typed.as_bytes());
     let shown = code.map(|code| slots::code_text(&code));
     let pin = shown.as_ref().map_or(typed.as_bytes(), |shown| &shown[..]);
