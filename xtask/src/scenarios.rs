@@ -1044,8 +1044,9 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// one. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
-/// other's. `install disk` writes the other once confirmed, and that disk
-/// then boots as an installed one, to the first boot's questions; the
+/// other's. `install disk --no-iommu` writes the other once confirmed, and
+/// that disk then boots as an installed one, its mode measured into PCR 13,
+/// to the first boot's questions; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
@@ -1074,7 +1075,8 @@ fn boots_the_install_image(esp: &Path) -> Result {
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
-    session.type_serial("install disk virtio0\r")?;
+    session.type_serial("install disk virtio0 --no-iommu\r")?;
+    session.sees("adkos: process 9 says no-iommu mode, not secure")?;
     session.sees("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
     session.sees("adkos: process 9 says installed on virtio0")?;
@@ -1085,6 +1087,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     let installed = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_file(installed.variables())?;
     let mut session = installed.boot()?;
+    session.sees("adkos-boot: mode no-iommu measured into pcr 13")?;
     session.sees(
         "adkos: process 9 says new disk: type the first user's name, or nothing for a server",
     )?;

@@ -239,6 +239,9 @@ shows the partitions it would write as records `kind first sectors`, or
 refuses a disk it could not confirm, and
 `install disk <name>` asks for the confirmation below, typed back as
 `ls disk` shows it, then writes the disk and says `installed on <name>`.
+`--no-iommu` installs in the mode for machines without an IOMMU, which is
+not secure, and the shell says so before the confirmation
+([modes](installer.md#modes)).
 
 The confirmation asks for as many final characters of the serial number as
 it takes to tell that disk from every other one attached, four at least.

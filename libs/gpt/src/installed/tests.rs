@@ -4,7 +4,10 @@ use core::ops::Range;
 use std::vec;
 use std::vec::Vec;
 
-use super::{ALIGN, KINDS, PARTITIONS, Part, TABLE, protective_mbr, rest, seal, table, unique};
+use super::{
+    ALIGN, Data, KINDS, Mode, PARTITIONS, Part, TABLE, data, protective_mbr, rest, seal, table,
+    unique,
+};
 use crate::{BLOCK, Disk, Header, TABLE_BUFFER, Table};
 
 struct Memory(Vec<u8>);
@@ -167,4 +170,47 @@ fn a_unique_guid_is_marked_random() {
     assert_eq!(guid[7], 0x4f);
     assert_eq!(guid[8], 0xbf);
     assert_eq!(unique([0; 16])[7..9], [0x40, 0x80]);
+}
+
+#[test]
+fn a_mode_reads_back_and_an_unknown_one_is_refused() {
+    for mode in [Mode::Strict, Mode::NoIommu] {
+        assert_eq!(Mode::from_attributes(mode.attributes() | 1), Some(mode));
+    }
+    assert_eq!(Mode::Strict.attributes(), 0);
+    assert_eq!(Mode::Strict.mark(), None);
+    assert_eq!(Mode::NoIommu.value(), 1);
+    assert_eq!(Mode::from_attributes(2 << 48), None);
+    assert_eq!(Mode::from_attributes(1 << 63), None);
+}
+
+#[test]
+fn the_data_partition_names_the_mode_or_its_absence() {
+    let read = |parts: &[Part]| {
+        let mut entries = [0; TABLE];
+        let (_, blocks) = table(&mut entries, parts).unwrap();
+        let mut disk = memory(blocks);
+        seal(&mut disk, &entries, [1; 16]).unwrap();
+        let mut buffer = vec![0; TABLE_BUFFER];
+        data(&Table::load(&mut disk, &mut buffer).unwrap())
+    };
+    let mut all = parts([8; PARTITIONS]);
+    let strict = Data {
+        missing: false,
+        mode: Mode::Strict,
+    };
+    assert_eq!(read(&all), Some(strict));
+    all[4].attributes = Mode::NoIommu.attributes();
+    let no_iommu = Data {
+        mode: Mode::NoIommu,
+        ..strict
+    };
+    assert_eq!(read(&all), Some(no_iommu));
+    all[4].attributes = 7 << 48;
+    assert_eq!(read(&all), None);
+    let image = Data {
+        missing: true,
+        ..strict
+    };
+    assert_eq!(read(&all[..2]), Some(image));
 }

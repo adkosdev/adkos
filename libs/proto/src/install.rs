@@ -95,6 +95,61 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     }
 }
 
+/// How the installed machine guards device memory
+/// ([modes](../docs/installer.md#modes)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Mode {
+    /// Every device behind an IOMMU: the default.
+    #[default]
+    Strict,
+    /// Without an IOMMU, for machines that have none: not secure
+    /// against a device or its driver.
+    NoIommu,
+}
+
+impl Mode {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Strict => 0,
+            Self::NoIommu => 1,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Strict),
+            1 => Some(Self::NoIommu),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Mode {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Mode {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::NoIommu,
+            _ => Self::Strict,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Disk<'a> {
@@ -313,7 +368,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for DisksResponse<'a> {
 /// any space as `_`, or for a disk whose end is empty its model, or its
 /// name when it reports no model. With `dry` it writes nothing and needs
 /// no confirmation, but still refuses a disk it would refuse as `alike`.
-/// Either way it answers the partitions it writes.
+/// Either way it answers the partitions it writes. The disk keeps
+/// `mode` for good.
 ///
 /// Fails with [`Failure`].
 pub const INSTALL: u32 = 2;
@@ -325,6 +381,7 @@ pub struct InstallRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub confirmation: wire::Text<'a, MODEL>,
     pub dry: bool,
+    pub mode: Mode,
 }
 
 impl<'a> InstallRequest<'a> {
@@ -348,6 +405,13 @@ impl<'a> InstallRequest<'a> {
         self.dry = dry;
         self
     }
+
+    /// Sets `mode`.
+    #[must_use]
+    pub const fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for InstallRequest<'a> {
@@ -355,6 +419,7 @@ impl<'a> wire::Wire<'a> for InstallRequest<'a> {
         wire::Wire::encode(&self.name, encoder)?;
         wire::Wire::encode(&self.confirmation, encoder)?;
         wire::Wire::encode(&self.dry, encoder)?;
+        wire::Wire::encode(&self.mode, encoder)?;
         Ok(())
     }
 
@@ -363,6 +428,7 @@ impl<'a> wire::Wire<'a> for InstallRequest<'a> {
             name: wire::Wire::decode(decoder)?,
             confirmation: wire::Wire::decode(decoder)?,
             dry: wire::Wire::decode(decoder)?,
+            mode: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -374,6 +440,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for InstallRequest<'a> {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
             confirmation: wire::arbitrary::Arbitrary::arbitrary(source, level),
             dry: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            mode: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -513,6 +580,8 @@ mod tests {
             round_trip!(Failure::Alike, level);
             round_trip!(Failure::TooSmall, level);
             round_trip!(Failure::Failed, level);
+            round_trip!(Mode::Strict, level);
+            round_trip!(Mode::NoIommu, level);
             round_trip!(Disk::default(), level);
             round_trip!(Partition::default(), level);
             round_trip!(DisksRequest, level);
@@ -527,6 +596,11 @@ mod tests {
         assert_eq!(Failure::from_value(0), None);
         assert_eq!(
             wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(Mode::from_value(2), None);
+        assert_eq!(
+            wire::decode::<Mode>(&2_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
     }
@@ -590,7 +664,8 @@ mod tests {
             InstallRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
                 .with_confirmation(<wire::Text<'_, MODEL>>::default())
-                .with_dry(<bool>::default()),
+                .with_dry(<bool>::default())
+                .with_mode(<Mode>::default()),
             InstallRequest::default()
         );
         assert_eq!(

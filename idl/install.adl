@@ -25,6 +25,16 @@ protocol install = 18 @since(0) {
         failed = 6,
     }
 
+    /// How the installed machine guards device memory
+    /// ([modes](../docs/installer.md#modes)).
+    enum Mode : u8 {
+        /// Every device behind an IOMMU: the default.
+        strict = 0,
+        /// Without an IOMMU, for machines that have none: not secure
+        /// against a device or its driver.
+        no_iommu = 1,
+    }
+
     struct Disk {
         /// Its bus and order on that bus: `nvme0`, `sata0`, `usb0`,
         /// `virtio0`.
@@ -56,7 +66,8 @@ protocol install = 18 @since(0) {
     /// any space as `_`, or for a disk whose end is empty its model, or its
     /// name when it reports no model. With `dry` it writes nothing and needs
     /// no confirmation, but still refuses a disk it would refuse as `alike`.
-    /// Either way it answers the partitions it writes.
-    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool)
+    /// Either way it answers the partitions it writes. The disk keeps
+    /// `mode` for good.
+    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool, mode: Mode)
         -> (partitions: vec<Partition, PARTITIONS>) ! Failure;
 }
