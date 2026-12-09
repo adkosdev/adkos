@@ -191,7 +191,11 @@ fn names_each_interface_class_within_the_total_length() {
         9, 4, 1, 0, 0, 0xe0, 1, 1, 0,
     ];
     assert_eq!(interface_class(&two, 1), Some([0xe0, 1, 1]));
+    assert_eq!(interface_class(&two[..18], 0), Some([8, 6, 0x50]));
     assert_eq!(interface_class(&two[..18], 1), None);
+    let mut alternate = two;
+    alternate[21] = 1;
+    assert_eq!(interface_class(&alternate, 1), None);
     let mut cut = two;
     cut[2] = 18;
     assert_eq!(interface_class(&cut, 0), Some([8, 6, 0x50]));

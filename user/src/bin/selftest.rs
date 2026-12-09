@@ -90,10 +90,9 @@ fn main(argument: u64) -> u64 {
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
     let summary = report::scrub(summary(described, &tally, time).as_bytes());
-    let saved = match quiet.map_err(|_| Saving::Log) {
-        Ok(quiet) => save(&summary, &quiet, shell, reports),
-        Err(error) => Err(error),
-    };
+    let saved = quiet
+        .map_err(|_| Saving::Log)
+        .and_then(|quiet| save(&summary, &quiet, shell, reports));
     let saved = match saved {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
@@ -179,8 +178,9 @@ fn print_summary(summary: &[u8]) {
     let _ = write(CONSOLE, adkos_report::END.as_bytes());
 }
 
-/// Adds the report, `summary` and the boot log `log`, to the reports zone served on the first of the `reports` channels whose
-/// controller has a stick with one. The shell's lines are left out of the
+/// Adds the report, `summary` and the boot log `log`, to the reports zone
+/// served on the first of the `reports` channels whose controller has a
+/// stick with one. The shell's lines are left out of the
 /// log, since they can hold what its user was shown, such as a recovery
 /// key, and network addresses are scrubbed.
 fn save(

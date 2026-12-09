@@ -356,3 +356,26 @@ fn describes_each_usb_controller_and_device_from_its_drivers_lines_alone() {
     assert!(!Section::Usb.allows("03:00.3/1a"));
     assert!(!Section::Usb.allows("serial"));
 }
+
+#[test]
+fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
+    let log = "adkos: driver xhci for 03:00.3 process=17 isolated=yes\n\
+        adkos: process 17 says xhci device port=12.15.15.15.15.15 speed=full id=046d:c52b class=00 interfaces=03.01.01,03.01.02,03.00.00\n\
+        adkos: process 17 says xhci port=12.15.15.15.15.15 skipped at keyboard: TimedOut code=0\n\
+        adkos: process 17 says xhci port=12.15.15.15.15.15.15 skipped at hub port: NoMemory code=0\n";
+    let fields = usb(log);
+    let mut summary = Summary::new();
+    let _ = summary.section(Section::Usb);
+    for (key, value) in &fields {
+        assert_eq!(summary.field(key, value), Ok(()), "{key}");
+    }
+    let text = summary.text();
+    assert_eq!(fields.len(), 2);
+    assert!(
+        text.contains(
+            "\n03:00.3/12.15.15.15.15.15=skipped at keyboard: TimedOut code=0 speed=full"
+        )
+    );
+    assert!(text.contains("\n03:00.3/12.15.15.15.15.15.15=skipped at hub port"));
+    assert!(!Section::Usb.allows("03:00.3/255.15.15.15.15.15.150"));
+}

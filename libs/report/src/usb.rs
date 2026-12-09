@@ -70,8 +70,7 @@ fn described(said: &str) -> Option<(Option<&str>, String)> {
         return Some((None, String::from("reports-zone=no")));
     }
     if let Some((port, rest)) = port(said) {
-        let failed = rest.starts_with("skipped at ") || rest.starts_with("reset failed");
-        return failed.then(|| (Some(port), String::from(rest)));
+        return is_failure(rest).then(|| (Some(port), String::from(rest)));
     }
     let (kind, rest) = said.split_once(' ')?;
     let (port, rest) = port(rest)?;
@@ -107,12 +106,20 @@ fn kept(text: &str, words: &[&str]) -> String {
     found.join(" ")
 }
 
-/// Adds `value` to the field `key`, after what it already holds.
+/// Whether `said` tells why the driver gave up on a port.
+fn is_failure(said: &str) -> bool {
+    said.starts_with("skipped at ") || said.starts_with("reset failed")
+}
+
+/// Adds `value` to the field `key`, after what it already holds, or before
+/// it when `value` is a failure, so that cutting a long value at 96 bytes
+/// drops the device's last interfaces rather than why it was skipped.
 fn add(fields: &mut Vec<(String, String)>, key: String, value: &str) {
     if value.is_empty() {
         return;
     }
     match fields.iter_mut().find(|(known, _)| *known == key) {
+        Some((_, held)) if is_failure(value) => *held = format!("{value} {held}"),
         Some((_, held)) => {
             held.push(' ');
             held.push_str(value);
@@ -120,6 +127,10 @@ fn add(fields: &mut Vec<(String, String)>, key: String, value: &str) {
         None => fields.push((key, String::from(value))),
     }
 }
+
+/// The longest port a key holds: a root port up to 255 and six hub ports up
+/// to 15, the last one that of a hub at the driver's deepest tier.
+const MAX_PORT: usize = "255.15.15.15.15.15.15".len();
 
 /// Whether `key` names a controller, by its PCI address, or a device on one
 /// of its ports, as `03:00.3/2.1`.
@@ -130,7 +141,7 @@ pub fn is_usb_key(key: &str) -> bool {
         Some((address, port)) => {
             is_address(address)
                 && !port.is_empty()
-                && port.len() <= 16
+                && port.len() <= MAX_PORT
                 && port
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || byte == b'.')

@@ -24,6 +24,8 @@ fn check_descriptors(data: &[u8]) {
     if let Some((ports, _, _)) = adkos_hid::hub_ports(data) {
         assert!(ports <= adkos_hid::MAX_HUB_PORTS);
     }
+    let interfaces = (0..4).take_while(|&index| adkos_hid::interface_class(data, index).is_some());
+    assert!(interfaces.count() <= data.len() / 8);
 }
 
 fn check_answers(data: &[u8]) {

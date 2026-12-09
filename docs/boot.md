@@ -453,7 +453,8 @@ scratchpad pages, whether it has an interrupt and whether its stick has a
 reports zone (`reports-zone=yes|no`), and each device on its ports, keyed
 by the address, `/` and the port (`00:14.0/5.2`), with its speed, ids,
 class and interfaces and what the driver made of it (`use=hub ports=<n>`,
-`keyboard`, `storage` or `none`), or the stage at which it was skipped
+`keyboard`, `storage` or `none`), or the stage at which it was skipped,
+put first so that a value cut at 96 bytes keeps it
 (`adkos_report::usb`). It reads only the lines of the processes the kernel
 names as `xhci` drivers and keeps only known words of them, so nothing a
 device wrote, such as its serial number or the first sector of a stick, is
@@ -482,7 +483,8 @@ no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds the report to the zone of the first channel whose driver serves one,
+most), builds the summary from that log, so it lists what the drivers said
+after the checks (from the log it read first when that fails), adds the report to the zone of the first channel whose driver serves one,
 with the log's lines from the shell left out, since they can hold what its
 user was shown, such as a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
@@ -1204,7 +1206,7 @@ was given none. It logs, so a test mode report can say what each controller foun
 once the controller runs; for every device it addresses, `xhci device
 port=<port> speed=low|full|high|super|super-plus id=<vendor>:<product>
 class=<class> interfaces=<class>.<subclass>.<protocol>` for up to three
-interfaces, the port being the root port and each hub port below it, as
+interfaces (each one's first alternate setting, as many as fit the line), the port being the root port and each hub port below it, as
 `5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
 or `xhci unused port=<port>`; and for a device it could not set up, `xhci
 port=<port> skipped at <stage>: <error> code=<completion code>`, the stage

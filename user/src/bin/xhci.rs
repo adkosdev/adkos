@@ -1377,7 +1377,8 @@ fn say_text(text: &Text<96>) {
 }
 
 /// Logs the device at `place`: its speed, vendor and product ids, class
-/// and the class, subclass and protocol of up to three interfaces.
+/// and the class, subclass and protocol of up to three interfaces, as many
+/// as fit the line whole.
 fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
     let mut line = Text::<96>::new();
     let _ = write!(line, "xhci device port=");
@@ -1396,6 +1397,9 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
         let Some([class, subclass, protocol]) = interface_class(configuration, index) else {
             break;
         };
+        if line.len.saturating_add(",cc.ss.pp".len()) > line.bytes.len() {
+            break;
+        }
         let comma = if index == 0 { "" } else { "," };
         let _ = write!(line, "{comma}{class:02x}.{subclass:02x}.{protocol:02x}");
     }

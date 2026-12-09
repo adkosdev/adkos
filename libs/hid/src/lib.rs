@@ -313,16 +313,18 @@ pub const fn port_speed(status: u16) -> u32 {
 }
 
 /// The class, subclass and protocol of the `index`th interface (from 0) in
-/// a configuration's `descriptors`, read within the total length they give.
+/// a configuration's `descriptors`, counting only each interface's first
+/// alternate setting, read within the total length they give and the bytes
+/// there are.
 #[must_use]
 pub fn interface_class(descriptors: &[u8], index: usize) -> Option<[u8; 3]> {
     let total = u16::from_le_bytes([*descriptors.get(2)?, *descriptors.get(3)?]);
-    let mut rest = descriptors.get(..usize::from(total))?;
+    let mut rest = descriptors.get(..usize::from(total).min(descriptors.len()))?;
     let mut seen = 0_usize;
     while let [len, kind, ..] = *rest {
         let len = usize::from(len);
         let (descriptor, next) = rest.split_at_checked(len).filter(|_| len >= 2)?;
-        if let (INTERFACE, [_, _, _, _, _, class, subclass, protocol, ..]) = (kind, descriptor) {
+        if let (INTERFACE, [_, _, _, 0, _, class, subclass, protocol, ..]) = (kind, descriptor) {
             if seen == index {
                 return Some([*class, *subclass, *protocol]);
             }
