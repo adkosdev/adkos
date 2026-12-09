@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
+adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
@@ -84,6 +85,13 @@ bench = false
 [[bin]]
 name = "serve_socket"
 path = "fuzz_targets/serve_socket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pci_config"
+path = "fuzz_targets/pci_config.rs"
 test = false
 doc = false
 bench = false

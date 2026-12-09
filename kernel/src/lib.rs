@@ -85,7 +85,7 @@ const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
 
-pub trait Platform: Write {
+pub trait Platform: Write + pci::Config {
     fn spawn(&mut self, work: Work) -> bool;
     fn yield_now(&mut self);
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
@@ -98,8 +98,6 @@ pub trait Platform: Write {
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
-    fn pci_read(&mut self, address: u32) -> u32;
-    fn pci_write(&mut self, address: u32, value: u32);
     /// Writes the first MSI-X entry at `table`, which the kernel checked is
     /// 16-byte aligned and lies on registers of `pci` that no memory, kernel
     /// register or other device holds, for an interrupt that `owner` waits on.
@@ -1593,6 +1591,19 @@ mod tests {
         }
     }
 
+    impl pci::Config for FakePlatform {
+        fn pci_read(&mut self, address: u32) -> u32 {
+            self.config.get(&address).copied().unwrap_or(u32::MAX)
+        }
+
+        fn pci_write(&mut self, address: u32, value: u32) {
+            if self.config.contains_key(&address) {
+                let mask = self.masks.get(&address).filter(|_| value == u32::MAX);
+                self.config.insert(address, mask.copied().unwrap_or(value));
+            }
+        }
+    }
+
     impl Platform for FakePlatform {
         fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE] {
             if self.forgetful {
@@ -1688,17 +1699,6 @@ mod tests {
 
         fn system(&mut self, work: &mut dyn FnMut(&mut process::System)) {
             work(&mut self.system);
-        }
-
-        fn pci_read(&mut self, address: u32) -> u32 {
-            self.config.get(&address).copied().unwrap_or(u32::MAX)
-        }
-
-        fn pci_write(&mut self, address: u32, value: u32) {
-            if self.config.contains_key(&address) {
-                let mask = self.masks.get(&address).filter(|_| value == u32::MAX);
-                self.config.insert(address, mask.copied().unwrap_or(value));
-            }
         }
 
         fn isolate(&mut self, pci: &process::Pci) -> bool {
