@@ -276,7 +276,7 @@ pub enum Mode {
 }
 
 /// The self-test when the boot options in `command_line` ask for it, else
-/// installing on an install image.
+/// install mode when the loader booted an install image, else a normal boot.
 #[must_use]
 pub fn mode(command_line: &str, install_image: bool) -> Mode {
     if has_option(command_line, SELFTEST_OPTION) {

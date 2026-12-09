@@ -320,6 +320,10 @@ All addresses are virtual, inside the physical memory window.
 | `base_slot` | Token of the base slot booted, or 0 (see [base slots](#base-slots-ab)) |
 | `smbios` | From version 7: physical address of the SMBIOS entry point, or 0 |
 | `clock` | From version 7: the firmware clock when the loader ran, or all zero when it gave none or a value out of range |
+| `release` | From version 8: the key list version and security floor the loader enforced |
+| `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
+| `loader` | From version 10: the loader the release signature covers |
+| `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -350,8 +354,9 @@ that the disk it booted a slot from has no data partition, the install image
 in place of `files`, with its grants but none of the channels to `users`,
 which does not start, so no volume is opened, no account exists and a base
 slot on trial is not confirmed; the DMA rules stay those of a normal boot; the
-shell's argument is 2 and it is ready without the disk. `selftest` wins over
-it.
+shell's argument is 2 and it is ready without the disk. The loader measures
+the install image into PCR 13, so the TPM keeps the machine secret from it
+(see [Encrypted users and the TPM](#encrypted-users-and-the-tpm)). `selftest` wins over it.
 
 ## Self-test
 
@@ -1262,6 +1267,10 @@ than ASCII whitespace, and stops if the firmware refuses the measurement (`boot 
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
+It extends PCR 13 with `adkos install image` too when the slot it boots lies
+on a disk without a data partition (`install image measured into pcr 13`),
+so install mode never runs with the secret's PCRs, even on an installed disk
+whose data partition entry was removed.
 The loader also extends PCR 14 with the TPM's release index (see
 [signed images](#signed-images)). The seal binds PCR 14 as the loader will
 extend it with the values `users` writes to the index when it seals, and

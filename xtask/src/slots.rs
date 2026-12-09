@@ -426,6 +426,20 @@ mod tests {
     }
 
     #[test]
+    fn an_install_image_holds_the_esp_and_slot_a_where_an_installed_disk_does() -> Result {
+        let scratch = Scratch::new("install-image")?;
+        write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;
+        let (_, installed) = scratch.table()?;
+        write_install_image(&scratch.disk(), &scratch.esp())?;
+        let (bytes, partitions) = scratch.table()?;
+        assert_eq!(partitions, installed[..2]);
+        let slot_a = start(&partitions[1]);
+        assert_eq!(&bytes[slot_a..slot_a + 16], MAGIC);
+        assert_eq!(bytes.len() as u64, (partitions[1].last + 34) * BLOCK as u64);
+        Ok(())
+    }
+
+    #[test]
     fn a_refresh_writes_only_the_esp() -> Result {
         let scratch = Scratch::new("refresh")?;
         write_installed_disk(&scratch.disk(), &scratch.esp(), &[7; BLOCK])?;

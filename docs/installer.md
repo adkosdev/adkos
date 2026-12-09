@@ -118,11 +118,14 @@ in QEMU, from a virtual disk.
   partition, the loader says so in the boot information
   (`BootInfo::install_image`), and the kernel starts the `install` service
   in place of `files` and `users` and grants it every disk; no volume is
-  opened and no account exists. `selftest` wins over it. A person who
-  removes the data partition of an installed disk boots install mode, which
-  opens nothing and asks for the confirmation before writing; erasing a
-  disk with physical access was always possible. The install image's own disk is the one holding the slot the
-  loader booted (the slot token, as `files` finds it).
+  opened and no account exists. `selftest` wins over it. The loader
+  measures the install image into PCR 13, so the TPM keeps the machine
+  secret from install mode. A person who removes the data partition of an
+  installed disk boots install mode, which opens nothing, gets no secret
+  and asks for the confirmation before writing; erasing a disk with
+  physical access was always possible. The install image's own disk is the
+  one holding the slot the loader booted (the slot token, as `files` finds
+  it).
 - **Talking to the person.** The shell asks `install` over the `install`
   protocol (`idl/install.adl`), on the channel `files` serves it in a
   normal boot. `disks` lists every disk: its name, by its bus and order
