@@ -166,6 +166,35 @@ the boot scenarios that need no device DMA. The SMMUv3 driver, with one DMA
 domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
 in stage 3.
 
+**Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
+items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
+a vendor's driver capsule, AMD's or NVIDIA's among them, fits later without
+changing the base, and so that the same paths speed up the rest of the system.
+None of it loosens the IOMMU rules of the
+[security model](FOUNDATIONS.md#security-model):
+
+- Disk to device memory without copies: the driver of a device (a GPU, say)
+  can grant whole pages of its memory to the NVMe driver as a capability, and
+  the disk then writes into them by DMA, as GPUDirect Storage does. The pages
+  are mapped in the NVMe driver's domain only while the capability lasts, the
+  traffic always goes through the IOMMU, and two devices that can reach each
+  other without it stay in one group, as today.
+- Device queues as capabilities: a capsule can be given a queue of a device and
+  its doorbell, on a page that holds nothing else, and submit work without a
+  system call, only when the device isolates that queue in a DMA domain of its
+  own (PASID or a virtual function, with ATS still off); otherwise its work
+  goes through the driver.
+- 1 GiB pages for capsules, and queues and interrupts placed by the PCIe
+  topology, so a buffer can live on the node next to the device that uses it
+  once item 17 brings NUMA.
+- One device shared between capsules in isolation, through SR-IOV virtual
+  functions or partitions such as MIG, only when each part has a DMA domain of
+  its own and is granted as a capability; otherwise the whole device goes to
+  one driver.
+- AVX-512 and AMX on `x86_64`, and SVE on `aarch64`, usable by capsules, with
+  their state saved per process (item 12); AMX's large tile state only for a
+  process that asks for it.
+
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
@@ -179,7 +208,7 @@ Part A starts with a study of the boundary between a capsule and the system, fol
 13. Deeper verification: the `unsafe` blocks outside the three allowed places moved into them, and the coverage gaps of [Known debt](debt.md#known-debt) closed (Kani bounds, the Loom pair, leak detection, the KASAN quarantine, coverage of the user runtime and timing checks for every primitive that handles a secret and is meant to run in constant time); a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://doi.org/10.1145/3731569.3764856) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 14. Steps 1 to 3 of the capsule work ([capsules](capsules.md#order-of-work): the manifest, the session applying a profile's routes and quotas, and the `launch` protocol) and a minimal `adk` on cargo: `new` with the `service` template, `build`, `test` and `run` in QEMU, with errors that name the manifest line to change, as designed in [developing](developers.md). Each template is a working example, and CI builds, tests and runs all of them, so they never drift from the base. The `driver` template comes with the device manager of item 15, the `app` and `kiosk` templates with the compositor and UI toolkit of item 25, and the host simulator, `sign` and the rest of `adk` with item 24.
 
-**Exit**: the work before the rewrites done; part A's formats frozen after their review; the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
+**Exit**: the work before the rewrites done; part A's formats frozen after their review, the `compute` class and the device memory and queue capabilities of the AI work above among them; the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
 first](architecture.md#real-hardware-first); the nightly run is clean seven nights in a
 row; the benchmark baseline and the IPC gap to the target of item 12 are
