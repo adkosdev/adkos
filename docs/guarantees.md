@@ -394,6 +394,12 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a fake TPM or a device on its bus answers never panics the
+  readers of TPM answers and sealed blobs, an answer's declared size is used
+  only once checked, and no answer that should carry the TPM's HMAC is
+  accepted without it or after a change:
+  `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
+  `fuzz tpm_responses`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
