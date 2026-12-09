@@ -5,6 +5,25 @@ protocol install = 18 @since(0) {
     const MAX_NAME = 16;
     const MODEL = 40;
     const SERIAL = 20;
+    const PARTITIONS = 5;
+    const MAX_KIND = 8;
+
+    enum Failure : u32 {
+        /// No disk attached has that name.
+        not_found = 1,
+        /// The install image's own disk, which it cannot install on.
+        own = 2,
+        /// The confirmation is not what names the disk.
+        unconfirmed = 3,
+        /// The disk reports no serial number that tells it apart, and
+        /// another disk attached has the same model and size: the person
+        /// cannot tell which one the name means.
+        alike = 4,
+        /// The disk cannot hold the partitions.
+        too_small = 5,
+        /// A read or write failed, or installing is not built yet.
+        failed = 6,
+    }
 
     struct Disk {
         /// Its bus and order on that bus: `nvme0`, `sata0`, `usb0`,
@@ -21,7 +40,22 @@ protocol install = 18 @since(0) {
         own: bool;
     }
 
+    /// A partition `install` writes, `kind` naming it: `esp`, `slot-a`,
+    /// `slot-b`, `staging` or `data`.
+    struct Partition {
+        kind: string<MAX_KIND>;
+        first: u64;
+        sectors: u64;
+    }
+
     /// Every disk attached, in the order the kernel granted them to
     /// `install`, which numbers each among the disks of its bus.
     @1 disks() -> (disks: vec<Disk, MAX_DISKS>);
+    /// Installs adkos on the disk `name`, once `confirmation` is what names
+    /// it: the end of its serial number that `disks` shows, typed back with
+    /// any space as `_`, or for a disk whose end is empty its model, or its
+    /// name when it reports no model. With `dry` it writes nothing and needs
+    /// no confirmation. Either way it answers the partitions it writes.
+    @2 install(name: string<MAX_NAME>, confirmation: string<MODEL>, dry: bool)
+        -> (partitions: vec<Partition, PARTITIONS>) ! Failure;
 }

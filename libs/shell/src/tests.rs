@@ -3,8 +3,8 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Echo, Error, HELP, Host, Launch, Names, Request, Verb, account, connection,
-    launch, names,
+    Account, Command, Echo, Error, HELP, Host, Install, Launch, Names, Request, Verb, account,
+    connection, install, launch, names,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -373,4 +373,26 @@ fn a_serial_number_cannot_forge_the_fields_of_a_disk() {
         run("ls disk | where own = no | pick name", &records),
         Ok("name=sata0\n".into())
     );
+}
+
+#[test]
+fn install_disk_takes_a_name_and_flags() {
+    let plain = Install {
+        disk: "nvme0",
+        dry: false,
+    };
+    assert_eq!(install("install disk nvme0"), Some(Ok(plain)));
+    assert_eq!(install("install disk nvme0 --force"), Some(Ok(plain)));
+    let dry = Install { dry: true, ..plain };
+    assert_eq!(install("install disk nvme0 --dry"), Some(Ok(dry)));
+    for wrong in [
+        "install",
+        "install disk",
+        "install nvme0",
+        "install disk --dry",
+        "install disk a b",
+    ] {
+        assert_eq!(install(wrong), Some(Err(Error::BadArguments)), "{wrong}");
+    }
+    assert_eq!(install("ls disk"), None);
 }

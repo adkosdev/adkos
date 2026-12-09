@@ -155,6 +155,38 @@ pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
     Some(parsed.ok_or(Error::BadArguments))
 }
 
+/// `install disk <name>`, which installs adkos on that disk once the person
+/// confirms it, or with `--dry` shows what it would write. `--force` is
+/// accepted and skips nothing: the step is irreversible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Install<'a> {
+    pub disk: &'a str,
+    pub dry: bool,
+}
+
+#[must_use]
+pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("install") {
+        return None;
+    }
+    let (Some("disk"), Some(disk)) = (words.next(), words.next()) else {
+        return Some(Err(Error::BadArguments));
+    };
+    let mut dry = false;
+    for flag in words {
+        match flag {
+            "--dry" => dry = true,
+            "--force" => {}
+            _ => return Some(Err(Error::BadArguments)),
+        }
+    }
+    if disk.starts_with('-') {
+        return Some(Err(Error::BadArguments));
+    }
+    Some(Ok(Install { disk, dry }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Account {
     Create,

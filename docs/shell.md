@@ -234,7 +234,10 @@ Today only `install` answers `ls disk`, in install mode, with the records
 a space in the serial number's end or the model written as `_`, so
 neither can forge a field), and free space, `ls disk <name>` and
 `get disk <name> serial` come later
-([installer](installer.md#the-installer)).
+([installer](installer.md#the-installer)). `install disk <name> --dry`
+shows the partitions it would write as records `kind first sectors`, and
+`install disk <name>` asks for the confirmation below, typed back as
+`ls disk` shows it.
 
 The confirmation asks for as many final characters of the serial number as
 it takes to tell that disk from every other one attached, four at least.

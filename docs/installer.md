@@ -211,8 +211,10 @@ Each step is a small pull request with its own scenario.
    [TPM hardening](tpm.md#rollback)).
 7. The installer program, in four pull requests: the install image and
    install mode, with an `install` service that lists the disks (done);
-   the `install` protocol and its shell commands (`ls disk` done,
-   `install disk` next); writing the disk, with a
+   the `install` protocol and its shell commands (done: `ls disk`, and
+   `install disk`, which checks the confirmation and with `--dry` shows the
+   partitions; until the next step writes them, a confirmed install
+   answers `failed`); writing the disk, with a
    scenario that installs in QEMU and boots the installed disk to the setup
    prompt; and the machine checks. Refusing plain volumes and old seals (old
    seals, boot records and plain volumes done: `users` refuses the first
