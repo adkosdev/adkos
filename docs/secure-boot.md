@@ -1,9 +1,9 @@
 # Secure Boot
 
-How adkos signs its loader for UEFI Secure Boot. This is a design: nothing
-here is built yet beyond the measured boot and the TPM seal that
-[boot](boot.md#encrypted-users-and-the-tpm) describes. It closes the boot
-chain row of [Known debt](debt.md#known-debt).
+How adkos signs its loader for UEFI Secure Boot, built in the steps of the
+order of work below on the measured boot and the TPM seal that
+[boot](boot.md#encrypted-users-and-the-tpm) describes. What is left is in
+the boot chain rows of [Known debt](debt.md#known-debt).
 
 ## Why
 
