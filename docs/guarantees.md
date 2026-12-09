@@ -329,6 +329,9 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
   `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
+- Outside test mode the kernel ignores the test boot options, so a written
+  ESP cannot make it fault on purpose, run the stress check or open the
+  `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 
 ## Install modes
 
