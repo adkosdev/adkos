@@ -275,14 +275,17 @@ WASI runtimes elsewhere:
   sockets by the socket service, clocks and randomness by the kernel. A
   program reaches nothing it was not granted, and the runtime adds no ambient
   authority of its own.
-- Modules are compiled to native code ahead of time by Cranelift, Wasmtime's
-  optimising compiler, before they first run, with every page written first
-  and then made executable, never both at once, as W^X requires. Today the
-  kernel makes executable only the pages of a signed program image, so this
-  needs one new, narrow right: a capability, granted by the profile only to
-  this capsule, to turn pages it wrote into read-only code, never writable
-  again. Before it is added it passes a review that tries to break it, as the
-  boundary of stage 2 does, and it gets its own tests in
+- Ahead of time only, never just in time: no process ever turns pages it
+  wrote into code. A module is compiled to native code by Cranelift,
+  Wasmtime's optimising compiler, when its package is installed, in a base
+  service of its own that treats the module as untrusted input. The service
+  signs the code with a key of the machine sealed in the TPM, bound to the
+  package and capsule it was compiled for, and the kernel maps it executable
+  only after checking that signature, as it does for a signed program image.
+  A module that arrives while a program runs goes to the same service; where
+  it cannot be compiled and signed, it runs in Pulley, Wasmtime's interpreter,
+  which needs no executable pages. The service and its key get a review that
+  tries to break them, as the boundary of stage 2 does, and their own tests in
   [guarantees](guarantees.md).
 - Bulk reads and writes go through the same lanes as native programs, so a
   WASI program's I/O takes the same path as a native one's.
