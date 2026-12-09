@@ -19,6 +19,42 @@ use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 pub mod amd;
 mod entry;
 
+/// When the kernel gives a device DMA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaRules {
+    /// Only behind an IOMMU, in a domain of its own and while interrupts
+    /// are remapped, since its writes could otherwise reach any memory or
+    /// inject any interrupt.
+    Strict,
+    /// The `no-iommu` install mode: also on a machine without an IOMMU,
+    /// while a machine with one keeps every rule.
+    WithoutIommu,
+    /// Test mode: also without an IOMMU or without interrupt remapping.
+    Relaxed,
+}
+
+impl DmaRules {
+    /// Whether a device gets DMA, on a machine with an IOMMU (`present`)
+    /// that remaps interrupts (`remapping`) and holds it in a domain of its
+    /// own (`isolated`), or on one without.
+    #[must_use]
+    pub fn allow(self, present: bool, remapping: bool, isolated: bool) -> bool {
+        if !present {
+            return self != Self::Strict;
+        }
+        (remapping || self == Self::Relaxed) && isolated
+    }
+
+    /// The rules once the `no-iommu` mode applies: test mode keeps its own.
+    #[must_use]
+    pub fn without_iommu(self) -> Self {
+        match self {
+            Self::Strict => Self::WithoutIommu,
+            rules => rules,
+        }
+    }
+}
+
 const CAPABILITY: u32 = 0x08;
 const EXTENDED: u32 = 0x10;
 const COMMAND: u32 = 0x18;

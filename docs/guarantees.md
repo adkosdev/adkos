@@ -344,8 +344,15 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::a_mode_mark_moves_pcr_13_as_one_extend_from_its_reset_value`,
   `libs/vault/src/volume/tests.rs::the_mode_record_is_authenticated_and_strict_when_absent`,
   `scenario boots_the_install_image`.
-- The boot information gives no mode for a value the kernel does not know:
-  `libs/bootinfo/src/lib.rs::the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused`.
+- The boot information gives no mode for a value the kernel does not know,
+  and the kernel then keeps the disk and the accounts closed:
+  `libs/bootinfo/src/lib.rs::the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused`,
+  `kernel/src/lib.rs::an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed`.
+- In `no-iommu` mode the kernel warns on every boot and gives a device DMA
+  without an IOMMU only on a machine that has none:
+  `libs/iommu/src/tests.rs::only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one`,
+  `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
+  `scenario boots_the_install_image`.
 
 ## Proofs and fuzzing
 
