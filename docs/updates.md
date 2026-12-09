@@ -23,6 +23,14 @@ Every rule below answers a real failure of another system; the
   package is a signed manifest that lists its blobs by hash, as in Fuchsia.
   Only blobs a machine does not have are downloaded, so deltas come for free
   and a static dependency that did not change is never fetched again.
+- **Where packages are kept**: a source stores its signed manifests and blobs
+  in any registry that follows the [OCI distribution
+  specification](https://github.com/opencontainers/distribution-spec), or in
+  an OCI layout directory, such as a USB stick for a machine without a
+  network. A registry is only a mirror: trust comes from the signatures, TUF
+  and the transparency log, never from the registry, its tags or its JSON,
+  which only the update client reads. Downloads need no account and carry
+  nothing that identifies the machine.
 
 ## Atomicity and rollback
 
@@ -159,7 +167,10 @@ list that already exists.
   A WebAssembly module is compiled there by a base service, which runs none
   of its code (roadmap stage 3).
 - **No dependencies between apps**: every package is complete, so removing
-  one never breaks another, and a blob two apps share is downloaded once.
+  one never breaks another, and a blob two apps share is downloaded once. A
+  package may name only a runtime the project ships, such as the WebAssembly
+  capsule of [stage 3](roadmap.md#stage-3-servers-and-virtual-machines), with
+  its lowest version; the runtime stays while any installed package names it.
 - **Permissions never grow silently**: an update that asks for a new
   capability asks the user, through the trusted path.
 - **Going back**: automatic if the new base does not confirm a healthy boot,

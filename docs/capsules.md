@@ -31,7 +31,11 @@ capsule manifest:
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
-  to restart it and what to do when it keeps failing.
+  to restart it and what to do when it keeps failing. A capsule may offer
+  `health`, a protocol through which the supervisor asks whether it is ready,
+  degraded or failing: routes to it open only once it is ready, and repeated
+  failures restart it under the same policy. Native, WebAssembly and guest
+  capsules answer it alike.
 - **Kind**: `app`, `launcher`, `service` or `driver`. The kind only limits what
   may be asked for (only a driver may need a device); it adds no mechanism.
 
@@ -66,7 +70,13 @@ system above the base, the same format on a server, a laptop and a kiosk.
   in a transparency log, and a package without a proof of inclusion is
   refused ([updates](updates.md)). A profile may fix the list instead, for a
   managed device or a future parental control. Drivers stay with the owner,
-  as [below](#drivers-as-capsules).
+  as [below](#drivers-as-capsules). Software built for another system that
+  comes from outside any source, such as an OCI image, is a local package:
+  signed by a key of that machine, used only there, and run only inside a
+  guest of its own ([roadmap](roadmap.md#stage-3-servers-and-virtual-machines)).
+- **Users**: a section per user may narrow, never widen, the sources,
+  powerbox and hours of the rest of the profile, as parental control needs.
+  The owner sets those limits but reads none of that user's data.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
