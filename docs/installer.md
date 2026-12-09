@@ -124,9 +124,10 @@ in QEMU, from a virtual disk.
   its model when it reports no serial, so a wrong number never erases a
   disk and two disks of the same model are told apart. The `block`
   protocol gains `identity`, which the NVMe, AHCI and virtio drivers answer
-  from the device's own identify data. The shell shows them as
-  `ls /install` and `do /install/<disk> install`; a simple screen for
-  people without technical knowledge comes later, on the same protocol.
+  from the device's own identify data. How the shell names these
+  commands follows the shell's command design, still open, in which `/`
+  names files only; a simple screen for people without technical knowledge
+  comes later, on the same protocol.
 
 Asked to install on a disk, it:
 
