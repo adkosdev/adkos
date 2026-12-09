@@ -203,7 +203,7 @@ fn confirm(table: &mut adkos_gpt::Table, whole: &mut Whole, token: u64) -> Resul
 
 struct Volume {
     disk: Disk,
-    cipher: Option<Xts>,
+    cipher: Xts,
     first: u64,
 }
 
@@ -219,8 +219,8 @@ impl Device for Volume {
         let read = self
             .on_disk(block)
             .is_some_and(|at| self.disk.read(at, data));
-        if let (true, Some(cipher)) = (read, &self.cipher) {
-            cipher.decrypt(block, data);
+        if read {
+            self.cipher.decrypt(block, data);
         }
         read
     }
@@ -229,9 +229,9 @@ impl Device for Volume {
         let read = self
             .on_disk(block)
             .is_some_and(|at| self.disk.read_blocks(at, data));
-        if let (true, Some(cipher)) = (read, &self.cipher) {
+        if read {
             for (index, data) in (block..).zip(data) {
-                cipher.decrypt(index, data);
+                self.cipher.decrypt(index, data);
             }
         }
         read
@@ -241,11 +241,8 @@ impl Device for Volume {
         let Some(at) = self.on_disk(block) else {
             return false;
         };
-        let Some(cipher) = &self.cipher else {
-            return self.disk.write(at, data);
-        };
         let mut sealed = *data;
-        cipher.encrypt(block, &mut sealed);
+        self.cipher.encrypt(block, &mut sealed);
         self.disk.write(at, &sealed)
     }
 
@@ -340,10 +337,7 @@ fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
     if counter == 0 {
         return Some(());
     }
-    let Some(next) = record_epoch(fs, counter) else {
-        release_users(users, counter);
-        return None;
-    };
+    let next = record_epoch(fs, counter)?;
     (advance(users)? == next).then_some(())
 }
 
@@ -365,34 +359,8 @@ fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Option<u64> {
     Some(next)
 }
 
-/// Ends the wait of `users` for `advance` after an opened volume is refused
-/// before the boot counter moves: `users` refuses any other request there
-/// and leaves the disk closed, so the shell does not wait for it forever.
-fn release_users(users: u64, counter: u64) {
-    if counter != 0 {
-        let _ = tell_none(users);
-    }
-}
-
 fn no_failure(_: u32) -> Option<()> {
     None
-}
-
-/// Tells `users` that no volume is encrypted; false when it refuses.
-fn tell_none(users: u64) -> bool {
-    let request = volume::Request::None(volume::NoneRequest::default());
-    let mut buffer = [0; MAX_MESSAGE];
-    let mut slot = 0;
-    let answer: Result<volume::NoneResponse, _> = protocol::ask(
-        users,
-        |bytes: &mut [u8], handles: &mut [u64]| {
-            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
-        },
-        (&mut buffer, &mut slot),
-        volume::SINCE,
-        no_failure,
-    );
-    answer.is_ok()
 }
 
 /// Reads the first [`area::SECTORS`] sectors of `disk`, which tell what it
@@ -434,7 +402,7 @@ fn open(
         Kind::Previous(header) => {
             mount_encrypted(users, disk, (header.unwrap_or_default(), None), staging)
         }
-        Kind::First | Kind::Plain => None,
+        Kind::First | Kind::Unknown => None,
     }
 }
 
@@ -458,7 +426,7 @@ fn mount_encrypted(
     let answer = ask(users, &volume::Request::Open(request), staging)?;
     let volume = Volume {
         disk,
-        cipher: Some(Xts::new(&answer.key)),
+        cipher: Xts::new(&answer.key),
         first,
     };
     let mounted = Fs::mount_sealed(volume, block_seal_key(&answer.key));
@@ -468,14 +436,10 @@ fn mount_encrypted(
             b"files refused an encrypted volume that is not sealed",
         );
     }
-    let Ok(mut fs) = mounted else {
-        release_users(users, answer.epoch);
-        return None;
-    };
+    let mut fs = mounted.ok()?;
     let adopted = !answer.adopt || fs.set_epoch(answer.epoch).is_ok();
     let stored_new = answer.header.is_empty() || replace_header(&mut fs, stored, &answer.header);
     if !adopted || !stored_new {
-        release_users(users, answer.epoch);
         return None;
     }
     check_epoch(users, &mut fs, answer.epoch)?;
@@ -520,7 +484,7 @@ fn format_encrypted(
     let first = area::SECTORS as u64;
     let volume = Volume {
         disk,
-        cipher: Some(Xts::new(&key)),
+        cipher: Xts::new(&key),
         first,
     };
     let mut directory_key = [0; 16];
@@ -548,16 +512,17 @@ fn main(argument: u64) -> u64 {
     }
 }
 
-/// Mounts the first disk with a file system, after confirming a trial base
-/// slot, with `users`' client of that disk's staging partition on
-/// `staging_channel`. Kept out of `main` so its frame is gone while `files`
-/// serves.
+/// Mounts the first disk with an encrypted volume, after confirming a trial
+/// base slot, with `users`' client of that disk's staging partition on
+/// `staging_channel`. Disks without a volume are skipped, and only the first
+/// volume is asked for: when it does not mount, `files` ends, which closes
+/// its channel and ends the wait of `users`. Kept out of `main` so its frame
+/// is gone while `files` serves.
 fn mount_first(
     disks: u64,
     token: u64,
     (users, staging_channel): (u64, u64),
 ) -> Result<Option<Mounted>, ()> {
-    let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK.saturating_add(index)) else {
@@ -580,62 +545,36 @@ fn mount_first(
             continue;
         };
         let kind = area::kind(start.as_flattened());
-        if kind == Kind::First {
-            let _ = write(
-                CONSOLE,
-                b"files refused an encrypted volume of an older format",
-            );
-            continue;
-        }
-        let encrypted = kind != Kind::Plain;
-        if asked {
-            continue;
-        }
-        let mounted = if encrypted {
-            asked = true;
-            let mut client = staging_client(staging_channel, staging);
-            open(users, disk, (&kind, sectors), client.as_mut()).map(|fs| (fs, client))
-        } else {
-            Fs::mount(Volume {
-                disk,
-                cipher: None,
-                first: 0,
-            })
-            .ok()
-            .filter(|_| {
-                asked = true;
-                let accepted = tell_none(users);
-                if !accepted {
-                    let _ = write(
-                        CONSOLE,
-                        b"files refused a volume without encryption on an encrypted machine",
-                    );
-                }
-                accepted
-            })
-            .map(|fs| (fs, staging_client(staging_channel, staging)))
-        };
-        if let Some((fs, staging)) = mounted {
-            let mut line = Text::<128>::new();
-            let answer = |yes: bool| if yes { "yes" } else { "no" };
-            if write!(
-                line,
-                "files ok disk={index} recovered={} blocks={} formatted={} encrypted={}",
-                answer(fs.recovered()),
-                fs.blocks(),
-                answer(kind == Kind::Scratch),
-                answer(encrypted)
-            )
-            .is_err()
-                || write(CONSOLE, line.as_bytes()).is_err()
-            {
-                return Err(());
+        match kind {
+            Kind::Unknown => continue,
+            Kind::First => {
+                let _ = write(
+                    CONSOLE,
+                    b"files refused an encrypted volume of an older format",
+                );
+                continue;
             }
-            return Ok(Some((fs, staging)));
+            _ => {}
         }
-    }
-    if !asked {
-        let _ = tell_none(users);
+        let mut staging = staging_client(staging_channel, staging);
+        let Some(fs) = open(users, disk, (&kind, sectors), staging.as_mut()) else {
+            return Ok(None);
+        };
+        let mut line = Text::<128>::new();
+        let answer = |yes: bool| if yes { "yes" } else { "no" };
+        if write!(
+            line,
+            "files ok disk={index} recovered={} blocks={} formatted={}",
+            answer(fs.recovered()),
+            fs.blocks(),
+            answer(kind == Kind::Scratch),
+        )
+        .is_err()
+            || write(CONSOLE, line.as_bytes()).is_err()
+        {
+            return Err(());
+        }
+        return Ok(Some((fs, staging)));
     }
     Ok(None)
 }

@@ -630,7 +630,7 @@ fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize
     opens_the_scratch_disk(session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2032 formatted=no encrypted=yes") {
+    if !mounted.ends_with(" recovered=no blocks=2032 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -1313,7 +1313,7 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
     let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
-    if !mounted.ends_with(" recovered=no blocks=2032 formatted=yes encrypted=yes") {
+    if !mounted.ends_with(" recovered=no blocks=2032 formatted=yes") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok((recovery, disk))
@@ -1374,7 +1374,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "do /user/ana unlock\rwrong\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
+    session.type_serial("get /user/ana/notes\rget /file/users/ana/key\rls /file | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set /user/ana/notes top secret",
@@ -1392,7 +1392,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "unlocked ana",
         "> get /user/ana/notes",
         "top secret",
-        "> get /file/users/machine",
+        "> get /file/users/ana/key",
         "error: Denied",
         "> ls /file | pick name",
         "name=users",
@@ -1555,7 +1555,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.expect("adkos: process 9 says error: wrong password")?;
     opens_the_disk(&mut again, DISK_PASSWORD)?;
     again.expect("adkos: process 9 says disk open")?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut again)? != key {
         return Err("the secure boot key changed on the same tpm".into());
@@ -1689,7 +1689,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
-    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no encrypted=yes")?;
+    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
     other.sees("adkos: process 18 says users ok tpm=yes")?;
     if signing_key(&mut other)? == key {
         return Err("a new tpm kept the old secure boot key".into());
@@ -1775,18 +1775,16 @@ fn with_another_timestamp(image: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// A plain volume put in place of the encrypted disk, as a disk swapped in or
-/// a block driver forging one would, is refused while the TPM holds the boot
-/// counter. The encrypted disk is put back afterwards.
+/// a block driver forging one would, is never mounted, and the disk stays
+/// closed. The encrypted disk is put back afterwards.
 fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     let plain = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let encrypted = plain.disk().with_extension("encrypted");
     fs::rename(plain.disk(), &encrypted)?;
     qemu::plain_installed_disk(esp)?;
     let mut session = plain.boot()?;
-    session.sees(
-        "adkos: process 14 says files refused a volume without encryption on an encrypted machine",
-    )?;
-    session.sees("adkos: process 18 says users unavailable reason=encrypted machine")?;
+    session.sees("adkos: process 14 says files found no file system")?;
+    session.sees("adkos: process 18 says users unavailable reason=no storage")?;
     session.sees("adkos: process 9 says shell ready")?;
     drop(session);
     fs::rename(&encrypted, Machine::new(esp.to_path_buf()).disk())?;
