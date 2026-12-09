@@ -25,7 +25,7 @@ after the four stages.
 
 ## Stage 1: real technical debt
 
-The debt that puts the pillars at risk is closed before anything else is built.
+Critical debt is closed before anything else is built.
 
 1. Inventory: every entry in [Known debt](debt.md#known-debt) is marked critical (it
    can break security or isolation, corrupt data on disk, let one process
@@ -137,8 +137,8 @@ recorded; no critical debt is open.
 
 From stage 2 on, one physical `x86_64` machine with UEFI, an IOMMU and a TPM
 boots `main` from USB every week and runs the scenarios that fit it. What
-fails there is recorded in Known debt, as critical when it touches the
-pillars.
+fails there is recorded in Known debt, as critical when it meets the
+definition in [Known debt](debt.md#known-debt).
 
 ## Stage 3: servers and virtual machines
 

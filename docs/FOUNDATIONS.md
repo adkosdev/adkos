@@ -16,28 +16,46 @@ ours, or an audited or widely used crate where one does the same work
 or drivers. We study the history of operating systems to keep what proved
 right and discard what proved wrong.
 
-The base has three aims, with the same weight:
+adkos has four pillars: **security, privacy, stability and performance**.
+They are our goals, the direction every decision takes, and no decision
+lowers one of them. They are not a description of what adkos already is:
+what holds today, with its tests, is in [guarantees](guarantees.md), and
+every gap is a row of [Known debt](debt.md#known-debt) with the stage that
+closes it.
 
-1. **Secure by itself.** The base is minimal, robust and secure by default.
-   Its security does not depend on the user: in everyday use, on a laptop or
-   a phone, nobody has to know how anything works or take a security decision
-   to stay safe. On a server, an administrator can harden it further, but
-   starts from a base that is already safe.
-2. **Easy to build on.** Building on adkos must be extremely easy and simple
-   for any developer, from someone who writes their own system by hand in Rust
-   to a team that makes a desktop or a system for phones or devices. That is
-   why the stable interfaces (the IDL and the ABI), the `adk` tool, a clear
-   API, the documentation and the examples have the same priority as
-   security.
-3. **Private by default.** adkos is an alternative for anyone who wants real
-   privacy without being an expert. A person's data belongs to them alone:
-   it is encrypted under their own password, and nobody else reads it, not
-   other users and not the owner or administrator of the machine. The base
-   sends no telemetry and makes no connection that nobody asked for, beyond
-   joining the local network (DHCP and ARP) and fetching signed updates from
-   mirrors anyone can run; it depends on no company's service, and none of
-   this needs a setting. Where the code does not keep this yet, the
-   gap is a row of [Known debt](debt.md#known-debt) with its stage.
+1. **Security.** We aim for a base that is minimal, robust and secure by
+   default, whose security does not depend on the user or on what is built
+   on top. In everyday use, on a laptop or a phone, nobody should have to
+   know how anything works or take a security decision to stay safe. On a
+   server, an administrator should be able to harden it further, starting
+   from a base that is already safe.
+2. **Privacy.** We aim for real privacy for anyone, without being an expert.
+   A person's data belongs to them alone: it should be encrypted under their
+   own password, and nobody else should read it, not other users and not the
+   owner or administrator of the machine. The base should send no telemetry,
+   make no connection that nobody asked for beyond joining the local network
+   (DHCP and ARP) and fetching signed updates from mirrors anyone can run, and
+   depend on no company's service, with nothing to configure. Every secret
+   should be protected by post-quantum cryptography; where hardware such as a
+   TPM 2.0 cannot do that yet, the gap is recorded as known debt.
+3. **Stability.** We aim for a base that keeps running whatever runs on it: a
+   fault in a driver, a service or a program stays contained and is
+   recovered from, and nothing built on top can bring the base down or
+   weaken it.
+4. **Performance.** We aim to use the modern techniques that make a system
+   fast and efficient (shared-memory queues, no copies, per-core data and
+   queues, and the hardware's own features such as NVMe multiqueue and
+   AES-NI) without inheriting the bottlenecks and problems of older systems.
+   Whatever the old PC carries that can be avoided is left out rather than
+   kept as code that could later hold a vulnerability
+   ([using all available hardware](architecture.md#using-all-available-hardware)).
+
+**Easy to build on, in service of the pillars.** Building on adkos should be
+easy for any developer, from someone who writes their own system by hand in
+Rust to a team that makes a desktop or a system for phones or devices. That
+is why the base offers stable interfaces (the IDL and the ABI), the `adk`
+tool, a clear API, documentation and examples. This serves the four pillars
+and never ranks above them.
 
 **Design for the finished base.** Every decision is taken for the base as it
 will be when complete, not for what exists today. No tool, library or code is
@@ -52,14 +70,15 @@ what works and where they fall short.
 
 ## Goals
 
+What we work towards; the [vision](#vision) says why.
+
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
 2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
-3. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
-4. **Robustness**: a solid base before new features; no known fragility is carried forward.
-5. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
+3. **Stability**: a solid base before new features; faults stay contained; no known fragility is carried forward.
+4. **Performance**: no unnecessary copies or context switches on hot paths, per-core queues, every core, memory node, CPU extension, queue and accelerator present used and nothing wasted when idle; measurable performance budgets.
+5. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, in service of the four pillars above.
 6. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
 7. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
-8. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
