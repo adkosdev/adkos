@@ -119,9 +119,14 @@ in QEMU, from a virtual disk.
   loader booted (the slot token, as `files` finds it).
 - **Talking to the person.** The shell asks `install` over the `install`
   protocol (`idl/install.adl`): `disks` lists the other disks with their
-  sizes, and `install` takes a disk and its size typed back as the
-  confirmation, so a wrong number never erases a disk. The shell shows them
-  as `ls /install` and `do /install/<disk> install`.
+  size, model and serial number, and `install` takes a disk and, typed back
+  as the confirmation, the last four characters of its serial number, or
+  its model when it reports no serial, so a wrong number never erases a
+  disk and two disks of the same model are told apart. The `block`
+  protocol gains `identity`, which the NVMe, AHCI and virtio drivers answer
+  from the device's own identify data. The shell shows them as
+  `ls /install` and `do /install/<disk> install`; a simple screen for
+  people without technical knowledge comes later, on the same protocol.
 
 Asked to install on a disk, it:
 
