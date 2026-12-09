@@ -1574,7 +1574,9 @@ impl Service {
     }
 
     /// Sets up a new disk for `name` and its password, or for a server
-    /// when `name` is empty, then creates that first account.
+    /// when `name` is empty, then creates that first account. The shell
+    /// never sends an empty name: the server path is kept for the advanced
+    /// install ([installer](../../docs/installer.md#the-installer)).
     fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
         let Disk::New(request) = self.disk else {
             return Err("bad request");
@@ -1704,7 +1706,8 @@ impl Service {
     /// Opens a locked disk whose TPM changed with its recovery `code`, seals
     /// a new machine secret and answers `files` with the volume key and a
     /// header whose disk secret is `password`, or a new server secret when it
-    /// is empty, which it answers. The slot for the old disk secret is
+    /// is empty, which it answers (the shell never sends an empty one; it is
+    /// kept for the advanced install). The slot for the old disk secret is
     /// dropped: it needs the old machine secret.
     ///
     /// Only the boot the header records, which its MAC under the volume key
