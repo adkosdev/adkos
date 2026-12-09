@@ -394,7 +394,7 @@ pub struct System {
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,
     serial: u64,
-    console: bool,
+    testing: bool,
     expiry: u64,
     release: Option<adkos_bootinfo::Release>,
     tpm: Option<Result<crate::tpm::Tpm, crate::tpm::Missing>>,
@@ -435,7 +435,7 @@ impl System {
             exits: Vec::new(),
             doomed: BTreeSet::new(),
             serial: 0,
-            console: false,
+            testing: false,
             expiry: FOREVER,
             release: None,
             tpm: None,
@@ -579,11 +579,12 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    /// Whether what programs write to the console reaches it; while closed,
-    /// as it starts, it is dropped, so the console carries the kernel's own
-    /// messages alone.
-    pub const fn set_console(&mut self, open: bool) {
-        self.console = open;
+    /// Whether the system is in test mode. Only then does what programs
+    /// write to the console reach it, and can a launcher start the test
+    /// programs built into the initrd; outside it, as it starts, the console
+    /// carries the kernel's own messages alone.
+    pub const fn set_testing(&mut self, testing: bool) {
+        self.testing = testing;
     }
 
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
@@ -709,7 +710,7 @@ impl System {
         let (object, _) = self.check(call, handle, Rights::WRITE, "write")?;
         let bytes = read_message(call, address, len)?;
         match (object, offset) {
-            (Object::Console, None) if self.console => call.user.console(call.id, &bytes),
+            (Object::Console, None) if self.testing => call.user.console(call.id, &bytes),
             (Object::Console, None) => {}
             (Object::Memory { id }, Some(offset)) => {
                 let memory = self.memories.get(id).and_then(Option::as_ref);

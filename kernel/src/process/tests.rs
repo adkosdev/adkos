@@ -195,7 +195,7 @@ fn system() -> (System, User) {
     assert!(system.create(A, QUOTA));
     assert!(!system.create(A, QUOTA));
     assert_eq!(system.grant(A, Object::Console, Rights::ALL), Some(0));
-    system.set_console(true);
+    system.set_testing(true);
     (system, User::default())
 }
 
@@ -1571,6 +1571,17 @@ fn killed(code: u64, fault: &str) -> Event<'_> {
 
 fn split(launched: u64) -> (u64, u64) {
     (launched & 0xffff_ffff, launched >> 32)
+}
+
+#[test]
+fn outside_test_mode_no_test_program_is_launched() {
+    let (mut system, mut user, launcher) = launcher();
+    system.set_testing(false);
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 5)),
+        Error::NotFound.code()
+    );
+    assert_eq!(system.live(), (1, 0));
 }
 
 #[test]

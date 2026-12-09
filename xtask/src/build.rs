@@ -45,6 +45,8 @@ const USER_PROGRAMS: [&str; 20] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest", "install",
 ];
+/// Programs only the boot scenarios run, left out of an image that ships.
+const SCENARIO_PROGRAMS: [&str; 2] = ["shout", "fetch"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\"";
 
@@ -328,7 +330,7 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
         let built = output.join(artifact.file);
         install(&built, &esp.join(artifact.destination))?;
     }
-    fs::write(esp.join(INITRD_PATH), initrd(profile)?)?;
+    fs::write(esp.join(INITRD_PATH), initrd(profile, scenarios)?)?;
     write_keys(
         &esp,
         1,
@@ -359,7 +361,7 @@ fn portable_only(output: &Path) -> Result {
     Ok(())
 }
 
-fn initrd(profile: Profile) -> Result<Vec<u8>> {
+fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
     let target = target_directory().join("user");
     let mut command = cargo();
     command
@@ -381,6 +383,7 @@ fn initrd(profile: Profile) -> Result<Vec<u8>> {
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS
         .iter()
+        .filter(|name| scenarios || !SCENARIO_PROGRAMS.contains(name))
         .map(|name| Ok((*name, fs::read(built.join(name))?)))
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<(&str, &[u8])> = programs

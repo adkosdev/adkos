@@ -981,7 +981,7 @@ fn terminal(
     } else {
         system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
     }
-    system.set_console(console);
+    system.set_testing(console);
     system.grant(INPUT, keys, Rights::WRITE);
     system.grant(SHELL, reader, Rights::READ);
     system.grant(SHELL, Object::Console, Rights::ALL);
@@ -1377,7 +1377,7 @@ fn check_user(
         system.grant(PING, left, both);
         system.grant(PONG, right, both);
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
-        system.set_console(true);
+        system.set_testing(true);
     });
     let runs = run_user(platform, &PROCESSES, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {

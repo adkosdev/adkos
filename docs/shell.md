@@ -615,7 +615,8 @@ The first shell runs `help`, `ls` and `get` with the filters `where` (comparison
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
 service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
-allowed program from the boot archive in the foreground, through a launcher
+allowed test program from the boot archive (`hello`, `fault`, and in the
+scenarios build `shout` and `fetch`) in the foreground, only in test mode, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`; `run <program> ... memory <MiB>` sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`

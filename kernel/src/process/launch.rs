@@ -48,7 +48,7 @@ impl System {
             .and_then(|len| call.user.read(address, len))
             .ok_or(Error::NotFound)?;
         let name = core::str::from_utf8(&name).map_err(|_| Error::NotFound)?;
-        if !RUNNABLE.contains(&name) {
+        if !self.testing || !RUNNABLE.contains(&name) {
             return Err(Error::NotFound);
         }
         let image = adkos_initrd::files(self.programs)
