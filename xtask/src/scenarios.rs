@@ -1504,6 +1504,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
+    session.reject("says net ok")?;
     session.type_serial(
         "set /user/ana/notes top secret\rget /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r",
     )?;

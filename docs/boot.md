@@ -803,8 +803,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
-  The `display` program checks the mapping by drawing colour bars and reading
-  them back.
+  The `display` program checks the mapping by painting the background once
+  and reading a sample of it back, so nothing but the background shows
+  before the text.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
@@ -816,17 +817,17 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 
-- **Text on screen.** After its self-test, `display` paints the framebuffer
-  in the terminal's background color and becomes the text terminal: it
+- **Text on screen.** After its self-test, which leaves the framebuffer in
+  the terminal's background color, `display` becomes the text terminal: it
   receives text over a one-way channel (the `screen` protocol,
   `idl/screen.adl`) and draws it with the adkos terminal font
   (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
-  antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768, and
-  everything scaled 2x when the screen would hold more than 160x64 cells),
-  wrapping long lines and scrolling. The text is UTF-8 and may carry the
-  small set of VT escape sequences that `libs/console` documents: ink and
-  paper colors, cursor moves along the line, erasing the rest of a row and
-  clearing the screen. A character the font lacks is drawn as `?`. The
+  antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768 and
+  187x46 at 1920x1080; everything is scaled 2x when the screen would hold
+  more than 192x64 cells), wrapping long lines and scrolling. The text is
+  UTF-8 and may carry the small set of VT escape sequences that
+  `libs/console` documents: ink and paper colors, cursor moves along the
+  line, erasing the rest of a row and clearing the screen. A character the font lacks is drawn as `?`. The
   shell sends only its own prompt and echo with escape sequences: text it
   prints from files, network peers or services passes through
   `adkos_console::printable`, which turns every control character into
@@ -1788,7 +1789,13 @@ virtqueue code (`adkos_user::virtio`) is shared with `block`.
 checksum before it trusts a byte, and drops IPv4 fragments.
 
 - **DHCP.** Discover, offer, request and acknowledgement; a refusal starts
-  again. The discover is resent while there is no lease.
+  again. The discover is resent while there is no lease. `net` sends the
+  first one only once a program sends it a request (`echo` listening, the
+  shell's first network command), or at once in test mode, where `xhci`'s
+  and `net`'s argument carries a test-mode bit above the interrupt count; a
+  machine nobody uses the network on sends nothing at all, not even its
+  card's address: until then `net` drops every frame it receives, and a
+  name lookup waits for the lease instead of failing.
 - **ARP.** Answers requests for the leased address and resolves the router.
 - **ICMP.** Answers echo requests.
 - **UDP.** A bound port keeps up to four waiting datagrams; anything else is

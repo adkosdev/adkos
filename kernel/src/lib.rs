@@ -616,9 +616,10 @@ const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in `xhci`'s argument, above its interrupt count, when it is handed a
-/// channel to serve the reports zone of a USB stick on.
-const REPORTS_CLIENT: u64 = 1 << 8;
+/// Set in the argument of `xhci` and `net`, above their interrupt count, in
+/// test mode: `xhci` is then handed a channel to serve the reports zone of a
+/// USB stick on, and `net` asks for an address at once, to check the network.
+const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
 /// the records of the others.
@@ -836,12 +837,12 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
-    let usb_interrupts = interrupts.iter().filter(|entry| entry.0 == USB).count() as u64;
-    let usb = usb_argument(usb_interrupts, mode);
+    let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
-        (USB, usb),
+        (USB, driver(USB)),
+        (NET, driver(NET)),
         (SELFTEST, u64::from(SHELL)),
         (SHELL, mode as u64),
     ];
@@ -1181,11 +1182,12 @@ fn usb_controller(
         .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)))
 }
 
-/// `xhci`'s argument: its interrupt count, with [`REPORTS_CLIENT`] in test
-/// mode, where it serves the reports zone of a USB stick.
-fn usb_argument(interrupts: u64, mode: Mode) -> u64 {
+/// The argument of `xhci` and `net`: their interrupt count, with
+/// [`TEST_MODE`] in test mode.
+fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
+    let interrupts = interrupts as u64;
     if mode == Mode::SelfTest {
-        interrupts | REPORTS_CLIENT
+        interrupts | TEST_MODE
     } else {
         interrupts
     }

@@ -16,7 +16,6 @@ adkos_user::entry!(main);
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
-const BARS: [u32; 4] = [0x00c0_3030, 0x0030_c030, 0x0030_30c0, 0x00e0_e0e0];
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -27,13 +26,20 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "x is below the width, so the bar index is below BARS.len()"
-)]
-fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
-    pixel(framebuffer, BARS[x * BARS.len() / framebuffer.width])
+/// Paints `framebuffer` with the background color in one pass and reads a
+/// sample of it back, so a mapping that does not reach the screen is caught
+/// without drawing anything but the background.
+fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
+    let paper = pixel(framebuffer, BACKGROUND);
+    for y in 0..framebuffer.height {
+        for x in 0..framebuffer.width {
+            framebuffer.set(x, y, paper);
+        }
+    }
+    (0..framebuffer.height)
+        .step_by(7)
+        .flat_map(|y| (0..framebuffer.width).step_by(13).map(move |x| (x, y)))
+        .all(|(x, y)| framebuffer.get(x, y) == Some(paper))
 }
 
 /// The grid drawn on a framebuffer: cells `scale` times the glyph size,
@@ -106,27 +112,11 @@ fn main(_: u64) -> u64 {
     let Ok(mut framebuffer) = Framebuffer::open(SCREEN) else {
         return 1;
     };
-    for y in 0..framebuffer.height {
-        for x in 0..framebuffer.width {
-            let pixel = color(&framebuffer, x);
-            framebuffer.set(x, y, pixel);
-        }
-    }
-    let drawn = (0..framebuffer.height)
-        .step_by(7)
-        .flat_map(|y| (0..framebuffer.width).step_by(13).map(move |x| (x, y)))
-        .all(|(x, y)| framebuffer.get(x, y) == Some(color(&framebuffer, x)));
-    if !drawn {
-        return 2;
-    }
     let scale = scale(&framebuffer);
     let mut grid = grid(&framebuffer, scale);
     let (_, rows) = grid.size();
-    let paper = pixel(&framebuffer, BACKGROUND);
-    for y in 0..framebuffer.height {
-        for x in 0..framebuffer.width {
-            framebuffer.set(x, y, paper);
-        }
+    if !clear_and_check(&mut framebuffer) {
+        return 2;
     }
     grid.write(
         b"",

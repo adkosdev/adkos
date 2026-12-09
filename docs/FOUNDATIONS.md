@@ -38,7 +38,8 @@ closes it.
    own password, and nobody else should read it, not other users and not the
    owner or administrator of the machine. The base should send no telemetry,
    make no connection that nobody asked for beyond joining the local network
-   (DHCP and ARP) and fetching signed updates from mirrors anyone can run, and
+   (DHCP and ARP, once a program uses the network) and fetching signed
+   updates from mirrors anyone can run, and
    depend on no company's service, with nothing to configure. Every secret
    should be protected by post-quantum cryptography; where hardware such as a
    TPM 2.0 cannot do that yet, the gap is recorded as known debt.
@@ -285,8 +286,8 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
 | Miri | `ci-full` | undefined behaviour in the host tests of the kernel, the shared libraries and the user runtime | inline assembly, MMIO and live page tables; slow tests run shrunk (see [Known debt](debt.md)) |
 | Kani | `ci-full` | bounded proofs of rings, parsers, the kernel's PCI capability walk, USB descriptors, the handle table, the `adkfs` journal (not the replay checks of sealed volumes) and shared memory release | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
-| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, a hostile PCI configuration space against the kernel, what a hostile USB device answers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
-| Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations, on plain and sealed volumes, against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting | a cache that lands a write the disk said was flushed |
+| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, a hostile PCI configuration space against the kernel, what a hostile USB device answers, the encrypted disk's header area and volume header, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
+| Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations, on plain and sealed volumes, against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting; replacements of the encrypted disk's header area, any of their sectors landing before a power loss and one torn | a cache that lands a write the disk said was flushed |
 | Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
 | Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test; a result past the limit is measured again on other inputs and fails only if it repeats): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |

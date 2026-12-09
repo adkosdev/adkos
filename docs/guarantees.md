@@ -260,6 +260,13 @@ the shared check once instead of every scenario.
   `libs/vault/src/volume/tests.rs::nothing_sealed_holds_no_blob`,
   `libs/vault/src/volume/tests.rs::a_seal_holds_a_blob`,
   `libs/vault/src/area/tests.rs::older_formats_are_refused_as_older`.
+- A disk's header area, whatever is written to it, never panics its
+  readers, gives the newest copy whose checksum holds, and a replacement cut
+  by a power loss at any sector leaves the old header or the new one; a
+  changed slot header never passes its MAC (the sealer and the sealed blob
+  before it are outside the MAC):
+  `libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`,
+  `fuzz vault_header`.
 - The volume is encrypted with AES-256-XTS and its blocks are authenticated
   against changes, moves and older copies:
   `libs/crypto/src/tests.rs::xts_matches_openssl_and_round_trips`,
