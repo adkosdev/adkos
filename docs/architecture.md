@@ -295,7 +295,7 @@ queues, drivers and user memory.
 
 ## Performance path
 
-Robustness and security come before speed. Each step is measured before and
+Stability and security come before performance. Each step is measured before and
 after, and the simple path stays as the reference it must match.
 
 1. **Measure**: a benchmark suite in `xtask` (IPC round trip, null system call,
