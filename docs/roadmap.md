@@ -157,7 +157,11 @@ formats of the signed profile, key slots and updates of items 10 and 11, and
 the driver interfaces described below, with the capsule manifest of item 14
 that the driver manifest extends. Each
 format is reviewed by a reviewer other than its authors before it is frozen,
-and part A closes when all of them are frozen. Part B then builds on them:
+and part A closes when all of them are frozen. A protocol that no driver in
+QEMU serves yet (the full `display` and `compute`, `i2c`, `spi`, `gpio`) is
+written and reviewed in part A but stays at level 0 ([naming](naming.md))
+until its first driver has run it, so a flaw that only a driver reveals costs
+no new version. Part B then builds on them:
 items 5, 7, 9, 12, 13 and 14 and the rest of items 10 and 11. A format changed
 in part B is a new format version, never an edit of a frozen one.
 
