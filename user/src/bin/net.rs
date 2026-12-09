@@ -226,7 +226,8 @@ impl Pool {
 
 /// Drives the card and serves the sockets. The address is asked for with
 /// DHCP only once a program sends a request, or at once in test mode
-/// (`wanted`), so a machine nobody uses the network on sends nothing.
+/// (`wanted`); until then received frames are dropped unread, so a machine
+/// nobody uses the network on sends nothing.
 fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
     let (mut card, mac) = match Card::open(interrupts) {
         Ok(opened) => opened,
@@ -302,6 +303,9 @@ fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
             }
             continue;
         };
+        if !wanted {
+            continue;
+        }
         stack.seed(pool.next()?);
         let (reply, event) = stack.receive(filled(&incoming, len), &mut outgoing);
         if reply > 0 {
@@ -515,7 +519,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             return Served::Busy;
         }
     };
-    *net.wanted = *net.wanted || !matches!(request, Request::Open(_));
+    *net.wanted = *net.wanted || !matches!(request, Request::Open(_) | Request::Network(_));
     let mut data = [0; socket::MAX_DATA];
     let answer = match request {
         Request::Open(socket::OpenRequest {
@@ -578,7 +582,11 @@ impl Net<'_> {
         }
     }
 
+    /// Before the lease there is no way to ask, so the call waits for it.
     fn resolve(&mut self, name: &[u8]) -> Answered<'static> {
+        if self.stack.lease().is_none() {
+            return Err(Failure::TimedOut);
+        }
         let found = self
             .resolver
             .ask(name, (self.stack, self.card, self.pool, self.out))
