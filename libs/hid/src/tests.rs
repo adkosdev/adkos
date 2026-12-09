@@ -34,6 +34,23 @@ fn finds_the_boot_keyboard_interface_and_its_interrupt_endpoint() {
 }
 
 #[test]
+fn a_keyboard_endpoint_is_never_the_control_endpoint_or_empty() {
+    let mut control = QEMU_KEYBOARD;
+    control[29] = 0x80;
+    assert_eq!(find_keyboard(&control), None);
+    let mut empty = QEMU_KEYBOARD;
+    empty[31] = 0;
+    assert_eq!(find_keyboard(&empty), None);
+    let mut second = QEMU_KEYBOARD.to_vec();
+    second.extend_from_slice(&[7, 5, 0x82, 3, 8, 0, 10]);
+    second[29] = 0x80;
+    assert_eq!(
+        find_keyboard(&second).map(|keyboard| keyboard.endpoint),
+        Some(2)
+    );
+}
+
+#[test]
 fn translates_usages_with_shift() {
     assert_eq!(translate(0x04, false), Some(b'a'));
     assert_eq!(translate(0x1d, true), Some(b'Z'));

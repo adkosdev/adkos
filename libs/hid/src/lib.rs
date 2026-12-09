@@ -38,6 +38,9 @@ pub struct Keyboard {
     pub interval: u8,
 }
 
+/// The boot keyboard interface in a configuration's `descriptors` and its
+/// interrupt IN endpoint, which is never the control endpoint 0 and takes
+/// packets of at least one byte.
 #[must_use]
 pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
     let configuration = *descriptors.get(5)?;
@@ -52,15 +55,18 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
                     .then_some(*number);
             }
             (ENDPOINT, [_, _, address, attributes, low, high, interval, ..]) => {
+                let max_packet = u16::from_le_bytes([*low, *high]) & 0x7ff;
                 if let Some(interface) = interface
                     && address & IN != 0
+                    && address & 0x0f != 0
                     && attributes & 3 == INTERRUPT
+                    && max_packet > 0
                 {
                     return Some(Keyboard {
                         configuration,
                         interface,
                         endpoint: address & 0x0f,
-                        max_packet: u16::from_le_bytes([*low, *high]) & 0x7ff,
+                        max_packet,
                         interval: *interval,
                     });
                 }
