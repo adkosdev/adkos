@@ -314,3 +314,6 @@ pub const fn port_speed(status: u16) -> u32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;
