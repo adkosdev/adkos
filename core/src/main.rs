@@ -23,13 +23,14 @@ mod user;
 use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
-use core::ptr::with_exposed_provenance_mut;
+use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::process::System;
+use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
@@ -356,10 +357,10 @@ fn discover(
         .ok()
         .flatten()
         .and_then(adkos_acpi::TpmTable::supported)
-        .map(|tpm| (tpm.base, tpm.crb));
-    let _ = match (tpm, table) {
-        (Some((_, true)), _) => writeln!(machine, "adkos: tpm crb"),
-        (Some((_, false)), _) => writeln!(machine, "adkos: tpm fifo"),
+        .map(|found| start_tpm(found, memory));
+    let _ = match (&tpm, table) {
+        (Some(Ok(tpm)), _) => writeln!(machine, "adkos: tpm {tpm}"),
+        (Some(Err(part)), _) => writeln!(machine, "adkos: tpm none refused={part}"),
         (None, Ok(Some(table))) => writeln!(machine, "adkos: tpm none {table}"),
         (None, Ok(None)) => writeln!(machine, "adkos: tpm none table=no"),
         (None, Err(error)) => writeln!(machine, "adkos: tpm none table={error:?}"),
@@ -398,7 +399,26 @@ fn discover(
         clock: timer.clock,
         timer_hz: TIMER_HZ,
         timer_input_hz: timer.input_hz,
-        tpm,
+        tpm: tpm.and_then(Result::ok),
+    })
+}
+
+/// The TPM the firmware names, with a CRB's buffers read from its control
+/// area and checked against the memory map.
+fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'static str> {
+    let interface = match found.interface {
+        adkos_acpi::TpmInterface::Fifo => tpm::Interface::Fifo,
+        adkos_acpi::TpmInterface::Crb => tpm::Interface::Crb,
+        adkos_acpi::TpmInterface::AcpiStart => tpm::Interface::AcpiStart,
+    };
+    let mut page = None;
+    Tpm::new(found.control, interface, memory, |offset| {
+        let control = *page.get_or_insert_with(|| map_register_page(found.control));
+        control.map_or(u32::MAX, |control| {
+            let register = with_exposed_provenance::<u32>(control.saturating_add(offset) as usize);
+            // SAFETY: Tpm::new reads only inside the control area, which it checked lies in one page, mapped uncached.
+            u32::from_le(unsafe { register.read_volatile() })
+        })
     })
 }
 

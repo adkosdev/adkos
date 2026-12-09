@@ -357,30 +357,33 @@ fn tpm2(method: u32, control: u64) -> Vec<u8> {
 }
 
 #[test]
-fn finds_fifo_and_crb_tpms_and_ignores_other_interfaces() {
+fn finds_fifo_crb_and_acpi_started_tpms_and_ignores_other_interfaces() {
     let with = |bytes| {
         let mut memory = machine(2, standard_madt());
         memory.0.insert(FADT, bytes);
         tpm(&memory, RSDP)
     };
-    let fifo = Tpm {
-        base: TPM_REGISTERS,
-        crb: false,
-    };
-    assert_eq!(with(tpm2(TPM_FIFO, 0)), Ok(Some(fifo)));
-    let crb = Tpm {
-        base: 0xfed4_0000,
-        crb: true,
-    };
-    assert_eq!(with(tpm2(7, 0xfed4_0040)), Ok(Some(crb)));
+    let found = |control, interface| Ok(Some(Tpm { control, interface }));
+    assert_eq!(
+        with(tpm2(TPM_FIFO, 0)),
+        found(TPM_REGISTERS, TpmInterface::Fifo)
+    );
+    assert_eq!(
+        with(tpm2(7, 0xfed4_0040)),
+        found(0xfed4_0040, TpmInterface::Crb)
+    );
     assert_eq!(with(tpm2(7, 0xfed4_0080)), Ok(None));
-    assert_eq!(with(tpm2(8, 0xfed4_0040)), Ok(None));
     assert_eq!(with(tpm2(7, 0x7fff_0040)), Ok(None));
+    assert_eq!(
+        with(tpm2(8, 0xfed4_0040)),
+        found(0xfed4_0040, TpmInterface::AcpiStart)
+    );
+    assert_eq!(with(tpm2(15, 0x7fff_0040)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
 #[test]
-fn reads_the_start_method_and_control_area_of_a_tpm_it_cannot_drive() {
+fn reads_the_start_method_and_control_area_of_an_amd_firmware_tpm() {
     let mut memory = machine(2, standard_madt());
     assert_eq!(tpm_table(&memory, RSDP), Ok(None));
     memory.0.insert(FADT, tpm2(2, 0xfd21_0510));
@@ -389,7 +392,11 @@ fn reads_the_start_method_and_control_area_of_a_tpm_it_cannot_drive() {
         control_area: 0xfd21_0510,
     };
     assert_eq!(tpm_table(&memory, RSDP), Ok(Some(amd_firmware_tpm)));
-    assert_eq!(tpm(&memory, RSDP), Ok(None));
+    let started_through_acpi = Tpm {
+        control: 0xfd21_0510,
+        interface: TpmInterface::AcpiStart,
+    };
+    assert_eq!(tpm(&memory, RSDP), Ok(Some(started_through_acpi)));
 }
 
 fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
