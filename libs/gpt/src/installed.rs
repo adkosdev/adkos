@@ -3,7 +3,7 @@
 //! x86-64 and on 64-bit Arm. `cargo xtask` and the installer both write it with
 //! [`table`] and [`seal`].
 
-use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot};
+use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot, Table};
 
 /// The partitions, in order: the ESP, base slots A and B, staging and data.
 pub const KINDS: [[u8; 16]; PARTITIONS] = [ESP, SLOT, SLOT, STAGING, DATA];
@@ -88,6 +88,84 @@ pub fn rest(disk_blocks: u64, sizes: [u64; PARTITIONS - 1]) -> Option<u64> {
     let data = end.checked_next_multiple_of(ALIGN)?;
     let usable = disk_blocks.checked_sub(TABLE_BLOCKS + 1)?;
     usable.checked_sub(data).filter(|&left| left > 0)
+}
+
+/// How a machine guards device memory, chosen at install and kept in bits
+/// 48 to 55 of the data partition's attributes, bits 56 to 63 being zero,
+/// which the loader measures ([installer](../../../docs/installer.md#modes)).
+/// Each mode is one whole policy, not a set of flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Every device behind an IOMMU, as the base requires: the default.
+    Strict,
+    /// Without an IOMMU, for machines that have none: not secure against a
+    /// device or its driver.
+    NoIommu,
+}
+
+const MODE_SHIFT: u32 = 48;
+
+impl Mode {
+    /// The mode `attributes` of a data partition name, `None` for a value
+    /// no mode has.
+    #[must_use]
+    pub const fn from_attributes(attributes: u64) -> Option<Self> {
+        match attributes >> MODE_SHIFT {
+            0 => Some(Self::Strict),
+            1 => Some(Self::NoIommu),
+            _ => None,
+        }
+    }
+
+    /// The data partition's attributes for this mode.
+    #[must_use]
+    pub const fn attributes(self) -> u64 {
+        (self as u64) << MODE_SHIFT
+    }
+
+    /// The value of this mode in the boot information and in a volume's
+    /// record of it.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Strict => 0,
+            Self::NoIommu => 1,
+        }
+    }
+
+    /// What the loader extends PCR 13 with for this mode: nothing for
+    /// `strict`, for good, and a mark of its own for every other mode.
+    #[must_use]
+    pub const fn mark(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Strict => None,
+            Self::NoIommu => Some(b"adkos-mode-no-iommu"),
+        }
+    }
+}
+
+/// The data partition of `table`, its first of that type: whether the
+/// disk lacks one, which makes it an install image, and the mode it names,
+/// `strict` without one. `None` for a value no mode has.
+#[must_use]
+pub fn data(table: &Table<'_>) -> Option<Data> {
+    let Some((_, partition)) = table.of_kind(DATA).next() else {
+        return Some(Data {
+            missing: true,
+            mode: Mode::Strict,
+        });
+    };
+    Some(Data {
+        missing: false,
+        mode: Mode::from_attributes(partition.attributes)?,
+    })
+}
+
+/// What the loader learns from a disk's data partition: see [`data`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Data {
+    pub missing: bool,
+    pub mode: Mode,
 }
 
 /// The GUID that `random` makes, marked as a random one (version 4 and the

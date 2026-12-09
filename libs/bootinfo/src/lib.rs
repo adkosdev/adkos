@@ -5,7 +5,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -21,6 +21,13 @@ const SECURE_BOOT_VERSION: u32 = 9;
 const LOADER_VERSION: u32 = 10;
 /// The first version that says whether the loader booted an install image.
 const INSTALL_VERSION: u32 = 11;
+/// The first version with [`BootInfo::mode`].
+const MODE_VERSION: u32 = 12;
+/// [`BootInfo::mode`] of a machine installed with every device behind an
+/// IOMMU.
+pub const STRICT: u32 = 0;
+/// [`BootInfo::mode`] of a machine installed without an IOMMU.
+pub const NO_IOMMU: u32 = 1;
 /// The largest TPM event log the loader copies and the kernel accepts:
 /// firmware usually reserves 64 KiB for it.
 pub const MAX_EVENT_LOG: usize = 1 << 20;
@@ -67,6 +74,9 @@ pub struct BootInfo {
     /// 1 when the loader booted an install image: a disk with base slots but
     /// no data partition. See [`Self::install_image`].
     pub install_image: u32,
+    /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
+    /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
+    pub mode: u32,
 }
 
 impl BootInfo {
@@ -98,6 +108,7 @@ impl BootInfo {
             event_log: Span { address: 0, len: 0 },
             loader: Span { address: 0, len: 0 },
             install_image: 0,
+            mode: STRICT,
         }
     }
 
@@ -154,6 +165,20 @@ impl BootInfo {
     #[must_use]
     pub const fn install_image(&self) -> bool {
         self.version >= INSTALL_VERSION && self.install_image == 1
+    }
+
+    /// The mode the disk booted was installed in: [`STRICT`] from a loader
+    /// that predates the field, `None` for a value this kernel does not
+    /// know, with which it starts neither `files` nor `users`.
+    #[must_use]
+    pub const fn mode(&self) -> Option<u32> {
+        if self.version < MODE_VERSION {
+            return Some(STRICT);
+        }
+        match self.mode {
+            STRICT | NO_IOMMU => Some(self.mode),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -817,6 +842,26 @@ mod tests {
         info.install_image = 1;
         info.version = INSTALL_VERSION - 1;
         assert!(!info.install_image());
+    }
+
+    #[test]
+    fn the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.mode(), Some(STRICT));
+        info.mode = NO_IOMMU;
+        assert_eq!(info.mode(), Some(NO_IOMMU));
+        info.mode = 2;
+        assert_eq!(info.mode(), None);
+        info.version = MODE_VERSION - 1;
+        assert_eq!(info.mode(), Some(STRICT));
     }
 
     #[test]

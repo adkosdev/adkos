@@ -3,7 +3,7 @@ extern crate std;
 use core::fmt::Write;
 
 use adkos_gpt::Slot;
-use adkos_gpt::installed::{self, ALIGN, SLOT_BLOCKS, STAGING_BLOCKS};
+use adkos_gpt::installed::{self, ALIGN, Mode, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::block::Bus;
 use adkos_serve::block::Identity;
 
@@ -60,7 +60,7 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     let sectors = 1 << 21;
     let mut entries = [0; installed::TABLE];
     let planned = layout(
-        &parts(sectors, esp, slot, [[0; 16]; 5]).unwrap(),
+        &parts(sectors, esp, slot, [[0; 16]; 5], Mode::Strict).unwrap(),
         &mut entries,
     );
     let planned = planned.unwrap();
@@ -70,18 +70,22 @@ fn the_data_partition_takes_the_rest_of_the_disk() {
     let (first, data) = planned[4];
     assert_eq!(first % ALIGN, 0);
     assert_eq!(first + data, sectors - 33);
-    assert_eq!(parts(first, esp, slot, [[0; 16]; 5]), None);
+    assert_eq!(parts(first, esp, slot, [[0; 16]; 5], Mode::Strict), None);
 }
 
 #[test]
 fn slot_a_is_confirmed_and_a_larger_slot_is_kept() {
     let uniques = [[0; 16], [1; 16], [2; 16], [3; 16], [4; 16]];
-    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques).unwrap();
+    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques, Mode::NoIommu).unwrap();
     assert_eq!(laid[2].blocks, SLOT_BLOCKS + 1);
     assert_eq!(laid[3].unique, [3; 16]);
     let slot = Slot::from_attributes(laid[1].attributes);
     assert!(slot.successful && slot.priority > 0);
     assert_eq!(laid[2].attributes, 0);
+    assert_eq!(
+        Mode::from_attributes(laid[4].attributes),
+        Some(Mode::NoIommu)
+    );
 }
 
 #[test]

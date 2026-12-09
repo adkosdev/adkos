@@ -316,6 +316,17 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
 
+## Install modes
+
+- The mode is read from the data partition, an unknown one is refused,
+  and every mode but `strict` has a mark the loader measures into PCR 13;
+  the installed disk measures the `no-iommu` mark:
+  `libs/gpt/src/installed/tests.rs::a_mode_reads_back_and_an_unknown_one_is_refused`,
+  `libs/gpt/src/installed/tests.rs::the_data_partition_names_the_mode_or_its_absence`,
+  `scenario boots_the_install_image`.
+- The boot information gives no mode for a value the kernel does not know:
+  `libs/bootinfo/src/lib.rs::the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused`.
+
 ## Proofs and fuzzing
 
 - The handle table, rings, the wire decoder and the `adkfs` journal are

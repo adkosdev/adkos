@@ -15,7 +15,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use adkos_gpt::installed::{self, PARTITIONS, unique};
+use adkos_gpt::installed::{self, Mode, PARTITIONS, unique};
 use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
 use adkos_proto::install::{
     self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
@@ -23,7 +23,7 @@ use adkos_proto::install::{
 use adkos_secure_boot::staging;
 use adkos_serve::block::bus_name;
 use adkos_user::block::{MAX_BYTES, MAX_SECTORS, SECTOR};
-use adkos_user::install::{Found, KINDS, confirms, layout, parts, sole};
+use adkos_user::install::{Found, KINDS, confirms, layout, mode, parts, sole};
 use adkos_user::{MAX_MESSAGE, Text, block, entropy, protocol};
 use adkos_vault::area;
 use adkos_wire::{self as wire, List, status};
@@ -177,12 +177,9 @@ fn install(
         return Err(Failure::Own);
     }
     let image = attached.image.ok_or(Failure::Failed)?;
-    let blank = parts(
-        disk.sectors,
-        image.esp.sectors,
-        image.slot.sectors,
-        [[0; 16]; PARTITIONS],
-    );
+    let mode = mode(request.mode).ok_or(Failure::Failed)?;
+    let (esp, slot) = (image.esp.sectors, image.slot.sectors);
+    let blank = parts(disk.sectors, esp, slot, [[0; 16]; PARTITIONS], mode);
     let planned = blank
         .and_then(|blank| layout(&blank, &mut [0; installed::TABLE]))
         .ok_or(Failure::TooSmall)?;
@@ -199,23 +196,26 @@ fn install(
     ) else {
         return Err(Failure::Failed);
     };
-    write(from, to, disk.sectors, image).ok_or(Failure::Failed)
+    write(from, to, disk.sectors, image, mode).ok_or(Failure::Failed)
 }
 
 /// Writes an installed disk on `to`, of `sectors`, from the install image
 /// on `from`, and answers where its partitions went. It first erases the
 /// GPT at both ends and writes the new one last, so a disk cut off midway
-/// holds no partition: it is installed again.
+/// holds no partition: it is installed again. The data partition names
+/// `mode`.
 fn write(
     from: &block::Client,
     to: &block::Client,
     sectors: u64,
     image: Image,
+    mode: Mode,
 ) -> Option<[(u64, u64); PARTITIONS]> {
     let mut random = [[0; 16]; PARTITIONS + 1];
     entropy(random.as_flattened_mut()).ok()?;
     let [guid, uniques @ ..] = random.map(unique);
-    let installed = parts(sectors, image.esp.sectors, image.slot.sectors, uniques)?;
+    let (esp_sectors, slot_sectors) = (image.esp.sectors, image.slot.sectors);
+    let installed = parts(sectors, esp_sectors, slot_sectors, uniques, mode)?;
     let mut entries = [0; installed::TABLE];
     let written = layout(&installed, &mut entries)?;
     let [esp, slot_a, slot_b, staging, data] = written;

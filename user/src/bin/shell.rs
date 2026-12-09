@@ -142,7 +142,7 @@ fn ask_disks<'r>(
 /// `--dry` asks the person to type back what names the disk for good and
 /// installs.
 fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
-    if let Err(fault) = ask_install(request.disk, None, console) {
+    if let Err(fault) = ask_install(request, None, console) {
         return writeln!(console, "error: {fault:?}");
     }
     if request.dry {
@@ -167,6 +167,12 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         (true, true) => "its name",
     };
     let size = disk.sectors.saturating_mul(SECTOR);
+    if request.no_iommu {
+        writeln!(
+            console,
+            "no-iommu mode, not secure: any device or its driver can reach all memory"
+        )?;
+    }
     writeln!(
         console,
         "this erases {} ({size} bytes); to go on, type {what}:",
@@ -174,24 +180,31 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     )?;
     let mut typed = [0; LINE];
     let confirmation = ask_line(&mut typed, true)?;
-    match ask_install(request.disk, Some(confirmation), console) {
+    match ask_install(request, Some(confirmation), console) {
         Ok(()) => writeln!(console, "installed on {}", request.disk),
         Err(fault) => writeln!(console, "error: {fault:?}"),
     }
 }
 
-/// Asks `install` to install on `disk` once `confirmation` names it, or
-/// without one only for the partitions it would write, and shows those.
+/// Asks `install` to install as `request` says once `confirmation` names
+/// the disk, or without one only for the partitions it would write, and
+/// shows those.
 fn ask_install(
-    disk: &str,
+    request: &Install<'_>,
     confirmation: Option<&str>,
     console: &mut Console,
 ) -> Result<(), protocol::Fault<install::Failure>> {
+    let mode = if request.no_iommu {
+        install::Mode::NoIommu
+    } else {
+        install::Mode::Strict
+    };
     let call = install::Request::Install(
         install::InstallRequest::default()
-            .with_name(Text(disk))
+            .with_name(Text(request.disk))
             .with_confirmation(Text(confirmation.unwrap_or_default()))
-            .with_dry(confirmation.is_none()),
+            .with_dry(confirmation.is_none())
+            .with_mode(mode),
     );
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
     let planned: install::InstallResponse<'_> = protocol::ask(

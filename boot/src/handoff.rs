@@ -4,6 +4,7 @@ use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
     PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, claim, covers, normalize, slide,
 };
+use adkos_gpt::installed::Mode;
 
 use crate::iommu::Takeover;
 use crate::uefi::{
@@ -45,6 +46,7 @@ pub struct Handoff {
     event_log: Span,
     loader: Span,
     install_image: bool,
+    mode: Mode,
     takeover: Takeover,
     kept: &'static [Kept],
 }
@@ -145,6 +147,7 @@ pub fn prepare(
         event_log,
         loader: span(offset, verified.loader),
         install_image: verified.install_image,
+        mode: verified.mode,
         takeover,
         kept,
     })
@@ -261,6 +264,7 @@ impl Handoff {
             event_log,
             loader,
             install_image,
+            mode,
             takeover,
             kept,
         } = self;
@@ -294,6 +298,7 @@ impl Handoff {
         info.event_log = event_log;
         info.loader = loader;
         info.install_image = u32::from(install_image);
+        info.mode = mode.value();
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

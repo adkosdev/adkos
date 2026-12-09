@@ -157,11 +157,13 @@ pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
 
 /// `install disk <name>`, which installs adkos on that disk once the person
 /// confirms it, or with `--dry` shows what it would write. `--force` is
-/// accepted and skips nothing: the step is irreversible.
+/// accepted and skips nothing: the step is irreversible. `--no-iommu`
+/// installs in the mode for machines without an IOMMU, which is not secure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Install<'a> {
     pub disk: &'a str,
     pub dry: bool,
+    pub no_iommu: bool,
 }
 
 #[must_use]
@@ -173,10 +175,11 @@ pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     let (Some("disk"), Some(disk)) = (words.next(), words.next()) else {
         return Some(Err(Error::BadArguments));
     };
-    let mut dry = false;
+    let (mut dry, mut no_iommu) = (false, false);
     for flag in words {
         match flag {
             "--dry" => dry = true,
+            "--no-iommu" => no_iommu = true,
             "--force" => {}
             _ => return Some(Err(Error::BadArguments)),
         }
@@ -184,7 +187,11 @@ pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     if disk.starts_with('-') {
         return Some(Err(Error::BadArguments));
     }
-    Some(Ok(Install { disk, dry }))
+    Some(Ok(Install {
+        disk,
+        dry,
+        no_iommu,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
