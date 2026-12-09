@@ -178,6 +178,8 @@ fn a_mode_reads_back_and_an_unknown_one_is_refused() {
         assert_eq!(Mode::from_attributes(mode.attributes() | 1), Some(mode));
     }
     assert_eq!(Mode::Strict.attributes(), 0);
+    assert_eq!(Mode::Strict.mark(), None);
+    assert_eq!(Mode::NoIommu.value(), 1);
     assert_eq!(Mode::from_attributes(2 << 48), None);
     assert_eq!(Mode::from_attributes(1 << 63), None);
 }

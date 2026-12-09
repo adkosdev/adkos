@@ -328,7 +328,7 @@ All addresses are virtual, inside the physical memory window.
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
-| `mode` | From version 12: 1 when the disk booted was installed in the `no-iommu` mode ([modes](installer.md#modes)); any other value, or an older version, means `strict` |
+| `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one ([modes](installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -1282,7 +1282,7 @@ own loader in PCR 4 before it can run a single instruction, and extending
 PCR 12 with the public root key no longer releases the secret. PCR 7 holds
 the Secure Boot state, its key databases and the keys that let each image
 run, so turning Secure Boot on or off, or changing its keys, also keeps the
-secret. The loader extends PCR 13 with `\adkos\cmdline` when it holds more
+secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline`, so options never extend it as a mark below does, when it holds more
 than ASCII whitespace, and stops if the firmware refuses the measurement (`boot options measured into pcr 13`), so a boot with options,
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than

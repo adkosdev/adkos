@@ -22,7 +22,6 @@ use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
-use adkos_gpt::installed::Mode;
 use adkos_keys::List;
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
@@ -209,8 +208,8 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         if verified.install_image {
             measure_mark(&firmware, b"adkos install image", "install image")?;
         }
-        if verified.mode == Mode::NoIommu {
-            measure_mark(&firmware, b"adkos-mode-no-iommu", "mode no-iommu")?;
+        if let Some(mark) = verified.mode.mark() {
+            measure_mark(&firmware, mark, "mode no-iommu")?;
         }
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
@@ -238,7 +237,7 @@ struct Verified {
     base_slot: u64,
     /// Whether the disk booted has base slots but no data partition.
     install_image: bool,
-    mode: Mode,
+    mode: adkos_gpt::installed::Mode,
     release: Release,
 }
 
@@ -305,16 +304,22 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     })
 }
 
-/// Extends PCR 13 with the boot options, when there are any besides ASCII
-/// whitespace, so the TPM keeps the machine secret from a boot with
-/// options, which it is sealed without. Options the firmware refuses to
-/// measure stop the boot rather than run unmeasured.
+/// Extends PCR 13 with the SHA-512 of the boot options, when there are any
+/// besides ASCII whitespace, so the TPM keeps the machine secret from a boot
+/// with options, which it is sealed without. Measuring their digest rather
+/// than the options keeps them from ever extending the PCR as a mark of
+/// [`measure_mark`] does, whose bytes are shorter. Options the firmware
+/// refuses to measure stop the boot rather than run unmeasured.
 fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootError> {
     if command_line.iter().all(u8::is_ascii_whitespace) {
         return Ok(());
     }
     let measured = firmware
-        .measure(OPTIONS_PCR, command_line, b"adkos boot options")
+        .measure(
+            OPTIONS_PCR,
+            &adkos_sign::sha512(command_line),
+            b"adkos boot options",
+        )
         .map_err(BootError::OptionsUnmeasured)?;
     if measured {
         let _ = writeln!(
@@ -357,7 +362,7 @@ struct Image {
     /// partition.
     without_data: bool,
     /// The mode the data partition names, `strict` without one.
-    mode: Mode,
+    mode: adkos_gpt::installed::Mode,
 }
 
 fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
@@ -387,7 +392,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         confirmed: true,
         token: 0,
         without_data: false,
-        mode: Mode::Strict,
+        mode: adkos_gpt::installed::Mode::Strict,
     })
 }
 

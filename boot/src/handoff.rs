@@ -1,9 +1,8 @@
 use core::fmt::Write;
 
 use adkos_bootinfo::{
-    BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, NO_IOMMU,
-    PHYSICAL_OFFSET, PHYSICAL_WINDOW_AREA, Release, STRICT, SecureBoot, Span, claim, covers,
-    normalize, slide,
+    BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, claim, covers, normalize, slide,
 };
 use adkos_gpt::installed::Mode;
 
@@ -299,11 +298,7 @@ impl Handoff {
         info.event_log = event_log;
         info.loader = loader;
         info.install_image = u32::from(install_image);
-        info.mode = if mode == Mode::NoIommu {
-            NO_IOMMU
-        } else {
-            STRICT
-        };
+        info.mode = mode.value();
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

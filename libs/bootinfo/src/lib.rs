@@ -75,7 +75,7 @@ pub struct BootInfo {
     /// no data partition. See [`Self::install_image`].
     pub install_image: u32,
     /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
-    /// mode, 0 in the `strict` one. See [`Self::no_iommu`].
+    /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
     pub mode: u32,
 }
 
@@ -167,11 +167,18 @@ impl BootInfo {
         self.version >= INSTALL_VERSION && self.install_image == 1
     }
 
-    /// Whether the disk booted was installed without an IOMMU; never from a
-    /// loader that predates the field.
+    /// The mode the disk booted was installed in: [`STRICT`] from a loader
+    /// that predates the field, `None` for a value this kernel does not
+    /// know, with which it starts neither `files` nor `users`.
     #[must_use]
-    pub const fn no_iommu(&self) -> bool {
-        self.version >= MODE_VERSION && self.mode == NO_IOMMU
+    pub const fn mode(&self) -> Option<u32> {
+        if self.version < MODE_VERSION {
+            return Some(STRICT);
+        }
+        match self.mode {
+            STRICT | NO_IOMMU => Some(self.mode),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -838,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn no_iommu_is_read_only_from_a_loader_that_writes_it() {
+    fn the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused() {
         let mut info = BootInfo::new(
             Span::default(),
             Span::default(),
@@ -848,14 +855,13 @@ mod tests {
             0,
             0,
         );
-        assert!(!info.no_iommu());
+        assert_eq!(info.mode(), Some(STRICT));
         info.mode = NO_IOMMU;
-        assert!(info.no_iommu());
+        assert_eq!(info.mode(), Some(NO_IOMMU));
         info.mode = 2;
-        assert!(!info.no_iommu());
-        info.mode = NO_IOMMU;
+        assert_eq!(info.mode(), None);
         info.version = MODE_VERSION - 1;
-        assert!(!info.no_iommu());
+        assert_eq!(info.mode(), Some(STRICT));
     }
 
     #[test]

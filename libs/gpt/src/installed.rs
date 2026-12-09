@@ -91,8 +91,9 @@ pub fn rest(disk_blocks: u64, sizes: [u64; PARTITIONS - 1]) -> Option<u64> {
 }
 
 /// How a machine guards device memory, chosen at install and kept in bits
-/// 48 to 63 of the data partition's attributes, which the loader measures
-/// ([installer](../../../docs/installer.md#modes)).
+/// 48 to 55 of the data partition's attributes, bits 56 to 63 being zero,
+/// which the loader measures ([installer](../../../docs/installer.md#modes)).
+/// Each mode is one whole policy, not a set of flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Every device behind an IOMMU, as the base requires: the default.
@@ -120,6 +121,26 @@ impl Mode {
     #[must_use]
     pub const fn attributes(self) -> u64 {
         (self as u64) << MODE_SHIFT
+    }
+
+    /// The value of this mode in the boot information and in a volume's
+    /// record of it.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Strict => 0,
+            Self::NoIommu => 1,
+        }
+    }
+
+    /// What the loader extends PCR 13 with for this mode: nothing for
+    /// `strict`, for good, and a mark of its own for every other mode.
+    #[must_use]
+    pub const fn mark(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Strict => None,
+            Self::NoIommu => Some(b"adkos-mode-no-iommu"),
+        }
     }
 }
 

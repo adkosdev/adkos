@@ -177,19 +177,35 @@ device or its driver and is always shown as such (the shell warns before
 the confirmation of `install disk <name> --no-iommu`). Test mode is the
 third, a boot option for diagnosis rather than a way to install.
 
-The installer writes the mode in bits 48 to 63 of the data partition's
-attributes: 0 for `strict`, 1 for `no-iommu`. The GPT is not
-authenticated, so the attribute only tells the loader what to measure: it
-extends PCR 13 with `adkos-mode-no-iommu` on a `no-iommu` disk and with
-nothing on a `strict` one, stops on any other value, and passes the mode
-in the boot information. A `strict` disk's secret is therefore never
-released to a boot that measured the other mode. Still to come, in this
-order ([Known debt](debt.md#known-debt)): `users` sealing a `no-iommu`
-disk to PCR 13 holding that mark, which it refuses today as it refuses a
-boot with options, so such a disk cannot be set up yet; a second mode
-byte in the `adkos-crypt4` volume header beside the sealer byte, which
-`users` compares with the measured mode before it seals again; and the
-kernel giving drivers DMA without an IOMMU in `no-iommu` mode.
+The installer writes the mode in bits 48 to 55 of the data partition's
+attributes, bits 56 to 63 staying zero: 0 for `strict`, 1 for `no-iommu`.
+Each mode is one whole policy with one mark, not a set of flags, and a
+zeroed attribute reads as `strict`. The GPT is not authenticated, so the
+attribute only tells the loader what to measure: it extends PCR 13 with
+`adkos-mode-no-iommu` on a `no-iommu` disk and with nothing on a `strict`
+one, which stays so for good while every other mode has a mark; it stops
+on any other value, and passes the mode in the boot information, where a
+value the kernel does not know makes it start neither `files` nor
+`users`. The boot options are measured as their SHA-512, so no options
+extend PCR 13 as a mark does, and the events come in a fixed order:
+options, install image, mode. A `strict` disk's secret is therefore never
+released to a boot that measured the other mode.
+
+Still to come, in this order ([Known debt](debt.md#known-debt)):
+
+1. `users` sealing a `no-iommu` disk to PCR 13 holding exactly that mark,
+   computed rather than read, which it refuses today as it refuses a boot
+   with options, so such a disk cannot be set up yet;
+2. the volume's record of its mode, authenticated under the volume key as
+   its boot and writer records are (absent meaning `strict`), since a byte
+   beside the sealer byte could be flipped with the attribute: after the
+   disk opens with the recovery code, `users` compares the record with
+   the measured mode and refuses to seal again on a mismatch in either
+   direction, so a flipped attribute cannot downgrade a disk;
+3. the kernel refusing an unknown mode and, in `no-iommu` mode, giving
+   drivers DMA without an IOMMU only where the machine has none, still
+   using one wherever it exists, and warning on every boot before the
+   disk is opened.
 
 ## Disks made before the installer
 
