@@ -2,12 +2,18 @@
 /// channel to each disk. Sectors travel in the messages, up to seven at a
 /// time; a local client can instead lend a page with `buffer`, and then they
 /// move through it, a whole page per call. The calls that move sectors also
-/// travel on a lane. A client has one call in flight.
+/// travel on a lane. A client has one call in flight. `identity` names the
+/// disk, so that the installer can show which disk it is and have the person
+/// confirm it.
 protocol block = 4 @since(0) {
     const SECTOR = 512;
     const MAX_SECTORS = 8;
     /// Seven sectors, the most that fit in a message.
     const MAX_DATA = 3584;
+    /// The longest model name a disk reports: an ATA or `NVMe` model number.
+    const MODEL = 40;
+    /// The longest serial number a disk reports: an ATA, `NVMe` or virtio one.
+    const SERIAL = 20;
 
     enum Failure : u32 {
         /// A count outside 1 to `MAX_SECTORS`, or more than fit in `data`
@@ -32,6 +38,10 @@ protocol block = 4 @since(0) {
     /// Returns once every write answered before this call is on stable
     /// storage, past any volatile write cache of the disk.
     @4 flush() -> () ! Failure;
+    /// The disk's model name and serial number, as the disk reports them in
+    /// its own identify data: ASCII, without trailing spaces or NULs, and
+    /// empty when the disk reports none. Not on the lane.
+    @5 identity() -> (model: bytes<MODEL>, serial: bytes<SERIAL>) ! Failure;
 
     lane { size, read, write, flush }
 }

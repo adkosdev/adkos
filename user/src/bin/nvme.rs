@@ -4,7 +4,7 @@
 
 use adkos_user::{
     Dma, Error, Registers, barrier,
-    block::{self, SECTOR},
+    block::{self, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
     nvme, pause,
@@ -40,6 +40,11 @@ const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
 const PAGES: u64 = 5;
 const IDENTIFY: u8 = 0x06;
+/// The `IDENTIFY` data structure that describes the controller.
+const IDENTIFY_CONTROLLER: u32 = 1;
+/// Where the controller's serial number and model number start in it.
+const SERIAL_AT: usize = DATA + 4;
+const MODEL_AT: usize = DATA + 24;
 const CREATE_COMPLETIONS: u8 = 0x05;
 const CREATE_SUBMISSIONS: u8 = 0x01;
 const WRITE: u8 = 0x01;
@@ -87,6 +92,7 @@ struct Controller {
     line: Option<u64>,
     next: u16,
     sectors: u64,
+    identity: Identity,
     /// A request timed out and the device may still own its buffers, so no
     /// other request is sent.
     stuck: bool,
@@ -135,6 +141,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             next: 0,
             sectors: 0,
+            identity: Identity::default(),
             stuck: false,
         };
         controller.start().step("admin commands")?;
@@ -146,6 +153,7 @@ impl Controller {
         reason = "the format is four bits, and the depth is at least 2"
     )]
     fn start(&mut self) -> Result<(), Error> {
+        self.identity = self.identify_controller().unwrap_or_default();
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
         let sectors = self.memory.read::<8>(DATA).map(u64::from_le_bytes);
@@ -182,6 +190,18 @@ impl Controller {
             submissions,
             [depths, 1 << 16 | CONTIGUOUS],
         )
+    }
+
+    /// The controller's model and serial numbers, from its `IDENTIFY` data.
+    fn identify_controller(&mut self) -> Result<Identity, Error> {
+        let data = self.address(DATA)?;
+        self.admin(IDENTIFY, 0, data, [IDENTIFY_CONTROLLER, 0])?;
+        let model = self.memory.read::<MODEL>(MODEL_AT);
+        let serial = self.memory.read::<SERIAL>(SERIAL_AT);
+        let (Some(model), Some(serial)) = (model, serial) else {
+            return Err(Error::BadAddress);
+        };
+        Ok(Identity::new(&model, &serial))
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
@@ -292,6 +312,10 @@ impl block::Disk for Controller {
     fn flush(&mut self) -> Result<(), Error> {
         let command = self.command(FLUSH, NAMESPACE, 0, [0; 3]);
         self.submit(true, &command, FLUSH_LIMIT)
+    }
+
+    fn identity(&self) -> Identity {
+        self.identity
     }
 }
 
