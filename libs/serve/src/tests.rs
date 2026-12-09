@@ -508,30 +508,38 @@ fn a_window_reaches_only_its_own_sectors() {
 #[test]
 fn identity_is_trimmed_printable_ascii() {
     use crate::block::Identity;
-    let identity = Identity::new(b"  QEMU NVMe Ctrl \0\0", b"ad\xffkos    ");
+    use block::Bus;
+    let identity = Identity::new(Bus::Nvme, b"  QEMU NVMe Ctrl \0\0", b"ad\xffkos    ");
     assert_eq!(identity.model(), b"QEMU NVMe Ctrl");
     assert_eq!(identity.serial(), b"ad?kos");
-    let long = Identity::new(&[b'm'; 50], &[b's'; 30]);
+    let long = Identity::new(Bus::Nvme, &[b'm'; 50], &[b's'; 30]);
     assert_eq!(long.model().len(), block::MODEL);
     assert_eq!(long.serial().len(), block::SERIAL);
-    assert_eq!(Identity::new(b"   ", b"\0\0").serial(), b"");
-    let escape = Identity::new(b"x\x1b[2J\ny", b"\x07\x9b1234");
+    assert_eq!(Identity::new(Bus::Nvme, b"   ", b"\0\0").serial(), b"");
+    let escape = Identity::new(Bus::Nvme, b"x\x1b[2J\ny", b"\x07\x9b1234");
     assert_eq!(escape.model(), b"x?[2J?y");
     assert_eq!(escape.serial(), b"??1234");
     let mut padded = [b' '; 50];
     padded[..39].fill(b'm');
     padded[45] = b'x';
-    assert_eq!(Identity::new(&padded, b"").model(), &[b'm'; 39]);
+    assert_eq!(Identity::new(Bus::Nvme, &padded, b"").model(), &[b'm'; 39]);
 }
 
 #[test]
 fn only_the_end_of_a_serial_number_is_shown() {
     use crate::block::Identity;
-    assert_eq!(Identity::new(b"", b"S4EWNX0R123456").serial_end(), b"3456");
-    assert_eq!(Identity::new(b"", b"adkos").serial_end(), b"dkos");
-    assert_eq!(Identity::new(b"", b"1234").serial_end(), b"");
-    assert_eq!(Identity::new(b"", b"").serial_end(), b"");
-    let shown = alloc::format!("{:?}", Identity::new(b"Disk", b"S4EWNX0R123456"));
+    use block::Bus;
+    assert_eq!(
+        Identity::new(Bus::Nvme, b"", b"S4EWNX0R123456").serial_end(),
+        b"3456"
+    );
+    assert_eq!(
+        Identity::new(Bus::Nvme, b"", b"adkos").serial_end(),
+        b"dkos"
+    );
+    assert_eq!(Identity::new(Bus::Nvme, b"", b"1234").serial_end(), b"");
+    assert_eq!(Identity::new(Bus::Nvme, b"", b"").serial_end(), b"");
+    let shown = alloc::format!("{:?}", Identity::new(Bus::Nvme, b"Disk", b"S4EWNX0R123456"));
     assert!(
         shown.contains("3456") && !shown.contains("S4EWNX0R"),
         "{shown}"
@@ -540,17 +548,35 @@ fn only_the_end_of_a_serial_number_is_shown() {
 
 #[test]
 fn identity_stays_off_the_lane() {
-    use crate::block::Identity;
     let mut disk = Memory(vec![0; block::SECTOR], false);
     let none: Option<&Lent> = None;
     let mut data = [0; MAX_BYTES];
     let request = block::Request::Identity(block::IdentityRequest::default());
     assert_eq!(
         crate::block::answer(&mut disk, none, false, request, &mut data),
-        Answer::Identity(Identity::default())
+        Answer::Failed(block::Failure::Failed)
     );
     assert_eq!(
         crate::block::answer(&mut disk, none, true, request, &mut data),
         Answer::Failed(block::Failure::Refused)
     );
+}
+
+#[test]
+fn a_telling_end_shows_enough_to_tell_disks_apart() {
+    use crate::block::Identity;
+    use block::Bus;
+    let disk = |serial: &[u8]| Identity::new(Bus::Nvme, b"", serial);
+    let [one, two, three] = [
+        disk(b"S4EWNX0R123456"),
+        disk(b"S4EWNX0R923456"),
+        disk(b"X0001"),
+    ];
+    assert_eq!(one.telling_end([&three]), b"3456");
+    assert_eq!(one.telling_end([&two, &three]), b"123456");
+    assert_eq!(one.telling_end([]), b"3456");
+    let same = disk(b"S4EWNX0R123456");
+    assert_eq!(one.telling_end([&same]), b"");
+    assert_eq!(disk(b"").telling_end([&one]), b"");
+    assert_eq!(disk(b"0R123456").telling_end([&one]), b"");
 }

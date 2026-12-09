@@ -12,6 +12,7 @@ filters: where sort pick count first
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 const KEEP: &str = "--keep ";
+const DISKS: &str = "disk";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -365,6 +366,12 @@ impl<'a> Command<'a> {
         }
     }
 
+    /// Whether this is `ls disk`, whose records `install` answers.
+    #[must_use]
+    pub fn lists_disks(&self) -> bool {
+        self.verb == Verb::Ls && self.path == Some(DISKS)
+    }
+
     pub fn render(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {
         let mut lines = [""; MAX_RECORDS];
         let mut len = 0;
@@ -489,6 +496,29 @@ fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
         write!(out, " {name}")?;
     }
     Ok(writeln!(out)?)
+}
+
+/// Writes one record of `ls disk`: `name size serial own model`, the size
+/// in bytes. A space in the end of the serial number or in the model is
+/// written as `_`, so neither can split the record into fields of its own.
+pub fn disk_record(
+    out: &mut impl Write,
+    (name, size): (&str, u64),
+    serial: &str,
+    own: bool,
+    model: &str,
+) -> fmt::Result {
+    let own = if own { "yes" } else { "no" };
+    write!(out, "name={name} size={size} serial=")?;
+    without_spaces(serial, out)?;
+    write!(out, " own={own} model=")?;
+    without_spaces(model, out)?;
+    writeln!(out)
+}
+
+fn without_spaces(text: &str, out: &mut impl Write) -> fmt::Result {
+    text.chars()
+        .try_for_each(|c| out.write_char(if c == ' ' { '_' } else { c }))
 }
 
 fn field<'a>(record: &'a str, name: &str) -> Option<&'a str> {

@@ -1,10 +1,10 @@
-/// Disks: `block`, `nvme` and `ahci` serve it to `files`, which holds one
-/// channel to each disk. Sectors travel in the messages, up to seven at a
-/// time; a local client can instead lend a page with `buffer`, and then they
-/// move through it, a whole page per call. The calls that move sectors also
-/// travel on a lane. A client has one call in flight. `identity` names the
-/// disk, so that the installer can show which disk it is and have the person
-/// confirm it.
+/// Disks: `block`, `nvme` and `ahci` serve it to `files`, or to `install`
+/// in install mode, which holds one channel to each disk. Sectors travel in
+/// the messages, up to seven at a time; a local client can instead lend a
+/// page with `buffer`, and then they move through it, a whole page per
+/// call. The calls that move sectors also travel on a lane. A client has
+/// one call in flight. `identity` names the disk, so that the installer can
+/// show which disk it is and have the person confirm it.
 protocol block = 4 @since(0) {
     const SECTOR = 512;
     const MAX_SECTORS = 8;
@@ -14,6 +14,10 @@ protocol block = 4 @since(0) {
     const MODEL = 40;
     /// The longest serial number a disk reports: an ATA, `NVMe` or virtio one.
     const SERIAL = 20;
+
+    /// The bus a disk is attached to, which names it with its order on that
+    /// bus: `nvme0`, `sata0`, `usb0`, `virtio0`.
+    enum Bus : u8 { virtio = 0, nvme = 1, sata = 2, usb = 3 }
 
     enum Failure : u32 {
         /// A count outside 1 to `MAX_SECTORS`, or more than fit in `data`
@@ -40,8 +44,9 @@ protocol block = 4 @since(0) {
     @4 flush() -> () ! Failure;
     /// The disk's model name and serial number, as the disk reports them in
     /// its own identify data: ASCII, without trailing spaces or NULs, and
-    /// empty when the disk reports none. Not on the lane.
-    @5 identity() -> (model: bytes<MODEL>, serial: bytes<SERIAL>) ! Failure;
+    /// empty when the disk reports none; and the bus it is attached to. Not
+    /// on the lane.
+    @5 identity() -> (model: bytes<MODEL>, serial: bytes<SERIAL>, bus: Bus) ! Failure;
 
     lane { size, read, write, flush }
 }

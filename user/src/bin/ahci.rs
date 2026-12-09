@@ -4,7 +4,7 @@
 
 use adkos_user::{
     Dma, Error, Registers, barrier,
-    block::{self, Identity, MODEL, SECTOR, SERIAL},
+    block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
     pause, write,
@@ -125,7 +125,7 @@ impl Port {
             memory,
             index,
             sectors: 0,
-            identity: Identity::default(),
+            identity: Identity::new(Bus::Sata, &[], &[]),
             line: None,
             stuck: false,
         };
@@ -199,7 +199,11 @@ impl Port {
     fn read_identity(&self) -> Identity {
         let model = self.memory.read::<MODEL>(MODEL_AT).map(ata_string);
         let serial = self.memory.read::<SERIAL>(SERIAL_AT).map(ata_string);
-        Identity::new(&model.unwrap_or([0; MODEL]), &serial.unwrap_or([0; SERIAL]))
+        Identity::new(
+            Bus::Sata,
+            &model.unwrap_or([0; MODEL]),
+            &serial.unwrap_or([0; SERIAL]),
+        )
     }
 
     fn address(&self, offset: usize) -> Result<u64, Error> {
@@ -290,8 +294,8 @@ impl block::Disk for Port {
         self.issue(FLUSH_CACHE_EXT, 0, 0, false)
     }
 
-    fn identity(&self) -> Identity {
-        self.identity
+    fn identity(&self) -> Option<Identity> {
+        Some(self.identity)
     }
 }
 

@@ -1,0 +1,27 @@
+/// How the shell installs adkos on a disk: `install` serves it in install
+/// mode ([installer](../docs/installer.md)).
+protocol install = 18 @since(0) {
+    const MAX_DISKS = 8;
+    const MAX_NAME = 16;
+    const MODEL = 40;
+    const SERIAL = 20;
+
+    struct Disk {
+        /// Its bus and order on that bus: `nvme0`, `sata0`, `usb0`,
+        /// `virtio0`.
+        name: string<MAX_NAME>;
+        sectors: u64;
+        /// Empty when the disk reports none.
+        model: string<MODEL>;
+        /// The end of its serial number: as many final characters as tell
+        /// it from every other disk attached, four at least, or empty when
+        /// it reports none.
+        serial: string<SERIAL>;
+        /// Whether it is the install image's own disk.
+        own: bool;
+    }
+
+    /// Every disk attached, in the order the kernel granted them to
+    /// `install`, which numbers each among the disks of its bus.
+    @1 disks() -> (disks: vec<Disk, MAX_DISKS>);
+}

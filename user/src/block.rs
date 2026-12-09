@@ -125,7 +125,11 @@ impl Client {
             Failure::from_value,
         )
         .ok()?;
-        Some(Identity::new(identity.model.0, identity.serial.0))
+        Some(Identity::new(
+            identity.bus,
+            identity.model.0,
+            identity.serial.0,
+        ))
     }
 
     /// Puts every write answered so far on stable storage.
@@ -328,7 +332,8 @@ impl Peer {
             Answer::Identity(identity) => {
                 let response = IdentityResponse::default()
                     .with_model(Bytes(identity.model()))
-                    .with_serial(Bytes(identity.serial()));
+                    .with_serial(Bytes(identity.serial()))
+                    .with_bus(identity.bus);
                 self.reply(header, carried, Ok(&response));
             }
             Answer::Failed(failure) => self.reply::<u32>(header, carried, failed(failure)),
@@ -360,10 +365,11 @@ fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
     let mut line = Text::<160>::new();
     let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
     write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
-    let identity = disk.identity();
-    let model = core::str::from_utf8(identity.model()).unwrap_or_default();
-    let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
-    write!(line, " serial={serial} model={model}").ok()?;
+    if let Some(identity) = disk.identity() {
+        let model = core::str::from_utf8(identity.model()).unwrap_or_default();
+        let serial = core::str::from_utf8(identity.serial_end()).unwrap_or_default();
+        write!(line, " serial={serial} model={model}").ok()?;
+    }
     super::write(console, line.as_bytes()).ok().map(drop)
 }
 

@@ -123,14 +123,7 @@ fuzz_target!(|data: &[u8]| {
     while !source.is_empty() {
         let owner = source.below(2) == 1;
         let request = Request::arbitrary(&mut source, SINCE);
-        let reply = answer(
-            &mut fs,
-            &mut lent,
-            owner,
-            &request,
-            &mut data,
-            &mut listed,
-        );
+        let reply = answer(&mut fs, &mut lent, owner, &request, &mut data, &mut listed);
         let named = path(&request);
         let renames_out =
             matches!(request, Request::Rename(rename) if private(rename.to.0) != private(named));
