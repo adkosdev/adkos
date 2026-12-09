@@ -581,7 +581,8 @@ const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
-const LEGACY_LINES: [u8; 2] = [1, 4];
+const KEYBOARD_LINE: u8 = 1;
+const SERIAL_LINE: u8 = 4;
 const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
@@ -731,7 +732,7 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) = protect(platform, &hardware, &functions);
+    let (isolated, interrupts) = protect(platform, &hardware, &functions, serial_console(mode));
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -740,7 +741,7 @@ fn start_drivers(
         for &id in &ids {
             system.create(id, service(free, &ids, id));
         }
-        terminal(system, keys, reader);
+        terminal(system, keys, reader, serial_console(mode));
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
@@ -888,15 +889,38 @@ fn grant_selftest(
     zone
 }
 
-fn terminal(system: &mut process::System, keys: process::Object, reader: process::Object) {
+/// Whether the serial port is a full console, showing what programs write
+/// and taking keys: only in test mode, or in a build with the
+/// `serial-console` feature, which boot scenarios drive. Otherwise it shows
+/// the kernel's own messages alone, so no secret, account or file a program
+/// shows leaves the machine through it, and no one types through it.
+fn serial_console(mode: Mode) -> bool {
+    mode == Mode::SelfTest || cfg!(feature = "serial-console")
+}
+
+/// Grants `input` the keyboard, and the serial port when it is a console,
+/// and the shell the keys and the console. When it is not, `input` gets an
+/// empty range of ports in its place, so its handles keep their numbers.
+fn terminal(
+    system: &mut process::System,
+    keys: process::Object,
+    reader: process::Object,
+    console: bool,
+) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let ports = |(base, count)| Object::Ports { base, count };
-    let (keyboard, serial) = (ports(KEYBOARD_PORTS), ports(SERIAL_PORTS));
+    let keyboard = ports(KEYBOARD_PORTS);
     system.register("keyboard", keyboard);
-    system.register("serial", serial);
     system.grant(INPUT, keyboard, both);
-    system.grant(INPUT, serial, Rights::READ);
+    if console {
+        let serial = ports(SERIAL_PORTS);
+        system.register("serial", serial);
+        system.grant(INPUT, serial, Rights::READ);
+        system.open_console();
+    } else {
+        system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
+    }
     system.grant(INPUT, keys, Rights::WRITE);
     system.grant(SHELL, reader, Rights::READ);
     system.grant(SHELL, Object::Console, Rights::ALL);
@@ -1111,6 +1135,7 @@ fn protect(
     platform: &mut impl Platform,
     hardware: &[Driven],
     functions: &[process::Pci],
+    console: bool,
 ) -> (usize, Vec<(u32, u32)>) {
     let mut isolated = 0_usize;
     for (_, _, pci) in hardware {
@@ -1139,7 +1164,10 @@ fn protect(
         .iter()
         .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
         .collect();
-    for line in LEGACY_LINES {
+    for line in [Some(KEYBOARD_LINE), console.then_some(SERIAL_LINE)]
+        .into_iter()
+        .flatten()
+    {
         match platform.legacy_interrupt(line, INPUT) {
             Some(interrupt) => interrupts.push((INPUT, interrupt)),
             None => break,
@@ -1922,15 +1950,43 @@ mod tests {
     #[test]
     fn the_keyboard_and_serial_lines_go_to_input_through_the_io_apic() {
         let mut platform = FakePlatform::new();
-        boot(&mut platform, "").unwrap();
+        boot(&mut platform, "selftest").unwrap();
         assert_eq!(platform.legacy, [(1, INPUT)]);
         let mut routed = FakePlatform {
             routed: true,
             ..FakePlatform::new()
         };
-        boot(&mut routed, "").unwrap();
+        boot(&mut routed, "selftest").unwrap();
         assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
         assert!(routed.console.contains(" interrupts=2\n"));
+    }
+
+    #[test]
+    fn outside_test_mode_the_serial_port_takes_no_keys() {
+        let mut routed = FakePlatform {
+            routed: true,
+            ..FakePlatform::new()
+        };
+        boot(&mut routed, "").unwrap();
+        if cfg!(feature = "serial-console") {
+            assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
+        } else {
+            assert_eq!(routed.legacy, [(1, INPUT)]);
+            assert!(routed.console.contains(" interrupts=1\n"));
+        }
+    }
+
+    #[test]
+    fn input_keeps_its_handle_numbers_without_the_serial_port() {
+        for console in [false, true] {
+            let mut system = process::System::new();
+            assert!(system.create(INPUT, SERVICE));
+            assert!(system.create(SHELL, SERVICE));
+            let [keys, reader] = system.channel();
+            terminal(&mut system, keys, reader, console);
+            let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
+            assert_eq!(next, Some(3));
+        }
     }
 
     #[test]
@@ -2380,7 +2436,7 @@ mod tests {
             };
             platform.config.insert(command, 0x0010_0002);
             platform.relax_dma();
-            protect(&mut platform, &hardware, &[]);
+            protect(&mut platform, &hardware, &[], false);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
                 platform
@@ -2413,7 +2469,7 @@ mod tests {
                 ..FakePlatform::new()
             };
             platform.config.insert(command, firmware);
-            protect(&mut platform, &hardware, &[]);
+            protect(&mut platform, &hardware, &[], false);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert_eq!(

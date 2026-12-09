@@ -460,6 +460,26 @@ that does not answer, or whose transmitter does not empty within 100,000
 polls, is not written again, so a missing or broken serial port can never
 stop the kernel.
 
+## Serial console
+
+Outside test mode the serial port carries the kernel's own messages alone:
+how the boot went, audits and faults, none of which holds a secret a
+program shows (a program can still choose some of their numbers, see
+[Known debt](debt.md#known-debt)). What
+programs write to the console (the shell's lines, with any recovery key,
+disk code or server secret it shows, the names of accounts and files, and
+every service's log) is dropped by the kernel, and `input` gets neither the
+port nor its interrupt, so nothing typed on it reaches the shell or a
+password prompt. A serial line often ends at a server's BMC
+(Serial-over-LAN) and its logs, so this keeps whoever runs the BMC or the
+data centre from reading the session or typing into it. In test mode, which
+opens no disk and no account, the serial port is a full console, as it is in
+an image built with the kernel's `serial-console` feature, which only the
+boot scenarios and `cargo xtask run` build: `cargo xtask build`, which makes
+the images that ship, leaves it out, and the
+`keeps_the_serial_port_quiet` check boots such an image and expects no
+program's line on the serial port.
+
 ## Current limits
 
 - Only `x86_64` is supported.
@@ -778,8 +798,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) and the serial port (read only, the kernel still writes
-  logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
+  (read and write) and, only where the serial port is a full console (see
+  [Serial console](#serial-console)), the serial port (read only, the
+  kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
   shift) and sends each key to the shell as `key` events of
   the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
@@ -811,7 +832,8 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   the prompt and red `#EE7A70` for errors. The sixteen colors are listed
   in `adkos_console::PALETTE`; the dark entries 9 to 14 are meant as
   paper, the background of a highlighted block. The shell sends every
-  line it prints to the screen as well as to the serial port. It echoes
+  line it prints to the screen as well as to the console, which reaches the
+  serial port only where it is a full console. It echoes
   what is typed as it is typed, with the line editor of `libs/console`:
   backspace, delete, the arrows to move and to go through the last 32 lines,
   home and end. Secrets typed at a prompt are not echoed and not kept.

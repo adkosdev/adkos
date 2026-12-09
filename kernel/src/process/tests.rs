@@ -195,6 +195,7 @@ fn system() -> (System, User) {
     assert!(system.create(A, QUOTA));
     assert!(!system.create(A, QUOTA));
     assert_eq!(system.grant(A, Object::Console, Rights::ALL), Some(0));
+    system.open_console();
     (system, User::default())
 }
 
@@ -326,6 +327,19 @@ fn reads_the_event_log_and_the_loader_through_their_own_handles() {
     assert_eq!(read(loader, 0, 2), (2, b"MZ".to_vec()));
     assert_eq!(read(loader, 9, 64), (0, Vec::new()));
     assert_eq!(read(loader, u64::MAX, 64), (0, Vec::new()));
+}
+
+#[test]
+fn a_closed_console_takes_writes_but_shows_nothing() {
+    let mut system = System::new();
+    assert!(system.create(A, QUOTA));
+    assert_eq!(system.grant(A, Object::Console, Rights::ALL), Some(0));
+    let mut user = User::default();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::WRITE, [0, 0x2000, 3, 0]),
+        3
+    );
+    assert!(user.console.is_empty());
 }
 
 #[test]

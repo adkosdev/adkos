@@ -282,7 +282,9 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// Runs every scenario. With `ADKOS_REQUIRE_TOOLS` set, as CI sets it, a
 /// missing tool fails its scenario instead of skipping it.
 pub fn run_all(profile: Profile) -> Result {
-    let esp = build::system(profile)?;
+    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
+    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
     let workers = thread::available_parallelism().map_or(1, usize::from);
@@ -300,6 +302,7 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
+    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -313,6 +316,7 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
+        .chain(shipped_result)
         .collect();
     let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
     let mut failed = 0;
@@ -338,6 +342,18 @@ pub fn run_all(profile: Profile) -> Result {
     } else {
         Err(format!("{failed} boot scenarios failed").into())
     }
+}
+
+/// An image built as it ships, without the serial console the other
+/// scenarios drive: the serial port shows the kernel's messages but nothing
+/// a program writes, not even the shell's disk prompt, and what is typed on
+/// it reaches no one.
+fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.expect("adkos: drivers started")?;
+    session.type_serial(&format!("{DISK_PASSWORD}\rrun hello\r"))?;
+    thread::sleep(Duration::from_secs(5));
+    session.reject(" says ")
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
