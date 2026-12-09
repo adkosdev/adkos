@@ -423,14 +423,16 @@ sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `driver
 It then saves the whole log as a report on the USB stick. The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
-stick creates and fills with zeros. With `selftest` the kernel gives
-`selftest` a channel and `xhci` its other end; `xhci` looks for the zone on
-the first mass storage device it finds and serves the block protocol on that
+stick creates and fills with zeros. With `selftest` the kernel gives each
+`xhci` a channel of its own and `selftest` their other ends, in controller
+order, with their number above the shell's process id in its argument, so
+no two drivers ever answer on one channel. Each `xhci` looks for the zone on
+the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds it to the zone without the shell's lines, which can hold what
-its user was shown, such as a recovery key (the kernel passes the shell's
-process id as `selftest`'s argument) and with every MAC address and IPv4
+most), adds it to the zone of the first channel whose driver serves one,
+without the shell's lines, which can hold what its user was shown, such as
+a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
 `report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
@@ -1086,17 +1088,21 @@ Not done yet: devices that are not legacy virtio.
 
 ## USB (xHCI)
 
-The kernel hands one xHCI controller (class 0x0c03, interface 0x30, BAR 0)
-to `xhci`: the first that the IOMMU can isolate once the disks and the
-network device are, or else the first whose registers it can claim. Functions
-past a gap in a device's functions count here, because a chipset often puts
-its USB and SATA controllers in one group that cannot be split, while the
-CPU's own USB controller isolates and often follows a missing function. EHCI,
+The kernel starts one `xhci` per xHCI controller (class 0x0c03, interface
+0x30, BAR 0), up to four, as processes 17, 26, 27 and 28: every controller
+that gets DMA once the disks and the network device are isolated, or else
+only the first whose registers it can claim, which then logs why it cannot
+work. Functions past a gap in a device's functions count here, because the
+CPU's own USB controller often follows a missing function. A chipset often
+puts its USB and SATA controllers in one group that cannot be split: the
+disk controller is isolated first, so a normal boot gives that USB
+controller no DMA, while test mode, which relaxes that rule and starts no
+disk driver, drives it (see [Self-test](#self-test)). EHCI,
 OHCI and UHCI controllers get no driver, so their registers are reserved like
 those of any function no driver takes. The controller
 comes as an uncached register handle, with DMA, its MSI-X vector and the same
 write end of the key channel that `input` uses, so the shell reads keys from
-both without knowing where they come from. The driver:
+every keyboard without knowing where they come from. The driver:
 
 - takes the controller from the firmware (USB legacy support capability),
   resets it, sets up to eight device slots, the device context array (with the
@@ -1124,9 +1130,10 @@ both without knowing where they come from. The driver:
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
 was given none. The `types_on_a_usb_keyboard`
-scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
-types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
-key` and the shell's echo of the line.
+scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
+expects both driven, waits for `xhci keyboard port=` from the second, types
+`get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
+and the shell's echo of the line.
 
 Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
 keyboard found is used), and bulk-only

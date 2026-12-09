@@ -343,6 +343,10 @@ the shared check once instead of every scenario.
   boot archive, only signed programs from disk; the image that ships leaves
   `shout` and `fetch` out of the archive:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
+- Each `xhci` serves the reports zone on a channel of its own, so no two
+  drivers answer on one channel (`selftest` saves to the first channel that
+  serves a zone, so a stick on an earlier controller still takes the report):
+  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
 
 ## Install modes
 
