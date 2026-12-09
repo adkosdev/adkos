@@ -345,6 +345,10 @@ fn a_unit_whose_devices_cannot_all_be_read_is_incomplete() {
     assert!(complete(&[&endpoint[..]; 300]));
 }
 
+fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
+    Ok(tpm_table(memory, rsdp)?.and_then(TpmTable::supported))
+}
+
 fn tpm2(method: u32, control: u64) -> Vec<u8> {
     let mut body = std::vec![0; 52 - HEADER];
     body[TPM_START_METHOD - HEADER..].copy_from_slice(&method.to_le_bytes());

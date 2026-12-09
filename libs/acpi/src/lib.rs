@@ -624,11 +624,6 @@ pub fn tpm_table(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<TpmTa
     }))
 }
 
-/// The TPM the TPM2 table lists, if it sits at the standard registers.
-pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
-    Ok(tpm_table(memory, rsdp)?.and_then(TpmTable::supported))
-}
-
 impl TpmTable {
     /// The TPM this table names, if the kernel can drive it: a FIFO, or a CRB
     /// started through its control area, both at the standard registers.
