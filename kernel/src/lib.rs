@@ -908,13 +908,10 @@ fn grant_hardware(
 /// so a boot log says which devices the machine has.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
+        let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
         let _ = writeln!(
             platform,
-            "adkos: pci {} {:04x}:{:04x} class={:04x}",
-            Address(pci),
-            pci.vendor,
-            pci.id,
-            pci.class
+            "adkos: pci {address} {vendor:04x}:{id:04x} class={class:04x}"
         );
     }
 }
@@ -924,12 +921,8 @@ struct Address<'a>(&'a process::Pci);
 
 impl fmt::Display for Address<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let pci = self.0;
-        write!(
-            formatter,
-            "{:02x}:{:02x}.{}",
-            pci.bus, pci.device, pci.function
-        )
+        let (bus, device, function) = (self.0.bus, self.0.device, self.0.function);
+        write!(formatter, "{bus:02x}:{device:02x}.{function}")
     }
 }
 
@@ -1294,9 +1287,7 @@ fn protect(
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
         let own_domain = platform.isolate(pci);
-        if own_domain {
-            isolated = isolated.saturating_add(1);
-        }
+        isolated = isolated.saturating_add(usize::from(own_domain));
         let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
         let _ = writeln!(
             platform,

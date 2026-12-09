@@ -69,7 +69,8 @@ impl Device<'_> {
 /// What the base offers for a kind of device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
-    /// A base driver exists.
+    /// A base driver serves the class's standard interface (AHCI, `NVMe`,
+    /// xHCI); the class alone does not say whether the device has it.
     Base,
     /// An open standard whose base driver is planned (roadmap item 20).
     Planned,
@@ -91,7 +92,7 @@ impl Support {
     #[must_use]
     pub const fn text(self) -> Option<&'static str> {
         Some(match self {
-            Self::Base => "a base driver exists but was not started for it",
+            Self::Base => "a base driver serves its standard interface but was not started for it",
             Self::Planned => "open standard, base driver planned (roadmap item 20)",
             Self::Capsule => "no open standard, needs a vendor or community capsule",
             Self::Framebuffer => {
@@ -110,7 +111,8 @@ impl Support {
 pub const fn kind(class: u16) -> (&'static str, Support) {
     match class {
         0x0101 => ("ide", Support::Legacy),
-        0x0104 | 0x0107 => ("raid", Support::Capsule),
+        0x0104 => ("raid", Support::Capsule),
+        0x0107 => ("sas", Support::Capsule),
         0x0106 => ("sata", Support::Base),
         0x0108 => ("nvme", Support::Base),
         0x0200 => ("ethernet", Support::Capsule),
@@ -122,7 +124,6 @@ pub const fn kind(class: u16) -> (&'static str, Support) {
         0x0805 => ("sd-card", Support::Planned),
         0x0c03 => ("usb", Support::Base),
         0x0c05 => ("smbus", Support::NotNeeded),
-        0x0c0a => ("usb4", Support::Planned),
         0x0d11 => ("bluetooth", Support::Capsule),
         0x0b40 => ("coprocessor", Support::Capsule),
         _ => match class >> 8 {

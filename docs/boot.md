@@ -448,8 +448,8 @@ by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
 driver and DMA lines. `[missing]` gives each function without a driver
-that needs one, with what the base offers for its kind: a base driver that
-was not started for it, an open standard whose base driver is planned
+that needs one, with what the base offers for its kind: a base driver for
+the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a

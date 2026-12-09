@@ -254,7 +254,9 @@ fn says_what_the_base_offers_for_each_device_without_a_driver() {
             ),
             (
                 "03:00.4",
-                String::from("usb: a base driver exists but was not started for it")
+                String::from(
+                    "usb: a base driver serves its standard interface but was not started for it"
+                )
             ),
         ]
     );
@@ -274,5 +276,18 @@ fn a_device_section_takes_only_pci_addresses() {
     ] {
         assert_eq!(Section::Devices.allows(key), allowed, "{key}");
         assert_eq!(Section::Missing.allows(key), allowed, "{key}");
+    }
+}
+
+#[test]
+fn names_each_kind_by_its_pci_class_and_subclass() {
+    for (class, name) in [
+        (0x0104, "raid"),
+        (0x0107, "sas"),
+        (0x0c0a, "other"),
+        (0x0c03, "usb"),
+        (0x0403, "hd-audio"),
+    ] {
+        assert_eq!(kind(class).0, name, "{class:04x}");
     }
 }
