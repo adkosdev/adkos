@@ -5,7 +5,9 @@ import {
   MAX_CHANGED_LINES,
   changedLines,
   closingComment,
+  gateAll,
   isExternal,
+  openPullRequests,
   problems,
   restClient,
   run,
@@ -172,4 +174,53 @@ test("the REST client sends the token and fails on an error status", async () =>
 
 test("one page of the files API holds every file the gate reads", () => {
   assert.ok(MAX_CHANGED_FILES <= 100);
+});
+
+test("every page of open pull requests is read", async () => {
+  const pages = { 1: Array(100).fill({ number: 1 }), 2: [{ number: 2 }] };
+  const api = async (_method, path) => pages[new URL(path, "https://x").searchParams.get("page")];
+  assert.equal((await openPullRequests(api, "owner/repo")).length, 101);
+});
+
+test("gateAll checks only pull requests that may be from outside", async () => {
+  const checked = [];
+  const listed = [
+    { number: 7, user: { type: "User" }, author_association: "CONTRIBUTOR" },
+    { number: 8, user: { type: "User" }, author_association: "MEMBER" },
+    { number: 9, user: { type: "Bot" }, author_association: "NONE" },
+    { number: 10, draft: true, user: { type: "User" }, author_association: "NONE" },
+  ];
+  const api = async (method, path) => {
+    if (path.includes("/pulls?")) return listed;
+    checked.push(path);
+    return { state: "closed" };
+  };
+  await gateAll({ api, repository: "owner/repo", serverUrl: "https://github.com" });
+  assert.deepEqual(checked, [BASE]);
+});
+
+test("gateAll goes on after a pull request fails, then fails the run", async () => {
+  const checked = [];
+  const listed = [7, 8].map((number) => ({
+    number,
+    user: { type: "User" },
+    author_association: "NONE",
+  }));
+  const api = async (_method, path) => {
+    if (path.includes("/pulls?")) return listed;
+    checked.push(path);
+    if (path.endsWith("/7")) throw new Error("500");
+    return { state: "closed" };
+  };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(
+      gateAll({ api, repository: "owner/repo", serverUrl: "https://github.com" }),
+      /#7/,
+    );
+  } finally {
+    console.error = errors;
+  }
+  assert.equal(checked.length, 2);
 });
