@@ -260,27 +260,17 @@ fn log_origin(platform: &mut impl Platform, boot: &Boot<'_>) -> fmt::Result {
 }
 
 /// What a boot starts besides the drivers, chosen by its boot options.
+/// Its value is the shell's argument, which tells the shell what to wait for
+/// before it is ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// `files` and `users`, which open the disk and the accounts.
-    Normal,
+    Normal = 0,
     /// `selftest`, which shows every check; no disk is driven.
-    SelfTest,
+    SelfTest = 1,
     /// `install`, which installs adkos on another disk; no volume is opened
     /// and no account exists ([installer](../../docs/installer.md)).
-    Install,
-}
-
-impl Mode {
-    /// The shell's argument, which tells it what to wait for before it is
-    /// ready.
-    fn shell_argument(self) -> u64 {
-        match self {
-            Self::Normal => 0,
-            Self::SelfTest => 1,
-            Self::Install => 2,
-        }
-    }
+    Install = 2,
 }
 
 /// The mode the boot options in `command_line` ask for; `selftest` wins over
@@ -813,7 +803,7 @@ fn start_drivers(
         (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
         (USB, usb),
         (SELFTEST, u64::from(SHELL)),
-        (SHELL, mode.shell_argument()),
+        (SHELL, mode as u64),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
