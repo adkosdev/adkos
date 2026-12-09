@@ -22,6 +22,7 @@ adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
 adkos-ring = { path = "../libs/ring" }
+adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
 adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
@@ -108,6 +109,13 @@ bench = false
 [[bin]]
 name = "vault_header"
 path = "fuzz_targets/vault_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tpm_responses"
+path = "fuzz_targets/tpm_responses.rs"
 test = false
 doc = false
 bench = false
