@@ -7,7 +7,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
-use adkos_iommu::Hardware;
+use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
@@ -68,9 +68,7 @@ struct State {
     present: bool,
     remapping: bool,
     isolated: Vec<u16>,
-    /// Test mode: DMA without an IOMMU or interrupt remapping, and for every
-    /// device of a group the hardware cannot split.
-    relaxed: bool,
+    rules: DmaRules,
     /// Devices isolated only because test mode relaxed the group rule.
     shared: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
@@ -85,7 +83,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     present: false,
     remapping: false,
     isolated: Vec::new(),
-    relaxed: false,
+    rules: DmaRules::Strict,
     shared: Vec::new(),
     tables: Vec::new(),
 });
@@ -296,7 +294,7 @@ pub fn isolate(pci: &Pci) -> bool {
         lost,
         topology,
         isolated,
-        relaxed,
+        rules,
         shared,
         ..
     } = &mut *IOMMU.lock();
@@ -306,7 +304,7 @@ pub fn isolate(pci: &Pci) -> bool {
     };
     let topology = topology.get_or_insert_with(self::topology);
     if !topology.alone(source, isolated) {
-        if !*relaxed {
+        if *rules != DmaRules::Relaxed {
             return false;
         }
         if !shared.contains(&source) {
@@ -362,23 +360,20 @@ pub fn mark_present(parsed: bool) {
     }
 }
 
-/// A device gets DMA only behind an IOMMU, in a domain of its own and while
-/// interrupts are remapped, since its writes could otherwise reach any memory
-/// or inject any interrupt. Test mode alone ([`relax`]) drops the last rule,
-/// and gives DMA to every device on a machine without an IOMMU.
 /// Whether `pci` would get no DMA in a normal boot, and gets it only
 /// because test mode relaxed the rules.
 pub fn only_relaxed(pci: &Pci) -> bool {
     let state = IOMMU.lock();
-    state.relaxed && (!state.present || !state.remapping || state.shared.contains(&source(pci)))
+    state.rules == DmaRules::Relaxed
+        && (!state.present || !state.remapping || state.shared.contains(&source(pci)))
 }
 
+/// Whether `pci` gets DMA under the [`DmaRules`] in force: test mode
+/// ([`relax`]) or the `no-iommu` install mode ([`allow_without_iommu`]).
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
-    if !state.present {
-        return state.relaxed;
-    }
-    (state.remapping || state.relaxed) && state.isolated.contains(&source(pci))
+    let isolated = state.isolated.contains(&source(pci));
+    state.rules.allow(state.present, state.remapping, isolated)
 }
 
 /// Test mode only, for diagnosing machines the base does not support: lets
@@ -387,7 +382,15 @@ pub fn allows_dma(pci: &Pci) -> bool {
 /// domain of its own, though they may then reach each other. A device whose
 /// bridge alias another device's domain already holds still gets none.
 pub fn relax() {
-    IOMMU.lock().relaxed = true;
+    IOMMU.lock().rules = DmaRules::Relaxed;
+}
+
+/// The `no-iommu` install mode: gives every device DMA on a machine without
+/// an IOMMU, and changes nothing on one with an IOMMU, where every rule
+/// stays.
+pub fn allow_without_iommu() {
+    let mut state = IOMMU.lock();
+    state.rules = state.rules.without_iommu();
 }
 
 /// Runs `action` on the engine and unit that serve `pci`, if any, under the IOMMU lock.

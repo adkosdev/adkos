@@ -200,6 +200,10 @@ impl Platform for Machine {
         iommu::only_relaxed(pci)
     }
 
+    fn allow_dma_without_iommu(&mut self) {
+        iommu::allow_without_iommu();
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
@@ -438,6 +442,7 @@ fn boot<'a>(
         event_log: info.event_log().map(slice::<u8>).unwrap_or_default(),
         loader: info.loader().map(slice::<u8>).unwrap_or_default(),
         install_image: info.install_image(),
+        install_mode: info.mode(),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,

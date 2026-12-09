@@ -204,13 +204,14 @@ direction (`tampered`), so a flipped attribute cannot move a disk to the
 other mode. A boot whose measured mode differs from the record is answered
 as one with options: the password is refused, and the recovery code opens
 the disk without offering to seal it again. A disk set up without a TPM
-records no mode, so it reads as `strict`; a warning at setup and before
-the disk prompt on `no-iommu` boots is still to come.
+records no mode, so it reads as `strict`.
 
-Still to come ([Known debt](debt.md#known-debt)): the kernel refusing an
-unknown mode and, in `no-iommu` mode, giving drivers DMA without an IOMMU
-only where the machine has none, still using one wherever it exists, and
-warning on every boot before the disk is opened.
+The kernel keeps the disk and the accounts closed when the boot
+information names a mode it does not know. In `no-iommu` mode it warns on
+every boot, before the disk prompt (`no-iommu mode, not secure: any device
+or its driver can reach all memory`), and gives drivers DMA without an
+IOMMU only on a machine that has none: a machine with one keeps every
+rule of `strict`.
 
 ## Disks made before the installer
 

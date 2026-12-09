@@ -556,3 +556,16 @@ fn a_queue_the_firmware_left_on_is_emptied_and_stopped_before_the_unit_is_taken(
     let moved = fake.writes.iter().position(|&(at, _)| at == QUEUE_ADDRESS);
     assert!(stopped.is_some() && stopped < moved);
 }
+
+#[test]
+fn only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one() {
+    use DmaRules::{Relaxed, Strict, WithoutIommu};
+    for rules in [Strict, WithoutIommu, Relaxed] {
+        assert_eq!(rules.allow(false, false, false), rules != Strict);
+        assert!(rules.allow(true, true, true));
+        assert!(!rules.allow(true, true, false));
+        assert_eq!(rules.allow(true, false, true), rules == Relaxed);
+    }
+    assert_eq!(Strict.without_iommu(), WithoutIommu);
+    assert_eq!(Relaxed.without_iommu(), Relaxed);
+}
