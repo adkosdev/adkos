@@ -153,7 +153,8 @@ would otherwise have to do twice:
 **Formats first.** The rest of the stage runs in two parts. Part A fixes what
 cannot be changed once data or programs depend on it: the boundary study
 below, the stable IDL of item 6, the final on-disk format of item 8, and the
-formats of the signed profile, key slots and updates of items 10 and 11. Each
+formats of the signed profile, key slots and updates of items 10 and 11, and
+the driver interfaces described below. Each
 format is reviewed by a reviewer other than its authors before it is frozen,
 and part A closes when all of them are frozen. Part B then builds on them:
 items 5, 7, 9, 12, 13 and 14 and the rest of items 10 and 11. A format changed
@@ -225,6 +226,53 @@ None of it loosens the IOMMU rules of the
   their state saved per process (item 12); AMX's large tile state only for a
   process that asks for it.
 
+**A base for every driver.** A driver should hold only what is particular to
+its chip; what every driver repeats is done once in the base. The interfaces
+are fixed in part A, before any driver outside the project depends on them:
+
+- A driver manifest, the capsule manifest of [capsules](capsules.md) for
+  drivers: match rules on standard identifiers (PCI class and IDs, USB class,
+  ACPI `_HID`, Devicetree `compatible`, virtio ID), the resources it needs by
+  name instead of fixed slots, the class protocols it serves and its limits,
+  and any firmware it loads, named by hash and shipped in its signed package
+  (item 11).
+- DMA through bus addresses of the driver's own domain, never physical
+  addresses, with the device's limits (alignment, address width, boundaries),
+  a field for a sub-domain (PASID) that is zero until it is used, and explicit
+  hand-over of a buffer between CPU and device, which does nothing on
+  `x86_64` and keeps caches coherent where DMA is not.
+- A kernel timeline object, a 64-bit counter that only grows, that one
+  driver signals and another waits on, so work passes between devices (GPU to
+  screen, camera to encoder) without the CPU in between.
+- `Device` with a generation that each restart raises, resets that only the
+  base performs (a driver never holds the right to reset a device), power
+  states with dependencies, leases and wake sources.
+- Buses as protocols: `usb_device`, `i2c`, `spi` and `gpio`, each limited to
+  the devices granted, so class and vendor drivers run as processes apart from
+  the bus driver.
+- The device classes complete before they are frozen: `block` (atomic write
+  unit, placement hints, several queues), `network` (queues, RSS, flow rules,
+  offloads, header split, registered regions, and a random MAC address per
+  network by default), `wireless` (scan, join, keys, country and power, and
+  802.11 frames for chips that leave the MAC layer to the system), `display`
+  (planes, atomic commit, timelines), `compute` (address spaces with explicit
+  binding and timelines, beside the AI work above), `audio` (a ring with the
+  hardware's position and time stamp) and `sensor` (batched samples); `camera`
+  and `video` are reserved. The 802.11 layer and the WPA supplicant are one
+  official capsule on top of the base, shared by every Wi-Fi driver, which
+  applies a signed regulatory database and sends no probes naming saved
+  networks; the `wireless` protocol is in the base.
+
+Part B then builds the common pieces in QEMU: those bus addresses per domain,
+mapped once for rings and per request for clients' buffers, with large IOMMU
+pages where aligned (items 5 and 7); the cache hand-over and barriers in each
+architecture's layer; a driver library, `libs/driver`, with typed registers
+of explicit byte order, DMA buffers, descriptor queues and an event loop per
+core, so a driver needs no `unsafe`, with virtio-net, virtio-blk and NVMe moved
+to it first; an MSI-X vector per queue on the core that serves it, with
+adaptive polling (item 5); and a simulated, hostile device and the same tests
+for every driver of a class (item 13).
+
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, a wait set for many handles (as the `std` section above describes), several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. Threads in user space come with this item: several threads per process, each scheduled on any CPU, sharing the process's address space, handles and quotas, designed together with the wait set so that one thread can wait while another submits. Their design keeps isolation as it is: SMT siblings stay offline until the core scheduling of item 17; unmapping a page reaches every core that runs the process before its frame is reused, since the lazy TLB invalidation of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) assumes one thread per process; each thread's vector state is saved at each switch, never lazily; quotas stay charged per process, not per thread; and killing a process or revoking a handle reaches all of its threads. NVMe queues per CPU and multi-threaded drivers then follow.
@@ -259,8 +307,8 @@ definition in [Known debt](debt.md#known-debt).
 
 The platforms of [Servers and virtual machines](architecture.md#servers-and-virtual-machines).
 
-15. Device manager with class interfaces: it builds the device tree, binds drivers by standard identifiers, with no fixed count of devices of a class (today four disks), and hands each one only its resources; and the [supervisor](architecture.md#kernel-model-safe-microkernel-with-isolated-drivers) in user space, which watches every driver and service (crash, timeout, heartbeat, memory limit), restarts them with backoff after a device reset and with fresh handles, and disables one that keeps failing.
-16. Server platforms, as complete as possible: modern virtio with multiqueue, virtio-mmio with PVH boot (also the fast boot for the cloud and for tests), vsock, rng, balloon and paravirtual clocks, then ENA, VMBus and the VMware devices; and the network stack's missing parts: an interrupt-driven card, a TCP receive window and round-trip estimate, DHCP lease renewal, and the stack's fixed limits granted as capabilities.
+15. Device manager with class interfaces: it builds the device tree, binds drivers by the match rules of their manifests, with no fixed count of devices of a class (today four disks), and hands each one only its resources; and the [supervisor](architecture.md#kernel-model-safe-microkernel-with-isolated-drivers) in user space, which watches every driver and service (crash, timeout, heartbeat, memory limit), restarts them with backoff after a device reset and with fresh handles, and disables one that keeps failing; resets done by the base, PCIe errors (AER and DPC) turned into a recovery the driver and its clients see, and a watchdog per queue for classes with long work (GPU, network, block); and the firmware service, which gives a driver its firmware as read-only memory and again after each reset, and never lets it read a path.
+16. Server platforms, as complete as possible: modern virtio with multiqueue, virtio-mmio with PVH boot (also the fast boot for the cloud and for tests), vsock, rng, balloon and paravirtual clocks, then ENA, VMBus and the VMware devices; and the network stack's missing parts: an interrupt-driven card, a TCP receive window and round-trip estimate, DHCP lease renewal, and the stack's fixed limits granted as capabilities; and virtio-gpu as the first driver of `display` and `compute`.
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); core scheduling, so SMT siblings come online running threads of only one process at a time; time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
@@ -352,8 +400,8 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC ta
 ## Stage 4: real hardware
 
 19. Platform: the AML interpreter as an isolated user-space service, so interrupts are routed as the firmware describes and devices that only ACPI lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for every driver, through ECAM, with ACS read and enabled where the ports offer it, so devices behind ports that isolate them get domains of their own; UEFI runtime services; physical memory above 64 TiB, and AMD-Vi tables sized to the units the firmware lists; AMD-Vi interrupt tables freed when their driver exits; corrected ECC errors reported, and a warning on machines without ECC; periodic self-tests of each core on idle time (integer, vector, cryptography and CRC units against known answers), and a core that fails taken out of the scheduler and reported, since a defective core corrupts data silently ([silent data corruption at scale](https://arxiv.org/abs/2102.11245)).
-20. Every class driver of the [standards table](architecture.md#drivers-by-standard-not-by-product), proved on real machines, each with its class added to `idl/device.adl` first, including xHCI SuperSpeed hubs, USB mass storage over bulk-only and UAS mounted as a volume, CDC-NCM, CDC-ECM, RNDIS and MBIM networking, USB HID beyond the keyboard (mice, touchpads, consumer keys), I2C-HID, HID over SPI and HID sensors, CCID smart cards and FIDO2 keys, USB Audio, UVC, Bluetooth HCI, SDHCI, UFS, EDID, USB4 behind the IOMMU, Intel HD Audio, the ACPI embedded controller, CPPC and signed UEFI capsule updates. Each standard that QEMU emulates (SDHCI, UAS, USB network, CCID, HD Audio, UFS) is also tested there in CI.
-21. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](architecture.md#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits; timer slack on waits with a deadline, so wakeups gather, and background capsules frozen by the session until a message or one of their deadlines arrives (the [mobile lifecycle](FOUNDATIONS.md#native-applications)); on hybrid CPUs, background work placed on the efficient cores from the capacities and hints of [Using all available hardware](architecture.md#using-all-available-hardware); and suspend to RAM (S3) where the firmware offers it, otherwise suspend to idle, reaching S0ix where the platform supports it, with every driver reaching its low-power state. Each is kept only if no benchmark median gets worse.
+20. Every class driver of the [standards table](architecture.md#drivers-by-standard-not-by-product), proved on real machines, each with its class added to `idl/device.adl` first, including xHCI split into the bus driver and separate class drivers over `usb_device`, xHCI SuperSpeed hubs, I2C and SPI over their bus protocols, USB mass storage over bulk-only and UAS mounted as a volume, CDC-NCM, CDC-ECM, RNDIS and MBIM networking, USB HID beyond the keyboard (mice, touchpads, consumer keys), I2C-HID, HID over SPI and HID sensors, CCID smart cards and FIDO2 keys, USB Audio, UVC, Bluetooth HCI, SDHCI, UFS, EDID, USB4 behind the IOMMU, Intel HD Audio, the ACPI embedded controller, CPPC and signed UEFI capsule updates. Each standard that QEMU emulates (SDHCI, UAS, USB network, CCID, HD Audio, UFS) is also tested there in CI.
+21. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](architecture.md#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits; timer slack on waits with a deadline, so wakeups gather, and background capsules frozen by the session until a message or one of their deadlines arrives (the [mobile lifecycle](FOUNDATIONS.md#native-applications)); on hybrid CPUs, background work placed on the efficient cores from the capacities and hints of [Using all available hardware](architecture.md#using-all-available-hardware); and suspend to RAM (S3) where the firmware offers it, otherwise suspend to idle, reaching S0ix where the platform supports it, with every driver reaching its low-power state through the power states and leases of `Device`. Each is kept only if no benchmark median gets worse.
 
 **Exit**: items 19 to 21 done; three distinct physical machines (at least
 one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
@@ -365,7 +413,7 @@ measured on them and recorded; no critical debt is open.
 
 ## On top of the base
 
-22. Chip-specific drivers for documented hardware, as driver capsules outside the base: the wired Ethernet families (Intel e1000e and igc, Realtek RTL8111/8168), Wi-Fi for a few common chips, with USB networking until then, and GPU acceleration for one documented family.
+22. Chip-specific drivers for documented hardware, as driver capsules outside the base: the wired Ethernet families (Intel e1000e and igc, Realtek RTL8111/8168), Wi-Fi for a few common chips over the `wireless` protocol, with the official 802.11 and WPA capsule, and USB networking until then, and GPU acceleration for one documented family.
 23. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
 24. The rest of the `adk` tool, on top of the minimal version of item 14: the host simulator, `sign` and the other commands designed in [developing](developers.md); the capsule lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
 25. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
