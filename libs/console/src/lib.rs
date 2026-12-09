@@ -38,7 +38,9 @@ pub const HEIGHT: usize = 22;
 pub const LEVELS: u8 = 15;
 /// The empty space around the grid, in pixels at scale 1.
 pub const MARGIN: usize = 24;
-pub const MAX_COLUMNS: usize = 160;
+/// The most columns a grid holds, enough for a 1920-pixel-wide screen at
+/// scale 1.
+pub const MAX_COLUMNS: usize = 192;
 pub const MAX_ROWS: usize = 64;
 
 /// The color behind the text, as `0xRRGGBB`.
