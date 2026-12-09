@@ -250,8 +250,8 @@ confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
 a newer valid release at a higher priority, and expects it to be ignored.
 
-Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
-the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
+A refused image's pages go back to the firmware before the next slot is read.
+Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; a table copy found invalid is not rewritten
 from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 

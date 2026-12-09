@@ -1,4 +1,5 @@
 use core::fmt::Write;
+use core::ops::Range;
 
 use adkos_gpt::installed::{self, Data};
 use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
@@ -26,7 +27,7 @@ pub fn boot(
     firmware: &Firmware,
     list: &List<'_>,
     kept: u64,
-) -> Result<Option<(Image, u64)>, BootError> {
+) -> Result<Option<(Image<'static>, u64)>, BootError> {
     let buffer = firmware.allocate_pages(TABLE_BUFFER / PAGE_SIZE)?;
     let Some(mut disk) = firmware.boot_disk() else {
         without_slots(firmware, "no whole disk of 512-byte blocks found");
@@ -77,8 +78,13 @@ pub fn boot(
         #[expect(clippy::indexing_slicing, reason = "start returns an index into slots")]
         let (index, chosen) = (indices[chosen], &mut slots[chosen]);
         let slot = *chosen;
-        let result = read(firmware, &mut disk, &table, index, slot.successful, data)
-            .and_then(|image| check(firmware, list, &image, kept).map(|floor| (image, floor)));
+        let facts = Facts {
+            confirmed: slot.successful,
+            token: table.partition(index).ok_or(BootError::SlotTable)?.token(),
+            data,
+        };
+        let result = read(firmware, &mut disk, &table, index)
+            .and_then(|read| checked(firmware, list, kept, read, &facts));
         match result {
             Ok(chosen) => {
                 let _ = writeln!(
@@ -118,16 +124,75 @@ pub fn boot(
     }
 }
 
-/// Reads the base slot at `index` in `table`, on a disk whose data
-/// partition is `data`.
+/// What the boot needs to know of a slot besides its image.
+struct Facts {
+    confirmed: bool,
+    token: u64,
+    /// The disk's data partition.
+    data: Data,
+}
+
+/// Where the parts of a slot image lie in the pages it was read into.
+struct Parts {
+    kernel: Range<usize>,
+    initrd: Range<usize>,
+    loader: Range<usize>,
+}
+
+/// Checks the slot image `read` against `list` and the floor `kept` in the
+/// TPM, and answers it with the floor in force; a refused image's pages go
+/// back to the firmware.
+fn checked(
+    firmware: &Firmware,
+    list: &List<'_>,
+    kept: u64,
+    (pages, parts): (&'static mut [u8], Parts),
+    facts: &Facts,
+) -> Result<(Image<'static>, u64), BootError> {
+    let checked = image(pages, &parts, facts).and_then(|image| check(firmware, list, &image, kept));
+    match checked {
+        Ok(floor) => {
+            let pages: &'static [u8] = pages;
+            Ok((image(pages, &parts, facts)?, floor))
+        }
+        Err(error) => {
+            // SAFETY: `read` allocated `pages` whole, and the image checked from them is gone.
+            unsafe { firmware.free_pages(pages) };
+            Err(error)
+        }
+    }
+}
+
+/// The slot image in `pages`, with its parts at `parts`.
+fn image<'a>(pages: &'a [u8], parts: &Parts, facts: &Facts) -> Result<Image<'a>, BootError> {
+    let part = |range: &Range<usize>| pages.get(range.clone()).ok_or(BootError::SlotImage);
+    Ok(Image {
+        kernel: part(&parts.kernel)?,
+        initrd: part(&parts.initrd)?,
+        loader: part(&parts.loader)?,
+        release: pages
+            .get(32..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or(BootError::SlotImage)?,
+        signature: pages
+            .get(SIGNATURE_AT..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or(BootError::SlotImage)?,
+        confirmed: facts.confirmed,
+        token: facts.token,
+        without_data: facts.data.missing,
+        mode: facts.data.mode,
+    })
+}
+
+/// Reads the base slot at `index` in `table` into pages of its own, and
+/// answers them with where its parts lie.
 fn read(
     firmware: &Firmware,
     disk: &mut impl Disk,
     table: &Table<'_>,
     index: usize,
-    confirmed: bool,
-    data: Data,
-) -> Result<Image, BootError> {
+) -> Result<(&'static mut [u8], Parts), BootError> {
     let partition = table.partition(index).ok_or(BootError::SlotTable)?;
     let mut first = [0; BLOCK];
     if !disk.read(partition.first, &mut first) || first[..16] != *MAGIC {
@@ -165,36 +230,20 @@ fn read(
     if u64::try_from(total).map_or(true, |total| total > capacity) {
         return Err(BootError::SlotImage);
     }
-    let image = firmware.allocate_pages(total.div_ceil(PAGE_SIZE))?;
-    let blocks = total
-        .checked_next_multiple_of(BLOCK)
-        .and_then(|end| image.get_mut(..end))
-        .ok_or(BootError::SlotImage)?;
-    if !disk.read(partition.first, blocks) {
+    let pages = firmware.allocate_pages(total.div_ceil(PAGE_SIZE))?;
+    let blocks = total.checked_next_multiple_of(BLOCK);
+    if !blocks
+        .and_then(|end| pages.get_mut(..end))
+        .is_some_and(|blocks| disk.read(partition.first, blocks))
+    {
+        // SAFETY: `pages` is the whole allocation just made, and nothing refers to it.
+        unsafe { firmware.free_pages(pages) };
         return Err(BootError::SlotImage);
     }
-    let image: &'static [u8] = image;
-    let part = |start: usize, len: usize| {
-        image
-            .get(start..)
-            .and_then(|rest| rest.get(..len))
-            .ok_or(BootError::SlotImage)
+    let parts = Parts {
+        kernel: KERNEL_AT..KERNEL_AT.saturating_add(kernel),
+        initrd: initrd_at..initrd_at.saturating_add(initrd),
+        loader: loader_at..total,
     };
-    Ok(Image {
-        kernel: part(KERNEL_AT, kernel)?,
-        initrd: part(initrd_at, initrd)?,
-        loader: part(loader_at, loader)?,
-        release: image
-            .get(32..)
-            .and_then(<[u8]>::first_chunk)
-            .ok_or(BootError::SlotImage)?,
-        signature: image
-            .get(SIGNATURE_AT..)
-            .and_then(<[u8]>::first_chunk)
-            .ok_or(BootError::SlotImage)?,
-        confirmed,
-        token: partition.token(),
-        without_data: data.missing,
-        mode: data.mode,
-    })
+    Ok((pages, parts))
 }
