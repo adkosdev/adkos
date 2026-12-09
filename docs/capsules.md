@@ -31,7 +31,11 @@ capsule manifest:
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
-  to restart it and what to do when it keeps failing.
+  to restart it and what to do when it keeps failing. A capsule may offer
+  `health`, a protocol through which the supervisor asks whether it is ready,
+  degraded or failing: connections to it wait until it is ready, and repeated
+  failures restart it under the same policy. Native, WebAssembly and `vm`
+  capsules answer it alike; a guest answers through its agent.
 - **Kind**: `app`, `launcher`, `service`, `driver` or `vm`. The kind only
   limits what may be asked for (only a driver, or a `vm` for its guest, may
   need a device, and only a `vm` may create virtual machines, planned for
@@ -62,14 +66,43 @@ system above the base, the same format on a server, a laptop and a kiosk.
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources, when sources are a fixed list.
-- **Sources**: open by default, so any user installs apps for themselves from
-  any source and adds one, with a warning for a source outside the profile;
-  another user sees the app only after installing it too, and the blobs are
-  stored once. A source a user adds still signs with TUF roles and publishes
-  in a transparency log, and a package without a proof of inclusion is
-  refused ([updates](updates.md)). A profile may fix the list instead, for a
-  managed device or a future parental control. Drivers stay with the owner,
-  as [below](#drivers-as-capsules).
+- **Sources**: the stores a machine installs from. Any user installs apps for
+  themselves from the machine's sources; another user sees the app only after
+  installing it too, and the blobs are stored once. A source is one or more
+  mirror addresses and its root key, as a package repository is. Adding one is
+  an owner's action, by a command or by opening a source file, a record signed
+  by that key; the trusted path then shows who maintains it, the key's
+  fingerprint and whether the maintainer's domain publishes the same key, and
+  the owner confirms it there, which makes a new generation of the profile.
+  Security comes from the base, not from the source: every capsule is isolated
+  whatever its source, its permissions are shown in plain words before it is
+  installed, every source signs with TUF roles and publishes in a transparency
+  log, a package without a proof of inclusion is refused
+  ([updates](updates.md)), and an update must carry the publisher's key or its
+  signed lineage. A source installs only its own capsules: never the base, nor
+  another source's capsules. All sources form one catalogue, the same in the
+  shell and on screen, and every package is marked with the source it comes
+  from and whether that source is the official one. The official source adds
+  trust on top, with verified publishers and review (roadmap item 27). A
+  profile may fix the list instead, for a managed device, or narrow it per
+  user, as below. Drivers stay with the owner, as
+  [below](#drivers-as-capsules). Software built for another system that the
+  user opens from outside any source, such as a `.deb` or an OCI image
+  ([item 28](roadmap.md#on-top-of-the-base)), is a local package: signed by a
+  key of that machine, used only there and run only inside a guest of its
+  own. It skips the transparency log because it is never published; a source
+  that republishes such software ships ordinary packages.
+- **Users**: a section per user may narrow, never widen, the rest of the
+  profile: the hours the machine may be used, which capsules may run, which
+  protocols and rights each may receive (so a tool loses only the parts it
+  reaches through them, such as the network, printing or a folder), the
+  network, and whether the user may install. The session enforces it when it
+  grants handles and starts capsules, so no capsule can skip it. One
+  mechanism serves a family, a company and a kiosk; the screens to set it up
+  are a capsule on top, with an official one installed by default, which only
+  drafts the change: an owner confirms and signs it on the trusted path
+  ([authority](authority.md)). Whoever sets the rules reads none of that
+  user's data.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
