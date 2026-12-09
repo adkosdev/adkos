@@ -119,6 +119,33 @@ A yearly reminder, which can be turned off, asks for the whole phrase on the
 trusted path, so that a lost phrase is noticed while an owner can still
 replace it.
 
+## Machines from a manufacturer
+
+A manufacturer that sells machines with its own edition of adkos installs it
+and leaves each machine waiting for its first boot, with no phrase, owner,
+user or key: the disk is written as the [installer](installer.md#the-installer)
+writes any disk, without the installer's questions, and the phrase, the
+disk key and the TPM seal are made only when the buyer turns the machine on
+and answers those questions on its first boot. Nobody before the buyer, the
+manufacturer included, ever holds a secret of the machine:
+
+- no owner, administrator or profile key ships with it, and the edition's
+  images and updates are signed only by keys the buyer can see and remove on
+  the trusted path;
+- the firmware's Secure Boot keys are left for the machine to enroll its own
+  ([Secure Boot](secure-boot.md)), and the buyer can clear any firmware
+  password or set their own.
+
+An owner can then replace the phrase, after the 72-hour delay when the old
+one is not at hand, as [Owners](#owners) says.
+
+The buyer can always erase the machine and install adkos as the project
+releases it, from the same install image as any other machine, which the
+firmware accepts unchanged. Files come back after that only from the buyer's
+own backup, opened with their own password, recovery key or phrase, never
+through anything the manufacturer kept. An edition is
+[adkos-compatible](naming.md#adkos-compatible) only if it keeps both rules.
+
 ## What history taught
 
 | Source | Kept | Avoided |
