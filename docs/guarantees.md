@@ -88,6 +88,13 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A device cannot make the kernel write past its own registers: the MSI-X
+  entry the kernel programs must lie on registers of the device that no
+  memory, kernel register or other device holds or decodes, and a refused
+  table leaves the device's memory decoding and MSI-X off:
+  `kernel/src/lib.rs::the_kernel_writes_a_message_table_only_on_the_device_own_pages`,
+  `kernel/src/lib.rs::a_message_table_on_another_device_registers_is_not_written`,
+  `kernel/src/lib.rs::a_refused_message_table_leaves_memory_decoding_and_msix_off`.
 - Every IOMMU unit blocks DMA from the loader on, and a device reaches only
   the pages mapped for it:
   `xtask/src/scenarios.rs::isolation_holds`,
