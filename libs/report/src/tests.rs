@@ -148,3 +148,39 @@ fn a_time_within_the_margin_or_a_fixed_check_is_not_worse() {
     assert!(!change("totals", "failed", "2", "1").is_worse());
     assert!(!change("header", "commit", "1", "999").is_worse());
 }
+
+#[test]
+fn reads_only_the_lines_of_the_program_that_printed_the_marks() {
+    let log = "adkos: process 19 says --- adkos report begin ---\n\
+        adkos: process 19 says adkos-report-text 1\n\
+        adkos: process 19 says [checks]\n\
+        adkos: process 9 says heap=failed\n\
+        adkos: process 9 says --- adkos report end ---\n\
+        adkos: ports=8\n\
+        adkos: process 19 says heap=ok\n\
+        adkos: process 19 says --- adkos report end ---\n";
+    assert_eq!(
+        from_console(log).unwrap(),
+        "adkos-report-text 1\n[checks]\nheap=ok\n"
+    );
+}
+
+#[test]
+fn pairs_a_repeated_key_with_the_same_repetition() {
+    let before = parse("adkos-report-text 1\n[checks]\nheap=ok\n").unwrap();
+    let after = parse("adkos-report-text 1\n[checks]\nheap=ok\nheap=failed\n").unwrap();
+    let changes = compare(&before, &after);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].after, Some("failed"));
+}
+
+#[test]
+fn a_time_too_large_to_scale_still_compares() {
+    let change = Change {
+        section: "totals",
+        key: "time-ms",
+        before: Some("200000000000000000"),
+        after: Some("1000000000000000000"),
+    };
+    assert!(change.is_worse());
+}

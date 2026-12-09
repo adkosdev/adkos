@@ -489,7 +489,8 @@ check passed and the log. It keeps the report as `target/reports/selftest.txt`, 
 
 `cargo xtask report <before> <after>` compares two summaries, each a report
 saved from a stick or a serial console log (`adkos_report::from_console`
-takes the last summary between the marks). It prints each key whose value
+takes the last summary between the marks, from the lines of the
+program that printed them). It prints each key whose value
 differs, or that only one has, as `section.key: before -> after`, and
 fails when a change is worse (`Change::is_worse`): a check that passed and
 no longer does, more failed checks, or a time in milliseconds (a key ending

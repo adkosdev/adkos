@@ -28,13 +28,16 @@ pub fn compare(options: &[String]) -> Result {
 }
 
 /// The report text in the file at `path`: the file itself when it is a
-/// report, or the summary a serial console log holds.
+/// report, or the summary a serial console log holds. Bytes that are not
+/// UTF-8, which a serial console can carry, are read as `U+FFFD`.
 fn summary(path: &str) -> Result<String> {
-    let text = fs::read_to_string(path)?;
+    let bytes = fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+    let text = String::from_utf8_lossy(&bytes);
     if adkos_report::parse(&text).is_some() {
-        return Ok(text);
+        return Ok(text.into_owned());
     }
     adkos_report::from_console(&text)
+        .filter(|summary| adkos_report::parse(summary).is_some())
         .ok_or_else(|| format!("{path} is neither a report nor a log with one").into())
 }
 
@@ -52,4 +55,26 @@ fn line(change: &Change<'_>) -> String {
         "{}.{}: {before} -> {after}{mark}",
         change.section, change.key
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary;
+
+    #[test]
+    fn names_the_file_it_cannot_read_and_reads_a_log_with_other_bytes() {
+        let missing = std::env::temp_dir().join("adkos-report-missing.txt");
+        let error = summary(missing.to_str().unwrap()).unwrap_err().to_string();
+        assert!(error.contains("adkos-report-missing.txt"), "{error}");
+        let log = std::env::temp_dir().join(format!("adkos-report-{}.log", std::process::id()));
+        let mut bytes = b"\xff\x1b[0m garbage\n".to_vec();
+        bytes.extend_from_slice(
+            b"p says --- adkos report begin ---\np says adkos-report-text 1\n\
+              p says --- adkos report end ---\n",
+        );
+        std::fs::write(&log, bytes).unwrap();
+        let read = summary(log.to_str().unwrap());
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(read.unwrap(), "adkos-report-text 1\n");
+    }
 }

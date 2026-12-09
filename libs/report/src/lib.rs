@@ -244,25 +244,32 @@ fn split_at_log(rest: &str) -> (&str, &str) {
     }
 }
 
-/// The summary the last pair of `BEGIN` and `END` marks in a serial
-/// console log holds, as report text, or `None` without both. Each line
-/// between them is taken after its first ` says `, the prefix the kernel
-/// gives a program's line.
+/// The summary after the last `BEGIN` mark in a serial console log, up to
+/// the `END` mark that follows it, as report text, or `None` without both.
+/// Only the lines with the prefix of the `BEGIN` line, such as
+/// `adkos: process 19 says `, the one the kernel gives a program's line, are
+/// read, and each without it, so other programs' and the kernel's lines in
+/// between are left out. A program that prints both marks after `selftest`
+/// is still read instead of it.
 #[must_use]
 pub fn from_console(log: &str) -> Option<String> {
     let lines: Vec<&str> = log.lines().collect();
     let begin = lines.iter().rposition(|line| line.ends_with(BEGIN))?;
-    let length = lines
+    let prefix = lines.get(begin)?.strip_suffix(BEGIN)?;
+    let mut text = String::new();
+    for body in lines
         .get(begin..)?
         .iter()
-        .position(|line| line.ends_with(END))?;
-    let mut text = String::new();
-    for line in lines.get(begin..)?.get(1..length)? {
-        let body = line.split_once(" says ").map_or(*line, |(_, body)| body);
+        .skip(1)
+        .filter_map(|line| line.strip_prefix(prefix))
+    {
+        if body == END {
+            return Some(text);
+        }
         text.push_str(body);
         text.push('\n');
     }
-    Some(text)
+    None
 }
 
 /// A difference between two summaries.
@@ -291,7 +298,9 @@ impl Change<'_> {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after)) if self.key.ends_with("-ms") => {
-                after.saturating_mul(100) > before.saturating_mul(100 + SLOWER_PERCENT)
+                // In `u128`, which neither product can overflow.
+                u128::from(after).saturating_mul(100)
+                    > u128::from(before).saturating_mul(u128::from(100 + SLOWER_PERCENT))
             }
             _ => false,
         }
@@ -300,42 +309,55 @@ impl Change<'_> {
 
 /// Every key whose value differs between the summaries `before` and
 /// `after`, or that only one has: those of `before` in its order, then
-/// those only `after` has.
+/// those only `after` has. A key that appears more than once in a section
+/// is paired by its repetition: the second with the second.
 #[must_use]
 pub fn compare<'a>(before: &Parsed<'a>, after: &Parsed<'a>) -> Vec<Change<'a>> {
-    let fields = |parsed: &Parsed<'a>| -> Vec<(&'a str, &'a str, &'a str)> {
-        parsed
-            .sections
-            .iter()
-            .flat_map(|(section, fields)| fields.iter().map(|&(key, value)| (*section, key, value)))
-            .collect()
-    };
     let (first, second) = (fields(before), fields(after));
-    let find = |list: &[(&'a str, &'a str, &'a str)], section: &str, key: &str| {
+    let find = |list: &[Field<'a>], field: &Field<'a>| {
         list.iter()
-            .find(|entry| entry.0 == section && entry.1 == key)
-            .map(|entry| entry.2)
+            .find(|other| (other.0, other.1, other.2) == (field.0, field.1, field.2))
+            .map(|other| other.3)
     };
     let mut changes: Vec<Change<'a>> = first
         .iter()
-        .map(|&(section, key, value)| Change {
-            section,
-            key,
-            before: Some(value),
-            after: find(&second, section, key),
+        .map(|field| Change {
+            section: field.0,
+            key: field.1,
+            before: Some(field.3),
+            after: find(&second, field),
         })
         .filter(|change| change.before != change.after)
         .collect();
     changes.extend(
         second
             .iter()
-            .filter(|entry| find(&first, entry.0, entry.1).is_none())
-            .map(|&(section, key, value)| Change {
-                section,
-                key,
+            .filter(|field| find(&first, field).is_none())
+            .map(|field| Change {
+                section: field.0,
+                key: field.1,
                 before: None,
-                after: Some(value),
+                after: Some(field.3),
             }),
     );
     changes
+}
+
+/// A field of a summary: its section, its key, how many times the key came
+/// before it in the section, and its value.
+type Field<'a> = (&'a str, &'a str, usize, &'a str);
+
+/// Every field of `parsed`, in order.
+fn fields<'a>(parsed: &Parsed<'a>) -> Vec<Field<'a>> {
+    let mut list: Vec<Field<'a>> = Vec::new();
+    for &(section, ref fields) in &parsed.sections {
+        for &(key, value) in fields {
+            let seen = list
+                .iter()
+                .filter(|field| field.0 == section && field.1 == key)
+                .count();
+            list.push((section, key, seen, value));
+        }
+    }
+    list
 }
