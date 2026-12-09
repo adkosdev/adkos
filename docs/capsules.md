@@ -34,10 +34,13 @@ capsule manifest:
   to restart it and what to do when it keeps failing. A capsule may offer
   `health`, a protocol through which the supervisor asks whether it is ready,
   degraded or failing: connections to it wait until it is ready, and repeated
-  failures restart it under the same policy. Native and WebAssembly capsules
-  answer it alike.
-- **Kind**: `app`, `launcher`, `service` or `driver`. The kind only limits what
-  may be asked for (only a driver may need a device); it adds no mechanism.
+  failures restart it under the same policy. Native, WebAssembly and `vm`
+  capsules answer it alike; a guest answers through its agent.
+- **Kind**: `app`, `launcher`, `service`, `driver` or `vm`. The kind only
+  limits what may be asked for (only a driver, or a `vm` for its guest, may
+  need a device, and only a `vm` may create virtual machines, planned for
+  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines)); it adds no
+  mechanism.
 
 The manifest is a ceiling, not a grant. A capsule receives the intersection of
 its manifest, its profile and what the user picks in the powerbox, as handles
@@ -83,7 +86,12 @@ system above the base, the same format on a server, a laptop and a kiosk.
   trust on top, with verified publishers and review (roadmap item 27). A
   profile may fix the list instead, for a managed device, or narrow it per
   user, as below. Drivers stay with the owner, as
-  [below](#drivers-as-capsules).
+  [below](#drivers-as-capsules). Software built for another system that the
+  user opens from outside any source, such as a `.deb` or an OCI image
+  ([item 28](roadmap.md#on-top-of-the-base)), is a local package: signed by a
+  key of that machine, used only there and run only inside a guest of its
+  own. It skips the transparency log because it is never published; a source
+  that republishes such software ships ordinary packages.
 - **Users**: a section per user may narrow, never widen, the rest of the
   profile: the hours the machine may be used, which capsules may run, which
   protocols and rights each may receive (so a tool loses only the parts it
