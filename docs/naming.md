@@ -88,7 +88,7 @@ in full. Waves of the staged rollout happen inside `stable`.
 | Name | What it is |
 |------|------------|
 | base | the signed A/B image: kernel, drivers and system services ([updates](updates.md)) |
-| capsule | a running unit above the base; kind `app`, `launcher`, `service` or `driver` ([capsules](capsules.md)) |
+| capsule | a running unit above the base; kind `app`, `launcher`, `service`, `driver` or `vm` ([capsules](capsules.md)) |
 | package | how a capsule is distributed: a signed manifest listing blobs by hash |
 | profile | the signed configuration that decides which capsules run and how they connect |
 | route, session | who serves each protocol to whom, and the tree a login starts |

@@ -30,15 +30,17 @@ pub struct Part {
     pub attributes: u64,
 }
 
-/// Fills `entries` with `parts`, in the order of [`KINDS`], each on an
-/// [`ALIGN`] boundary from the first, and answers where each starts and the
-/// fewest blocks a disk needs to hold them and the backup table, so that on a
-/// disk of exactly that size the last partition ends on the last usable
-/// block. `None` for an empty partition or a size that overflows.
-pub fn table(
-    entries: &mut [u8; TABLE],
-    parts: &[Part; PARTITIONS],
-) -> Option<([u64; PARTITIONS], u64)> {
+/// Fills `entries` with `parts`, the first of [`KINDS`] in their order (all
+/// five on an installed disk, the ESP and base slot A on an install image),
+/// each on an [`ALIGN`] boundary from the first, and answers where each
+/// starts and the fewest blocks a disk needs to hold them and the backup
+/// table, so that on a disk of exactly that size the last partition ends on
+/// the last usable block. `None` for no parts, more than [`KINDS`], an empty
+/// partition or a size that overflows.
+pub fn table(entries: &mut [u8; TABLE], parts: &[Part]) -> Option<([u64; PARTITIONS], u64)> {
+    if parts.is_empty() || parts.len() > PARTITIONS {
+        return None;
+    }
     entries.fill(0);
     let mut starts = [0; PARTITIONS];
     let mut end = ALIGN;
