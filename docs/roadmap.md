@@ -234,28 +234,48 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); core scheduling, so SMT siblings come online running threads of only one process at a time; time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
+**Two ways to bring programs, and no others.** adkos emulates no other
+system: no POSIX layer, no Linux or Windows ABI, no `libc` underneath. A
+program comes either as Rust built for adkos or as WebAssembly built for WASI.
+Both start once the stable IDL of item 6 and the capsule work of item 14 are
+done, Rust's standard library first, since the WebAssembly runtime builds on
+it.
+
+**Rust's standard library.** A Rust target for adkos whose `std` is written on
+the base's protocols, so that a crate using `std::fs`, `std::net`, `std::time`,
+`std::io` or `std::env` builds with `cargo` unchanged, and `std::thread` once
+the base has threads in user space. It keeps the capability model: paths
+resolve only inside the directories the capsule was granted, as there is no
+global namespace; `std::process` starts programs through `launch`, passing
+handles explicitly; and what has no meaning on adkos returns an `Unsupported`
+error instead of being emulated. The target is proposed upstream to Rust, so
+it comes with the toolchain, and `adk new` uses it.
+
 **WebAssembly capsule.** The project ships and maintains one reference
 capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
 (Preview 2, the component model) unchanged, so a program written in Rust, C or
 any language that targets WASI runs on adkos, and on every architecture it
-supports, without a port. It starts once the stable IDL of item 6 and the
-capsule work of item 14 are done:
+supports, without a port. It aims to be as fast and as compatible as the best
+WASI runtimes elsewhere:
 
 - The runtime is [Wasmtime](https://wasmtime.dev), written in Rust and fuzzed
   continuously, taken at its latest stable version through `cargo vet`, and
-  embedded through its minimal platform layer for systems without Rust's
-  standard library, on top of the user library.
+  built on adkos's `std` with Wasmtime's own platform layer for systems other
+  than Unix and Windows.
 - Every WASI interface is served by an adkos capability the capsule holds:
   files and directories by handles that the manifest or the powerbox grants,
   sockets by the socket service, clocks and randomness by the kernel. A
   program reaches nothing it was not granted, and the runtime adds no ambient
   authority of its own.
-- Modules are compiled to native code when their package is installed, with
-  every page written first and then made executable, never both at once, as
-  W^X requires.
+- Modules are compiled to native code by Cranelift, Wasmtime's optimising
+  compiler, when their package is installed, with every page written first and
+  then made executable, never both at once, as W^X requires.
+- Bulk reads and writes go through the same lanes as native programs, so a
+  WASI program pays no extra copy for its I/O.
 
-**Exit**: items 15 to 18 done; the WebAssembly capsule passes the official WASI
-test suite in CI; the signed image boots on every platform of the table and passes
+**Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
+library tests that apply to it in CI; the WebAssembly capsule passes the
+official WASI test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
 server scenarios, with its drivers' DMA through SMMUv3; KVM, Firecracker and Cloud Hypervisor
@@ -283,5 +303,4 @@ measured on them and recorded; no critical debt is open.
 24. The rest of the `adk` tool, on top of the minimal version of item 14: the host simulator, `sign` and the other commands designed in [developing](developers.md); the capsule lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
 25. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
 26. Second and third architectures on hardware: `aarch64`, already in QEMU from stages 2 and 3, with Devicetree beside ACPI, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target) (UEFI firmware, GIC, generic timer, PL011 serial, PSCI, SMMUv3), with pointer authentication and branch target identification; then `riscv64` (SBI, PLIC and AIA, the RISC-V IOMMU).
-27. A minimal POSIX layer as an optional capsule outside the base: an API for porting C and Rust programs (files, sockets, time, and threads once the base has threads in user space), translated to the base's protocols and confined to the capsule's capabilities. It is not Linux, emulates no Linux ABI or system calls, and adds no `fork`, signals or global namespace to the base ([left out on purpose](FOUNDATIONS.md#native-applications)).
-28. The official store, used from the shell first: the base shell searches, installs, updates, rolls back and removes apps with the actions of `pkg` ([shell](shell.md#packages-and-adk)), with no other tool and no desktop, and a graphical store comes later as a capsule without privileges over the protocol that `pkg` uses. The official source is the one the default profile names, run by the project on its own servers, where anyone who passes publisher verification (below) may publish. It is never the only one allowed: by default any user installs apps and adds other sources, with a warning, since every capsule is isolated, and a profile may fix the list, as a managed device or a future parental control does ([profiles](capsules.md#profiles)). One app has one listing: publishers pass a verification, designed with this item, that at least proves their domain or code host account, as Flathub does, and they pay nothing; short names are unique, generic words belong to no one, a person decides on a name close to an existing one, and an installed app follows its identifier and key, never its name again. The store runs the automatic checks and a person reviews what they cannot catch, as [updates](updates.md#for-developers) says. Closed source apps are allowed and labelled as the publisher's binary.
+27. The official store, used from the shell first: the base shell searches, installs, updates, rolls back and removes apps with the actions of `pkg` ([shell](shell.md#packages-and-adk)), with no other tool and no desktop, and a graphical store comes later as a capsule without privileges over the protocol that `pkg` uses. The official source is the one the default profile names, run by the project on its own servers, where anyone who passes publisher verification (below) may publish. It is never the only one allowed: by default any user installs apps and adds other sources, with a warning, since every capsule is isolated, and a profile may fix the list, as a managed device or a future parental control does ([profiles](capsules.md#profiles)). One app has one listing: publishers pass a verification, designed with this item, that at least proves their domain or code host account, as Flathub does, and they pay nothing; short names are unique, generic words belong to no one, a person decides on a name close to an existing one, and an installed app follows its identifier and key, never its name again. The store runs the automatic checks and a person reviews what they cannot catch, as [updates](updates.md#for-developers) says. Closed source apps are allowed and labelled as the publisher's binary.
