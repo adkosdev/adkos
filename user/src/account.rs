@@ -51,6 +51,7 @@ pub const fn reason(failure: Failure) -> &'static str {
             "boot options keep the tpm secret: remove them or type the recovery code"
         }
         Failure::Reseal => "tpm changed, the disk recovery code seals the disk again",
+        Failure::FirstUnlock => "first unlock, set a password",
         _ => "unknown failure",
     }
 }

@@ -1427,6 +1427,24 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
     Ok(())
 }
 
+/// Bob's first unlock: a wrong code is refused, and the right one lets him
+/// set his own password and shows him his recovery key.
+fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(&format!(
+        "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
+    ))?;
+    for line in [
+        "password for bob:",
+        "error: wrong password",
+        "first unlock: your own password for bob:",
+        "unlocked bob",
+    ] {
+        session.expect(&says(line))?;
+    }
+    shown_code(session, &says("recovery key "), 49).map(drop)
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
@@ -1538,21 +1556,28 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 
 /// Creating an account takes the disk password or the disk recovery code,
 /// and removing one also its own password; anything else is refused and
-/// logged by `users`.
+/// logged by `users`. The owner gets only a one-use code: the user sets
+/// their own password at the first unlock, and the code opens nothing after.
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial("set /user/ana/plans secret plans\r")?;
     session.type_serial(&format!(
-        "do /user/bob create\rswordfish\rbobpass1\rbobpass1\rdo /user/bob create\r{code}\rbobpass1\rbobpass1\r"
+        "do /user/bob create\rswordfish\rdo /user/bob create\r{code}\r"
     ))?;
-    session.type_serial(
-        "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
-    )?;
     for line in [
         "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
         "error: wrong password",
         "created bob",
+    ] {
+        session.expect(&says(line))?;
+    }
+    let first = shown_code(session, &says("first unlock code "), 49)?;
+    claims_a_new_account(session, &first)?;
+    session.type_serial(
+        "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
+    )?;
+    for line in [
         "> get /user/ana/plans",
         "error: locked",
         "exited code=1",
@@ -1564,6 +1589,11 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     session.sees("says shout was given no file")?;
     session.sees("adkos: process 18 says users create bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users create bob proof accepted")?;
+    session.type_serial(&format!(
+        "do /user/bob unlock\r{first}\rdo /user/bob recover\r{first}\rbobpass9\rbobpass9\r"
+    ))?;
+    session.expect(&says("error: wrong password"))?;
+    session.expect(&says("error: wrong password"))?;
     session.type_serial(&format!(
         "do /user/bob remove\rbobpass2\rdo /user/bob remove\r{DISK_PASSWORD}\r"
     ))?;
@@ -1645,10 +1675,13 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
         return Err("the secure boot key changed on the same tpm".into());
     }
     again.sees("adkos: process 9 says shell ready")?;
-    again.type_serial(&format!(
-        "do /user/dan create\r{DISK_PASSWORD}\rdanpass11\rdanpass11\r"
-    ))?;
+    again.type_serial(&format!("do /user/dan create\r{DISK_PASSWORD}\r"))?;
     again.expect("adkos: process 9 says created dan")?;
+    let once = shown_code(&mut again, "adkos: process 9 says first unlock code ", 49)?;
+    again.type_serial(&format!(
+        "do /user/dan unlock\r{once}\rdanpass11\rdanpass11\r"
+    ))?;
+    again.expect("adkos: process 9 says unlocked dan")?;
     let dan = shown_code(&mut again, "adkos: process 9 says recovery key ", 49)?;
     for secret in ["hunter43", DISK_PASSWORD, "danpass11"] {
         again.reject(secret)?;
@@ -1882,7 +1915,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/eve create\rhunter2\rhunter2\rhunter2\r")?;
+    session.type_serial("do /user/eve create\rhunter2\r")?;
     session.expect("adkos: process 9 says to create eve, the disk password or recovery code:")?;
     session.expect("adkos: process 9 says error: wrong password")?;
     if !qemu::has_tpm() {
