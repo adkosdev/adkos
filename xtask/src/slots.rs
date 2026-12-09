@@ -2,17 +2,13 @@ use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use adkos_gpt::{
-    BLOCK, DATA, Disk, ESP, Layout, Partition, SLOT, STAGING, Slot, TABLE_BUFFER, Table,
-};
+use adkos_gpt::{BLOCK, Disk, ESP, Partition, Slot, TABLE_BUFFER, Table, installed};
 
 use crate::Result;
 use crate::build::{INITRD_PATH, KERNEL_PATH, LOADER_PATH, RELEASE_PATH, SIGNATURE_PATH};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-2\0\0\0\0";
 const KERNEL_AT: usize = 4096;
-const ENTRIES: usize = 128;
-const ALIGN: u64 = 2048;
 /// The unique GUIDs of an installed test disk's partitions, in order.
 const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
     *b"adkos-part-esp\0\0",
@@ -21,8 +17,6 @@ const INSTALLED_UNIQUE: [[u8; 16]; 5] = [
     *b"adkos-part-stage",
     *b"adkos-part-data\0",
 ];
-/// The staging partition's size: 4 MiB.
-const STAGING_BLOCKS: u64 = 8192;
 
 /// The image of a base slot (`adkos-slot-2`): a header with the lengths and
 /// the release record, the signature at byte 512, then the kernel, the
@@ -98,45 +92,36 @@ impl Disk for File {
 /// small; the file is sparse.
 pub fn write_installed_disk(path: &Path, esp: &Path, volume: &[u8]) -> Result {
     let base = image(esp)?;
-    let slot_blocks = blocks(&base).next_multiple_of(ALIGN);
+    let slot_blocks = blocks(&base).next_multiple_of(installed::ALIGN);
     let confirmed = Slot {
         priority: 1,
         tries: 0,
         successful: true,
         trying: false,
     };
-    let partitions = [
-        (ESP, u64::from(crate::fat::SECTORS), 0),
-        (SLOT, slot_blocks, confirmed.attributes(0)),
-        (SLOT, slot_blocks, 0),
-        (STAGING, STAGING_BLOCKS, 0),
-        (DATA, blocks(volume), 0),
+    let sizes = [
+        u64::from(crate::fat::SECTORS),
+        slot_blocks,
+        slot_blocks,
+        installed::STAGING_BLOCKS,
+        blocks(volume),
     ];
-    let mut entries = vec![0; ENTRIES * 128];
-    let mut starts = Vec::new();
-    let mut first = ALIGN;
-    for (index, (kind, size, attributes)) in partitions.into_iter().enumerate() {
-        if size == 0 {
-            return Err("an installed disk partition is empty".into());
-        }
-        adkos_gpt::entry(
-            &mut entries,
-            index,
-            kind,
-            INSTALLED_UNIQUE[index],
-            (first, first + size - 1),
-            attributes,
-        )
-        .ok_or("cannot add a partition")?;
-        starts.push(first);
-        first = (first + size).next_multiple_of(ALIGN);
-    }
-    let mut disk = Sparse::create(path, first + 64)?;
+    let attributes = [0, confirmed.attributes(0), 0, 0, 0];
+    let parts = core::array::from_fn(|index| installed::Part {
+        blocks: sizes[index],
+        unique: INSTALLED_UNIQUE[index],
+        attributes: attributes[index],
+    });
+    let mut entries = [0; installed::TABLE];
+    let (starts, size) =
+        installed::table(&mut entries, &parts).ok_or("cannot lay out an installed disk")?;
+    let mut disk = Sparse::create(path, size)?;
     let esp_image = crate::fat::image(esp, u32::try_from(starts[0])?)?;
     disk.fill(starts[0], &esp_image)?;
     disk.fill(starts[1], &base)?;
     disk.fill(starts[4], volume)?;
-    seal_disk(&mut disk, &entries, *b"adkos-installed\0")
+    installed::seal(&mut disk, &entries, *b"adkos-installed\0").ok_or("cannot seal the table")?;
+    Ok(())
 }
 
 /// Writes the ESP image of `esp` again into the installed disk at `path`,
@@ -278,37 +263,6 @@ impl Disk for Sparse {
     }
 }
 
-/// Writes both copies of the GPT holding `entries`, and the protective MBR.
-fn seal_disk(disk: &mut impl Disk, entries: &[u8], guid: [u8; 16]) -> Result {
-    let last = disk.last_block();
-    let tables = entries.len().div_ceil(BLOCK) as u64;
-    for (current, alternate, at) in [(1, last, 2), (last, 1, last - tables)] {
-        let layout = Layout {
-            current,
-            alternate,
-            first_usable: 2 + tables,
-            last_usable: last - tables - 1,
-            entries: at,
-            disk: guid,
-        };
-        let mut header = [0; BLOCK];
-        adkos_gpt::seal(&layout, &mut header, entries).ok_or("cannot seal the table")?;
-        if !(disk.write(current, &header) && disk.write(at, entries)) {
-            return Err("table does not fit".into());
-        }
-    }
-    let mut mbr = [0; BLOCK];
-    mbr[446 + 4] = 0xee;
-    mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
-    mbr[446 + 12..446 + 16]
-        .copy_from_slice(&u32::try_from(last.min(u64::from(u32::MAX)))?.to_le_bytes());
-    mbr[510..].copy_from_slice(&[0x55, 0xaa]);
-    if !disk.write(0, &mbr) {
-        return Err("cannot write the protective MBR".into());
-    }
-    Ok(())
-}
-
 pub fn states(path: &Path) -> Result<Vec<Slot>> {
     let bytes = fs::read(path)?;
     let mut disk = File(
@@ -346,6 +300,7 @@ pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adkos_gpt::{DATA, SLOT, STAGING};
 
     /// A temporary directory holding an ESP with a base, removed on drop.
     struct Scratch(std::path::PathBuf);
@@ -439,7 +394,7 @@ mod tests {
         assert!(
             partitions
                 .iter()
-                .all(|partition| partition.first % ALIGN == 0)
+                .all(|partition| partition.first % installed::ALIGN == 0)
         );
         let [esp, slot_a, slot_b, _, data] = &partitions[..] else {
             return Err("five partitions".into());

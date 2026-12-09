@@ -23,6 +23,9 @@ with a protective MBR, the same on x86-64 and AArch64:
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt3`), as on a whole disk today |
 
+`libs/gpt`'s `installed` module lays out this table and writes it with the
+protective MBR, for `cargo xtask` and the installer alike.
+
 The loader looks for the slots, the staging partition and the data partition
 on the disk it was started from (done for the slots), which closes the gap
 where the slot disk was not tied to the loader's disk. Every partition type is a GUID of adkos's
