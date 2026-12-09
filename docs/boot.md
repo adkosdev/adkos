@@ -484,7 +484,17 @@ stick that has a reports zone, expects every check, a summary without
 failures, `report saved`, the summary on the console and then `shell ready`,
 checks that `files` and `users` never ran, and reads the report back from
 the stick's image with `adkos_report::parse`, expecting the header, every
-check passed and the log.
+check passed and the log. It keeps the report as `target/reports/selftest.txt`, and
+`ci-full` uploads it as the artifact `selftest-report-<profile>`.
+
+`cargo xtask report <before> <after>` compares two summaries, each a report
+saved from a stick or a serial console log (`adkos_report::from_console`
+takes the last summary between the marks). It prints each key whose value
+differs, or that only one has, as `section.key: before -> after`, and
+fails when a change is worse (`Change::is_worse`): a check that passed and
+no longer does, more failed checks, or a time in milliseconds (a key ending
+in `-ms`) more than 25 % longer. Times only compare boots of the same
+machine.
 
 ## Boot screen
 

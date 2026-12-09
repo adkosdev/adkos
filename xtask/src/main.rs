@@ -10,6 +10,7 @@ mod fat;
 mod guarantees;
 mod idl;
 mod qemu;
+mod report;
 mod scenarios;
 mod size;
 mod slots;
@@ -26,6 +27,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
+       cargo xtask report <before> <after>
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -63,6 +65,10 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
+  report     compare the summaries of two test mode reports, each a report
+             saved from a stick or a serial console log; fails if a check
+             stopped passing, more checks failed or a time grew by more
+             than 25 %
   ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
@@ -101,12 +107,8 @@ fn execute(args: &[String]) -> Result {
         let allowed = |arg: &str| {
             arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
         };
-        let semver_checks_its_own_options = command == Some("semver");
-        let checked: &[String] = if semver_checks_its_own_options {
-            &[]
-        } else {
-            options
-        };
+        let checks_its_own_options = matches!(command, Some("semver" | "report"));
+        let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
@@ -137,6 +139,7 @@ fn execute(args: &[String]) -> Result {
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(options),
+        Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
             ci_fast()?;

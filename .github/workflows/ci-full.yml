@@ -100,6 +100,13 @@ jobs:
       - run: cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
         env:
           ADKOS_REQUIRE_TOOLS: "1"
+      # The test mode report of the boot, to compare with `cargo xtask report`.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selftest-report-${{ matrix.profile }}
+          path: target/reports/
+          if-no-files-found: ignore
 
   # Only this profile builds the kernel with sanitizer instrumentation, so
   # only it shows a change that breaks the loading or the boot of that image.

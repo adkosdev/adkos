@@ -90,3 +90,61 @@ fn reads_a_summary_without_a_log_and_refuses_other_text() {
     assert_eq!(parse("adkos: machine QEMU\n"), None);
     assert_eq!(parse("adkos-report-text 2\n"), None);
 }
+
+#[test]
+fn takes_the_last_summary_from_a_serial_log() {
+    let log = "adkos: process 19 says --- adkos report begin ---\n\
+        adkos: process 19 says adkos-report-text 1\n\
+        adkos: process 19 says --- adkos report end ---\n\
+        adkos: hello\n\
+        adkos: process 19 says --- adkos report begin ---\n\
+        adkos: process 19 says adkos-report-text 1\n\
+        adkos: process 19 says [checks]\n\
+        adkos: process 19 says heap=ok\n\
+        adkos: process 19 says --- adkos report end ---\n";
+    let text = from_console(log).unwrap();
+    assert_eq!(text, "adkos-report-text 1\n[checks]\nheap=ok\n");
+    assert_eq!(
+        from_console("adkos: process 19 says --- adkos report begin ---\n"),
+        None
+    );
+    assert_eq!(from_console("adkos: hello\n"), None);
+}
+
+#[test]
+fn lists_what_changed_and_flags_what_got_worse() {
+    let before = "adkos-report-text 1\n[header]\ncommit=aaa\n[checks]\nheap=ok\nstress=ok\n\
+        [totals]\nfailed=0\ntime-ms=1000\n";
+    let after = "adkos-report-text 1\n[header]\ncommit=bbb\n[checks]\nheap=failed\n\
+        [totals]\nfailed=1\ntime-ms=1300\n[usb]\nports=8\n";
+    let changes = compare(&parse(before).unwrap(), &parse(after).unwrap());
+    let shown: Vec<(&str, Option<&str>, Option<&str>, bool)> = changes
+        .iter()
+        .map(|change| (change.key, change.before, change.after, change.is_worse()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("commit", Some("aaa"), Some("bbb"), false),
+            ("heap", Some("ok"), Some("failed"), true),
+            ("stress", Some("ok"), None, true),
+            ("failed", Some("0"), Some("1"), true),
+            ("time-ms", Some("1000"), Some("1300"), true),
+            ("ports", None, Some("8"), false),
+        ]
+    );
+}
+
+#[test]
+fn a_time_within_the_margin_or_a_fixed_check_is_not_worse() {
+    let change = |section, key, before, after| Change {
+        section,
+        key,
+        before: Some(before),
+        after: Some(after),
+    };
+    assert!(!change("totals", "time-ms", "1000", "1250").is_worse());
+    assert!(!change("checks", "heap", "failed", "ok").is_worse());
+    assert!(!change("totals", "failed", "2", "1").is_worse());
+    assert!(!change("header", "commit", "1", "999").is_worse());
+}

@@ -243,3 +243,99 @@ fn split_at_log(rest: &str) -> (&str, &str) {
         None => (rest.strip_suffix("\n[log]").unwrap_or(rest), ""),
     }
 }
+
+/// The summary the last pair of `BEGIN` and `END` marks in a serial
+/// console log holds, as report text, or `None` without both. Each line
+/// between them is taken after its first ` says `, the prefix the kernel
+/// gives a program's line.
+#[must_use]
+pub fn from_console(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let begin = lines.iter().rposition(|line| line.ends_with(BEGIN))?;
+    let length = lines
+        .get(begin..)?
+        .iter()
+        .position(|line| line.ends_with(END))?;
+    let mut text = String::new();
+    for line in lines.get(begin..)?.get(1..length)? {
+        let body = line.split_once(" says ").map_or(*line, |(_, body)| body);
+        text.push_str(body);
+        text.push('\n');
+    }
+    Some(text)
+}
+
+/// A difference between two summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change<'a> {
+    pub section: &'a str,
+    pub key: &'a str,
+    /// The value in the first summary, `None` if it lacks the key.
+    pub before: Option<&'a str>,
+    /// The value in the second summary, `None` if it lacks the key.
+    pub after: Option<&'a str>,
+}
+
+/// How much longer a time may get before a change counts as worse, in
+/// percent of the time before.
+pub const SLOWER_PERCENT: u64 = 25;
+
+impl Change<'_> {
+    /// Whether the change is a regression: a check that was `ok` and no
+    /// longer is, more failed checks, or a time in milliseconds (a key
+    /// ending in `-ms`) more than `SLOWER_PERCENT` longer.
+    #[must_use]
+    pub fn is_worse(&self) -> bool {
+        let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
+        match (self.section, number(self.before), number(self.after)) {
+            ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
+            ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
+            (_, Some(before), Some(after)) if self.key.ends_with("-ms") => {
+                after.saturating_mul(100) > before.saturating_mul(100 + SLOWER_PERCENT)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Every key whose value differs between the summaries `before` and
+/// `after`, or that only one has: those of `before` in its order, then
+/// those only `after` has.
+#[must_use]
+pub fn compare<'a>(before: &Parsed<'a>, after: &Parsed<'a>) -> Vec<Change<'a>> {
+    let fields = |parsed: &Parsed<'a>| -> Vec<(&'a str, &'a str, &'a str)> {
+        parsed
+            .sections
+            .iter()
+            .flat_map(|(section, fields)| fields.iter().map(|&(key, value)| (*section, key, value)))
+            .collect()
+    };
+    let (first, second) = (fields(before), fields(after));
+    let find = |list: &[(&'a str, &'a str, &'a str)], section: &str, key: &str| {
+        list.iter()
+            .find(|entry| entry.0 == section && entry.1 == key)
+            .map(|entry| entry.2)
+    };
+    let mut changes: Vec<Change<'a>> = first
+        .iter()
+        .map(|&(section, key, value)| Change {
+            section,
+            key,
+            before: Some(value),
+            after: find(&second, section, key),
+        })
+        .filter(|change| change.before != change.after)
+        .collect();
+    changes.extend(
+        second
+            .iter()
+            .filter(|entry| find(&first, entry.0, entry.1).is_none())
+            .map(|&(section, key, value)| Change {
+                section,
+                key,
+                before: None,
+                after: Some(value),
+            }),
+    );
+    changes
+}
