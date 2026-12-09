@@ -684,8 +684,10 @@ fn drivable(
     if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
-    for (_, _, pci) in hardware.iter().filter(|entry| is_disk(entry.0)) {
+    for (id, _, pci) in hardware.iter().filter(|entry| is_disk(entry.0)) {
         pci::allow_dma(platform, pci, false);
+        let (name, address) = (driver(*id, pci), Address(pci));
+        let _ = writeln!(platform, "adkos: driver {name} for {address} off");
     }
     hardware.retain(|&(id, _, _)| !is_disk(id));
     (hardware, 0, net)
@@ -908,10 +910,31 @@ fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
         let _ = writeln!(
             platform,
-            "adkos: pci {:02x}:{:02x}.{} {:04x}:{:04x} class={:04x}",
-            pci.bus, pci.device, pci.function, pci.vendor, pci.id, pci.class
+            "adkos: pci {} {:04x}:{:04x} class={:04x}",
+            Address(pci),
+            pci.vendor,
+            pci.id,
+            pci.class
         );
     }
+}
+
+/// A PCI function's address as a log line gives it: `bus:device.function`.
+struct Address<'a>(&'a process::Pci);
+
+impl fmt::Display for Address<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pci = self.0;
+        write!(
+            formatter,
+            "{:02x}:{:02x}.{}",
+            pci.bus, pci.device, pci.function
+        )
+    }
+}
+
+const fn yes(answer: bool) -> &'static str {
+    if answer { "yes" } else { "no" }
 }
 
 /// The services to start, with their process ids. `install` runs as
@@ -1269,25 +1292,23 @@ fn protect(
     console: bool,
 ) -> (usize, Vec<(u32, u32)>) {
     let mut isolated = 0_usize;
-    for (_, _, pci) in hardware {
-        if platform.isolate(pci) {
+    for (id, _, pci) in hardware {
+        let own_domain = platform.isolate(pci);
+        if own_domain {
             isolated = isolated.saturating_add(1);
         }
+        let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
+        let _ = writeln!(
+            platform,
+            "adkos: driver {name} for {address} process={id} isolated={alone}"
+        );
         let allowed = platform.allows_dma(pci);
         pci::allow_dma(platform, pci, allowed);
         if allowed && platform.only_relaxed(pci) {
-            let _ = writeln!(
-                platform,
-                "adkos: dma only in test mode for {:02x}:{:02x}.{}",
-                pci.bus, pci.device, pci.function
-            );
+            let _ = writeln!(platform, "adkos: dma only in test mode for {address}");
         }
         if !allowed {
-            let _ = writeln!(
-                platform,
-                "adkos: dma refused for {:02x}:{:02x}.{}",
-                pci.bus, pci.device, pci.function
-            );
+            let _ = writeln!(platform, "adkos: dma refused for {address}");
         }
     }
     probe_isolation(platform, functions);
@@ -1314,13 +1335,12 @@ fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
     else {
         return;
     };
-    let answer = |passed: bool| if passed { "yes" } else { "no" };
     let _ = match platform.probe_isolation(probe) {
         Some((allowed, blocked)) => writeln!(
             platform,
             "adkos: iommu mapped dma={} stray dma blocked={}",
-            answer(allowed),
-            answer(blocked)
+            yes(allowed),
+            yes(blocked)
         ),
         None => writeln!(platform, "adkos: iommu probe unavailable"),
     };
@@ -2073,6 +2093,10 @@ mod tests {
             assert_eq!((driven.len(), blocks), (disks, disks));
             assert_eq!(platform.config[&command], decoding);
             assert_eq!(platform.dma == DmaRules::Relaxed, mode == Mode::SelfTest);
+            let off = platform
+                .console
+                .contains("adkos: driver block for 00:02.0 off");
+            assert_eq!(off, mode != Mode::Normal);
         }
     }
 
@@ -2906,6 +2930,11 @@ mod tests {
                     .console
                     .contains("dma only in test mode for 00:04.0"),
                 allowed
+            );
+            assert!(
+                platform
+                    .console
+                    .contains("adkos: driver xhci for 00:04.0 process=17 isolated=")
             );
         }
     }

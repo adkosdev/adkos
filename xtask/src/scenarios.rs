@@ -1248,7 +1248,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 }
 
 /// Whether `report` is in the report format, names the build and the
-/// machine, has every check passed and ends with the boot log.
+/// machine, has every check passed, lists the devices with their drivers
+/// (the stick's controller isolated, the disk off) and the display as
+/// missing one, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
         return false;
@@ -1270,6 +1272,11 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("checks", "stress") == Some("ok")
         && field("totals", "checks") == Some("6")
         && field("totals", "failed") == Some("0")
+        && field("devices", "00:03.0")
+            == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
+        && field("devices", "00:05.0").is_some_and(|disk| disk.ends_with("driver=block off"))
+        && field("missing", "00:01.0").is_some_and(|display| display.starts_with("display: "))
+        && field("missing", "00:03.0").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
 }
 

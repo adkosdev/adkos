@@ -15,8 +15,11 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod devices;
 #[cfg(test)]
 mod tests;
+
+pub use devices::{Device, Support, devices, kind};
 
 /// The first line of every report.
 pub const FIRST_LINE: &str = "adkos-report-text 1";
@@ -67,6 +70,11 @@ pub enum Section {
     /// The keys of `TOTALS_KEYS`: how many checks ran, how many failed and
     /// the milliseconds since the timer started.
     Totals,
+    /// Each PCI function by its address: its ids, class, kind and driver.
+    Devices,
+    /// Each PCI function no driver took, by its address, with what the base
+    /// offers for its kind.
+    Missing,
 }
 
 impl Section {
@@ -77,16 +85,19 @@ impl Section {
             Self::Header => "header",
             Self::Checks => "checks",
             Self::Totals => "totals",
+            Self::Devices => "devices",
+            Self::Missing => "missing",
         }
     }
 
     /// Whether the section may hold `key`. A check is named in lowercase
-    /// letters, digits and `-`.
+    /// letters, digits and `-`, a device by its PCI address, as `00:1f.3`.
     #[must_use]
     pub fn allows(self, key: &str) -> bool {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
+            Self::Devices | Self::Missing => devices::is_address(key),
             Self::Checks => {
                 !key.is_empty()
                     && key.bytes().all(|byte| {

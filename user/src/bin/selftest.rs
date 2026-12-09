@@ -109,7 +109,8 @@ enum Saving {
     Report(Fault),
 }
 
-/// The summary of this boot: the header, each check, then the totals.
+/// The summary of this boot: the header, each check, the totals, then the
+/// devices and those without a driver.
 /// A key a section does not allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
@@ -134,7 +135,24 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let _ = summary.field("checks", &format!("{}", tally.checks));
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
+    devices(&mut summary, &String::from_utf8_lossy(log));
     String::from(summary.text())
+}
+
+/// Adds each PCI function the kernel lists in `log` with its driver, then
+/// those without one and what the base offers for them.
+fn devices(summary: &mut Summary, log: &str) {
+    let devices = adkos_report::devices(log);
+    let _ = summary.section(Section::Devices);
+    for device in &devices {
+        let _ = summary.field(device.address, &device.describe());
+    }
+    let _ = summary.section(Section::Missing);
+    for device in &devices {
+        if let Some(missing) = device.missing() {
+            let _ = summary.field(device.address, &missing);
+        }
+    }
 }
 
 /// Writes `summary` to the console, one line at a time, between the marks a
