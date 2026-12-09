@@ -621,9 +621,10 @@ const SELFTEST: u32 = 19;
 const REPORTS_COUNT: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci` and `net`, above their interrupt count, in
-/// test mode: `xhci` is then handed a channel to serve the reports zone of a
-/// USB stick on, and `net` asks for an address at once, to check the network.
+/// Set in the argument of `xhci`, `net` and `display`, above their interrupt
+/// count, in test mode: `xhci` is then handed a channel to serve the reports
+/// zone of a USB stick on, `net` asks for an address at once, to check the
+/// network, and `display` times its drawing.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
@@ -1251,7 +1252,7 @@ fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32
     arguments
 }
 
-/// The argument of `xhci` and `net`: their interrupt count, with
+/// The argument of `xhci`, `net` and `display`: their interrupt count, with
 /// [`TEST_MODE`] in test mode.
 fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
     let interrupts = interrupts as u64;
@@ -2833,6 +2834,45 @@ mod tests {
         assert_eq!((first.len(), shared), (2, 1));
         let selftest = u64::from(SHELL) | 2 << REPORTS_COUNT;
         assert!(platform.launched.contains(&(SELFTEST, selftest)));
+    }
+
+    #[test]
+    fn test_mode_names_the_display_and_gives_it_the_test_flag() {
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "display"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&files)),
+            program_keys: &[],
+            base_slot: 0,
+            display: Some(process::Display {
+                base: 0xc000_0000,
+                size: 0x1000,
+                width: 32,
+                height: 32,
+                stride: 32,
+                format: 0,
+            }),
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        };
+        start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        assert!(platform.launched.contains(&(DISPLAY, TEST_MODE)));
+        assert!(
+            platform
+                .console
+                .contains("adkos: driver display process=7\n")
+        );
     }
 
     #[test]

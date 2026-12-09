@@ -382,7 +382,8 @@ fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
 
 #[test]
 fn describes_the_screen_from_the_display_services_lines_alone() {
-    let log = "adkos: driver display process=7\n\
+    let log = "adkos: process 9 says adkos: driver display process=9\n\
+        adkos: driver display process=7\n\
         adkos: process 9 says display ok 9x9 rgb text=1x1 scale=9\n\
         adkos: process 7 says display ok 1920x1080 bgr text=187x46 scale=1 margin=24\n\
         adkos: process 7 says display timing paint-ms=20 redraw-ms=40 scroll-16-ms=160 x=1\n";

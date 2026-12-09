@@ -1,6 +1,5 @@
 //! The screen that the `display` service describes in a boot log.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -15,17 +14,19 @@ pub const DISPLAY_KEYS: [&str; 7] = [
     "scroll-16-ms",
 ];
 
+/// The kernel's line that names the `display` process, before its id.
+const NAMED: &str = "adkos: driver display process=";
+
 /// The screen's mode, pixel format, text grid and scale, and in test mode
 /// how many milliseconds painting it, drawing every cell and scrolling 16
 /// times took, from the lines of the process the kernel names as `display`.
 /// Only the keys of `DISPLAY_KEYS` are kept.
 #[must_use]
 pub fn display(log: &str) -> Vec<(&'static str, String)> {
-    let Some(prefix) = log.lines().find_map(|line| {
-        let process = line.strip_prefix("adkos: driver display process=")?;
-        let digits = !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit());
-        digits.then(|| format!("adkos: process {process} says display "))
-    }) else {
+    let Some(prefix) = log
+        .lines()
+        .find_map(|line| crate::said_by(line.strip_prefix(NAMED)?, "display"))
+    else {
         return Vec::new();
     };
     let mut fields = Vec::new();

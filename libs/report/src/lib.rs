@@ -237,6 +237,14 @@ pub struct Parsed<'a> {
     pub log: &'a str,
 }
 
+/// The prefix the kernel gives each line that process `process` writes,
+/// followed by `service` and a space: `adkos: process <id> says <service> `,
+/// or `None` when `process` is not a number.
+fn said_by(process: &str, service: &str) -> Option<String> {
+    let digits = !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| alloc::format!("adkos: process {process} says {service} "))
+}
+
 /// Reads `text` as a report, or `None` if it does not start with
 /// `FIRST_LINE`. Lines of the summary that are neither a section nor a
 /// field are skipped.

@@ -124,27 +124,20 @@ fn main(argument: u64) -> u64 {
         return 2;
     }
     let paint = clock().saturating_sub(start);
-    grid.write(
-        b"",
-        &mut Cells {
-            framebuffer: &mut framebuffer,
-            scale,
-            rows,
-        },
-    );
+    let mut cells = Cells {
+        framebuffer: &mut framebuffer,
+        scale,
+        rows,
+    };
+    if argument & TEST_MODE != 0 {
+        time_drawing(&mut cells, columns, paint);
+    }
+    grid.write(b"", &mut cells);
     let Some(line) = report(&framebuffer, &grid, scale) else {
         return 3;
     };
     if write(CONSOLE, line.as_bytes()).is_err() {
         return 3;
-    }
-    if argument & TEST_MODE != 0 {
-        let mut cells = Cells {
-            framebuffer: &mut framebuffer,
-            scale,
-            rows,
-        };
-        time_drawing(&mut cells, columns, paint);
     }
     let mut buffer = [0; MAX_MESSAGE];
     loop {
@@ -171,7 +164,7 @@ fn main(argument: u64) -> u64 {
 /// Logs how many milliseconds painting the whole screen took (`paint`),
 /// drawing every cell of the empty grid and scrolling it `SCROLLS` times, so
 /// a test mode report shows a console that got slower. What is drawn is the
-/// background alone, so nothing shows.
+/// background alone, before the cursor, so nothing shows.
 fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
     let blank = Cell {
         glyph: glyph(' '),

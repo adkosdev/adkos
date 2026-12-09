@@ -459,7 +459,8 @@ put first so that a value cut at 96 bytes keeps it
 names as `xhci` drivers and keeps only known words of them, so nothing a
 device wrote, such as its serial number or the first sector of a stick, is
 taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
-and the three times above (`adkos_report::display`), from the lines of the
+and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
+([Drivers in user space](#drivers-in-user-space); `adkos_report::display`), from the lines of the
 process the kernel names as `display` alone. `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
