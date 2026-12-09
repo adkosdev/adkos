@@ -168,6 +168,12 @@ Asked to install on a disk, it:
    partition encrypted and `users` seals it, as a scratch disk is
    formatted today.
 
+The first boot asks the same on every machine, laptop, desktop or server:
+the first user's name and password, which also opens the disk, always with
+the TPM. A server's generated disk secret, and a disk PIN apart from the
+first user's password for shared machines, come with the advanced install,
+a later screen of item 10.
+
 `files` never mounts a plain volume, every seal is made in the current
 format, and `users` stages Secure Boot on every boot with it off.
 
