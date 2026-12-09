@@ -36,7 +36,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   and no needless tricks. Comments only for documentation (`///`, `//!`) and
   `// SAFETY:`.
 - `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
-- Tests for every change.
+- Tests for every change. A new parser of untrusted input brings its fuzz
+  target in `fuzz/fuzz_targets/` and some seeds in `fuzz/seeds/<target>/`;
+  a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
+  `fuzz/regressions/<target>/` by the pull request that fixes it.
 - No new fixed limit, shortcut or temporary code without an entry in
   [Known debt](docs/debt.md#known-debt) that gives the reason and the stage
   that removes it.
