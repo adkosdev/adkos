@@ -113,8 +113,8 @@ fn execute(args: &[String]) -> Result {
     }
     build::prepare_keys()?;
     match command {
-        Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
-        Some("run") => qemu::Machine::new(build::system(profile)?)
+        Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
+        Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
         Some("test") => test(profile),
@@ -633,10 +633,11 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 9] = [
+const FUZZ_TARGETS: [&str; 10] = [
     "dns_answer",
     "fs_image",
     "net_frames",
+    "pci_config",
     "protocols",
     "ring_ops",
     "serve_block",

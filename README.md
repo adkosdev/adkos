@@ -169,7 +169,7 @@ sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools   # Debian, Ubuntu
 brew install qemu swtpm                                   # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
-cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the kernel log here (Ctrl-A X quits)
+cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 ```
 

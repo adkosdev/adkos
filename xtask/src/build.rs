@@ -127,7 +127,7 @@ const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg ka
     -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes";
 
 /// The kernel under KASAN: nightly, with `core` and `alloc` instrumented too.
-fn kasan_kernel() -> Result<PathBuf> {
+fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {
     let toolchain = std::env::var("ADKOS_NIGHTLY").unwrap_or_else(|_| "nightly".into());
     let target = target_directory().join("kasan");
     let mut command = Command::new("rustup");
@@ -144,6 +144,7 @@ fn kasan_kernel() -> Result<PathBuf> {
             "-Zbuild-std=core,alloc",
         ])
         .args(["--package", KERNEL.package, "--target", KERNEL.target])
+        .args(features)
         .arg("--target-dir")
         .arg(&target);
     run(&mut command).map_err(|error| {
@@ -281,14 +282,22 @@ pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
     Ok(adkos_sign::sign(&signing_seed()?, &message).ok_or(SIGNING_FAILED)?)
 }
 
-pub fn system(profile: Profile) -> Result<PathBuf> {
+/// Builds the system's ESP. With `serial_console`, for boot scenarios and
+/// `run`, the serial port is a full console outside test mode too; an image
+/// that ships is built without it.
+pub fn system(profile: Profile, serial_console: bool) -> Result<PathBuf> {
     let esp = target_directory().join("esp").join(profile.directory());
+    let features: &[&str] = if serial_console {
+        &["--features", "serial-console"]
+    } else {
+        &[]
+    };
     if esp.exists() {
         fs::remove_dir_all(&esp)?;
     }
     for artifact in [LOADER, KERNEL] {
         if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
-            install(&kasan_kernel()?, &esp.join(artifact.destination))?;
+            install(&kasan_kernel(features)?, &esp.join(artifact.destination))?;
             continue;
         }
         let mut command = cargo();
@@ -301,6 +310,9 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
         ]);
         if !matches!(profile, Profile::Debug) {
             command.arg("--release");
+        }
+        if artifact.package == KERNEL.package {
+            command.args(features);
         }
         let mut target = target_directory();
         if matches!(profile, Profile::Kasan) {

@@ -15,5 +15,10 @@ adkos-proto.workspace = true
 adkos-wire.workspace = true
 chacha20.workspace = true
 
+[features]
+# The serial port as a full console outside test mode, for boot scenarios
+# only; images that ship are built without it.
+serial-console = []
+
 [lints]
 workspace = true
