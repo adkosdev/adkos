@@ -84,8 +84,8 @@ pub const RELEASE_PCR: u32 = 14;
 /// The PCRs a secret is sealed to, in the order the TPM reports them: the
 /// loader the firmware ran, the Secure Boot state, the root key the loader
 /// measured, the boot options, the release index the loader read and PCR
-/// 15, which `users` caps after unsealing. PCRs 13 and 15 are sealed at
-/// their reset value.
+/// 15, which `users` caps after unsealing. PCR 15 is sealed at its reset
+/// value, and PCR 13 as the disk's mode leaves it (see [`options_pcr`]).
 pub const SEALED_PCRS: [u32; 6] = [
     BOOT_MANAGER,
     SECURE_BOOT,

@@ -1474,7 +1474,9 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("older disk format: install again"));
         }
-        let machine = if sealed.is_empty() {
+        let machine = if self.other_mode(slot_header) {
+            Err("boot options")
+        } else if sealed.is_empty() {
             self.release(sealed, &[])
         } else {
             self.ready(sealed).and(Err(PENDING))
@@ -1693,7 +1695,7 @@ impl Service {
             slot_list.push(slots::writer_slot(writer).ok_or("no memory")?);
         }
         if seal.mode != Mode::Strict {
-            slot_list.push(slots::mode_slot(mode_byte(seal.mode)));
+            slot_list.push(slots::mode_slot(seal.mode.value()).ok_or("no memory")?);
         }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
         slots::pack(seal.sealer, &seal.sealed, &slot_header).ok_or("too large")
@@ -1758,6 +1760,15 @@ impl Service {
         Ok(Answer::Resealed(resealed.secret.unwrap_or_default()))
     }
 
+    /// Whether this boot measured a mode other than the one the volume
+    /// `header` records, unauthenticated, to choose what to ask for: such a
+    /// boot is answered as one with options, whose secret the TPM keeps,
+    /// so the recovery code opens the disk but never seals it again.
+    fn other_mode(&mut self, header: &[u8]) -> bool {
+        self.boot_mode()
+            .is_ok_and(|mode| slots::recorded_mode(header) != Some(mode.value()))
+    }
+
     /// The mode this boot measured, `strict` without a TPM.
     fn boot_mode(&mut self) -> Result<Mode, Failure> {
         let Some(tpm) = self.tpm.as_mut() else {
@@ -1784,7 +1795,7 @@ impl Service {
             return Err("tampered");
         }
         let recorded = slots::authentic_mode(header, &opened.key).ok_or("tampered")?;
-        if recorded != mode_byte(self.boot_mode()?) {
+        if recorded != self.boot_mode()?.value() {
             return Err("tampered");
         }
         Ok((opened, OldSeal { sealed, writer }))
@@ -2016,7 +2027,7 @@ impl Service {
             writer,
             values: index,
         };
-        let recorded = slots::authentic_mode(slot_header, key)?;
+        let recorded = slots::authentic_mode(slot_header, key);
         let sealed = tpm
             .sealable()
             .and_then(|boot| same_mode(boot, recorded))
@@ -2696,21 +2707,16 @@ fn code(failure: Failure) -> account::Failure {
 /// value for `strict`, one extend with its mark for any other; a boot with
 /// options matches none.
 fn mode_of(hash: Hash, options: &[u8]) -> Result<Mode, Failure> {
-    [Mode::Strict, Mode::NoIommu]
+    Mode::ALL
         .into_iter()
         .find(|mode| adkos_tpm::options_pcr(hash, mode.mark()) == options)
         .ok_or("boot options")
 }
 
-/// The byte a volume header records for `mode`.
-fn mode_byte(mode: Mode) -> u8 {
-    u8::try_from(mode.value()).unwrap_or(u8::MAX)
-}
-
 /// `boot`, when it measured the mode the volume header `recorded`; a
 /// header can only be sealed again in its own mode.
-fn same_mode(boot: Sealable, recorded: u8) -> Result<Sealable, Failure> {
-    if mode_byte(boot.mode) == recorded {
+fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> {
+    if recorded == Some(boot.mode.value()) {
         Ok(boot)
     } else {
         Err("tampered")

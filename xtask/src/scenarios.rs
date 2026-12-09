@@ -1097,8 +1097,9 @@ fn boots_the_install_image(esp: &Path) -> Result {
 }
 
 /// The disk installed in `no-iommu` mode at `disk` opens with its password
-/// on its next boot; once its data partition says `strict`, the TPM keeps
-/// the secret and the recovery code does not seal it again in that mode.
+/// on its next boot; once its data partition says `strict`, the password is
+/// refused as it is with boot options, and the recovery code opens the disk
+/// without offering to seal it again in that mode.
 fn opens_and_refuses_another_mode(esp: &Path, disk: &Path, code: &str) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
@@ -1108,10 +1109,12 @@ fn opens_and_refuses_another_mode(esp: &Path, disk: &Path, code: &str) -> Result
     let mut session = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
     session.reject("measured into pcr 13")?;
     opens_the_disk(&mut session, DISK_PASSWORD)?;
-    session.expect(RESEAL_PROMPT)?;
-    session.type_serial(&format!("{code}\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
-    session.expect("adkos: process 9 says error: tampered")?;
-    session.reject("sealed again")
+    session.expect(
+        "adkos: process 9 says error: boot options keep the tpm secret: remove them or type the recovery code",
+    )?;
+    opens_the_disk(&mut session, code)?;
+    session.expect("adkos: process 9 says disk open")?;
+    session.reject(RESEAL_PROMPT)
 }
 
 /// Fails unless `target` holds the ESP of the install image at `image` and,

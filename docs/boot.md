@@ -1289,6 +1289,8 @@ than ASCII whitespace, and stops if the firmware refuses the measurement (`boot 
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
+A boot whose measured mode differs from the one the volume header records
+is answered the same way as one with options.
 It extends PCR 13 with `adkos install image` too when the slot it boots lies
 on a disk without a data partition (`install image measured into pcr 13`),
 so install mode never runs with the secret's PCRs, even on an installed disk

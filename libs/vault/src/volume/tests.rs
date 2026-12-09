@@ -335,8 +335,20 @@ fn the_mode_record_is_authenticated_and_strict_when_absent() {
     .unwrap();
     let without = encode(&KEY, core::slice::from_ref(&code)).unwrap();
     assert_eq!(authentic_mode(&without, &KEY), Some(0));
-    let header = encode(&KEY, &[code, mode_slot(1)]).unwrap();
+    let header = encode(&KEY, &[code.clone(), mode_slot(1).unwrap()]).unwrap();
     assert_eq!(authentic_mode(&header, &KEY), Some(1));
+    assert_eq!(recorded_mode(&header), Some(1));
+    let later = [MODE, VERSION + 1, 1, 0, 1].to_vec();
+    let not_understood = [
+        std::vec![code.clone(), later],
+        std::vec![code.clone(), mode_slot(1).unwrap(), mode_slot(1).unwrap()],
+        std::vec![code.clone(), mode_slot(0).unwrap()],
+        std::vec![code.clone(), record_slot(MODE, &[1, 1], 2).unwrap()],
+    ];
+    for slots in not_understood {
+        let header = encode(&KEY, &slots).unwrap();
+        assert_eq!(authentic_mode(&header, &KEY), None);
+    }
     assert_eq!(authentic_mode(&header, &[9; crate::KEY]), None);
     let mut forged = header.clone();
     let at = forged.len() - TAG - 1;

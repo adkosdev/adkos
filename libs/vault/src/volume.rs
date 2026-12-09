@@ -45,9 +45,10 @@ const WRITER: u8 = 7;
 /// The longest key name: a hash identifier and a SHA-512 digest.
 pub const MAX_WRITER: usize = 2 + 64;
 /// The kind of the slot that records the mode the machine was installed
-/// in ([modes](../../../docs/installer.md#modes)), one byte; a header
-/// without one records the `strict` mode, 0. Like [`BOOT`], it wraps no
-/// key.
+/// in ([modes](../../../docs/installer.md#modes)), one byte other than 0;
+/// a header without one records the `strict` mode, 0, and a header sealed
+/// without a TPM records none, since only the TPM says which mode booted.
+/// Like [`BOOT`], it wraps no key.
 const MODE: u8 = 8;
 
 /// What sealed the machine secret in a volume header, so that other
@@ -181,8 +182,8 @@ pub fn writer_slot(writer: &[u8]) -> Option<Vec<u8>> {
 /// A slot that records `mode`, the value of the mode the machine was
 /// installed in. The header's MAC covers it.
 #[must_use]
-pub fn mode_slot(mode: u8) -> Vec<u8> {
-    [MODE, VERSION, 1, 0, mode].to_vec()
+pub fn mode_slot(mode: u8) -> Option<Vec<u8>> {
+    record_slot(MODE, &[mode], 1)
 }
 
 fn record_slot(kind: u8, record: &[u8], max: usize) -> Option<Vec<u8>> {
@@ -228,19 +229,29 @@ pub fn authentic_writer<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
     authentic(header, key, WRITER)
 }
 
+/// The mode recorded in `header`, unauthenticated: use it only to choose
+/// what to ask for. See [`authentic_mode`].
+#[must_use]
+pub fn recorded_mode(header: &[u8]) -> Option<u8> {
+    let (slots, _) = parse(header)?;
+    let mut records = slots.iter().filter(|slot| slot.kind == MODE);
+    let Some(record) = records.next() else {
+        return Some(0);
+    };
+    match (records.next(), record.version, record.payload) {
+        (None, VERSION, &[mode]) if mode != 0 => Some(mode),
+        _ => None,
+    }
+}
+
 /// The mode recorded in `header`, `strict` (0) when it records none, once
 /// the header's MAC checks under the volume `key`; `None` for a forged
-/// header or a record that is not one byte.
+/// header, or a record this reader does not understand: of another
+/// version, repeated, not one byte, or 0, which only the absence of a
+/// record means.
 #[must_use]
 pub fn authentic_mode(header: &[u8], key: &Key) -> Option<u8> {
-    if !checks(header, key) {
-        return None;
-    }
-    match recorded(header, MODE) {
-        None => Some(0),
-        Some(&[mode]) => Some(mode),
-        Some(_) => None,
-    }
+    checks(header, key).then(|| recorded_mode(header)).flatten()
 }
 
 fn authentic<'h>(header: &'h [u8], key: &Key, kind: u8) -> Option<&'h [u8]> {
@@ -251,10 +262,15 @@ fn authentic<'h>(header: &'h [u8], key: &Key, kind: u8) -> Option<&'h [u8]> {
 
 /// Whether the MAC of `header` checks under the volume `key`.
 fn checks(header: &[u8], key: &Key) -> bool {
-    parse(header)
-        .and_then(|(_, body)| header.split_at_checked(body))
-        .and_then(|(signed, stored)| Some(tags_match(&mac(key, signed), stored.try_into().ok()?)))
-        .unwrap_or(false)
+    let Some((_, body)) = parse(header) else {
+        return false;
+    };
+    let Some((signed, stored)) = header.split_at_checked(body) else {
+        return false;
+    };
+    stored
+        .try_into()
+        .is_ok_and(|stored| tags_match(&mac(key, signed), stored))
 }
 
 fn mac(key: &Key, body: &[u8]) -> [u8; TAG] {

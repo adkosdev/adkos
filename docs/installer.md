@@ -201,7 +201,11 @@ MAC could be flipped along with the attribute. Before it seals again,
 after the recovery code or to raise the release index, `users` compares
 that record with the measured mode and refuses a mismatch in either
 direction (`tampered`), so a flipped attribute cannot move a disk to the
-other mode.
+other mode. A boot whose measured mode differs from the record is answered
+as one with options: the password is refused, and the recovery code opens
+the disk without offering to seal it again. A disk set up without a TPM
+records no mode, so it reads as `strict`; a warning at setup and before
+the disk prompt on `no-iommu` boots is still to come.
 
 Still to come ([Known debt](debt.md#known-debt)): the kernel refusing an
 unknown mode and, in `no-iommu` mode, giving drivers DMA without an IOMMU
