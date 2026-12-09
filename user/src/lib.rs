@@ -767,6 +767,12 @@ impl Registers {
         })
     }
 
+    /// How many bytes of registers are mapped.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.len
+    }
+
     fn register(&self, offset: usize) -> Option<*mut u32> {
         (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len)
             .then(|| self.base.wrapping_add(offset / 4))

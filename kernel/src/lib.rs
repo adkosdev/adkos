@@ -10,6 +10,7 @@ pub mod process;
 pub mod random;
 pub mod speculation;
 pub mod topology;
+pub mod tpm;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -134,7 +135,7 @@ pub struct Hardware {
     pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
-    pub tpm: Option<(u64, bool)>,
+    pub tpm: Option<tpm::Tpm>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -800,7 +801,7 @@ fn start_drivers(
     let usb = usb_argument(usb_interrupts, mode);
     let arguments = [
         (FILES, files_argument(blocks, base_slot)),
-        (USERS, tpm.map_or(0, |(_, crb)| if crb { 2 } else { 1 })),
+        (USERS, tpm.map_or(0, |tpm| tpm.argument())),
         (USB, usb),
         (SELFTEST, u64::from(SHELL)),
         (SHELL, mode as u64),
@@ -911,7 +912,7 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
 /// gets no channel to `users`.
 fn users(
     system: &mut process::System,
-    tpm: Option<(u64, bool)>,
+    tpm: Option<tpm::Tpm>,
     mode: Mode,
 ) -> Option<[process::Object; 2]> {
     use process::{Object, Record, Rights};
@@ -923,16 +924,16 @@ fn users(
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
-    if let Some((base, _)) = tpm {
-        let registers = Object::Registers {
-            base,
-            size: TPM_SIZE,
-        };
-        system.grant(USERS, registers, Rights::MAP);
+    if let Some(tpm) = tpm {
+        let registers = |(base, size)| Object::Registers { base, size };
+        system.grant(USERS, registers((tpm.page(), TPM_SIZE)), Rights::MAP);
         system.grant(USERS, Object::Namespace, Rights::READ);
         system.grant(USERS, Object::Record(Record::EventLog), Rights::READ);
         system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
         system.grant(USERS, stager, both);
+        for buffer in tpm.buffers.into_iter().flatten() {
+            system.grant(USERS, registers(buffer), Rights::MAP);
+        }
     }
     (mode == Mode::Normal).then_some([storage, staging])
 }
@@ -943,10 +944,13 @@ fn claims(
     platform: &mut impl Platform,
     memory: &[MemoryRegion],
     display: Option<process::Display>,
-    tpm: Option<(u64, bool)>,
+    tpm: Option<tpm::Tpm>,
 ) -> pci::Claims {
     let mut reserved = platform.kernel_registers();
-    reserved.extend(tpm.map(|(base, _)| (base, TPM_SIZE)));
+    if let Some(tpm) = tpm {
+        reserved.push((tpm.page(), TPM_SIZE));
+        reserved.extend(tpm.buffers.into_iter().flatten());
+    }
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
     pci::Claims::new(memory, reserved)
 }
@@ -1928,9 +1932,18 @@ mod tests {
             boot_with(&mut platform, "", Some(Hardware { tpm, ..HARDWARE })).unwrap();
             platform.launched.into_iter().find(|entry| entry.0 == USERS)
         };
+        let tpm = |control, interface| tpm::Tpm {
+            control,
+            interface,
+            buffers: None,
+        };
         assert_eq!(users(None), Some((USERS, 0)));
-        assert_eq!(users(Some((0xfed4_0000, false))), Some((USERS, 1)));
-        assert_eq!(users(Some((0xfed4_0000, true))), Some((USERS, 2)));
+        let fifo = tpm(0xfed4_0000, tpm::Interface::Fifo);
+        assert_eq!(users(Some(fifo)), Some((USERS, 1)));
+        let crb = tpm(0xfed4_0040, tpm::Interface::Crb);
+        assert_eq!(users(Some(crb)), Some((USERS, 0x40_0002)));
+        let amd = tpm(0xfd21_0510, tpm::Interface::AcpiStart);
+        assert_eq!(users(Some(amd)), Some((USERS, 0x510_0003)));
     }
 
     #[test]
