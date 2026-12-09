@@ -49,7 +49,7 @@ runs:
       run: |
         sudo apt-get update -q
         # Some runner images come without the Ubuntu archive in their apt sources.
-        if ! apt-cache policy qemu-system-x86 | grep -q 'Candidate: [0-9]'; then
+        if ! apt-cache policy qemu-system-x86 | grep 'Candidate: [0-9]' > /dev/null; then
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           printf '%s\n' \
             'Types: deb' \
