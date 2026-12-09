@@ -577,10 +577,11 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    /// Lets what programs write to the console reach it; until then it is
-    /// dropped, so the console carries the kernel's own messages alone.
-    pub const fn open_console(&mut self) {
-        self.console = true;
+    /// Whether what programs write to the console reaches it; while closed,
+    /// as it starts, it is dropped, so the console carries the kernel's own
+    /// messages alone.
+    pub const fn set_console(&mut self, open: bool) {
+        self.console = open;
     }
 
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {

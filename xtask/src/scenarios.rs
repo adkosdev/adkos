@@ -345,15 +345,18 @@ pub fn run_all(profile: Profile) -> Result {
 }
 
 /// An image built as it ships, without the serial console the other
-/// scenarios drive: the serial port shows the kernel's messages but nothing
-/// a program writes, not even the shell's disk prompt, and what is typed on
-/// it reaches no one.
+/// scenarios drive: the serial port shows the kernel's messages, with those
+/// of its own user-mode check, but nothing a service writes, not even the
+/// shell's disk prompt, and what is typed on it reaches no one.
 fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.expect("adkos: drivers started")?;
     session.type_serial(&format!("{DISK_PASSWORD}\rrun hello\r"))?;
     thread::sleep(Duration::from_secs(5));
-    session.reject(" says ")
+    for shell_files_and_users in [9, 14, 18] {
+        session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
+    }
+    Ok(())
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {

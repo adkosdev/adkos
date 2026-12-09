@@ -463,7 +463,8 @@ stop the kernel.
 ## Serial console
 
 Outside test mode the serial port carries the kernel's own messages alone:
-how the boot went, audits and faults, none of which holds a secret a
+how the boot went (with the lines of the programs of its own user-mode
+check, which run before any service), audits and faults, none of which holds a secret a
 program shows (a program can still choose some of their numbers, see
 [Known debt](debt.md#known-debt)). What
 programs write to the console (the shell's lines, with any recovery key,

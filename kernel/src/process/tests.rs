@@ -195,7 +195,7 @@ fn system() -> (System, User) {
     assert!(system.create(A, QUOTA));
     assert!(!system.create(A, QUOTA));
     assert_eq!(system.grant(A, Object::Console, Rights::ALL), Some(0));
-    system.open_console();
+    system.set_console(true);
     (system, User::default())
 }
 
