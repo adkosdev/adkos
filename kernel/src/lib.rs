@@ -141,7 +141,7 @@ pub struct Hardware {
     pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
-    pub tpm: Option<tpm::Tpm>,
+    pub tpm: Result<tpm::Tpm, tpm::Missing>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -795,7 +795,8 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let files_ends = users(system, tpm, mode);
+        system.keep_tpm(tpm);
+        let files_ends = users(system, tpm.ok(), mode);
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
         let reports = (mode == Mode::SelfTest).then(|| grant_selftest(system, done, text));
@@ -1027,15 +1028,19 @@ fn claims(
     memory: &[MemoryRegion],
     display: Option<process::Display>,
     hardware: Option<Hardware>,
-) -> (pci::Claims, Option<tpm::Tpm>) {
+) -> (pci::Claims, Result<tpm::Tpm, tpm::Missing>) {
     let mut reserved = platform.kernel_registers();
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
-    let tpm = hardware.and_then(|hardware| hardware.tpm);
-    let clear = tpm.filter(|tpm| tpm.clear_of(&reserved));
+    let tpm = hardware.map_or(Err(tpm::Missing::NoTable), |hardware| hardware.tpm);
+    let clear = tpm.and_then(|tpm| {
+        tpm.clear_of(&reserved)
+            .then_some(tpm)
+            .ok_or(tpm::Missing::Refused("registers"))
+    });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm refused=registers");
+        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
     }
-    if let Some(tpm) = clear {
+    if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
     }
@@ -1849,7 +1854,7 @@ mod tests {
         clock: "acpi-pm",
         timer_hz: 4,
         timer_input_hz: 1000,
-        tpm: None,
+        tpm: Err(tpm::Missing::NoTable),
     };
 
     fn initrd() -> &'static [u8] {
@@ -2138,13 +2143,13 @@ mod tests {
             interface,
             buffers: None,
         };
-        assert_eq!(users(None), Some((USERS, 0)));
+        assert_eq!(users(Err(tpm::Missing::NoTable)), Some((USERS, 0)));
         let fifo = tpm(0xfed4_0000, tpm::Interface::Fifo);
-        assert_eq!(users(Some(fifo)), Some((USERS, 1)));
+        assert_eq!(users(Ok(fifo)), Some((USERS, 1)));
         let crb = tpm(0xfed4_0040, tpm::Interface::Crb);
-        assert_eq!(users(Some(crb)), Some((USERS, 0x40_0002)));
+        assert_eq!(users(Ok(crb)), Some((USERS, 0x40_0002)));
         let amd = tpm(0xfd21_0510, tpm::Interface::AcpiStart);
-        assert_eq!(users(Some(amd)), Some((USERS, 0x510_0003)));
+        assert_eq!(users(Ok(amd)), Some((USERS, 0x510_0003)));
     }
 
     #[test]
@@ -2159,13 +2164,14 @@ mod tests {
             buffers: Some([(0xfee0_0000, 0x1000), (0xdd85_8000, 0x1000)]),
         };
         let hardware = Hardware {
-            tpm: Some(tpm),
+            tpm: Ok(tpm),
             ..HARDWARE
         };
         boot_with(&mut platform, "", Some(hardware)).unwrap();
         let users = platform.launched.iter().find(|entry| entry.0 == USERS);
         assert_eq!(users, Some(&(USERS, 0)));
-        assert!(platform.console.contains("adkos: tpm refused=registers\n"));
+        let refused = "adkos: tpm interface=none refused=registers\n";
+        assert!(platform.console.contains(refused));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use core::cmp::Reverse;
-use core::fmt;
 
 pub mod smbios;
 
@@ -652,16 +651,6 @@ impl TpmTable {
             _ => return None,
         };
         Some(Tpm { control, interface })
-    }
-}
-
-impl fmt::Display for TpmTable {
-    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            out,
-            "start-method={} control={:#x}",
-            self.start_method, self.control_area
-        )
     }
 }
 

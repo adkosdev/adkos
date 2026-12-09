@@ -356,19 +356,18 @@ fn discover(
     if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
         *CHIPSET_PORTS.lock() = ports;
     }
-    let table = adkos_acpi::tpm_table(&firmware, rsdp);
-    let tpm = table
-        .ok()
-        .flatten()
-        .and_then(adkos_acpi::TpmTable::supported)
-        .map(|found| start_tpm(found, memory));
-    let _ = match (&tpm, table) {
-        (Some(Ok(tpm)), _) => writeln!(machine, "adkos: tpm {tpm}"),
-        (Some(Err(part)), _) => writeln!(machine, "adkos: tpm none refused={part}"),
-        (None, Ok(Some(table))) => writeln!(machine, "adkos: tpm none {table}"),
-        (None, Ok(None)) => writeln!(machine, "adkos: tpm none table=no"),
-        (None, Err(error)) => writeln!(machine, "adkos: tpm none table={error:?}"),
+    let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
+        Ok(Some(table)) => match table.supported() {
+            Some(found) => start_tpm(found, memory).map_err(tpm::Missing::Refused),
+            None => Err(tpm::Missing::Unsupported {
+                start_method: table.start_method,
+                control: table.control_area,
+            }),
+        },
+        Ok(None) => Err(tpm::Missing::NoTable),
+        Err(_) => Err(tpm::Missing::Unreadable),
     };
+    let _ = writeln!(machine, "adkos: tpm {}", tpm::Status(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
         arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
@@ -403,7 +402,7 @@ fn discover(
         clock: timer.clock,
         timer_hz: TIMER_HZ,
         timer_input_hz: timer.input_hz,
-        tpm: tpm.and_then(Result::ok),
+        tpm,
     })
 }
 

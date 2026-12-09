@@ -201,6 +201,9 @@ impl System {
                         "name=secureboot enabled={enabled} setup={setup} log={log}"
                     );
                 }
+                if let Some(tpm) = &self.tpm {
+                    let _ = writeln!(out, "name=tpm {}", crate::tpm::Status(tpm));
+                }
             }
             Some("dev") => {
                 for (name, object) in &self.devices {

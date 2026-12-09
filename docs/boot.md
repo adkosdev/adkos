@@ -32,16 +32,18 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
    on|off|unknown`, from the state the loader hands over),
-   which TPM it hands to `users` (`adkos: tpm fifo|crb|crb-acpi
+   which TPM it hands to `users` (`adkos: tpm interface=fifo|crb|crb-acpi
    control=<address>`, with `command=<page> response=<page>` for a CRB), or
-   `adkos: tpm none` with why: `table=no` when the firmware lists no TPM, as
-   when its firmware TPM is turned off, `start-method=<n> control=<address>`
-   for a TPM the kernel cannot drive, `refused=control|command|response`
-   for a CRB whose control area or buffers it does not hand out (see
-   [the TPM](#encrypted-users-and-the-tpm)), or `table=<error>` when the table cannot be read; and how
-   many groups ACS splits the PCI devices into (`adkos: pci groups=<n>`).
-   When it starts the drivers it drops a TPM whose buffers reach its own
-   registers or the framebuffer (`adkos: tpm refused=registers`).
+   `adkos: tpm interface=none` with why: `table=no` when the firmware lists no
+   TPM, as when its firmware TPM is turned off, `start-method=<n>
+   control=<address>` for a TPM the kernel cannot drive,
+   `refused=control|command|response` for a CRB whose control area or
+   buffers it does not hand out (see [the TPM](#encrypted-users-and-the-tpm)),
+   or `table=unreadable`; and how many groups ACS splits the PCI devices into
+   (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
+   buffers reach its own registers or the framebuffer (`refused=registers`).
+   The shell shows the same TPM line as `/sys/tpm` (`name=tpm interface=...`),
+   so it can be read on a machine whose boot lines go by too fast.
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
@@ -1849,7 +1851,7 @@ namespace handle with the read right. It reads a line, sends the path to the ker
 prints the records that come back, following [shell.md](shell.md).
 
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
-  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/dev/display`). The answer is text, one
+  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".
