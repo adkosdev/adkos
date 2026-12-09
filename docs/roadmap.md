@@ -167,14 +167,34 @@ domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
 in stage 3.
 
 **Designed for Rust's `std` and async crates.** The interfaces of the base
-that programs use (the system call queue and waits on several handles,
-events, files, sockets and time) are designed so that Rust's `std`, `mio` and
-`crossterm` map onto them directly in stage 3, with no translation layer: a
-wait over many handles that returns a token per ready handle, as `mio`'s
-`Poll` expects; files and sockets with the operations and errors that `std`
-names; monotonic and wall clocks with the guarantees of `std::time`; and the
-console's keys, resizes and size as events on the terminal protocol. Where an
-interface is chosen in part A, this is part of its review.
+that programs use (the system call queue and waits, events, files, sockets,
+time and the terminal) are designed so that Rust's `std`, `mio` and
+`crossterm` map onto them directly in stage 3, with no translation layer:
+
+- Waits: `mio` registers each source once in its `Registry` with a `Token`
+  and an interest (readable, writable), its `Poll` returns the events of every
+  ready source in one call, and its `Waker` lets another thread end a wait.
+  Today `WAIT` takes the whole list of handles on each call and returns the
+  index of the first ready one, and a socket's room to send is a `WRITABLE`
+  request on its channel. A wait set that keeps registrations and returns
+  every ready token is designed with the system call queue of item 5; since
+  `mio`'s Windows backend is built on completions rather than readiness, the
+  queue's completions are weighed against readiness there, by measurement.
+- Files and sockets with the operations and the errors that
+  `std::io::ErrorKind` names.
+- Time: a monotonic clock that never goes back, for `Instant`, and the wall
+  clock of the `clock` protocol, which may jump, for `SystemTime`.
+- The terminal: today `screen` and `input` carry the text console one way,
+  keys as bytes and output with the VT sequences that `libs/console` lists,
+  with no size and no resize. Item 6 gives it a versioned protocol: keys and
+  resizes as events, the size on request, keys passed one by one (what
+  `crossterm` calls raw mode) or as edited lines, and output with the cursor,
+  colour and erase sequences `crossterm` writes. A program reaches only the
+  terminal its launcher lent it as a handle, never the machine's screen or
+  keyboard, as [Native applications](FOUNDATIONS.md#native-applications)
+  requires.
+
+Where one of these interfaces is chosen in part A, this is part of its review.
 
 **Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
 items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
@@ -207,8 +227,8 @@ None of it loosens the IOMMU rules of the
 
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
-5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, and `compute` by drivers on top of the base.
+5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, a wait set for many handles (as the `std` section above describes), several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
+6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, and `compute` by drivers on top of the base.
 7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`; user stacks sized by the program instead of fixed.
 8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format with 4 KiB blocks and 32-byte keyed tags on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory, the unkeyed hash of old volumes, the linear search for free inodes and a first setup that a power loss leaves unmountable.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
@@ -269,8 +289,12 @@ templates of `adk new` move to it from the `no_std` runtime of
 **Reference adaptations.** Beside `std`, the project writes and maintains the
 adkos backends of two crates that much of the Rust ecosystem builds on, and
 offers them upstream: `mio`, so that `tokio` and the asynchronous crates on top
-of it run unchanged, and `crossterm`, so that terminal programs do. Each is
-checked in CI by the parts of its crate's own tests that apply.
+of it run unchanged (`tokio`'s single-threaded runtime first, its
+multi-threaded one, like `std::thread`, once the base has threads in user
+space), and `crossterm`, so that terminal programs do. Both keep the
+capability model of `std`: `mio` waits only on handles the program holds, and
+`crossterm` drives only the terminal lent to it. Each is checked in CI by the
+parts of its crate's own tests that apply.
 
 **WebAssembly capsule.** The project ships and maintains one reference
 capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
