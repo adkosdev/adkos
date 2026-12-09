@@ -1200,8 +1200,11 @@ fn interrupt(
     claims: &mut pci::Claims,
     (owner, registers, pci): &Driven,
 ) -> Option<u32> {
-    if let Some((at, table)) = pci::message_interrupts(platform, pci) {
+    if let Some((at, table)) = pci::message_table(platform, pci) {
         let own_table = owns_table(platform, claims, pci, registers, table);
+        if own_table {
+            pci::start_message_interrupts(platform, pci, at);
+        }
         let interrupt = own_table
             .then(|| platform.interrupt(table, pci, *owner))
             .flatten();
@@ -1218,7 +1221,8 @@ fn interrupt(
 
 /// Whether the MSI-X entry at `table` is the device's own: inside its
 /// claimed `registers`, or on a page inside its bridges' windows that no
-/// memory, kernel register or other device holds, which it then claims.
+/// memory, kernel register or other device holds or decodes, which it then
+/// claims.
 fn owns_table(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
@@ -1235,8 +1239,24 @@ fn owns_table(
     {
         return true;
     }
-    let page = (pci::Space::Memory, table & !(PAGE_SIZE - 1), PAGE_SIZE);
-    pci::inside_bridges(platform, pci, page) && claims.take(page.1, page.2)
+    let page = table & !(PAGE_SIZE - 1);
+    pci::inside_bridges(platform, pci, (pci::Space::Memory, page, PAGE_SIZE))
+        && !decoded_by_another(platform, pci, page)
+        && claims.take(page, PAGE_SIZE)
+}
+
+/// Whether a function other than `pci` decodes memory on `page`, such as a
+/// BAR no driver claimed, of a driven device or of one left without a driver.
+fn decoded_by_another(platform: &mut impl Platform, pci: &process::Pci, page: u64) -> bool {
+    let others = pci::enumerate(platform, true);
+    others.iter().filter(|&other| other != pci).any(|other| {
+        let ranges = pci::ranges(platform, other);
+        ranges.iter().any(|&(space, base, size)| {
+            space == pci::Space::Memory
+                && base < page.saturating_add(PAGE_SIZE)
+                && page < base.saturating_add(size)
+        })
+    })
 }
 
 fn check_user(
@@ -2289,6 +2309,79 @@ mod tests {
         }
     }
 
+    /// A virtio network card at `bus` and `device`, driven through its ports,
+    /// whose MSI-X table lies at `table` in a memory BAR 1 nothing claimed.
+    fn net_card(platform: &mut FakePlatform, bus: u8, device: u8, table: u32) -> Driven {
+        let address = 0x8000_0000 | u32::from(bus) << 16 | u32::from(device) << 11;
+        for (offset, value) in [
+            (0x04, 0x0010_0001),
+            (0x14, table & !0xfff),
+            (0x34, 0x60),
+            (0x60, 0x0000_0011),
+            (0x64, table & 0xff8 | 1),
+        ] {
+            platform.config.insert(address | offset, value);
+        }
+        let pci = process::Pci {
+            bus,
+            device,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_NET,
+            class: 0,
+        };
+        let ports = process::Object::Ports {
+            base: 0xc000,
+            count: 0x20,
+        };
+        (NET, ports, pci)
+    }
+
+    #[test]
+    fn a_message_table_on_another_device_registers_is_not_written() {
+        let mut platform = FakePlatform::new();
+        for (offset, value) in [
+            (0x00, 0x1234_8086),
+            (0x04, 0x0000_0003),
+            (0x0c, 0x0001_0000),
+            (0x18, 0x0001_0100),
+            (0x20, 0xfe00_fe00),
+            (0x24, 0x0000_fff0),
+        ] {
+            platform.config.insert(0x8000_1000 | offset, value);
+        }
+        for (device, base) in [(0_u32, 0xfe00_0000), (1, 0xfe01_0000)] {
+            let address = 1 << 16 | device << 11;
+            add_xhci(&mut platform, address);
+            platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform.config.insert(0x8000_000c | address, 0);
+            platform.config.insert(0x8000_0010 | address, base);
+            platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        }
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &[], claims);
+        assert_eq!(driven.len(), 1);
+        let card = net_card(&mut platform, 1, 2, 0xfe01_0000);
+        interrupt(&mut platform, claims, &card);
+        assert_eq!(platform.tables, []);
+    }
+
+    #[test]
+    fn a_refused_message_table_leaves_memory_decoding_and_msix_off() {
+        let mut platform = FakePlatform::new();
+        let card = net_card(&mut platform, 0, 5, 0x0010_0000);
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        interrupt(&mut platform, claims, &card);
+        assert_eq!(platform.tables, []);
+        assert_eq!(platform.config[&0x8000_2804], 0x0010_0001);
+        assert_eq!(platform.config[&0x8000_2860], 0x0000_0011);
+    }
+
     #[test]
     fn boot_services_split_the_free_memory_past_the_reserve() {
         let ids = [SHELL, FILES, USERS, NET, INPUT];
@@ -2404,6 +2497,7 @@ mod tests {
         for (address, base) in [(shared, 0xfebd_0000), (own, 0xfebe_0000)] {
             add_xhci(&mut platform, address);
             platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform.config.insert(0x8000_000c | address, 0);
             platform.config.insert(0x8000_0010 | address, base);
             platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
         }

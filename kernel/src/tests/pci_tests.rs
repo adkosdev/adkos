@@ -193,18 +193,18 @@ fn message_interrupts_need_a_memory_table() {
                 .map(|&(offset, value)| (pci, offset, value, 0)),
         );
         let mut platform = config_space(&all);
-        let result = pci::message_interrupts(&mut platform, &pci);
+        let result = pci::message_table(&mut platform, &pci);
         (result, platform.config[&at(&pci, 0x04)])
     };
     let narrow = walk(&[(0x40, 0x0011), (0x44, 0x2001), (0x14, 0xfebd_1000)]);
-    assert_eq!(narrow, (Some((0x40, 0xfebd_3000)), 0x0000_0002));
+    assert_eq!(narrow, (Some((0x40, 0xfebd_3000)), 0x0010_0000));
     let wide = walk(&[
         (0x40, 0x0011),
         (0x44, 0x2000),
         (0x10, 0xfebd_1004),
         (0x14, 1),
     ]);
-    assert_eq!(wide, (Some((0x40, 0x1_febd_3000)), 0x0000_0002));
+    assert_eq!(wide, (Some((0x40, 0x1_febd_3000)), 0x0010_0000));
     for registers in [
         &[(0x40, 0x0011), (0x44, 0x0006)][..],
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0xc001)],
@@ -215,7 +215,7 @@ fn message_interrupts_need_a_memory_table() {
         assert_eq!(walk(registers), (None, 0x0010_0000), "{registers:x?}");
     }
     let mut none = config_space(&[(pci, 0x04, 0, 0)]);
-    assert_eq!(pci::message_interrupts(&mut none, &pci), None);
+    assert_eq!(pci::message_table(&mut none, &pci), None);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_capability_that_runs_past_config_space_is_not_used() {
             (pci, 0x10, 0xfebd_1000, 0),
         ]);
         (
-            pci::message_interrupts(&mut platform, &pci),
+            pci::message_table(&mut platform, &pci),
             pci::message_capability(&mut platform, &pci),
         )
     };
