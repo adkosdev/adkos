@@ -358,7 +358,7 @@ The same base serves clusters, HPC and large models, building on
 1. **Lazy TLB invalidation**: a process has one thread today, so when it
    unmaps a page (freed heap, an expired mapping) its own CPU drops the
    translation and any other CPU reloads the root before running that space;
-   no shootdown is needed. When processes run threads on several cores at once,
+   no shootdown is needed. When processes run threads on several cores at once (roadmap item 5),
    cores drop stale translations at their next switch, as LATR does,
    instead of an IPI to every core; with PCID only cores that ran the address
    space take part, and a freed frame is reused only after all of them have.
