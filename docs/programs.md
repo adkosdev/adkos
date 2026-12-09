@@ -6,7 +6,8 @@ console, and `1`, a channel back to the shell. It can touch nothing else until
 the shell lends it something, and the person lends that by naming it in
 `run <program> [number] with <path>`.
 
-Launching is one call, `spawn` (from the boot archive) or `load` (a signed
+Launching is one call, `spawn` (a test program from the boot archive, only
+in test mode) or `load` (a signed
 image), with `Options`: text arguments, handles moved into the child and a
 `Quota` of memory pages, handles, queued messages and programs lent out of the
 caller's own (`0` lends a quarter of what is left). The child gets the moved
@@ -64,7 +65,8 @@ fn main(port: u64) -> u64 {
 ```
 
 To ship a program, add it to `user/Cargo.toml` and `USER_PROGRAMS` in
-`xtask/src/build.rs`. Programs from the boot archive also need a place in
-`RUNNABLE` in the kernel. Any other program runs from the file system as
+`xtask/src/build.rs`. Test programs from the boot archive also need a place
+in `RUNNABLE` in the kernel, and those only the boot scenarios run a place in
+`SCENARIO_PROGRAMS`, which keeps them out of the image that ships. Any other program runs from the file system as
 `run /bin/<name>` once it is signed with the programs key (see
 [boot.md](boot.md#signed-programs)).

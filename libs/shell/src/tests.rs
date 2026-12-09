@@ -4,7 +4,7 @@ use std::string::{String, ToString};
 
 use super::{
     Account, Command, Echo, Error, HELP, Host, Install, Launch, Names, Request, Verb, account,
-    connection, install, launch, names,
+    checks_the_machine, connection, install, launch, machine_problem, names,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -401,4 +401,25 @@ fn install_disk_takes_a_name_and_flags() {
         assert_eq!(install(wrong), Some(Err(Error::BadArguments)), "{wrong}");
     }
     assert_eq!(install("ls disk"), None);
+}
+
+#[test]
+fn the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu() {
+    assert!(checks_the_machine(" check  sys "));
+    assert!(!checks_the_machine("check sys now"));
+    let ready = "name=mem free=1\nname=machine tpm=yes iommu=yes remapping=yes\n";
+    assert_eq!(machine_problem(ready, false), None);
+    assert!(machine_problem(ready, true).is_some_and(|text| text.contains("has an IOMMU")));
+    let none = "name=machine tpm=yes iommu=no remapping=no";
+    assert_eq!(machine_problem(none, true), None);
+    assert!(machine_problem(none, false).is_some_and(|text| text.contains("--no-iommu")));
+    let unmapped = "name=machine tpm=yes iommu=yes remapping=no";
+    assert!(machine_problem(unmapped, false).is_some());
+    assert!(machine_problem(unmapped, true).is_some());
+    let no_tpm = "name=machine tpm=no iommu=yes remapping=yes";
+    for no_iommu in [false, true] {
+        assert!(machine_problem(no_tpm, no_iommu).is_some_and(|text| text.contains("TPM")));
+        assert!(machine_problem("name=machines tpm=yes", no_iommu).is_some());
+        assert!(machine_problem("", no_iommu).is_some());
+    }
 }

@@ -195,7 +195,7 @@ fn system() -> (System, User) {
     assert!(system.create(A, QUOTA));
     assert!(!system.create(A, QUOTA));
     assert_eq!(system.grant(A, Object::Console, Rights::ALL), Some(0));
-    system.set_console(true);
+    system.set_testing(true);
     (system, User::default())
 }
 
@@ -872,6 +872,7 @@ fn the_namespace_answers_records_by_path() {
         setup_mode: 0,
     };
     system.keep_secure_boot(Some(state), b"log", b"");
+    system.keep_machine(Machine::new(true, (true, false)));
     system.keep_tpm(Err(crate::tpm::Missing::NoTable));
     let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
     let mut query = |path: &str| {
@@ -901,11 +902,16 @@ fn the_namespace_answers_records_by_path() {
         answer(concat!(
             "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5\n",
             "name=release keys=3 floor=5\n",
+            "name=machine tpm=yes iommu=yes remapping=no\n",
             "name=secureboot enabled=1 setup=0 log=3\n",
             "name=tpm interface=none table=no\n"
         ))
     );
     assert_eq!(query("/sys/release"), answer("name=release keys=3 floor=5"));
+    assert_eq!(
+        query("/sys/machine"),
+        answer("name=machine tpm=yes iommu=yes remapping=no")
+    );
     assert_eq!(
         query("/sys/secureboot"),
         answer("name=secureboot enabled=1 setup=0 log=3")
@@ -1571,6 +1577,17 @@ fn killed(code: u64, fault: &str) -> Event<'_> {
 
 fn split(launched: u64) -> (u64, u64) {
     (launched & 0xffff_ffff, launched >> 32)
+}
+
+#[test]
+fn outside_test_mode_no_test_program_is_launched() {
+    let (mut system, mut user, launcher) = launcher();
+    system.set_testing(false);
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 5)),
+        Error::NotFound.code()
+    );
+    assert_eq!(system.live(), (1, 0));
 }
 
 #[test]

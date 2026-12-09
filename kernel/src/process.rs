@@ -394,13 +394,40 @@ pub struct System {
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,
     serial: u64,
-    console: bool,
+    testing: bool,
     expiry: u64,
     release: Option<adkos_bootinfo::Release>,
     tpm: Option<Result<crate::tpm::Tpm, crate::tpm::Missing>>,
     secure_boot: Option<adkos_bootinfo::SecureBoot>,
     event_log: &'static [u8],
     loader: &'static [u8],
+    machine: Option<Machine>,
+}
+
+/// What `sys/machine` shows: whether the machine has the TPM and the IOMMU
+/// the base requires, which the installer checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    /// A TPM 2.0 interface the firmware's tables list, which the kernel
+    /// passes to `users`; whether the TPM answers, `users` finds out.
+    pub tpm: bool,
+    /// An IOMMU the firmware lists.
+    pub iommu: bool,
+    /// Whether every IOMMU unit remaps interrupts, which DMA needs.
+    pub remapping: bool,
+}
+
+impl Machine {
+    /// A machine with a TPM if `tpm`, and an IOMMU and interrupt remapping
+    /// as [`crate::Platform::iommu`] reports them.
+    #[must_use]
+    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool)) -> Self {
+        Self {
+            tpm,
+            iommu,
+            remapping,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -435,13 +462,14 @@ impl System {
             exits: Vec::new(),
             doomed: BTreeSet::new(),
             serial: 0,
-            console: false,
+            testing: false,
             expiry: FOREVER,
             release: None,
             tpm: None,
             secure_boot: None,
             event_log: &[],
             loader: &[],
+            machine: None,
         }
     }
 
@@ -579,11 +607,13 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    /// Whether what programs write to the console reaches it; while closed,
-    /// as it starts, it is dropped, so the console carries the kernel's own
+    /// Whether the system is testing: its own boot checks, or a boot for
+    /// testing. Only then does what programs write to the console reach it,
+    /// and can a launcher start the test programs built into the initrd;
+    /// outside it, as it starts, the console carries the kernel's own
     /// messages alone.
-    pub const fn set_console(&mut self, open: bool) {
-        self.console = open;
+    pub const fn set_testing(&mut self, testing: bool) {
+        self.testing = testing;
     }
 
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
@@ -595,6 +625,11 @@ impl System {
     /// which `sys/release` shows.
     pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
         self.release = release;
+    }
+
+    /// Keeps what `sys/machine` shows.
+    pub const fn keep_machine(&mut self, machine: Machine) {
+        self.machine = Some(machine);
     }
 
     /// Keeps the TPM handed to `users`, or why there is none, which
@@ -719,7 +754,7 @@ impl System {
         let (object, _) = self.check(call, handle, Rights::WRITE, "write")?;
         let bytes = read_message(call, address, len)?;
         match (object, offset) {
-            (Object::Console, None) if self.console => call.user.console(call.id, &bytes),
+            (Object::Console, None) if self.testing => call.user.console(call.id, &bytes),
             (Object::Console, None) => {}
             (Object::Memory { id }, Some(offset)) => {
                 let memory = self.memories.get(id).and_then(Option::as_ref);

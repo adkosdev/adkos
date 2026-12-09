@@ -339,6 +339,14 @@ the shared check once instead of every scenario.
 - Outside test mode the kernel ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
+- Outside test mode the launcher starts none of the test programs of the
+  boot archive, only signed programs from disk; the image that ships leaves
+  `shout` and `fetch` out of the archive:
+  `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
+- Each `xhci` serves the reports zone on a channel of its own, so no two
+  drivers answer on one channel (`selftest` saves to the first channel that
+  serves a zone, so a stick on an earlier controller still takes the report):
+  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
 
 ## Install modes
 
@@ -363,10 +371,12 @@ the shared check once instead of every scenario.
   `libs/iommu/src/tests.rs::only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past_one`,
   `kernel/src/lib.rs::no_iommu_mode_gives_dma_only_on_a_machine_without_an_iommu`,
   `scenario boots_the_install_image`.
-- Each `xhci` serves the reports zone on a channel of its own, so no two
-  drivers answer on one channel (`selftest` saves to the first channel that
-  serves a zone, so a stick on an earlier controller still takes the report):
-  `kernel/src/lib.rs::each_xhci_serves_its_own_reports_channel`.
+- The install image does the same, so it installs on a machine without an
+  IOMMU, which `sys/machine` reports, and the installer checks the TPM and
+  the IOMMU each mode needs:
+  `kernel/src/lib.rs::an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none`,
+  `libs/shell/src/tests.rs::the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iommu`,
+  `scenario boots_the_install_image`.
 
 ## Proofs and fuzzing
 
@@ -394,6 +404,12 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a fake TPM or a device on its bus answers never panics the
+  readers of TPM answers and sealed blobs, an answer's declared size is used
+  only once checked, and no answer that should carry the TPM's HMAC is
+  accepted without it or after a change:
+  `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
+  `fuzz tpm_responses`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

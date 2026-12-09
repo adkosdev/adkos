@@ -664,8 +664,8 @@ kernel stack of the next thread on every switch.
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
-  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` and
-  `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
+  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
+  for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
@@ -1764,7 +1764,7 @@ on that user's session, only while it is the one unlocked, and `users` opens
 the sealed file, writes at the offset (at most its size, at most 256 bytes in
 all) and seals it again in the same class; any request that names a path, or
 comes from a child given no file,
-answers `Denied`. `shout`, an allowed program, tries another path, then
+answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
 
@@ -1875,7 +1875,9 @@ namespace handle with the read right. It reads a line, sends the path to the ker
 prints the records that come back, following [shell.md](shell.md).
 
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
-  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`). The answer is text, one
+  below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`;
+  `/sys/machine` says whether the machine has the TPM and the IOMMU the
+  base requires: `name=machine tpm=yes iommu=yes remapping=yes`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".
