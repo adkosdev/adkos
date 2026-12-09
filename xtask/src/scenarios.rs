@@ -1743,9 +1743,10 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
-/// machine's key and says how to turn Secure Boot on, the second enrols it, the third runs the signed loader
-/// with Secure Boot on, after which no boot warns of it, and the loader
-/// without its signature is refused.
+/// machine's key and says how to turn Secure Boot on, the second enrols it,
+/// the third runs the signed loader with Secure Boot on and gives no warning,
+/// nor does any later boot, and the loader without its signature is
+/// refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
@@ -1767,6 +1768,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut third = machine().kept_disk().boot()?;
     third.expect("adkos: secure-boot on")?;
     reseals_after_enrolment(&mut third, &code, &key)?;
+    runs_under_own_key(&mut third)?;
     drop(third);
     let mut fourth = machine().kept_disk().boot()?;
     opens_the_disk(&mut fourth, DISK_PASSWORD)?;
@@ -1774,14 +1776,20 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if certified_key(&mut fourth)? != key {
         return Err("the enrolled secure boot key changed".into());
     }
-    fourth.sees("adkos: process 9 says shell ready")?;
-    fourth.reject("not safe from another loader")?;
+    runs_under_own_key(&mut fourth)?;
     drop(fourth);
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;
     let mut unsigned = machine().kept_disk().boot()?;
     unsigned.expect("Access Denied")?;
     unsigned.reject("adkos-boot:")
+}
+
+/// Checks that `users` found the machine's own Secure Boot key enrolled,
+/// in place of a warning.
+fn runs_under_own_key(session: &mut Session) -> Result {
+    session.sees("adkos: process 18 says users secure boot on own key")?;
+    session.reject("not safe from another loader")
 }
 
 /// On the first boot after enrolment, Secure Boot changed PCR 7, so the
