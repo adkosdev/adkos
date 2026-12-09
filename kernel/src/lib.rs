@@ -22,10 +22,12 @@ use core::fmt::{self, Write};
 use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use adkos_bootinfo::MemoryRegion;
+use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
+/// The bytes of one MSI-X table entry: address, data and vector control.
+const MSIX_ENTRY: u64 = 16;
 const CHECKED_FRAMES: usize = 8;
 /// Fewer under Miri, which runs the heap check on every simulated boot.
 const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
@@ -98,6 +100,9 @@ pub trait Platform: Write {
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
+    /// Writes the first MSI-X entry at `table`, which the kernel checked is
+    /// 16-byte aligned and lies on registers of `pci` that no memory, kernel
+    /// register or other device holds, for an interrupt that `owner` waits on.
     fn interrupt(&mut self, table: u64, pci: &process::Pci, owner: u32) -> Option<u32>;
     fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<Message>;
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32>;
@@ -731,7 +736,7 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) = protect(platform, &hardware, &functions);
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, &functions);
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -1109,6 +1114,7 @@ type Driven = (u32, process::Object, process::Pci);
 
 fn protect(
     platform: &mut impl Platform,
+    claims: &mut pci::Claims,
     hardware: &[Driven],
     functions: &[process::Pci],
 ) -> (usize, Vec<(u32, u32)>) {
@@ -1137,7 +1143,7 @@ fn protect(
     probe_isolation(platform, functions);
     let mut interrupts: Vec<_> = hardware
         .iter()
-        .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
+        .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
         .collect();
     for line in LEGACY_LINES {
         match platform.legacy_interrupt(line, INPUT) {
@@ -1186,16 +1192,51 @@ fn launch(
     Ok(())
 }
 
-fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u32> {
+/// Programs a message interrupt for `pci`: MSI-X when the first entry of its
+/// table, which the kernel itself writes, lies inside the `registers` claimed
+/// for it or on a page the kernel can claim for it, and plain MSI otherwise.
+fn interrupt(
+    platform: &mut impl Platform,
+    claims: &mut pci::Claims,
+    (owner, registers, pci): &Driven,
+) -> Option<u32> {
     if let Some((at, table)) = pci::message_interrupts(platform, pci) {
-        let interrupt = platform.interrupt(table, pci, owner);
+        let own_table = owns_table(platform, claims, pci, registers, table);
+        let interrupt = own_table
+            .then(|| platform.interrupt(table, pci, *owner))
+            .flatten();
         pci::finish_message_interrupts(platform, pci, at, interrupt.is_some());
-        return interrupt;
+        if own_table {
+            return interrupt;
+        }
     }
     let at = pci::message_capability(platform, pci)?;
-    let message = platform.message(pci, owner)?;
+    let message = platform.message(pci, *owner)?;
     pci::enable_message(platform, pci, at, message.address, message.data);
     Some(message.interrupt)
+}
+
+/// Whether the MSI-X entry at `table` is the device's own: inside its
+/// claimed `registers`, or on a page inside its bridges' windows that no
+/// memory, kernel register or other device holds, which it then claims.
+fn owns_table(
+    platform: &mut impl Platform,
+    claims: &mut pci::Claims,
+    pci: &process::Pci,
+    registers: &process::Object,
+    table: u64,
+) -> bool {
+    if !table.is_multiple_of(MSIX_ENTRY) {
+        return false;
+    }
+    if let &process::Object::Registers { base, size } = registers
+        && table >= base
+        && table < base.saturating_add(size)
+    {
+        return true;
+    }
+    let page = (pci::Space::Memory, table & !(PAGE_SIZE - 1), PAGE_SIZE);
+    pci::inside_bridges(platform, pci, page) && claims.take(page.1, page.2)
 }
 
 fn check_user(
@@ -1422,7 +1463,7 @@ mod tests {
     use std::string::String;
     use std::vec;
 
-    use adkos_bootinfo::{MemoryKind, PAGE_SIZE};
+    use adkos_bootinfo::MemoryKind;
 
     use super::*;
 
@@ -2125,15 +2166,26 @@ mod tests {
         ] {
             platform.config.insert(at(offset), value);
         }
-        assert_eq!(interrupt(&mut platform, &pci, NET), Some(48));
+        let registers = process::Object::Registers {
+            base: 0x1_febd_1000,
+            size: 0x4000,
+        };
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        assert_eq!(
+            interrupt(&mut platform, claims, &(NET, registers, pci)),
+            Some(48)
+        );
         assert_eq!(platform.tables, [(0x1_febd_3000, NET)]);
         assert_eq!(platform.config[&at(0x60)] >> 30, 0b10);
         assert_eq!(platform.config[&at(0x04)], 0x0000_0007);
         platform.config.insert(at(0x04), 0x0010_0007);
-        assert_eq!(interrupt(&mut platform, &pci, 0), None);
+        assert_eq!(interrupt(&mut platform, claims, &(0, registers, pci)), None);
         assert_eq!(platform.config[&at(0x60)] >> 30, 0);
         platform.config.insert(at(0x04), 0x0000_0005);
-        assert_eq!(interrupt(&mut platform, &pci, NET), None);
+        assert_eq!(
+            interrupt(&mut platform, claims, &(NET, registers, pci)),
+            None
+        );
         assert_eq!(platform.tables.len(), 2);
     }
 
@@ -2160,15 +2212,81 @@ mod tests {
         ] {
             platform.config.insert(at(offset), value);
         }
-        assert_eq!(interrupt(&mut platform, &pci, 5), Some(49));
+        assert_eq!(
+            interrupt(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &(5, process::Object::Console, pci)
+            ),
+            Some(49)
+        );
         assert_eq!(
             [0x80, 0x84, 0x88, 0x8c, 0x04].map(|offset| platform.config[&at(offset)]),
             [0x0081_a805, 0xfee0_0000, 0, 0x4049, 0x0000_0407]
         );
         assert!(platform.tables.is_empty());
         platform.config.insert(at(0x80), 0x0000_a805);
-        assert_eq!(interrupt(&mut platform, &pci, 0), None);
+        assert_eq!(
+            interrupt(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &(0, process::Object::Console, pci)
+            ),
+            None
+        );
         assert_eq!(platform.config[&at(0x80)], 0x0000_a805);
+    }
+
+    #[test]
+    fn the_kernel_writes_a_message_table_only_on_the_device_own_pages() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let at = |offset: u32| 0x8000_1800 | offset;
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x1000,
+            kind: MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, vec![(0xfebd_8000, 0x1000)]);
+        let registers = process::Object::Registers {
+            base: 0xfebd_0000,
+            size: 0x4000,
+        };
+        let cases = [
+            (0x0010_0000, false),
+            (0xfebd_8010, false),
+            (0xfebd_3ff8, false),
+            (0xfebd_3ff0, true),
+            (0xfebd_c000, true),
+            (0xfebd_c010, false),
+        ];
+        for (table, owned) in cases {
+            let mut platform = FakePlatform::new();
+            for (offset, value) in [
+                (0x04, 0x0010_0006),
+                (0x10, table & !0xfff),
+                (0x34, 0x60),
+                (0x60, 0x0000_0011),
+                (0x64, table & 0xff8),
+            ] {
+                platform.config.insert(at(offset), value);
+            }
+            let found = interrupt(&mut platform, claims, &(1, registers, pci));
+            assert_eq!(found.is_some(), owned, "{table:#x}");
+            let written = if owned {
+                vec![(u64::from(table), 1)]
+            } else {
+                vec![]
+            };
+            assert_eq!(platform.tables, written);
+            assert_eq!(platform.config[&at(0x60)] >> 31, u32::from(owned));
+        }
     }
 
     #[test]
@@ -2380,7 +2498,12 @@ mod tests {
             };
             platform.config.insert(command, 0x0010_0002);
             platform.relax_dma();
-            protect(&mut platform, &hardware, &[]);
+            protect(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &hardware,
+                &[],
+            );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
                 platform
@@ -2413,7 +2536,12 @@ mod tests {
                 ..FakePlatform::new()
             };
             platform.config.insert(command, firmware);
-            protect(&mut platform, &hardware, &[]);
+            protect(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &hardware,
+                &[],
+            );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert_eq!(
