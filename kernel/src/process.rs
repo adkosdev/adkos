@@ -397,6 +397,7 @@ pub struct System {
     console: bool,
     expiry: u64,
     release: Option<adkos_bootinfo::Release>,
+    tpm: Option<Result<crate::tpm::Tpm, crate::tpm::Missing>>,
     secure_boot: Option<adkos_bootinfo::SecureBoot>,
     event_log: &'static [u8],
     loader: &'static [u8],
@@ -464,6 +465,7 @@ impl System {
             console: false,
             expiry: FOREVER,
             release: None,
+            tpm: None,
             secure_boot: None,
             event_log: &[],
             loader: &[],
@@ -626,6 +628,12 @@ impl System {
     /// Keeps what `sys/machine` shows.
     pub const fn keep_machine(&mut self, machine: Machine) {
         self.machine = Some(machine);
+    }
+
+    /// Keeps the TPM handed to `users`, or why there is none, which
+    /// `sys/tpm` shows.
+    pub const fn keep_tpm(&mut self, tpm: Result<crate::tpm::Tpm, crate::tpm::Missing>) {
+        self.tpm = Some(tpm);
     }
 
     /// Keeps the firmware's Secure Boot state, which `sys/secureboot`

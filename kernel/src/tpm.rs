@@ -142,11 +142,52 @@ impl fmt::Display for Tpm {
             Interface::Crb => "crb",
             Interface::AcpiStart => "crb-acpi",
         };
-        write!(out, "{name} control={:#x}", self.control)?;
+        write!(out, "interface={name} control={:#x}", self.control)?;
         if let Some([command, response]) = self.buffers {
             write!(out, " command={:#x} response={:#x}", command.0, response.0)?;
         }
         Ok(())
+    }
+}
+
+/// Why no TPM is handed to `users`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// The firmware lists none, as when its firmware TPM is turned off.
+    NoTable,
+    /// The firmware's table cannot be read.
+    Unreadable,
+    /// The table names an interface the kernel does not drive.
+    Unsupported { start_method: u32, control: u64 },
+    /// A CRB whose control area, buffers or registers are not handed out.
+    Refused(&'static str),
+}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        out.write_str("interface=none ")?;
+        match *self {
+            Self::NoTable => out.write_str("table=no"),
+            Self::Unreadable => out.write_str("table=unreadable"),
+            Self::Unsupported {
+                start_method,
+                control,
+            } => write!(out, "start-method={start_method} control={control:#x}"),
+            Self::Refused(part) => write!(out, "refused={part}"),
+        }
+    }
+}
+
+/// The TPM line of the boot log and of `sys`.
+#[derive(Debug)]
+pub struct Status<'a>(pub &'a Result<Tpm, Missing>);
+
+impl fmt::Display for Status<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            Ok(tpm) => tpm.fmt(out),
+            Err(missing) => missing.fmt(out),
+        }
     }
 }
 
@@ -197,7 +238,7 @@ mod tests {
         assert_eq!(tpm.argument(), 0x510_0003);
         assert_eq!(
             alloc::format!("{tpm}"),
-            "crb-acpi control=0xfd210510 command=0xdd858000 response=0xdd85c000"
+            "interface=crb-acpi control=0xfd210510 command=0xdd858000 response=0xdd85c000"
         );
     }
 
@@ -228,7 +269,17 @@ mod tests {
         assert_eq!(tpm.buffers, Some([(0xfed4_0000, PAGE); 2]));
         assert_eq!(tpm.argument(), 0x40_0002);
         assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
+        let missing = Err(Missing::Unsupported {
+            start_method: 2,
+            control: 0xfd21_0510,
+        });
+        assert_eq!(
+            alloc::format!("{}", Status(&missing)),
+            "interface=none start-method=2 control=0xfd210510"
+        );
         let fifo = Tpm::new(0xfed4_0000, Interface::Fifo, &MEMORY, |_| 0).unwrap();
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
+        let shown = alloc::format!("{}", Status(&Ok(fifo)));
+        assert_eq!(shown, "interface=fifo control=0xfed40000");
     }
 }

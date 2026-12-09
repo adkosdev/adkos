@@ -191,8 +191,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 10] = [
+const VERIFIED: [&str; 11] = [
     "libs/bootinfo",
+    "libs/hid",
     "libs/ring",
     "libs/fs",
     "libs/gpt",
@@ -633,7 +634,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 10] = [
+const FUZZ_TARGETS: [&str; 11] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -643,6 +644,7 @@ const FUZZ_TARGETS: [&str; 10] = [
     "serve_block",
     "serve_file",
     "serve_socket",
+    "usb_descriptors",
     "wire_echo",
 ];
 

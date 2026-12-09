@@ -48,6 +48,18 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -q
+        # Some runner images come without the Ubuntu archive in their apt sources.
+        if ! apt-cache policy qemu-system-x86 | grep 'Candidate: [0-9]' > /dev/null; then
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          printf '%s\n' \
+            'Types: deb' \
+            'URIs: http://azure.archive.ubuntu.com/ubuntu' \
+            "Suites: $codename $codename-updates $codename-security" \
+            'Components: main universe' \
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' |
+            sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
+          sudo apt-get update -q
+        fi
         sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm swtpm-tools
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
