@@ -101,14 +101,37 @@ partition is never trusted for anything else.
 ## The installer
 
 The installer is a program on the install image, which boots like any
-adkos system (from a USB stick, its loader the removable-media one). Asked
-to install on a disk, it:
+adkos system (from a USB stick, its loader the removable-media one). Until
+adkos drives USB storage (item 20 of the [roadmap](roadmap.md)), a physical
+machine is installed from another computer, where `cargo xtask` writes the
+same installed disk straight to the target disk; the installer itself runs
+in QEMU, from a virtual disk.
+
+- **The install image** is an installed disk without staging and data
+  partitions: the ESP, whose boot options hold `install`, and base slot A
+  with the release, laid out by `adkos_gpt::installed`, so its ESP and slot
+  start where they start on the installed disk and copy as they are.
+  `cargo xtask` builds it for each architecture.
+- **Install mode.** The `install` boot option makes the kernel start the
+  `install` service in place of `files` and `users`, as `selftest` does for
+  its own mode, and grant it every disk; no volume is opened and no account
+  exists. The install image's own disk is the one holding the slot the
+  loader booted (the slot token, as `files` finds it).
+- **Talking to the person.** The shell asks `install` over the `install`
+  protocol (`idl/install.adl`): `disks` lists the other disks with their
+  sizes, and `install` takes a disk and its size typed back as the
+  confirmation, so a wrong number never erases a disk. The shell shows them
+  as `ls /install` and `do /install/<disk> install`.
+
+Asked to install on a disk, it:
 
 1. checks the machine: TPM 2.0 and IOMMU on, or it stops and says how to
    turn them on (the screens come with the rest of item 10);
-2. writes the GPT and protective MBR, then the ESP image, the release into
-   base slot A, an empty staging partition and the data partition's
-   scratch magic;
+2. copies its own ESP and base slot A, writes an empty staging partition
+   and the data partition's scratch magic, the data partition taking the
+   rest of the disk (`installed::rest`), and writes the GPT and protective
+   MBR last, with random GUIDs and slot A confirmed, so a disk cut off in
+   the middle holds no adkos partitions;
 3. asks to restart; on first boot `files` formats the data partition
    encrypted and `users` seals it, as a scratch disk is formatted today.
 
@@ -167,6 +190,10 @@ Each step is a small pull request with its own scenario.
    password alone and raises the index, and the boot after seals to the
    raised values alone again; see
    [TPM hardening](tpm.md#rollback)).
-7. The installer program, and refusing plain volumes and old seals (old
+7. The installer program, in four pull requests: the install image and
+   install mode, with an `install` service that lists the disks; the
+   `install` protocol and its shell commands; writing the disk, with a
+   scenario that installs in QEMU and boots the installed disk to the setup
+   prompt; and the machine checks. Refusing plain volumes and old seals (old
    seals and boot records done: `users` refuses them, see
    [Disks made before the installer](#disks-made-before-the-installer)).
