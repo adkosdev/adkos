@@ -113,8 +113,8 @@ fn execute(args: &[String]) -> Result {
     }
     build::prepare_keys()?;
     match command {
-        Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
-        Some("run") => qemu::Machine::new(build::system(profile)?)
+        Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
+        Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
         Some("test") => test(profile),

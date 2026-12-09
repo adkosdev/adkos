@@ -322,6 +322,13 @@ the shared check once instead of every scenario.
   report:
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
+- Only test mode makes the serial port a full console: outside it, what
+  programs write never reaches the serial port, which shows the kernel's
+  own messages alone, and `input` gets neither its ports nor its interrupt,
+  so no one types through it:
+  `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
+  `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
+  `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
 
 ## Install modes
 
