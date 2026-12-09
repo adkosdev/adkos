@@ -3,7 +3,7 @@
 //! x86-64 and on 64-bit Arm. `cargo xtask` and the installer both write it with
 //! [`table`] and [`seal`].
 
-use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING};
+use crate::{BLOCK, DATA, Disk, ENTRY, ESP, Layout, SLOT, STAGING, Slot};
 
 /// The partitions, in order: the ESP, base slots A and B, staging and data.
 pub const KINDS: [[u8; 16]; PARTITIONS] = [ESP, SLOT, SLOT, STAGING, DATA];
@@ -17,9 +17,22 @@ pub const TABLE: usize = ENTRIES * ENTRY;
 pub const ALIGN: u64 = 2048;
 /// The staging partition's size: 4 MiB.
 pub const STAGING_BLOCKS: u64 = 8192;
+/// The least size of a base slot on a disk the installer writes: 256 MiB,
+/// room for releases larger than the first.
+pub const SLOT_BLOCKS: u64 = 524_288;
 const TABLE_BLOCKS: u64 = (TABLE / BLOCK) as u64;
 /// The protective MBR and the primary header, before the primary table.
 const HEAD_BLOCKS: u64 = 2;
+/// The blocks a GPT of [`ENTRIES`] takes at each end of a disk, which an
+/// installer erases first.
+pub const ENDS: u64 = HEAD_BLOCKS + TABLE_BLOCKS;
+/// Base slot A of a new installed disk: confirmed, so the disk boots it.
+pub const CONFIRMED: Slot = Slot {
+    priority: 1,
+    tries: 0,
+    successful: true,
+    trying: false,
+};
 
 /// One partition of [`KINDS`] to lay out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +88,15 @@ pub fn rest(disk_blocks: u64, sizes: [u64; PARTITIONS - 1]) -> Option<u64> {
     let data = end.checked_next_multiple_of(ALIGN)?;
     let usable = disk_blocks.checked_sub(TABLE_BLOCKS + 1)?;
     usable.checked_sub(data).filter(|&left| left > 0)
+}
+
+/// The GUID that `random` makes, marked as a random one (version 4 and the
+/// RFC 9562 variant) in GPT's byte order.
+#[must_use]
+pub const fn unique(mut random: [u8; 16]) -> [u8; 16] {
+    random[7] = (random[7] & 0x0f) | 0x40;
+    random[8] = (random[8] & 0x3f) | 0x80;
+    random
 }
 
 /// Writes the primary and backup headers with `entries`, for a disk named

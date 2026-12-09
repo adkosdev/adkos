@@ -130,7 +130,9 @@ in QEMU, from a virtual disk.
   protocol (`idl/install.adl`), on the channel `files` serves it in a
   normal boot. `disks` lists every disk: its name, by its bus and order
   (`nvme0`, `sata0`, `usb0`, `virtio0`), its size, model and the end of its
-  serial number, and whether it is the install image's own disk. The
+  serial number, and whether it is the install image's own disk, the one
+  holding the base slot the loader booted; when two disks hold it, either
+  could be a changed copy, and `install` copies from neither. The
   `block` protocol's `identity` gives the bus, model and serial number,
   which the NVMe, AHCI and virtio drivers read from the device's own
   identify data. The shell shows the list as `ls disk`
@@ -151,13 +153,17 @@ Asked to install on a disk, it:
 
 1. checks the machine: TPM 2.0 and IOMMU on, or it stops and says how to
    turn them on (the screens come with the rest of item 10);
-2. copies its own ESP and base slot A, writes an empty staging partition
-   and the data partition's scratch magic, the data partition taking the
-   rest of the disk (`installed::rest`), and writes the GPT and protective
+2. erases the GPT at both ends of the disk, copies its own ESP and the
+   base slot it booted into slot A, clears the header of slot B and the
+   staging area, and writes the data partition's scratch magic, the base
+   slots taking 256 MiB or the booted slot's size if larger
+   (`installed::SLOT_BLOCKS`) and the data partition the rest of the disk
+   (`installed::rest`); it then flushes and writes the GPT and protective
    MBR last, with random GUIDs and slot A confirmed, so a disk cut off in
-   the middle holds no adkos partitions;
-3. asks to restart; on first boot `files` formats the data partition
-   encrypted and `users` seals it, as a scratch disk is formatted today.
+   the middle holds no adkos partitions and is installed again;
+3. says the disk is installed; on its first boot `files` formats the data
+   partition encrypted and `users` seals it, as a scratch disk is
+   formatted today.
 
 `files` never mounts a plain volume, every seal is made in the current
 format, and `users` stages Secure Boot on every boot with it off.
@@ -222,10 +228,9 @@ Each step is a small pull request with its own scenario.
    install mode, with an `install` service that lists the disks (done);
    the `install` protocol and its shell commands (done: `ls disk`, and
    `install disk`, which checks the confirmation and with `--dry` shows the
-   partitions; until the next step writes them, a confirmed install
-   answers `failed`); writing the disk, with a
-   scenario that installs in QEMU and boots the installed disk to the setup
-   prompt; and the machine checks. Refusing plain volumes and old seals (old
+   partitions); writing the disk (done: the `boots_the_install_image`
+   scenario installs on a second disk in QEMU and boots it to the first
+   boot's questions); and the machine checks. Refusing plain volumes and old seals (old
    seals, boot records and plain volumes done: `users` refuses the first
    two and `files` skips the last, see
    [Disks made before the installer](#disks-made-before-the-installer)).

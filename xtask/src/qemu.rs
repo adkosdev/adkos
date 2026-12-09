@@ -229,6 +229,11 @@ impl Machine {
         sibling(&self.esp, "scratch.img")
     }
 
+    /// Where OVMF keeps its variables between boots.
+    pub fn variables(&self) -> PathBuf {
+        sibling(&self.esp, "ovmf-vars.fd")
+    }
+
     /// Where swtpm keeps the TPM's state between boots.
     pub fn tpm_state(&self) -> PathBuf {
         sibling(&self.esp, "tpm")
@@ -383,7 +388,7 @@ impl Machine {
         } else {
             firmware.code.clone()
         };
-        let variables = sibling(&self.esp, "ovmf-vars.fd");
+        let variables = self.variables();
         if !variables.exists() {
             fs::write(&variables, fs::read(&firmware.variables)?)?;
         }

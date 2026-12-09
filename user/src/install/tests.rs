@@ -2,11 +2,12 @@ extern crate std;
 
 use core::fmt::Write;
 
-use adkos_gpt::installed::{ALIGN, STAGING_BLOCKS};
+use adkos_gpt::Slot;
+use adkos_gpt::installed::{self, ALIGN, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_proto::block::Bus;
 use adkos_serve::block::Identity;
 
-use super::{Found, Text, confirms, layout};
+use super::{Found, Text, confirms, layout, parts, sole};
 
 fn disk(name: &str, sectors: u64, model: &[u8], serial: &[u8]) -> Found {
     let mut text = Text::new();
@@ -56,14 +57,31 @@ fn a_space_is_typed_as_an_underscore() {
 #[test]
 fn the_data_partition_takes_the_rest_of_the_disk() {
     let (esp, slot) = (4096, 8192);
-    let sectors = 1 << 20;
-    let parts = layout(sectors, esp, slot).unwrap();
-    assert_eq!(parts[0], (ALIGN, esp));
-    assert_eq!(parts[3].1, STAGING_BLOCKS);
-    let (first, data) = parts[4];
+    let sectors = 1 << 21;
+    let mut entries = [0; installed::TABLE];
+    let planned = layout(
+        &parts(sectors, esp, slot, [[0; 16]; 5]).unwrap(),
+        &mut entries,
+    );
+    let planned = planned.unwrap();
+    assert_eq!(planned[0], (ALIGN, esp));
+    assert_eq!(planned[1].1, SLOT_BLOCKS);
+    assert_eq!(planned[3].1, STAGING_BLOCKS);
+    let (first, data) = planned[4];
     assert_eq!(first % ALIGN, 0);
     assert_eq!(first + data, sectors - 33);
-    assert_eq!(layout(first, esp, slot), None);
+    assert_eq!(parts(first, esp, slot, [[0; 16]; 5]), None);
+}
+
+#[test]
+fn slot_a_is_confirmed_and_a_larger_slot_is_kept() {
+    let uniques = [[0; 16], [1; 16], [2; 16], [3; 16], [4; 16]];
+    let laid = parts(1 << 22, 4096, SLOT_BLOCKS + 1, uniques).unwrap();
+    assert_eq!(laid[2].blocks, SLOT_BLOCKS + 1);
+    assert_eq!(laid[3].unique, [3; 16]);
+    let slot = Slot::from_attributes(laid[1].attributes);
+    assert!(slot.successful && slot.priority > 0);
+    assert_eq!(laid[2].attributes, 0);
 }
 
 #[test]
@@ -86,4 +104,11 @@ fn a_space_and_an_underscore_do_not_tell_disks_apart() {
         disk("nvme1", 100, b"Disk_A", b""),
     ];
     assert_eq!(twins[0].confirmation(&twins), None);
+}
+
+#[test]
+fn two_disks_holding_the_booted_slot_give_no_image() {
+    assert_eq!(sole([None, Some(1), None]), Some(1));
+    assert_eq!(sole([Some(1), None, Some(2)]), None);
+    assert_eq!(sole::<u8>([None, None]), None);
 }
