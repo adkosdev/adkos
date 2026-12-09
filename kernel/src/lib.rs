@@ -2682,7 +2682,12 @@ mod tests {
             };
             platform.config.insert(command, 0x0010_0002);
             platform.allow_dma_without_iommu();
-            protect(&mut platform, &hardware, &[]);
+            protect(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &hardware,
+                &[],
+            );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
         }
