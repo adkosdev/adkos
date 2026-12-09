@@ -1743,8 +1743,9 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 }
 
 /// On OVMF's Secure Boot firmware in setup mode, the first boot stages the
-/// machine's key, the second enrols it, the third runs the signed loader
-/// with Secure Boot on, and the loader without its signature is refused.
+/// machine's key and says how to turn Secure Boot on, the second enrols it, the third runs the signed loader
+/// with Secure Boot on, after which no boot warns of it, and the loader
+/// without its signature is refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
@@ -1758,6 +1759,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     first.sees("adkos: secure-boot off")?;
     let (_, code) = sets_up_the_disk(&mut first)?;
     let key = signing_key(&mut first)?;
+    first.sees("adkos: process 18 says secure boot off, not safe from another loader")?;
     drop(first);
     let mut second = machine().kept_disk().boot()?;
     second.expect("adkos-boot: secure boot key enrolled")?;
@@ -1772,6 +1774,8 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if certified_key(&mut fourth)? != key {
         return Err("the enrolled secure boot key changed".into());
     }
+    fourth.sees("adkos: process 9 says shell ready")?;
+    fourth.reject("not safe from another loader")?;
     drop(fourth);
     let disk = machine().disk();
     slots::refresh_esp(&disk, esp)?;

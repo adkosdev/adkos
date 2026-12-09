@@ -62,7 +62,12 @@ Secure Boot; the TPM is a [hardware minimum](FOUNDATIONS.md#hardware-target).
 
 The owner does one thing by hand: put the firmware in setup mode (often
 "clear Secure Boot keys" or "reset to setup mode") and turn Secure Boot on.
-Everything else is automatic.
+Everything else is automatic. Until it is done, every boot that opens the
+disk tells the owner, once the signed loader is staged, what to do in the
+firmware setup (`users`, `warn_of_secure_boot`): with Secure Boot off, to
+clear the keys and turn it on; with Secure Boot on under keys that are not
+this machine's own (`measured::enrolled_key` finds none, or another), to
+clear the keys. A boot under the machine's own key says nothing.
 
 1. On every boot with Secure Boot off, `users` keeps ready, in a staging
    partition the loader can read: a signed copy of the loader, and signed

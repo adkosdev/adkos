@@ -53,6 +53,12 @@ const SIGNING_KEY: &str = "/users/.secure-boot";
 /// The label the Secure Boot key's auth value is derived with, from the
 /// volume key, so the volume stores no secret for it.
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
+/// Shown on every boot with Secure Boot off, once the machine's key is ready.
+const SECURE_BOOT_OFF_WARNING: &str = "secure boot off, not safe from another loader: \
+in the firmware setup, clear the secure boot keys and turn secure boot on; adkos then enrols its own key";
+/// Shown on every boot with Secure Boot on under keys other than the machine's.
+const FOREIGN_KEYS_WARNING: &str = "secure boot on with other keys, not safe from another loader: \
+in the firmware setup, clear the secure boot keys; adkos then enrols its own key";
 /// The label the key that authenticates the staging header is derived
 /// with, from the volume key.
 const STAGING_KEY: &[u8] = b"adkos staging";
@@ -1359,7 +1365,40 @@ impl Service {
         report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
         if let Some(key) = self.prepare_signing_key() {
             self.stage_enrolment(&key);
+            self.warn_of_secure_boot(&key.1);
         }
+    }
+
+    /// Tells the console how to finish Secure Boot when this boot does not
+    /// run under the machine's own key, the one with `modulus`: with Secure
+    /// Boot off, or on under other keys, anyone with the machine in hand
+    /// can start another loader and show a password prompt like ours.
+    fn warn_of_secure_boot(&mut self, modulus: &[u8; MODULUS]) {
+        let warning = match sys_field("sys/secureboot", "enabled") {
+            Some(1) if self.runs_under_own_key(modulus) => return,
+            Some(1) => FOREIGN_KEYS_WARNING,
+            _ => SECURE_BOOT_OFF_WARNING,
+        };
+        report(warning);
+    }
+
+    /// Whether the event log, which the TPM's PCR 7 vouches for, shows the
+    /// key with `modulus` as `PK`, under the keys the staging partition
+    /// holds.
+    fn runs_under_own_key(&mut self, modulus: &[u8; MODULUS]) -> bool {
+        let Ok((database, exchange_key)) =
+            staged_keys(self.staging_key.as_ref().map(|key| &key[..]))
+        else {
+            return false;
+        };
+        let staged = measured::StagedKeys {
+            database: &database,
+            exchange_key: &exchange_key,
+        };
+        self.tpm
+            .as_mut()
+            .and_then(|tpm| tpm.enrolled_key(&staged))
+            .is_some_and(|enrolled| enrolled == *modulus)
     }
 
     /// Keeps the Secure Boot key made when the disk was sealed, checks that
