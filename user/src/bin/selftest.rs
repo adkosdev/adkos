@@ -86,9 +86,15 @@ fn main(argument: u64) -> u64 {
             tally.checks, tally.failed
         ),
     );
-    let summary = report::scrub(summary(&log, &tally, time).as_bytes());
     show(screen, "saving the report");
-    let saved = match save(&summary, shell, reports) {
+    let quiet = quiet_log();
+    let described = quiet.as_deref().unwrap_or(&log);
+    let summary = report::scrub(summary(described, &tally, time).as_bytes());
+    let saved = match quiet.map_err(|_| Saving::Log) {
+        Ok(quiet) => save(&summary, &quiet, shell, reports),
+        Err(error) => Err(error),
+    };
+    let saved = match saved {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
         Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
@@ -109,8 +115,8 @@ enum Saving {
     Report(Fault),
 }
 
-/// The summary of this boot: the header, each check, the totals, then the
-/// devices and those without a driver.
+/// The summary of this boot: the header, each check, the totals, the
+/// devices, the USB devices and the devices without a driver.
 /// A key a section does not allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
@@ -139,13 +145,18 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     String::from(summary.text())
 }
 
-/// Adds each PCI function the kernel lists in `log` with its driver, then
-/// those without one and what the base offers for them.
+/// Adds each PCI function the kernel lists in `log` with its driver, the
+/// USB controllers and devices, then the functions without a driver and
+/// what the base offers for them.
 fn devices(summary: &mut Summary, log: &str) {
     let devices = adkos_report::devices(log);
     let _ = summary.section(Section::Devices);
     for device in &devices {
         let _ = summary.field(device.address, &device.describe());
+    }
+    let _ = summary.section(Section::Usb);
+    for (key, value) in adkos_report::usb(log) {
+        let _ = summary.field(&key, &value);
     }
     let _ = summary.section(Section::Missing);
     for device in &devices {
@@ -168,13 +179,17 @@ fn print_summary(summary: &[u8]) {
     let _ = write(CONSOLE, adkos_report::END.as_bytes());
 }
 
-/// Adds the report, `summary` and the boot log once it stops growing, to
-/// the reports zone served on the first of the `reports` channels whose
+/// Adds the report, `summary` and the boot log `log`, to the reports zone served on the first of the `reports` channels whose
 /// controller has a stick with one. The shell's lines are left out of the
 /// log, since they can hold what its user was shown, such as a recovery
 /// key, and network addresses are scrubbed.
-fn save(summary: &[u8], shell: u64, mut reports: core::ops::Range<u64>) -> Result<(), Saving> {
-    let log = report::leave_out(&quiet_log().map_err(|_| Saving::Log)?, shell);
+fn save(
+    summary: &[u8],
+    log: &[u8],
+    shell: u64,
+    mut reports: core::ops::Range<u64>,
+) -> Result<(), Saving> {
+    let log = report::leave_out(log, shell);
     let mut text = Vec::from(summary);
     text.extend_from_slice(adkos_report::LOG.as_bytes());
     text.push(b'\n');

@@ -291,3 +291,68 @@ fn names_each_kind_by_its_pci_class_and_subclass() {
         assert_eq!(kind(class).0, name, "{class:04x}");
     }
 }
+
+const USB_LOG: &str = "adkos: driver xhci for 03:00.3 process=17 isolated=yes\n\
+    adkos: driver xhci for 03:00.4 process=26 isolated=no\n\
+    adkos: process 17 says xhci ok ports=8 version=1.10 scratchpad=2 interrupts=yes\n\
+    adkos: process 17 says xhci device port=3 speed=high id=0781:5581 class=00 interfaces=08.06.50\n\
+    adkos: process 17 says xhci storage port=3 blocks=31260672 first=MYLABEL1\n\
+    adkos: process 17 says xhci device port=4 speed=full id=046d:c52b class=00 interfaces=03.01.01\n\
+    adkos: process 17 says xhci keyboard port=4 slot=2\n\
+    adkos: process 17 says xhci device port=5 speed=high id=05e3:0610 class=09 interfaces=09.00.01\n\
+    adkos: process 17 says xhci hub port=5 ports=4\n\
+    adkos: process 17 says xhci device port=5.2 speed=high id=1234:5678 class=e0 interfaces=e0.01.01\n\
+    adkos: process 17 says xhci unused port=5.2\n\
+    adkos: process 17 says xhci port=5.3 skipped at descriptors: TimedOut code=0\n\
+    adkos: process 17 says xhci reports zone sectors=32768\n\
+    adkos: process 26 says xhci ok ports=2 version=1.10 scratchpad=0 interrupts=no\n\
+    adkos: process 26 says xhci port=1 skipped at address: BadAddress code=4\n\
+    adkos: process 26 says xhci found no reports zone\n\
+    adkos: process 9 says xhci ok ports=99\n\
+    adkos: process 27 says xhci device port=1 speed=low serial=SECRET\n";
+
+#[test]
+fn describes_each_usb_controller_and_device_from_its_drivers_lines_alone() {
+    let fields = usb(USB_LOG);
+    let shown: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (
+                "03:00.3",
+                "ports=8 version=1.10 scratchpad=2 interrupts=yes reports-zone=yes"
+            ),
+            (
+                "03:00.3/3",
+                "speed=high id=0781:5581 class=00 interfaces=08.06.50 use=storage"
+            ),
+            (
+                "03:00.3/4",
+                "speed=full id=046d:c52b class=00 interfaces=03.01.01 use=keyboard"
+            ),
+            (
+                "03:00.3/5",
+                "speed=high id=05e3:0610 class=09 interfaces=09.00.01 use=hub ports=4"
+            ),
+            (
+                "03:00.3/5.2",
+                "speed=high id=1234:5678 class=e0 interfaces=e0.01.01 use=none"
+            ),
+            ("03:00.3/5.3", "skipped at descriptors: TimedOut code=0"),
+            (
+                "03:00.4",
+                "ports=2 version=1.10 scratchpad=0 interrupts=no reports-zone=no"
+            ),
+            ("03:00.4/1", "skipped at address: BadAddress code=4"),
+        ]
+    );
+    for (key, _) in &fields {
+        assert!(Section::Usb.allows(key), "{key}");
+    }
+    assert!(!Section::Usb.allows("03:00.3/"));
+    assert!(!Section::Usb.allows("03:00.3/1a"));
+    assert!(!Section::Usb.allows("serial"));
+}

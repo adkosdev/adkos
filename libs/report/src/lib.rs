@@ -18,8 +18,10 @@ use alloc::vec::Vec;
 mod devices;
 #[cfg(test)]
 mod tests;
+mod usb;
 
 pub use devices::{Device, Support, devices, kind};
+pub use usb::usb;
 
 /// The first line of every report.
 pub const FIRST_LINE: &str = "adkos-report-text 1";
@@ -72,6 +74,9 @@ pub enum Section {
     Totals,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,
+    /// Each USB controller, by its PCI address, and each device on its
+    /// ports, by the address, `/` and the port, with what its driver said.
+    Usb,
     /// Each PCI function no driver took, by its address, with what the base
     /// offers for its kind.
     Missing,
@@ -86,18 +91,21 @@ impl Section {
             Self::Checks => "checks",
             Self::Totals => "totals",
             Self::Devices => "devices",
+            Self::Usb => "usb",
             Self::Missing => "missing",
         }
     }
 
     /// Whether the section may hold `key`. A check is named in lowercase
-    /// letters, digits and `-`, a device by its PCI address, as `00:1f.3`.
+    /// letters, digits and `-`, a device by its PCI address, as `00:1f.3`, and
+    /// a USB device by its controller's address and its port, as `00:14.0/2.1`.
     #[must_use]
     pub fn allows(self, key: &str) -> bool {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
             Self::Devices | Self::Missing => devices::is_address(key),
+            Self::Usb => usb::is_usb_key(key),
             Self::Checks => {
                 !key.is_empty()
                     && key.bytes().all(|byte| {
