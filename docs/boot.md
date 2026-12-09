@@ -662,8 +662,8 @@ kernel stack of the next thread on every switch.
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
-  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` and
-  `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
+  handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
+  for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
@@ -1757,7 +1757,7 @@ on that user's session, only while it is the one unlocked, and `users` opens
 the sealed file, writes at the offset (at most its size, at most 256 bytes in
 all) and seals it again in the same class; any request that names a path, or
 comes from a child given no file,
-answers `Denied`. `shout`, an allowed program, tries another path, then
+answers `Denied`. `shout`, an allowed test program of the scenarios build, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
 

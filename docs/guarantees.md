@@ -339,6 +339,10 @@ the shared check once instead of every scenario.
 - Outside test mode the kernel ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
+- Outside test mode the launcher starts none of the test programs of the
+  boot archive, only signed programs from disk; the image that ships leaves
+  `shout` and `fetch` out of the archive:
+  `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
 
 ## Install modes
 
