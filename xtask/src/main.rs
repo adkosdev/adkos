@@ -191,8 +191,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 10] = [
+const VERIFIED: [&str; 11] = [
     "libs/bootinfo",
+    "libs/hid",
     "libs/ring",
     "libs/fs",
     "libs/gpt",
@@ -633,7 +634,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 10] = [
+const FUZZ_TARGETS: [&str; 12] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -643,6 +644,8 @@ const FUZZ_TARGETS: [&str; 10] = [
     "serve_block",
     "serve_file",
     "serve_socket",
+    "usb_descriptors",
+    "vault_header",
     "wire_echo",
 ];
 
@@ -718,7 +721,15 @@ fn semver(options: &[String]) -> Result {
 /// The property tests, with many more cases than the host tests run.
 fn long_properties() -> Result {
     run(build::cargo()
-        .args(["test", "--release", "--package", "adkos-fs", "props::"])
+        .args([
+            "test",
+            "--release",
+            "--package",
+            "adkos-fs",
+            "--package",
+            "adkos-vault",
+            "props::",
+        ])
         .env("PROPTEST_CASES", "200000"))
 }
 

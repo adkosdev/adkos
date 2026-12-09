@@ -1182,7 +1182,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: firmware clock 20")?;
     session.sees("adkos: board ")?;
     session.sees("adkos: cpu ")?;
-    session.sees("adkos: tpm none table=no")?;
+    session.sees("adkos: tpm interface=none table=no")?;
     session.sees("adkos: pci groups=")?;
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;
@@ -1499,6 +1499,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     unlocks_the_first_user(&mut session)?;
+    session.reject("says net ok")?;
     session.type_serial(
         "set /user/ana/notes top secret\rget /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r",
     )?;

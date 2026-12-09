@@ -149,4 +149,6 @@ pub fn newest(area: &[u8]) -> Option<Newest<'_>> {
 }
 
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;

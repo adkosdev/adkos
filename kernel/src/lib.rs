@@ -141,7 +141,7 @@ pub struct Hardware {
     pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
-    pub tpm: Option<tpm::Tpm>,
+    pub tpm: Result<tpm::Tpm, tpm::Missing>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -226,7 +226,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
-            if selftest || options.clone().any(|option| option == STRESS_OPTION) {
+            let asked = options.clone().any(|option| option == STRESS_OPTION);
+            if selftest || (asked && testing(mode)) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
@@ -243,6 +244,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
+            Some(_) if !testing(mode) => writeln!(platform, "adkos: {option} needs test mode")?,
             Some(fault) => {
                 writeln!(platform, "adkos: injecting {option}")?;
                 platform.inject(fault);
@@ -526,7 +528,8 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
     (PING, "ping", 0, Expected::Exit),
     (PONG, "pong", 0, Expected::Exit),
 ];
-/// The boot option that runs [`check_stress`]; the boot scenarios set it.
+/// The boot option that runs [`check_stress`] while [`testing`]; the boot
+/// scenarios set it.
 const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
@@ -540,7 +543,8 @@ const NO_IOMMU_WARNING: &str =
 /// Shown at the start of a boot whose disk names an unknown install mode.
 const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
-/// network card; the boot scenarios set it to test the network.
+/// network card, while [`testing`]; the boot scenarios set it to test the
+/// network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
@@ -611,9 +615,10 @@ const SELFTEST: u32 = 19;
 const REPORTS_COUNT: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in `xhci`'s argument, above its interrupt count, when it is handed a
-/// channel to serve the reports zone of a USB stick on.
-const REPORTS_CLIENT: u64 = 1 << 8;
+/// Set in the argument of `xhci` and `net`, above their interrupt count, in
+/// test mode: `xhci` is then handed a channel to serve the reports zone of a
+/// USB stick on, and `net` asks for an address at once, to check the network.
+const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
 /// the records of the others.
@@ -768,19 +773,14 @@ fn start_drivers(
     log_functions(platform, &functions);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
-    let echo = net && has_option(boot.command_line, ECHO_OPTION);
+    let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) = protect(
-        platform,
-        &mut claims,
-        &hardware,
-        &functions,
-        serial_console(mode),
-    );
+    let (isolated, interrupts) =
+        protect(platform, &mut claims, &hardware, &functions, testing(mode));
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
@@ -794,7 +794,7 @@ fn start_drivers(
         for &id in &ids {
             system.create(id, service(free, &ids, id));
         }
-        terminal(system, keys, reader, serial_console(mode));
+        terminal(system, keys, reader, testing(mode));
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
@@ -805,7 +805,8 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
-        let files_ends = users(system, tpm, mode);
+        system.keep_tpm(tpm);
+        let files_ends = users(system, tpm.ok(), mode);
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
         let zones = if mode == Mode::SelfTest {
@@ -835,9 +836,11 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
+    let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
     let mut arguments = Vec::from([
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
+        (NET, driver(NET)),
         (SHELL, mode as u64),
     ]);
     arguments.extend(usb_arguments(&usb, &interrupts, mode));
@@ -965,13 +968,15 @@ fn grant_selftest(
     zones
 }
 
-/// Whether the serial port is a full console, showing what programs write
-/// and taking keys: only in test mode, or in a build with the
-/// `serial-console` feature, which boot scenarios drive. Otherwise it shows
-/// the kernel's own messages alone, so no secret, account or file a program
-/// shows leaves the machine through it, and no one types through it.
-fn serial_console(mode: Mode) -> bool {
-    mode == Mode::SelfTest || cfg!(feature = "serial-console")
+/// Whether this boot is for testing: test mode, or an image built with the
+/// `scenarios` feature, which boot scenarios drive. Only then is the serial
+/// port a full console, showing what programs write and taking keys, and
+/// are the test options (`stress`, `echo`, `fault=`) taken. Otherwise the
+/// serial port shows the kernel's own messages alone, so no secret, account
+/// or file a program shows leaves the machine through it, and no one types
+/// through it.
+fn testing(mode: Mode) -> bool {
+    mode == Mode::SelfTest || cfg!(feature = "scenarios")
 }
 
 /// Grants `input` the keyboard, and the serial port when it is a console,
@@ -1045,15 +1050,19 @@ fn claims(
     memory: &[MemoryRegion],
     display: Option<process::Display>,
     hardware: Option<Hardware>,
-) -> (pci::Claims, Option<tpm::Tpm>) {
+) -> (pci::Claims, Result<tpm::Tpm, tpm::Missing>) {
     let mut reserved = platform.kernel_registers();
     reserved.extend(display.map(|shown| (shown.base, shown.size)));
-    let tpm = hardware.and_then(|hardware| hardware.tpm);
-    let clear = tpm.filter(|tpm| tpm.clear_of(&reserved));
+    let tpm = hardware.map_or(Err(tpm::Missing::NoTable), |hardware| hardware.tpm);
+    let clear = tpm.and_then(|tpm| {
+        tpm.clear_of(&reserved)
+            .then_some(tpm)
+            .ok_or(tpm::Missing::Refused("registers"))
+    });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm refused=registers");
+        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
     }
-    if let Some(tpm) = clear {
+    if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
     }
@@ -1192,25 +1201,26 @@ fn usb_controllers(
     usable
 }
 
-/// Each `xhci` gets its [`usb_argument`]; `selftest` gets the shell's
+/// Each `xhci` gets its [`driver_argument`]; `selftest` gets the shell's
 /// process id and, from bit [`REPORTS_COUNT`], the number of its reports
 /// channels, one per `xhci`.
 fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32, u64)> {
-    let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count() as u64;
+    let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count();
     let mut arguments: Vec<_> = usb
         .iter()
-        .map(|&id| (id, usb_argument(count(id), mode)))
+        .map(|&id| (id, driver_argument(count(id), mode)))
         .collect();
     let channels = usb.len() as u64;
     arguments.push((SELFTEST, u64::from(SHELL) | channels << REPORTS_COUNT));
     arguments
 }
 
-/// `xhci`'s argument: its interrupt count, with [`REPORTS_CLIENT`] in test
-/// mode, where it serves the reports zone of a USB stick.
-fn usb_argument(interrupts: u64, mode: Mode) -> u64 {
+/// The argument of `xhci` and `net`: their interrupt count, with
+/// [`TEST_MODE`] in test mode.
+fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
+    let interrupts = interrupts as u64;
     if mode == Mode::SelfTest {
-        interrupts | REPORTS_CLIENT
+        interrupts | TEST_MODE
     } else {
         interrupts
     }
@@ -1902,7 +1912,7 @@ mod tests {
         clock: "acpi-pm",
         timer_hz: 4,
         timer_input_hz: 1000,
-        tpm: None,
+        tpm: Err(tpm::Missing::NoTable),
     };
 
     fn initrd() -> &'static [u8] {
@@ -2158,7 +2168,7 @@ mod tests {
             ..FakePlatform::new()
         };
         boot(&mut routed, "").unwrap();
-        if cfg!(feature = "serial-console") {
+        if cfg!(feature = "scenarios") {
             assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
         } else {
             assert_eq!(routed.legacy, [(1, INPUT)]);
@@ -2191,13 +2201,13 @@ mod tests {
             interface,
             buffers: None,
         };
-        assert_eq!(users(None), Some((USERS, 0)));
+        assert_eq!(users(Err(tpm::Missing::NoTable)), Some((USERS, 0)));
         let fifo = tpm(0xfed4_0000, tpm::Interface::Fifo);
-        assert_eq!(users(Some(fifo)), Some((USERS, 1)));
+        assert_eq!(users(Ok(fifo)), Some((USERS, 1)));
         let crb = tpm(0xfed4_0040, tpm::Interface::Crb);
-        assert_eq!(users(Some(crb)), Some((USERS, 0x40_0002)));
+        assert_eq!(users(Ok(crb)), Some((USERS, 0x40_0002)));
         let amd = tpm(0xfd21_0510, tpm::Interface::AcpiStart);
-        assert_eq!(users(Some(amd)), Some((USERS, 0x510_0003)));
+        assert_eq!(users(Ok(amd)), Some((USERS, 0x510_0003)));
     }
 
     #[test]
@@ -2212,13 +2222,14 @@ mod tests {
             buffers: Some([(0xfee0_0000, 0x1000), (0xdd85_8000, 0x1000)]),
         };
         let hardware = Hardware {
-            tpm: Some(tpm),
+            tpm: Ok(tpm),
             ..HARDWARE
         };
         boot_with(&mut platform, "", Some(hardware)).unwrap();
         let users = platform.launched.iter().find(|entry| entry.0 == USERS);
         assert_eq!(users, Some(&(USERS, 0)));
-        assert!(platform.console.contains("adkos: tpm refused=registers\n"));
+        let refused = "adkos: tpm interface=none refused=registers\n";
+        assert!(platform.console.contains(refused));
     }
 
     #[test]
@@ -2304,7 +2315,7 @@ mod tests {
     fn fault_options_are_injected_after_the_report() {
         for (name, fault) in Fault::ALL {
             let mut platform = FakePlatform::new();
-            let line = std::format!("fault={name}");
+            let line = std::format!("selftest fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 boot(&mut platform, &line)
             }));
@@ -2313,9 +2324,24 @@ mod tests {
             assert!(
                 platform
                     .console
-                    .ends_with(&std::format!("adkos: injecting {line}\n"))
+                    .ends_with(&std::format!("adkos: injecting fault={name}\n"))
             );
         }
+    }
+
+    #[test]
+    #[cfg(not(feature = "scenarios"))]
+    fn test_options_need_test_mode() {
+        let mut platform = FakePlatform::new();
+        boot(&mut platform, "stress echo fault=null-deref").unwrap();
+        assert_eq!(platform.injected, None);
+        assert!(!platform.console.contains("check stress"));
+        assert!(
+            platform
+                .console
+                .contains("adkos: fault=null-deref needs test mode\n")
+        );
+        assert!(platform.launched.iter().all(|entry| entry.0 != ECHO));
     }
 
     #[test]

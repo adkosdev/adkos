@@ -391,10 +391,6 @@ fn reads_the_start_method_and_control_area_of_an_amd_firmware_tpm() {
         start_method: 2,
         control_area: 0xfd21_0510,
     };
-    assert_eq!(
-        std::format!("{amd_firmware_tpm}"),
-        "start-method=2 control=0xfd210510"
-    );
     assert_eq!(tpm_table(&memory, RSDP), Ok(Some(amd_firmware_tpm)));
     let started_through_acpi = Tpm {
         control: 0xfd21_0510,

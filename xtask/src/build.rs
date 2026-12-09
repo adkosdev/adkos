@@ -282,13 +282,13 @@ pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
     Ok(adkos_sign::sign(&signing_seed()?, &message).ok_or(SIGNING_FAILED)?)
 }
 
-/// Builds the system's ESP. With `serial_console`, for boot scenarios and
-/// `run`, the serial port is a full console outside test mode too; an image
-/// that ships is built without it.
-pub fn system(profile: Profile, serial_console: bool) -> Result<PathBuf> {
+/// Builds the system's ESP. With `scenarios`, for boot scenarios and `run`,
+/// the kernel takes the test options and makes the serial port a full
+/// console outside test mode too; an image that ships is built without it.
+pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     let esp = target_directory().join("esp").join(profile.directory());
-    let features: &[&str] = if serial_console {
-        &["--features", "serial-console"]
+    let features: &[&str] = if scenarios {
+        &["--features", "scenarios"]
     } else {
         &[]
     };

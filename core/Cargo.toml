@@ -20,7 +20,7 @@ adkos-iommu.workspace = true
 adkos-kernel.workspace = true
 
 [features]
-serial-console = ["adkos-kernel/serial-console"]
+scenarios = ["adkos-kernel/scenarios"]
 
 [lints]
 workspace = true

@@ -16,11 +16,13 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
+adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
 adkos-ring = { path = "../libs/ring" }
+adkos-vault = { path = "../libs/vault" }
 adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
 [profile.release]
@@ -92,6 +94,20 @@ bench = false
 [[bin]]
 name = "pci_config"
 path = "fuzz_targets/pci_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usb_descriptors"
+path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_header"
+path = "fuzz_targets/vault_header.rs"
 test = false
 doc = false
 bench = false

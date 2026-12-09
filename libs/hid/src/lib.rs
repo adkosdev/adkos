@@ -321,3 +321,6 @@ pub const fn scratchpad_pages(parameters: u32) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;
