@@ -721,11 +721,11 @@ fn start_drivers(
         base_slot,
         ..
     } = *boot;
-    let tpm = boot.hardware.and_then(|hardware| hardware.tpm);
     let functions = pci::enumerate(platform, false);
     log_functions(platform, &functions);
-    let claims = &mut claims(platform, memory, display, tpm);
-    let (hardware, blocks, net) = drivable(platform, &functions, claims, mode == Mode::SelfTest);
+    let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
+    let (hardware, blocks, net) =
+        drivable(platform, &functions, &mut claims, mode == Mode::SelfTest);
     let echo = net && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
@@ -939,20 +939,26 @@ fn users(
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's
-/// registers, the TPM and the boot framebuffer.
+/// registers, the TPM and the boot framebuffer; and the TPM, unless its
+/// buffers reach the kernel's registers or the framebuffer.
 fn claims(
     platform: &mut impl Platform,
     memory: &[MemoryRegion],
     display: Option<process::Display>,
-    tpm: Option<tpm::Tpm>,
-) -> pci::Claims {
+    hardware: Option<Hardware>,
+) -> (pci::Claims, Option<tpm::Tpm>) {
     let mut reserved = platform.kernel_registers();
-    if let Some(tpm) = tpm {
+    reserved.extend(display.map(|shown| (shown.base, shown.size)));
+    let tpm = hardware.and_then(|hardware| hardware.tpm);
+    let clear = tpm.filter(|tpm| tpm.clear_of(&reserved));
+    if clear != tpm {
+        let _ = writeln!(platform, "adkos: tpm refused=registers");
+    }
+    if let Some(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
         reserved.extend(tpm.buffers.into_iter().flatten());
     }
-    reserved.extend(display.map(|shown| (shown.base, shown.size)));
-    pci::Claims::new(memory, reserved)
+    (pci::Claims::new(memory, reserved), clear)
 }
 
 /// Claims a memory BAR for a driver and turns its decoding on, or leaves its
@@ -1444,6 +1450,7 @@ mod tests {
         iommu: Option<Vec<u8>>,
         dma: DmaRules,
         chipset_ports: Vec<(u16, u16)>,
+        kernel_registers: Vec<(u64, u64)>,
     }
 
     #[derive(Default, PartialEq)]
@@ -1657,7 +1664,7 @@ mod tests {
         }
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
-            Vec::new()
+            self.kernel_registers.clone()
         }
 
         fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
@@ -1944,6 +1951,27 @@ mod tests {
         assert_eq!(users(Some(crb)), Some((USERS, 0x40_0002)));
         let amd = tpm(0xfd21_0510, tpm::Interface::AcpiStart);
         assert_eq!(users(Some(amd)), Some((USERS, 0x510_0003)));
+    }
+
+    #[test]
+    fn refuses_a_tpm_whose_buffers_reach_the_kernel_s_registers() {
+        let mut platform = FakePlatform {
+            kernel_registers: Vec::from([(0xfee0_0000, 0x1000)]),
+            ..FakePlatform::new()
+        };
+        let tpm = tpm::Tpm {
+            control: 0xfd21_0510,
+            interface: tpm::Interface::AcpiStart,
+            buffers: Some([(0xfee0_0000, 0x1000), (0xdd85_8000, 0x1000)]),
+        };
+        let hardware = Hardware {
+            tpm: Some(tpm),
+            ..HARDWARE
+        };
+        boot_with(&mut platform, "", Some(hardware)).unwrap();
+        let users = platform.launched.iter().find(|entry| entry.0 == USERS);
+        assert_eq!(users, Some(&(USERS, 0)));
+        assert!(platform.console.contains("adkos: tpm refused=registers\n"));
     }
 
     #[test]

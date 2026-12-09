@@ -36,10 +36,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    control=<address>`, with `command=<page> response=<page>` for a CRB), or
    `adkos: tpm none` with why: `table=no` when the firmware lists no TPM, as
    when its firmware TPM is turned off, `start-method=<n> control=<address>`
-   for a TPM the kernel cannot drive, `refused=control|command|response|buffer`
+   for a TPM the kernel cannot drive, `refused=control|command|response`
    for a CRB whose control area or buffers it does not hand out (see
    [the TPM](#encrypted-users-and-the-tpm)), or `table=<error>` when the table cannot be read; and how
    many groups ACS splits the PCI devices into (`adkos: pci groups=<n>`).
+   When it starts the drivers it drops a TPM whose buffers reach its own
+   registers or the framebuffer (`adkos: tpm refused=registers`).
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
    off Execute Disable). It builds the kernel address space (below), reserves
@@ -1241,10 +1243,12 @@ it, and the command and response buffers in other pages. The kernel reads
 the buffers' addresses and sizes from the control area at boot and hands
 their pages to `users` as two more register handles, only when the control
 area fits in one page, each buffer holds a response header and spans at
-most four pages, and every page lies outside the memory map or in memory it
-marks reserved or ACPI non-volatile, never memory the kernel or the
-firmware's runtime services use; a standard CRB's buffers must stay in its
-register page. Such a TPM is not started with the ACPI `_DSM` method, which
+most four pages below the addresses a page table entry holds, and every
+page lies outside the memory map or in memory it marks reserved or ACPI
+non-volatile, never memory the kernel or the firmware's runtime services
+use, and clear of the kernel's own registers and the framebuffer; a
+standard CRB's buffers must stay in its register page, which `users` checks
+after taking its locality. Such a TPM is not started with the ACPI `_DSM` method, which
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
 requests. `users` drives the TIS FIFO with byte accesses and burst counts, or

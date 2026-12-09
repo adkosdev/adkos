@@ -417,7 +417,7 @@ fn start_tpm(found: adkos_acpi::Tpm, memory: &[MemoryRegion]) -> Result<Tpm, &'s
         control.map_or(u32::MAX, |control| {
             let register = with_exposed_provenance::<u32>(control.saturating_add(offset) as usize);
             // SAFETY: Tpm::new reads only inside the control area, which it checked lies in one page, mapped uncached.
-            unsafe { register.read_volatile() }
+            u32::from_le(unsafe { register.read_volatile() })
         })
     })
 }

@@ -5,6 +5,8 @@ use core::fmt;
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
+use crate::pci::PHYSICAL_END;
+
 const PAGE: u64 = 0x1000;
 /// The CRB control area, from its request register to the response
 /// buffer's address.
@@ -41,9 +43,11 @@ pub struct Tpm {
 }
 
 impl Tpm {
-    /// The TPM at `control`, reading a CRB's control area with `read`
-    /// (offset from `control` to a 32-bit register). A CRB whose control area
-    /// or buffers fall outside what [`pages`] allows is refused.
+    /// The TPM at `control`. A standard CRB's buffers are its register page,
+    /// where `users` checks them after taking its locality; a CRB started
+    /// through ACPI has its control area read with `read` (offset from
+    /// `control` to a 32-bit register), and is refused when the control area
+    /// or buffers fall outside what [`pages`] allows.
     pub fn new(
         control: u64,
         interface: Interface,
@@ -58,6 +62,10 @@ impl Tpm {
         if interface == Interface::Fifo {
             return Ok(tpm);
         }
+        if interface == Interface::Crb {
+            tpm.buffers = Some([(tpm.page(), PAGE); 2]);
+            return Ok(tpm);
+        }
         let one_page = pages(memory, control, CONTROL_SIZE).is_some_and(|(_, bytes)| bytes == PAGE);
         if !one_page {
             return Err("control");
@@ -68,10 +76,6 @@ impl Tpm {
         };
         let command = buffer(COMMAND).ok_or("command")?;
         let response = buffer(RESPONSE).ok_or("response")?;
-        let own_page = (tpm.page(), PAGE);
-        if interface == Interface::Crb && (command != own_page || response != own_page) {
-            return Err("buffer");
-        }
         tpm.buffers = Some([command, response]);
         Ok(tpm)
     }
@@ -79,6 +83,20 @@ impl Tpm {
     #[must_use]
     pub fn page(&self) -> u64 {
         self.control & !(PAGE - 1)
+    }
+
+    /// Whether its buffers outside its register page, which ACPI names, keep
+    /// clear of `taken`: the kernel's registers and the framebuffer.
+    #[must_use]
+    pub fn clear_of(&self, taken: &[(u64, u64)]) -> bool {
+        let own = (self.page(), PAGE);
+        let buffers = self.buffers.into_iter().flatten();
+        buffers.filter(|&pages| pages != own).all(|(start, bytes)| {
+            let apart = |&(base, size): &(u64, u64)| {
+                base.saturating_add(size.max(PAGE)) <= start || start.saturating_add(bytes) <= base
+            };
+            taken.iter().all(apart)
+        })
     }
 
     /// What `users` starts with: 1 for a FIFO, 2 for a CRB and 3 for a CRB
@@ -96,10 +114,10 @@ impl Tpm {
 }
 
 /// The whole pages holding `size` bytes at `address`, if they may be handed
-/// to a service: a TPM response header at least, at most
-/// four pages, and only firmware-reserved memory or addresses
-/// outside the memory map, never memory the kernel or the firmware's runtime
-/// services use.
+/// to a service: a TPM response header at least, at most four pages, below
+/// the addresses a page table entry can hold, and only firmware-reserved
+/// memory or addresses outside the memory map, never memory the kernel or the
+/// firmware's runtime services use.
 #[must_use]
 pub fn pages(memory: &[MemoryRegion], address: u64, size: u64) -> Option<(u64, u64)> {
     let start = address & !(PAGE - 1);
@@ -113,7 +131,8 @@ pub fn pages(memory: &[MemoryRegion], address: u64, size: u64) -> Option<(u64, u
         );
         !overlaps || reserved
     });
-    (size >= HEADER && bytes <= MAX_BUFFER_PAGES * PAGE && allowed).then_some((start, bytes))
+    (size >= HEADER && end <= PHYSICAL_END && bytes <= MAX_BUFFER_PAGES * PAGE && allowed)
+        .then_some((start, bytes))
 }
 
 impl fmt::Display for Tpm {
@@ -173,6 +192,8 @@ mod tests {
         let buffers = [(RESERVED, PAGE), (RESERVED + 0x4000, PAGE)];
         assert_eq!(tpm.buffers, Some(buffers));
         assert_eq!(tpm.page(), 0xfd21_0000);
+        assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
+        assert!(!tpm.clear_of(&[(RESERVED + 0x4ff0, 0x10)]));
         assert_eq!(tpm.argument(), 0x510_0003);
         assert_eq!(
             alloc::format!("{tpm}"),
@@ -191,6 +212,7 @@ mod tests {
         assert_eq!(refused(RESERVED, 0x5000), Err("command"));
         assert_eq!(refused(RESERVED, 4), Err("command"));
         assert_eq!(refused(u64::MAX - 8, 0x100), Err("command"));
+        assert_eq!(refused((1 << 52) + 0x10_0000, 0x1000), Err("command"));
         let read = control(RESERVED, RESERVED, 0x100);
         let in_usable = Tpm::new(0x10_0040, Interface::AcpiStart, &MEMORY, read);
         assert_eq!(in_usable, Err("control"));
@@ -201,13 +223,11 @@ mod tests {
 
     #[test]
     fn keeps_a_standard_crb_s_buffers_in_its_register_page() {
-        let read = control(0xfed4_0080, 0xfed4_0080, 0xf80);
-        let tpm = Tpm::new(0xfed4_0040, Interface::Crb, &MEMORY, read).unwrap();
+        let unread = |_| unreachable!();
+        let tpm = Tpm::new(0xfed4_0040, Interface::Crb, &MEMORY, unread).unwrap();
         assert_eq!(tpm.buffers, Some([(0xfed4_0000, PAGE); 2]));
         assert_eq!(tpm.argument(), 0x40_0002);
-        let read = control(RESERVED, 0xfed4_0080, 0xf80);
-        let elsewhere = Tpm::new(0xfed4_0040, Interface::Crb, &MEMORY, read);
-        assert_eq!(elsewhere, Err("buffer"));
+        assert!(tpm.clear_of(&[(0xfec0_0000, 0x140_0000)]));
         let fifo = Tpm::new(0xfed4_0000, Interface::Fifo, &MEMORY, |_| 0).unwrap();
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
     }

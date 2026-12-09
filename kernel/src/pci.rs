@@ -469,7 +469,7 @@ fn windows(platform: &mut impl Platform, bridge: &Pci, space: Space) -> [(u64, u
 
 /// Physical addresses from here on alias lower ones, since page table
 /// entries ignore their bits 52 and up.
-const PHYSICAL_END: u64 = 1 << 52;
+pub(crate) const PHYSICAL_END: u64 = 1 << 52;
 
 /// The physical ranges a device's registers must stay clear of: every region
 /// of the firmware's memory map, reserved ones included, the kernel's own
