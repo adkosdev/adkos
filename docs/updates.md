@@ -156,6 +156,8 @@ list that already exists.
   no hour set, they follow the same rule.
 - **Installing runs nothing**: a package is signed data. Installing checks it,
   writes the blobs and moves one pointer; no script of the package ever runs.
+  A WebAssembly module is compiled there by a base service, which runs none
+  of its code (roadmap stage 3).
 - **No dependencies between apps**: every package is complete, so removing
   one never breaks another, and a blob two apps share is downloaded once.
 - **Permissions never grow silently**: an update that asks for a new
