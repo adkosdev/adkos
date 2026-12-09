@@ -167,28 +167,33 @@ domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
 in stage 3.
 
 **Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
-items 5 to 7 and the `compute` class of item 6 are designed so that a vendor's
-driver capsule, AMD's or NVIDIA's among them, fits later without changing the
-base, and so that the same paths speed up the rest of the system:
+items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
+a vendor's driver capsule, AMD's or NVIDIA's among them, fits later without
+changing the base, and so that the same paths speed up the rest of the system.
+None of it loosens the IOMMU rules of the
+[security model](FOUNDATIONS.md#security-model):
 
-- Disk to device memory without copies: the NVMe driver can be given a region
-  of another device's memory (a GPU's, say) as a capability and DMA into it
-  directly, as GPUDirect Storage does, always through the IOMMU: the region is
-  mapped in the NVMe driver's domain only while the capability lasts, and peer
-  traffic that would go around the IOMMU stays refused.
+- Disk to device memory without copies: the driver of a device (a GPU, say)
+  can grant whole pages of its memory to the NVMe driver as a capability, and
+  the disk then writes into them by DMA, as GPUDirect Storage does. The pages
+  are mapped in the NVMe driver's domain only while the capability lasts, the
+  traffic always goes through the IOMMU, and two devices that can reach each
+  other without it stay in one group, as today.
 - Device queues as capabilities: a capsule can be given a queue of a device and
-  its doorbell, and submit work without a system call, only when the device
-  isolates that queue in a DMA domain of its own (PASID or a virtual function);
-  otherwise its work goes through the driver.
-- 1 GiB pages for capsules, and memory, queues and interrupts placed by the
-  NUMA and PCIe topology, so a buffer lives on the node next to the device that
-  uses it.
+  its doorbell, on a page that holds nothing else, and submit work without a
+  system call, only when the device isolates that queue in a DMA domain of its
+  own (PASID or a virtual function, with ATS still off); otherwise its work
+  goes through the driver.
+- 1 GiB pages for capsules, and queues and interrupts placed by the PCIe
+  topology, so a buffer can live on the node next to the device that uses it
+  once item 17 brings NUMA.
 - One device shared between capsules in isolation, through SR-IOV virtual
-  functions or partitions such as MIG, each part in its own DMA domain and
-  granted as a capability.
+  functions or partitions such as MIG, only when each part has a DMA domain of
+  its own and is granted as a capability; otherwise the whole device goes to
+  one driver.
 - AVX-512 and AMX on `x86_64`, and SVE on `aarch64`, usable by capsules, with
-  their state saved per process; AMX's large tile state only for a process that
-  asks for it.
+  their state saved per process (item 12); AMX's large tile state only for a
+  process that asks for it.
 
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
