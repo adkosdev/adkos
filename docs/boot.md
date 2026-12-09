@@ -117,12 +117,14 @@ release can still boot, and one that closes a vulnerability raises it so no
 earlier release ever runs again ([updates](updates.md)). Both variables live
 under a vendor GUID of their root key's own, the first 16 bytes of the
 SHA-384 of `adkos rollback variables v1`, a zero byte and the root key
-(`adkos_keys::rollback_namespace`), so a loader with another root key, such
-as a stick of another build, never reads or raises them and cannot stop the
-installed system from booting. Variables kept under the single GUID of
-earlier loaders are left in place and never read: a machine without a TPM
-starts again from version 0 and floor 0 on the first boot of a loader that
-keeps them per root. Both variables are
+(`adkos_keys::rollback_namespace`), so an unaltered loader with another
+root key, such as a stick of another build, never reads or raises them and
+does not stop the installed system from booting. A hostile program the
+firmware runs can still compute the GUID and raise them (see Known debt).
+Variables kept under the single GUID of loaders before this change are left
+in place and never read: a machine without a TPM starts again from version
+0 and floor 0 on the first boot of a loader that keeps them per root, which
+is accepted because no release came before it. Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording

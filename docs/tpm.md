@@ -9,7 +9,8 @@ what is built today.
 ## Rollback
 
 Today the loader keeps the highest key list version and security floor it
-has seen in UEFI variables, one pair per root key ([boot](boot.md)). Clearing the variable store, from the firmware
+has seen in UEFI variables, one pair per root key
+([boot](boot.md)). Clearing the variable store, from the firmware
 setup or the flash chip, reads as a first boot: the loader then accepts a
 key list that still trusts revoked keys, or a release below the floor, and
 that release unseals the machine secret like any other.

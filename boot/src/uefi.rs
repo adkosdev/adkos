@@ -762,6 +762,7 @@ impl Firmware {
             .then(|| u32::from_le_bytes(value))
     }
 
+    /// Records `version` as the highest key list version seen for `root`.
     pub fn set_key_version(&self, root: &RootKey, version: u32) -> bool {
         self.set_variable(
             &rollback_variables(root),
@@ -777,6 +778,7 @@ impl Firmware {
             .then(|| u64::from_le_bytes(value))
     }
 
+    /// Records `floor` as the highest security floor seen for `root`.
     pub fn set_base_floor(&self, root: &RootKey, floor: u64) -> bool {
         self.set_variable(&rollback_variables(root), &BASE_FLOOR, &floor.to_le_bytes())
     }
