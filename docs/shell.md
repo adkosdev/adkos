@@ -480,7 +480,11 @@ file; [sources](capsules.md#profiles)); before anything is installed the shell s
 the identifier and the capabilities asked for, and several matches give a
 numbered list, the official source first. All sources form one catalogue:
 every package in `search` and `ls pkg` shows the source it comes from and is
-marked when that source is not the official one. `rm pkg nginx` removes the app and its data, after
+marked when that source is not the official one, and `search editor
+source=<name>` keeps one source. The latest version from the official source
+is the default; `ls pkg org.example.editor versions` lists the other versions
+and sources, and any of them can be installed by naming it, as a graphical
+store on top of `pkg` can offer too. `rm pkg nginx` removes the app and its data, after
 showing how much data that is; `rm pkg nginx data=keep` keeps the data. The
 base is the package `base`, and its new version applies at the next restart
 ([updates](updates.md)). There is no separate package tool: `adk` is the
