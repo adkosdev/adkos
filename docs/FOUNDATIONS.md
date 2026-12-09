@@ -38,7 +38,8 @@ closes it.
    own password, and nobody else should read it, not other users and not the
    owner or administrator of the machine. The base should send no telemetry,
    make no connection that nobody asked for beyond joining the local network
-   (DHCP and ARP) and fetching signed updates from mirrors anyone can run, and
+   (DHCP and ARP, once a program uses the network) and fetching signed
+   updates from mirrors anyone can run, and
    depend on no company's service, with nothing to configure. Every secret
    should be protected by post-quantum cryptography; where hardware such as a
    TPM 2.0 cannot do that yet, the gap is recorded as known debt.

@@ -1788,7 +1788,13 @@ virtqueue code (`adkos_user::virtio`) is shared with `block`.
 checksum before it trusts a byte, and drops IPv4 fragments.
 
 - **DHCP.** Discover, offer, request and acknowledgement; a refusal starts
-  again. The discover is resent while there is no lease.
+  again. The discover is resent while there is no lease. `net` sends the
+  first one only once a program sends it a request (`echo` listening, the
+  shell's first network command), or at once in test mode, where `xhci`'s
+  and `net`'s argument carries a test-mode bit above the interrupt count; a
+  machine nobody uses the network on sends nothing at all, not even its
+  card's address: until then `net` drops every frame it receives, and a
+  name lookup waits for the lease instead of failing.
 - **ARP.** Answers requests for the leased address and resolves the router.
 - **ICMP.** Answers echo requests.
 - **UDP.** A bound port keeps up to four waiting datagrams; anything else is
