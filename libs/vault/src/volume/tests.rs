@@ -333,7 +333,7 @@ fn the_mode_record_is_authenticated_and_strict_when_absent() {
         CHEAP,
     )
     .unwrap();
-    let without = encode(&KEY, &[code.clone()]).unwrap();
+    let without = encode(&KEY, core::slice::from_ref(&code)).unwrap();
     assert_eq!(authentic_mode(&without, &KEY), Some(0));
     let header = encode(&KEY, &[code, mode_slot(1)]).unwrap();
     assert_eq!(authentic_mode(&header, &KEY), Some(1));
