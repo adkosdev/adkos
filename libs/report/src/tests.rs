@@ -379,3 +379,31 @@ fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
     assert!(text.contains("\n03:00.3/12.15.15.15.15.15.15=skipped at hub port"));
     assert!(!Section::Usb.allows("03:00.3/255.15.15.15.15.15.150"));
 }
+
+#[test]
+fn describes_the_screen_from_the_display_services_lines_alone() {
+    let log = "adkos: driver display process=7\n\
+        adkos: process 9 says display ok 9x9 rgb text=1x1 scale=9\n\
+        adkos: process 7 says display ok 1920x1080 bgr text=187x46 scale=1 margin=24\n\
+        adkos: process 7 says display timing paint-ms=20 redraw-ms=40 scroll-16-ms=160 x=1\n";
+    let fields = display(log);
+    let shown: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("mode", "1920x1080"),
+            ("format", "bgr"),
+            ("text", "187x46"),
+            ("scale", "1"),
+            ("paint-ms", "20"),
+            ("redraw-ms", "40"),
+            ("scroll-16-ms", "160"),
+        ]
+    );
+    assert!(display("adkos: process 7 says display ok 1x1 rgb\n").is_empty());
+    assert!(fields.iter().all(|(key, _)| Section::Display.allows(key)));
+    assert!(!Section::Display.allows("margin"));
+}

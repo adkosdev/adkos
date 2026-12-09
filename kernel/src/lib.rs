@@ -859,10 +859,14 @@ fn start_drivers(
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
         (NET, driver(NET)),
+        (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
     ]);
     arguments.extend(usb_arguments(&usb, &interrupts, mode));
     launch(platform, &drivers, images, &arguments, &interrupts)?;
+    if display.is_some() {
+        let _ = writeln!(platform, "adkos: driver display process={DISPLAY}");
+    }
     Ok(summary(
         display.is_some(),
         blocks,

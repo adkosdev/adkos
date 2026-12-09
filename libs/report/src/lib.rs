@@ -16,11 +16,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 mod devices;
+mod display;
 #[cfg(test)]
 mod tests;
 mod usb;
 
 pub use devices::{Device, Support, devices, kind};
+pub use display::{DISPLAY_KEYS, display};
 pub use usb::usb;
 
 /// The first line of every report.
@@ -77,6 +79,9 @@ pub enum Section {
     /// Each USB controller, by its PCI address, and each device on its
     /// ports, by the address, `/` and the port, with what its driver said.
     Usb,
+    /// The keys of `DISPLAY_KEYS`: the screen's mode, format, text grid and
+    /// scale, and how long drawing on it took.
+    Display,
     /// Each PCI function no driver took, by its address, with what the base
     /// offers for its kind.
     Missing,
@@ -92,6 +97,7 @@ impl Section {
             Self::Totals => "totals",
             Self::Devices => "devices",
             Self::Usb => "usb",
+            Self::Display => "display",
             Self::Missing => "missing",
         }
     }
@@ -106,6 +112,7 @@ impl Section {
             Self::Totals => TOTALS_KEYS.contains(&key),
             Self::Devices | Self::Missing => devices::is_address(key),
             Self::Usb => usb::is_usb_key(key),
+            Self::Display => DISPLAY_KEYS.contains(&key),
             Self::Checks => {
                 !key.is_empty()
                     && key.bytes().all(|byte| {

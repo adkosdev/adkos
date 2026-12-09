@@ -458,14 +458,17 @@ put first so that a value cut at 96 bytes keeps it
 (`adkos_report::usb`). It reads only the lines of the processes the kernel
 names as `xhci` drivers and keeps only known words of them, so nothing a
 device wrote, such as its serial number or the first sector of a stick, is
-taken. `[missing]` gives each function without a driver
+taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
+and the three times above (`adkos_report::display`), from the lines of the
+process the kernel names as `display` alone. `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header and the totals, a check's name for the checks, a
-PCI address for the devices, the address and a port for the USB devices), and a value only printable ASCII,
+PCI address for the devices, the address and a port for the USB devices,
+a fixed list for the screen), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary
@@ -874,7 +877,13 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   Device pages are marked so that tearing a process down never frees them.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
-  before the text.
+  before the text. The kernel logs `adkos: driver display process=<id>` when it
+  starts it. In test mode, where its argument carries the test flag, it
+  then times drawing in milliseconds of the system clock, which counts
+  10 ms timer ticks, so a time reads as a multiple of 10: the paint
+  above, every cell of the empty grid drawn once, and the grid scrolled 16
+  times, all in the background color so nothing shows, and logs `display
+  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
