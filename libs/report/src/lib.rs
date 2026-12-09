@@ -45,6 +45,9 @@ pub const HEADER_KEYS: [&str; 9] = [
     "secure-boot",
 ];
 
+/// The keys the totals may hold.
+pub const TOTALS_KEYS: [&str; 3] = ["checks", "failed", "time-ms"];
+
 /// The header keys the kernel's own log lines give, after these prefixes.
 const FROM_LOG: [(&str, &str); 5] = [
     ("adkos: machine ", "machine"),
@@ -59,9 +62,11 @@ const FROM_LOG: [(&str, &str); 5] = [
 pub enum Section {
     /// What booted and where: the build, the architecture and the machine.
     Header,
-    /// Each check as `ok`, `failed` or `missing`, then `total`, `failed`
-    /// and `time-ms`.
+    /// Each check as `ok`, `failed` or `missing`.
     Checks,
+    /// The keys of `TOTALS_KEYS`: how many checks ran, how many failed and
+    /// the milliseconds since the timer started.
+    Totals,
 }
 
 impl Section {
@@ -71,6 +76,7 @@ impl Section {
         match self {
             Self::Header => "header",
             Self::Checks => "checks",
+            Self::Totals => "totals",
         }
     }
 
@@ -80,6 +86,7 @@ impl Section {
     pub fn allows(self, key: &str) -> bool {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
+            Self::Totals => TOTALS_KEYS.contains(&key),
             Self::Checks => {
                 !key.is_empty()
                     && key.bytes().all(|byte| {
@@ -162,7 +169,7 @@ impl Summary {
 /// `value` with each byte outside printable ASCII as `?`, cut at
 /// `MAX_VALUE` bytes and without spaces at either end.
 fn printable(value: &str) -> String {
-    value
+    let kept: String = value
         .trim()
         .bytes()
         .take(MAX_VALUE)
@@ -173,7 +180,8 @@ fn printable(value: &str) -> String {
                 '?'
             }
         })
-        .collect()
+        .collect();
+    String::from(kept.trim_end())
 }
 
 /// The header fields the kernel's own lines in `log` give, the first line of
@@ -209,10 +217,7 @@ pub struct Parsed<'a> {
 #[must_use]
 pub fn parse(text: &str) -> Option<Parsed<'_>> {
     let rest = text.strip_prefix(FIRST_LINE)?.strip_prefix('\n')?;
-    let (summary, log) = match rest.split_once("\n[log]\n") {
-        Some((summary, log)) => (summary, log),
-        None => (rest.strip_suffix("\n[log]").unwrap_or(rest), ""),
-    };
+    let (summary, log) = split_at_log(rest);
     let mut sections: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
     for line in summary.lines() {
         if let Some(name) = line
@@ -226,4 +231,15 @@ pub fn parse(text: &str) -> Option<Parsed<'_>> {
         }
     }
     Some(Parsed { sections, log })
+}
+
+/// `rest` cut at its `[log]` line: what comes before it, and what after.
+fn split_at_log(rest: &str) -> (&str, &str) {
+    if let Some(log) = rest.strip_prefix("[log]\n") {
+        return ("", log);
+    }
+    match rest.split_once("\n[log]\n") {
+        Some((summary, log)) => (summary, log),
+        None => (rest.strip_suffix("\n[log]").unwrap_or(rest), ""),
+    }
 }

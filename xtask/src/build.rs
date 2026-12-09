@@ -410,14 +410,15 @@ fn commit() -> Option<(String, &'static str)> {
             .filter(|output| output.status.success())
             .map(|output| output.stdout)
     };
-    let commit = String::from_utf8(git(&["rev-parse", "--short=12", "HEAD"])?).ok()?;
+    let commit = String::from_utf8(git(&["rev-parse", "HEAD"])?).ok()?;
+    let commit = commit.get(..12)?;
     let changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
     let tree = if changes.is_empty() {
         "clean"
     } else {
         "changed"
     };
-    Some((String::from(commit.trim()), tree))
+    Some((String::from(commit), tree))
 }
 
 pub fn install(source: &Path, destination: &Path) -> Result {

@@ -36,6 +36,9 @@ fn a_section_holds_only_the_keys_it_allows() {
     summary.field("user-mode", "ok").unwrap();
     assert_eq!(summary.section(Section::Header), Err(Refused::OutOfOrder));
     assert_eq!(summary.section(Section::Checks), Err(Refused::OutOfOrder));
+    summary.section(Section::Totals).unwrap();
+    assert_eq!(summary.field("user-mode", "ok"), Err(Refused::Key));
+    summary.field("failed", "0").unwrap();
 }
 
 #[test]
@@ -47,6 +50,10 @@ fn a_value_keeps_only_one_line_of_printable_ascii() {
     let text = summary.text();
     assert!(text.contains("\nboard=A?board=x???\n"), "{text}");
     assert!(text.contains(&alloc::format!("\ncpu={}\n", "x".repeat(MAX_VALUE))));
+    let cut_at_a_space = alloc::format!("{} y", "x".repeat(MAX_VALUE - 1));
+    summary.field("machine", &cut_at_a_space).unwrap();
+    let kept = alloc::format!("\nmachine={}\n", "x".repeat(MAX_VALUE - 1));
+    assert!(summary.text().contains(&kept), "{}", summary.text());
 }
 
 #[test]
@@ -77,6 +84,9 @@ fn reads_a_summary_without_a_log_and_refuses_other_text() {
     let parsed = parse("adkos-report-text 1\n[checks]\nheap=ok\n").unwrap();
     assert_eq!(parsed.sections, vec![("checks", vec![("heap", "ok")])]);
     assert_eq!(parsed.log, "");
+    let parsed = parse("adkos-report-text 1\n[log]\nadkos: hello\n").unwrap();
+    assert_eq!(parsed.sections, vec![]);
+    assert_eq!(parsed.log, "adkos: hello\n");
     assert_eq!(parse("adkos: machine QEMU\n"), None);
     assert_eq!(parse("adkos-report-text 2\n"), None);
 }

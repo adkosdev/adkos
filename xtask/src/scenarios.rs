@@ -1223,6 +1223,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
     session.expect("adkos: process 19 says stress=ok")?;
+    session.expect("adkos: process 19 says [totals]")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::END))?;
     session.expect("shell ready, type help")?;
     session.reject("adkos: process 14 says files")?;
@@ -1264,8 +1265,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
-        && field("checks", "total") == Some("6")
-        && field("checks", "failed") == Some("0")
+        && field("totals", "checks") == Some("6")
+        && field("totals", "failed") == Some("0")
         && parsed.log.contains("adkos: machine QEMU ")
 }
 

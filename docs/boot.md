@@ -431,9 +431,9 @@ a git checkout; `cargo xtask build` passes them to the user programs'
 build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 `secure-boot`, taken from the first of the kernel's own lines that give
 them, never from a line a program wrote. `[checks]` gives each check as
-`ok`, `failed` or `missing`, then `total`, `failed` and `time-ms`. A section
-takes only the keys it allows (`Section::allows`: a fixed list for the
-header, a check's name for the checks), and a value only printable ASCII,
+`ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
+`time-ms`. A section takes only the keys it allows (`Section::allows`: a
+fixed list for the header and the totals, a check's name for the checks), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary

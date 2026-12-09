@@ -109,7 +109,7 @@ enum Saving {
     Report(Fault),
 }
 
-/// The summary of this boot: the header, then each check with the totals.
+/// The summary of this boot: the header, each check, then the totals.
 /// A key a section does not allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
@@ -130,7 +130,8 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     for (name, outcome) in &tally.outcomes {
         let _ = summary.field(name, outcome);
     }
-    let _ = summary.field("total", &format!("{}", tally.checks));
+    let _ = summary.section(Section::Totals);
+    let _ = summary.field("checks", &format!("{}", tally.checks));
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
     String::from(summary.text())
