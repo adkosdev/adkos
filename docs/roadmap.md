@@ -235,8 +235,9 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
 **Two ways to bring programs, and no others.** adkos emulates no other
-system: no POSIX layer, no Linux or Windows ABI, no `libc` underneath. A
-program comes either as Rust built for adkos or as WebAssembly built for WASI.
+system, and the project ships no POSIX layer, no Linux or Windows ABI and no
+`libc` underneath. A program comes either as Rust built for adkos or as
+WebAssembly built for WASI.
 Both start once the stable IDL of item 6 and the capsule work of item 14 are
 done, Rust's standard library first, since the WebAssembly runtime builds on
 it.
@@ -246,10 +247,14 @@ the base's protocols, so that a crate using `std::fs`, `std::net`, `std::time`,
 `std::io` or `std::env` builds with `cargo` unchanged, and `std::thread` once
 the base has threads in user space. It keeps the capability model: paths
 resolve only inside the directories the capsule was granted, as there is no
-global namespace; `std::process` starts programs through `launch`, passing
-handles explicitly; and what has no meaning on adkos returns an `Unsupported`
-error instead of being emulated. The target is proposed upstream to Rust, so
-it comes with the toolchain, and `adk new` uses it.
+global namespace; sockets open only through a network the capsule was
+granted; `std::env` reads only the arguments and variables its launcher passed
+to this program, never a global configuration; `std::process` starts programs
+through `launch`, passing handles explicitly; and what has no meaning on adkos
+returns an `Unsupported` error instead of being emulated. The target is
+proposed upstream to Rust, so that it can come with the toolchain, and the
+templates of `adk new` move to it from the `no_std` runtime of
+[writing programs](programs.md).
 
 **WebAssembly capsule.** The project ships and maintains one reference
 capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
@@ -262,16 +267,25 @@ WASI runtimes elsewhere:
   continuously, taken at its latest stable version through `cargo vet`, and
   built on adkos's `std` with Wasmtime's own platform layer for systems other
   than Unix and Windows.
+- Each WASI program runs in its own instance of the capsule, a process with
+  that program's own manifest, grants and quotas, so a program that escaped
+  Wasmtime's sandbox would hold only its own handles, never another's.
 - Every WASI interface is served by an adkos capability the capsule holds:
   files and directories by handles that the manifest or the powerbox grants,
   sockets by the socket service, clocks and randomness by the kernel. A
   program reaches nothing it was not granted, and the runtime adds no ambient
   authority of its own.
-- Modules are compiled to native code by Cranelift, Wasmtime's optimising
-  compiler, when their package is installed, with every page written first and
-  then made executable, never both at once, as W^X requires.
+- Modules are compiled to native code ahead of time by Cranelift, Wasmtime's
+  optimising compiler, before they first run, with every page written first
+  and then made executable, never both at once, as W^X requires. Today the
+  kernel makes executable only the pages of a signed program image, so this
+  needs one new, narrow right: a capability, granted by the profile only to
+  this capsule, to turn pages it wrote into read-only code, never writable
+  again. Before it is added it passes a review that tries to break it, as the
+  boundary of stage 2 does, and it gets its own tests in
+  [guarantees](guarantees.md).
 - Bulk reads and writes go through the same lanes as native programs, so a
-  WASI program pays no extra copy for its I/O.
+  WASI program's I/O takes the same path as a native one's.
 
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
 library tests that apply to it in CI; the WebAssembly capsule passes the

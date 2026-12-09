@@ -17,7 +17,9 @@ on a production or kiosk profile.
    depends on `adkos-user` and `adkos-proto`, with a manifest that needs only
    what the template uses (`screen` and `input`) and `min_level` set to the
    newest released level.
-2. **Write**: ordinary Rust, `#![forbid(unsafe_code)]`. The SDK generated from
+2. **Write**: ordinary Rust, `#![forbid(unsafe_code)]`, on adkos's own `std`
+   once its target exists (roadmap stage 3; WebAssembly built for WASI is the
+   only other way to bring a program). The SDK generated from
    the IDL exposes only what exists at `min_level`, because every item carries
    its `@since`, so a call that is too new does not compile.
 3. **Test**: `adk test` runs the unit tests on the host (under Miri too when a
