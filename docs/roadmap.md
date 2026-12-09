@@ -164,7 +164,45 @@ in part B is a new format version, never an edit of a frozen one.
 found through the firmware's tables, reaches the shell and runs in `ci-full`
 the boot scenarios that need no device DMA. The SMMUv3 driver, with one DMA
 domain per driver as on `x86_64`, and the virtio drivers on `aarch64` follow
-in stage 3.
+in stage 3. Where the firmware enters the kernel at EL2 and the CPU has the
+virtualization host extensions (VHE, Armv8.1), the kernel stays at EL2, so
+that it can host the virtual machines of stage 3 without moving; on a CPU
+without VHE, or when it boots at EL1 as a guest, the same image runs at EL1
+and hosts no virtual machines. Common code names only the `*_EL1` system
+registers, which VHE redirects to EL2, chooses its timer at boot (the EL2
+virtual timer where there is one) and drives the GIC through its version 3
+system registers. On `riscv64` (item 26) the kernel runs in HS mode, where
+the CPU has the hypervisor extension, for the same reason.
+
+**Designed for Rust's `std` and async crates.** The interfaces of the base
+that programs use (the system call queue and waits, events, files, sockets,
+time and the terminal) are designed so that Rust's `std`, `mio` and
+`crossterm` map onto them directly in stage 3, with no translation layer:
+
+- Waits: `mio` registers each source once in its `Registry` with a `Token`
+  and an interest (readable, writable), its `Poll` returns the events of every
+  ready source in one call, and its `Waker` lets another thread end a wait.
+  Today `WAIT` takes the whole list of handles on each call and returns the
+  index of the first ready one, and a socket's room to send is a `WRITABLE`
+  request on its channel. A wait set that keeps registrations and returns
+  every ready token is designed with the system call queue of item 5; since
+  `mio`'s Windows backend is built on completions rather than readiness, the
+  queue's completions are weighed against readiness there, by measurement.
+- Files and sockets with the operations and the errors that
+  `std::io::ErrorKind` names.
+- Time: a monotonic clock that never goes back, for `Instant`, and the wall
+  clock of the `clock` protocol, which may jump, for `SystemTime`.
+- The terminal: today `screen` and `input` carry the text console one way,
+  keys as bytes and output with the VT sequences that `libs/console` lists,
+  with no size and no resize. Item 6 gives it a versioned protocol: keys and
+  resizes as events, the size on request, keys passed one by one (what
+  `crossterm` calls raw mode) or as edited lines, and output with the cursor,
+  colour and erase sequences `crossterm` writes. A program reaches only the
+  terminal its launcher lent it as a handle, never the machine's screen or
+  keyboard, as [Native applications](FOUNDATIONS.md#native-applications)
+  requires.
+
+Where one of these interfaces is chosen in part A, this is part of its review.
 
 **Ready for AI on CPU and GPU.** No GPU driver is written in the base, but
 items 5, 7 and 12 and the `compute` class of item 6 are to be designed so that
@@ -195,10 +233,30 @@ None of it loosens the IOMMU rules of the
   their state saved per process (item 12); AMX's large tile state only for a
   process that asks for it.
 
+**Ready for virtual machines.** In stage 3 the kernel is to host virtual
+machines, so that software built for other systems can run unchanged, with
+its own system, inside one. Part A designs what would otherwise have to change
+then:
+
+- One memory object can be mapped into a process, into a device's DMA domain
+  and into a guest's address space, with the same rights and charged to the
+  same quota (items 5 and 7).
+- The signed profile (item 10) can grant a capsule the right to create
+  virtual machines, and route a device to such a capsule for its guest.
+- The `display` class and the surfaces of `screen` take buffers from another
+  capsule (a range of a memory object) with their pixel format and layout
+  modifier, fences that say when a buffer is ready and when it is free again,
+  and child surfaces placed relative to their parent, such as menus.
+- The vector state saved per process (item 12) is the state a virtual CPU
+  saves too.
+- The test mode report lists what the CPU offers for virtualization (VMX with
+  EPT, SVM with NPT, APIC virtualization; VHE and the GIC version on
+  `aarch64`).
+
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
-5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, and `compute` by drivers on top of the base.
+5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, a wait set for many handles (as the `std` section above describes), several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. Threads in user space come with this item: several threads per process, each scheduled on any CPU, sharing the process's address space, handles and quotas, designed together with the wait set so that one thread can wait while another submits. Their design keeps isolation as it is: SMT siblings stay offline until the core scheduling of item 17; unmapping a page reaches every core that runs the process before its frame is reused, since the lazy TLB invalidation of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) assumes one thread per process; each thread's vector state is saved at each switch, never lazily; quotas stay charged per process, not per thread; and killing a process or revoking a handle reaches all of its threads. NVMe queues per CPU and multi-threaded drivers then follow.
+6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, and `compute` by drivers on top of the base.
 7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`; user stacks sized by the program instead of fixed.
 8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format with 4 KiB blocks and 32-byte keyed tags on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory, the unkeyed hash of old volumes, the linear search for free inodes and a first setup that a power loss leaves unmountable.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
@@ -208,7 +266,7 @@ Part A starts with a study of the boundary between a capsule and the system, fol
 13. Deeper verification: the `unsafe` blocks outside the three allowed places moved into them, and the coverage gaps of [Known debt](debt.md#known-debt) closed (Kani bounds, the Loom pair, leak detection, the KASAN quarantine, coverage of the user runtime and timing checks for every primitive that handles a secret and is meant to run in constant time); a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://doi.org/10.1145/3731569.3764856) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 14. Steps 1 to 3 of the capsule work ([capsules](capsules.md#order-of-work): the manifest, the session applying a profile's routes and quotas, and the `launch` protocol) and a minimal `adk` on cargo: `new` with the `service` template, `build`, `test` and `run` in QEMU, with errors that name the manifest line to change, as designed in [developing](developers.md). Each template is a working example, and CI builds, tests and runs all of them, so they never drift from the base. The `driver` template comes with the device manager of item 15, the `app` and `kiosk` templates with the compositor and UI toolkit of item 25, and the host simulator, `sign` and the rest of `adk` with item 24.
 
-**Exit**: the work before the rewrites done; part A's formats frozen after their review, the `compute` class and the device memory and queue capabilities of the AI work above among them; the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
+**Exit**: the work before the rewrites done; part A's formats frozen after their review, the `compute` class and the device memory and queue capabilities of the AI work above and the interfaces the virtual machines above need among them; the boundary study and review done; items 5 to 12 and 14 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
 first](architecture.md#real-hardware-first); the nightly run is clean seven nights in a
 row; the benchmark baseline and the IPC gap to the target of item 12 are
@@ -234,18 +292,19 @@ The platforms of [Servers and virtual machines](architecture.md#servers-and-virt
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); core scheduling, so SMT siblings come online running threads of only one process at a time; time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
-**Two ways to bring programs, and no others.** adkos emulates no other
-system, and the project ships no POSIX layer, no Linux or Windows ABI and no
-`libc` underneath. A program comes either as Rust built for adkos or as
-WebAssembly built for WASI.
-Both start once the stable IDL of item 6 and the capsule work of item 14 are
+**Two ways to bring programs, and whole systems in virtual machines.** adkos
+emulates the interfaces of no other system, and the project ships no POSIX
+layer, no Linux or Windows ABI and no `libc` underneath. A program comes
+either as Rust built for adkos or as WebAssembly built for WASI. Software
+built for another system is not translated either: it runs unchanged, on
+that system's own kernel, inside a virtual machine (below and item 28).
+The two ways start once the stable IDL of item 6 and the capsule work of item 14 are
 done, Rust's standard library first, since the WebAssembly runtime builds on
 it.
 
 **Rust's standard library.** A Rust target for adkos whose `std` is written on
 the base's protocols, so that a crate using `std::fs`, `std::net`, `std::time`,
-`std::io` or `std::env` builds with `cargo` unchanged, and `std::thread` once
-the base has threads in user space. It keeps the capability model: paths
+`std::io`, `std::env` or `std::thread` builds with `cargo` unchanged. It keeps the capability model: paths
 resolve only inside the directories the capsule was granted, as there is no
 global namespace; sockets open only through a network the capsule was
 granted; `std::env` reads only the arguments and variables its launcher passed
@@ -255,6 +314,15 @@ returns an `Unsupported` error instead of being emulated. The target is
 proposed upstream to Rust, so that it can come with the toolchain, and the
 templates of `adk new` move to it from the `no_std` runtime of
 [writing programs](programs.md).
+
+**Reference adaptations.** Beside `std`, the project writes and maintains the
+adkos backends of two crates that much of the Rust ecosystem builds on, and
+offers them upstream: `mio`, so that `tokio` and the asynchronous crates on top
+of it run unchanged (its single-threaded and multi-threaded runtimes,
+the latter on the threads of item 5), and `crossterm`, so that terminal programs do. Both keep the
+capability model of `std`: `mio` waits only on handles the program holds, and
+`crossterm` drives only the terminal lent to it. Each is checked in CI by the
+parts of its crate's own tests that apply.
 
 **WebAssembly capsule.** The project ships and maintains one reference
 capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
@@ -301,13 +369,63 @@ WASI runtimes elsewhere:
 - Bulk reads and writes go through the same lanes as native programs, so a
   WASI program's I/O takes the same path as a native one's.
 
+**Virtual machines.** The kernel is to host virtual machines with as little
+code as the hardware allows, counted in its
+[size budget](FOUNDATIONS.md#principles), and everything else runs in
+capsules:
+
+- The kernel has two kinds of object for it. A `vm` is a guest address space
+  (EPT on Intel, NPT on AMD, stage 2 on `aarch64`, the G-stage on `riscv64`)
+  into which memory objects are mapped with rights; it and its page tables are
+  charged to the quota of the capsule that made it. A `vcpu` runs the guest
+  and returns each exit (an access to unmapped MMIO or ports, a halt, a guest
+  page fault) as a packet. A region the guest writes, such as a virtio
+  doorbell, can be bound to an event that wakes the capsule serving it, and an
+  event to a virtual interrupt, so a device talks to its guest without going
+  through the monitor. The virtual CPU's interrupt controller and timer (APIC
+  virtualization or AVIC, the virtual GIC, AIA) and its vector state stay in
+  the kernel; no device is emulated there. Each architecture keeps its part
+  in its own layer, and exit packets carry that architecture's data
+  unchanged.
+- Guests add mitigations to those of stage 1: an L1 data cache flush and
+  VERW on entry where the CPU needs them, and IBPB before returning to the
+  monitor after a guest ran
+  ([VMSCAPE](https://docs.kernel.org/admin-guide/hw-vuln/vmscape.html)). A
+  virtual CPU never shares a core with another domain (item 17).
+- The monitor is a capsule of kind `vm` ([capsules](capsules.md#capsules))
+  holding only the `vm`, its `vcpu`s, the guest's memory and channels to its
+  devices. Each virtual device (virtio block, net, fs, gpu, sound, vsock,
+  console, rng and balloon) is a capsule of its own holding only what it
+  serves, as crosvm runs each device in a process of its own, so a guest
+  that breaks a device holds only that device's handles. The project writes
+  and maintains a reference monitor outside the base, built on the rust-vmm
+  crates checked by `cargo vet`. Its design follows Firecracker and Cloud
+  Hypervisor, which run only on Linux and so cannot be used as they are. It
+  boots a Linux kernel directly, without firmware: through PVH on `x86_64`
+  and through the Linux boot protocol on `aarch64`.
+- No memory is merged between guests by scanning for equal pages (as KSM
+  does), since merged pages leak across guests through timing and Rowhammer
+  ([Flip Feng Shui](https://vusec.net/projects/flip-feng-shui)). Pages are
+  shared only explicitly, as read-only images copied on write, and only
+  between guests of one user and one level of trust.
+- A device, or an SR-IOV virtual function or partition with a DMA domain of
+  its own, can be granted to a guest as a capability, as to a driver: only
+  where the IOMMU isolates it, together with every device of its group, with
+  ATS off, a function reset before and after, and its interrupts through
+  interrupt remapping. These rules are never relaxed: test mode, which
+  relaxes them for drivers, starts no guest.
+- Virtualization is not a [hardware minimum](FOUNDATIONS.md#hardware-target):
+  a machine without it runs everything else and no guests.
+
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
-library tests that apply to it in CI; the WebAssembly capsule passes the
+library tests that apply to it in CI, and the `mio` and `crossterm` backends
+the parts of theirs; the WebAssembly capsule passes the
 official WASI test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
 server scenarios, with its drivers' DMA through SMMUv3; KVM, Firecracker and Cloud Hypervisor
 run in CI, and Hyper-V, VMware and AWS Nitro are checked by hand to close the stage;
+a Linux guest and adkos itself boot in the reference monitor and pass their scenarios in CI, on `x86_64` under KVM with nested virtualization and on `aarch64` in QEMU with EL2 emulated;
 no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC target of item 12 is met; no critical debt is open.
 
 ## Stage 4: real hardware
@@ -316,13 +434,19 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC ta
 20. Every class driver of the [standards table](architecture.md#drivers-by-standard-not-by-product), proved on real machines, each with its class added to `idl/device.adl` first, including xHCI SuperSpeed hubs, USB mass storage over bulk-only and UAS mounted as a volume, CDC-NCM, CDC-ECM, RNDIS and MBIM networking, USB HID beyond the keyboard (mice, touchpads, consumer keys), I2C-HID, HID over SPI and HID sensors, CCID smart cards and FIDO2 keys, USB Audio, UVC, Bluetooth HCI, SDHCI, UFS, EDID, USB4 behind the IOMMU, Intel HD Audio, the ACPI embedded controller, CPPC and signed UEFI capsule updates. Each standard that QEMU emulates (SDHCI, UAS, USB network, CCID, HD Audio, UFS) is also tested there in CI.
 21. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](architecture.md#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits; timer slack on waits with a deadline, so wakeups gather, and background capsules frozen by the session until a message or one of their deadlines arrives (the [mobile lifecycle](FOUNDATIONS.md#native-applications)); on hybrid CPUs, background work placed on the efficient cores from the capacities and hints of [Using all available hardware](architecture.md#using-all-available-hardware); and suspend to RAM (S3) where the firmware offers it, otherwise suspend to idle, reaching S0ix where the platform supports it, with every driver reaching its low-power state. Each is kept only if no benchmark median gets worse.
 
+**Virtual machines on hardware.** The stage adds interrupts posted to
+running guests (APIC virtualization or AVIC, GICv4, and posted interrupts
+through the IOMMU for granted devices), large pages in guest address spaces,
+and idle guests that never wake their host core.
+
 **Exit**: items 19 to 21 done; three distinct physical machines (at least
 one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
 that fit them plus the server scenarios of stage 3 that need no hypervisor
 (all but vsock) on their own disks, and on the network through a USB adapter
 of a standard class (CDC-ECM/NCM or RNDIS), since their Ethernet chips have no
-base driver; cycle counts and energy are
-measured on them and recorded; no critical debt is open.
+base driver; one of them hosts a Linux guest with a device granted to it;
+cycle counts and energy are measured on them and recorded; no critical debt
+is open.
 
 ## On top of the base
 
@@ -332,3 +456,14 @@ measured on them and recorded; no critical debt is open.
 25. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
 26. Second and third architectures on hardware: `aarch64`, already in QEMU from stages 2 and 3, with Devicetree beside ACPI, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target) (UEFI firmware, GIC, generic timer, PL011 serial, PSCI, SMMUv3), with pointer authentication and branch target identification; then `riscv64` (SBI, PLIC and AIA, the RISC-V IOMMU).
 27. The official store, used from the shell first: the base shell searches, installs, updates, rolls back and removes apps with the actions of `pkg` ([shell](shell.md#packages-and-adk)), with no other tool and no desktop, and a graphical store comes later as a capsule without privileges over the protocol that `pkg` uses. The official source is the one the default profile names, run by the project on its own servers, where anyone who passes publisher verification (below) may publish. It is never the only one allowed: by default any user installs apps and adds other sources, with a warning, since every capsule is isolated, and a profile may fix the list, as a managed device or a future parental control does ([profiles](capsules.md#profiles)). One app has one listing: publishers pass a verification, designed with this item, that at least proves their domain or code host account, as Flathub does, and they pay nothing; short names are unique, generic words belong to no one, a person decides on a name close to an existing one, and an installed app follows its identifier and key, never its name again. The store runs the automatic checks and a person reviews what they cannot catch, as [updates](updates.md#for-developers) says. Closed source apps are allowed and labelled as the publisher's binary.
+28. Software from other systems, unchanged, in virtual machines on the monitor of stage 3, so that existing apps and services can run on the finished base, each guest confined to what its capsule was granted. Server images (OCI) come first, since they need no compositor; the rest follows item 25. The focus is Linux, Windows programs through Wine and Proton inside it, and Android.
+    - **Linux**: a signed, minimal Linux kernel with an agent, as one package of item 11, the project's own build of it, under any distribution the user picks, kept in the user's encrypted volume; each OCI image in a micro virtual machine of its own, its signature checked first.
+    - **Windows programs**: a `.exe` or `.msi` opens by default in a Linux guest with Wine, or Proton for games, from that guest's distribution, never shipped by the project, which needs no Windows licence and no company's service; Proton already runs most Windows games ([ProtonDB data, 2025](https://www.tomshardware.com/software/linux/nearly-90-percent-of-windows-games-now-run-on-linux-latest-data-shows-as-windows-10-dies-gaming-on-linux-is-more-viable-than-ever)), though not those whose anti-cheat refuses it. Windows itself, from the user's own licence and image, is an option the user installs, not a goal of this item.
+    - **Android**: a signed AOSP image, one guest per user, since Android isolates its own apps; apps installed from `.apk` files or open stores, without Google's services, which need a certified device.
+    - **Install with a double click**: opening a `.deb`, `.rpm`, Flatpak, OCI image, `.exe`, `.msi` or `.apk` shows, on the trusted path, what the program will be given, then installs it into a guest of the right kind and gives it a launcher entry, an icon and a manifest of its own, like any capsule; removing it removes its guest's data.
+    - **Windows as windows**: each guest window is a surface of the compositor beside native ones, marked with its origin, never a guest desktop: Wayland through virtio-gpu's cross-domain context for Linux and the programs Wine runs in it, and one virtual display per task for Android. Buffers are lent, never copied, wherever the guest renders into its own memory.
+    - **Resumed, not booted**, with a target of a second or two to open: a guest is paused, shrunk by free page reporting or saved to the user's volume after its first boot, and resumed rather than booted, its saved working set read ahead before it runs ([REAP](https://arxiv.org/abs/2101.09355v3)); the session picks the state from free memory and battery. Linux guests also start from shared read-only templates; Android is never cloned, since it keeps its identity.
+    - **Through the system, by the user's own action**: files by the powerbox and by drag and drop, each a grant of what was dropped; paste only on a real key press the compositor saw; "open with" both ways; printing to one virtual IPP Everywhere printer whose jobs reach a print service; notifications into the system's own; camera, microphone, screen capture and USB devices only with a grant on the trusted path and an indicator while in use; and the network only through the sockets the capsule may open, with no identifier of the machine.
+    - **Graphics in four levels**: software rendering in the guest everywhere; zero-copy windows; virtio-gpu native context, where a vendor's GPU capsule of item 22 serves the `compute` class, which Proton's Vulkan needs to run games well; and a whole GPU, or an SR-IOV virtual function or partition, granted to one guest under the rules of stage 3, its frames reaching the compositor through shared memory, or shown on the whole screen until a key on the trusted path takes the screen back.
+    - **Other architectures**: only the program is translated, inside a guest of the machine's own architecture, by tools of the guest's own system (FEX or Box64 for `x86_64` programs on `aarch64`, user-mode QEMU the other way); never the whole machine, and never in the base or in a capsule.
+    - **Later**: guests confidential even to adkos (SEV-SNP, TDX, Arm CCA), and a saved guest resumed on another machine of the same user through the node service of item 18.

@@ -69,7 +69,7 @@ system pauses the system until it restarts, instead of crashing it.
 
 ## Native interface
 
-- Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come later.
+- Every resource is a kernel object (process, memory region, channel, device and its registers, ports, DMA and interrupts) or is served over a channel by a process (files, sockets); threads in user space come with roadmap item 5.
 - Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
@@ -167,6 +167,10 @@ Linux, not through a compatibility layer such as DDE or LinuxKPI, and not as
 binary modules. Each would bring millions of unaudited lines of C, a hypervisor
 or emulation layer on hot paths, and a dependency on another project's
 internals. Fewer machines are supported, but each one fully under our control.
+A virtual machine that runs another system's apps on its own kernel
+(planned, [roadmap](roadmap.md#stage-3-servers-and-virtual-machines)) is not
+a driver VM: its guest drives only the virtual devices of its monitor, or a device the
+owner granted to it alone behind the IOMMU, and never a device of the base.
 
 The base has a driver for every open, documented hardware standard, because
 one driver then covers every compliant device from every vendor. A standard
@@ -358,7 +362,7 @@ The same base serves clusters, HPC and large models, building on
 1. **Lazy TLB invalidation**: a process has one thread today, so when it
    unmaps a page (freed heap, an expired mapping) its own CPU drops the
    translation and any other CPU reloads the root before running that space;
-   no shootdown is needed. When processes run threads on several cores at once,
+   no shootdown is needed. When processes run threads on several cores at once (roadmap item 5),
    cores drop stale translations at their next switch, as LATR does,
    instead of an IPI to every core; with PCID only cores that ran the address
    space take part, and a freed frame is reused only after all of them have.
