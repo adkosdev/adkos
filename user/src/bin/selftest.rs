@@ -3,10 +3,12 @@
 //! the console, then each expected check that is missing as a failure, and a
 //! summary. Its argument is the shell's process id in the low 32 bits and
 //! the number of its reports channels, one per USB controller, above them.
-//! Once the log has gone quiet it adds the log, without the shell's lines
-//! and with network addresses scrubbed, as a report to the reports zone of
-//! the USB stick on the first controller that has one, and says whether it
-//! did. Then it tells the shell, which waits for it in test mode.
+//! Once the log has gone quiet it adds a report, a summary in the format of
+//! `adkos_report` followed by the log without the shell's lines, both with
+//! network addresses scrubbed, to the reports zone of the USB stick on the
+//! first controller that has one, and says whether it did. It writes the
+//! summary to the console between `adkos_report::BEGIN` and `END`, then
+//! tells the shell, which waits for it in test mode.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,12 +16,15 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
+
+use adkos_report::{Section, Summary};
 
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault};
-use adkos_user::{Error, MAX_MESSAGE, clock, read_record, screen, send, sleep, write};
+use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, read_record, screen, send, sleep, write};
 
 adkos_user::entry!(main);
 
@@ -35,11 +40,16 @@ const MOST: u64 = 60_000;
 const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const PLAIN: &str = "\x1b[0m";
+/// The commit the image was built from, and whether the tree had changes.
+const COMMIT: Option<&str> = option_env!("ADKOS_COMMIT");
+const TREE: Option<&str> = option_env!("ADKOS_TREE");
 
 struct Tally {
     checks: u64,
     failed: u64,
     screen: u64,
+    /// Each check's name and outcome, in the order shown.
+    outcomes: Vec<(String, &'static str)>,
 }
 
 fn main(argument: u64) -> u64 {
@@ -50,6 +60,7 @@ fn main(argument: u64) -> u64 {
         checks: 0,
         failed: 0,
         screen,
+        outcomes: Vec::new(),
     };
     let log = read_all().unwrap_or_else(|_| {
         tally.add("log", false);
@@ -64,9 +75,10 @@ fn main(argument: u64) -> u64 {
         }
     }
     for missing in EXPECTED.iter().filter(|name| !seen.contains(name)) {
-        tally.add(&format!("{missing} missing"), false);
+        tally.add_missing(missing);
     }
-    show(screen, &format!("selftest time ms={}", clock()));
+    let time = clock();
+    show(screen, &format!("selftest time ms={time}"));
     show(
         screen,
         &format!(
@@ -74,8 +86,9 @@ fn main(argument: u64) -> u64 {
             tally.checks, tally.failed
         ),
     );
+    let summary = report::scrub(summary(&log, &tally, time).as_bytes());
     show(screen, "saving the report");
-    let saved = match save(shell, reports) {
+    let saved = match save(&summary, shell, reports) {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
         Err(Saving::Report(Fault::Full)) => "report not saved: the reports zone is full",
@@ -84,6 +97,7 @@ fn main(argument: u64) -> u64 {
         Err(Saving::Log) => "report not saved: the log could not be read",
     };
     show(screen, saved);
+    print_summary(&summary);
     let _ = send(DONE, b"done", None);
     0
 }
@@ -95,15 +109,59 @@ enum Saving {
     Report(Fault),
 }
 
-/// Adds the boot log, once it stops growing, to the reports zone served on
-/// the first of the `reports` channels whose controller has a stick with one.
-/// The shell's lines are left out, since they can hold what its user was
-/// shown, such as a recovery key, and network addresses are scrubbed.
-fn save(shell: u64, mut reports: core::ops::Range<u64>) -> Result<(), Saving> {
+/// The summary of this boot: the header, then each check with the totals.
+/// A key a section does not allow is left out.
+fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
+    let mut summary = Summary::new();
+    let _ = summary.section(Section::Header);
+    let build = [
+        ("commit", COMMIT.unwrap_or("unknown")),
+        ("tree", TREE.unwrap_or("unknown")),
+        ("arch", ARCH),
+        ("mode", "test"),
+    ];
+    for (key, value) in build {
+        let _ = summary.field(key, value);
+    }
+    for (key, value) in adkos_report::header_from_log(log) {
+        let _ = summary.field(key, &value);
+    }
+    let _ = summary.section(Section::Checks);
+    for (name, outcome) in &tally.outcomes {
+        let _ = summary.field(name, outcome);
+    }
+    let _ = summary.field("total", &format!("{}", tally.checks));
+    let _ = summary.field("failed", &format!("{}", tally.failed));
+    let _ = summary.field("time-ms", &format!("{time}"));
+    String::from(summary.text())
+}
+
+/// Writes `summary` to the console, one line at a time, between the marks a
+/// tool reading the serial console looks for.
+fn print_summary(summary: &[u8]) {
+    let _ = write(CONSOLE, adkos_report::BEGIN.as_bytes());
+    for line in summary
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let _ = write(CONSOLE, line);
+    }
+    let _ = write(CONSOLE, adkos_report::END.as_bytes());
+}
+
+/// Adds the report, `summary` and the boot log once it stops growing, to
+/// the reports zone served on the first of the `reports` channels whose
+/// controller has a stick with one. The shell's lines are left out of the
+/// log, since they can hold what its user was shown, such as a recovery
+/// key, and network addresses are scrubbed.
+fn save(summary: &[u8], shell: u64, mut reports: core::ops::Range<u64>) -> Result<(), Saving> {
     let log = report::leave_out(&quiet_log().map_err(|_| Saving::Log)?, shell);
-    let log = report::scrub(&log);
+    let mut text = Vec::from(summary);
+    text.extend_from_slice(adkos_report::LOG.as_bytes());
+    text.push(b'\n');
+    text.extend_from_slice(&report::scrub(&log));
     let mut stick = reports.find_map(stick).ok_or(Saving::NoStick)?;
-    report::append(&mut stick, &log).map_err(Saving::Report)
+    report::append(&mut stick, &text).map_err(Saving::Report)
 }
 
 /// The reports zone served on `channel`, unless its driver found none.
@@ -171,6 +229,17 @@ fn read_all() -> Result<Vec<u8>, Error> {
 
 impl Tally {
     fn add(&mut self, name: &str, passed: bool) {
+        let outcome = if passed { "ok" } else { "failed" };
+        self.outcomes.push((String::from(name), outcome));
+        self.show(name, passed);
+    }
+
+    fn add_missing(&mut self, name: &str) {
+        self.outcomes.push((String::from(name), "missing"));
+        self.show(&format!("{name} missing"), false);
+    }
+
+    fn show(&mut self, name: &str, passed: bool) {
         self.checks = self.checks.saturating_add(1);
         let (verdict, color) = if passed {
             ("ok  ", GREEN)

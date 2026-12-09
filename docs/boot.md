@@ -420,7 +420,28 @@ milliseconds since the timer started, and `selftest done checks=<n>
 failed=<n>`. Before it, the kernel logs how long each stage after the timer
 sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
 
-It then saves the whole log as a report on the USB stick. The stick keeps
+It then saves a report on the USB stick: a summary, then the line `[log]`
+and the whole log. The summary is text in the format of `libs/report`
+(`adkos_report`), whose first line, `adkos-report-text 1`, names it: the
+warning that test mode is not secure, then sections of `key=value` lines in
+a fixed order. `[header]` names the build and the machine: `commit`, the 12
+hex digits of the commit the image was built from, and `tree`, `clean` or
+`changed` for its tracked files (both `unknown` for an image built outside
+a git checkout; `cargo xtask build` passes them to the user programs'
+build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
+`secure-boot`, taken from the first of the kernel's own lines that give
+them, never from a line a program wrote. `[checks]` gives each check as
+`ok`, `failed` or `missing`, then `total`, `failed` and `time-ms`. A section
+takes only the keys it allows (`Section::allows`: a fixed list for the
+header, a check's name for the checks), and a value only printable ASCII,
+cut at 96 bytes, so the summary carries nothing that was not chosen for it.
+Keys are only ever added; removing one or changing its meaning makes a new
+format. After the report is saved or refused, `selftest` writes the summary
+to the console one line at a time between `--- adkos report begin ---` and
+`--- adkos report end ---`, so a machine without a stick, such as a virtual
+machine, gives it on its serial port.
+
+The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
 stick creates and fills with zeros. With `selftest` the kernel gives each
@@ -430,9 +451,9 @@ no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds it to the zone of the first channel whose driver serves one,
-without the shell's lines, which can hold what its user was shown, such as
-a recovery key, and with every MAC address and IPv4
+most), adds the report to the zone of the first channel whose driver serves one,
+with the log's lines from the shell left out, since they can hold what its
+user was shown, such as a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
 `report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
@@ -449,8 +470,10 @@ zone refuses the new one.
 
 The `shows_every_check_in_selftest` scenario boots with the option and a USB
 stick that has a reports zone, expects every check, a summary without
-failures, `report saved` and then `shell ready`, checks that `files` and
-`users` never ran, and reads the report back from the stick's image.
+failures, `report saved`, the summary on the console and then `shell ready`,
+checks that `files` and `users` never ran, and reads the report back from
+the stick's image with `adkos_report::parse`, expecting the header, every
+check passed and the log.
 
 ## Boot screen
 

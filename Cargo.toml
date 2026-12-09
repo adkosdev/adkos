@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/serve", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/serve", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +32,7 @@ adkos-tpm = { path = "libs/tpm" }
 adkos-vault = { path = "libs/vault" }
 adkos-wire = { path = "libs/wire" }
 adkos-proto = { path = "libs/proto" }
+adkos-report = { path = "libs/report" }
 adkos-serve = { path = "libs/serve" }
 adkos-kernel = { path = "kernel" }
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }

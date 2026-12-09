@@ -421,7 +421,7 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 16] = [
+const MIRI_PACKAGES: [&str; 17] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -433,6 +433,7 @@ const MIRI_PACKAGES: [&str; 16] = [
     "adkos-iommu",
     "adkos-net",
     "adkos-proto",
+    "adkos-report",
     "adkos-ring",
     "adkos-serve",
     "adkos-shell",

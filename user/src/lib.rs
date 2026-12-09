@@ -31,7 +31,7 @@ use adkos_proto::process::Event as ProcessEvent;
 pub use adkos_proto::volume;
 pub use adkos_ring::Ring;
 use arch::enter;
-pub use arch::{privileged, read_kernel, write_code};
+pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {

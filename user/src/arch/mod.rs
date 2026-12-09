@@ -5,4 +5,4 @@
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{enter, privileged, read_kernel, write_code};
+pub use x86_64::{NAME, enter, privileged, read_kernel, write_code};

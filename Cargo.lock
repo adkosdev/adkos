@@ -118,6 +118,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-report"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-ring"
 version = "0.1.0"
 
@@ -177,6 +181,7 @@ dependencies = [
  "adkos-hid",
  "adkos-net",
  "adkos-proto",
+ "adkos-report",
  "adkos-ring",
  "adkos-secure-boot",
  "adkos-serve",
@@ -1114,6 +1119,7 @@ dependencies = [
  "adkos-gpt",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-report",
  "adkos-sign",
  "adkos-vault",
 ]
