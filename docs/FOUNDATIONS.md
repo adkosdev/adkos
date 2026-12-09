@@ -109,7 +109,8 @@ What we work towards; the [vision](#vision) says why.
 
 ## Hardware target
 
-When every stage of the [roadmap](roadmap.md#roadmap) is done, adkos is a
+When the base is finished, its four stages and the
+[base work after them](roadmap.md#the-base-after-stage-4) done, adkos is a
 documented standard base that runs on all hardware meeting its minimums, on
 `x86_64`, `aarch64` and `riscv64`, with drivers written for the standards
 ([drivers by standard](architecture.md#drivers-by-standard-not-by-product))

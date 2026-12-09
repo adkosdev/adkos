@@ -34,6 +34,18 @@ change while everything is at level 0. From adkos 1 on, system calls belong to
 the level: calls, numbers, rights and errors are only added, never renumbered
 or changed, and a level's calls keep working while the level is supported.
 
+## adkos-compatible
+
+An edition, a build of adkos that a company or anyone else changes and
+ships, may call itself adkos-compatible only if every key of the machine is
+made on the buyer's first boot and never before, with no key preloaded that
+could reach the machine afterwards, and its firmware boots an adkos install
+image unchanged, so its owner can always erase it and
+install adkos as the project releases it
+([authority](authority.md#machines-from-a-manufacturer)). Who grants the name,
+and how it is checked, which includes inspecting the image for any preloaded
+key, is decided with the first edition that asks for it.
+
 ## On-disk and signed formats
 
 Every format carries its own number in its magic or domain string,
