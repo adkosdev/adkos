@@ -808,17 +808,17 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 
-- **Text on screen.** After its self-test, `display` paints the framebuffer
-  in the terminal's background color and becomes the text terminal: it
+- **Text on screen.** After its self-test, which leaves the framebuffer in
+  the terminal's background color, `display` becomes the text terminal: it
   receives text over a one-way channel (the `screen` protocol,
   `idl/screen.adl`) and draws it with the adkos terminal font
   (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
   antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768 and
   187x46 at 1920x1080; everything is scaled 2x when the screen would hold
-  more than 192x64 cells), wrapping long lines and scrolling. The text is UTF-8 and may carry the
-  small set of VT escape sequences that `libs/console` documents: ink and
-  paper colors, cursor moves along the line, erasing the rest of a row and
-  clearing the screen. A character the font lacks is drawn as `?`. The
+  more than 192x64 cells), wrapping long lines and scrolling. The text is
+  UTF-8 and may carry the small set of VT escape sequences that
+  `libs/console` documents: ink and paper colors, cursor moves along the
+  line, erasing the rest of a row and clearing the screen. A character the font lacks is drawn as `?`. The
   shell sends only its own prompt and echo with escape sequences: text it
   prints from files, network peers or services passes through
   `adkos_console::printable`, which turns every control character into

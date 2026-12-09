@@ -29,7 +29,7 @@ fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
 /// Paints `framebuffer` with the background color in one pass and reads a
 /// sample of it back, so a mapping that does not reach the screen is caught
 /// without drawing anything but the background.
-fn clear(framebuffer: &mut Framebuffer) -> bool {
+fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
     let paper = pixel(framebuffer, BACKGROUND);
     for y in 0..framebuffer.height {
         for x in 0..framebuffer.width {
@@ -115,7 +115,7 @@ fn main(_: u64) -> u64 {
     let scale = scale(&framebuffer);
     let mut grid = grid(&framebuffer, scale);
     let (_, rows) = grid.size();
-    if !clear(&mut framebuffer) {
+    if !clear_and_check(&mut framebuffer) {
         return 2;
     }
     grid.write(
