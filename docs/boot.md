@@ -794,8 +794,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
-  The `display` program checks the mapping by drawing colour bars and reading
-  them back.
+  The `display` program checks the mapping by painting the background once
+  and reading a sample of it back, so nothing but the background shows
+  before the text.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
