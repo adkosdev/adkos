@@ -6,37 +6,48 @@ new feature adds an object, a field or an action, never a new common verb.
 
 ## Goals
 
-- **Few words, learned once.** Ten common verbs, ten kinds of object and six
-  filters cover files, processes, services, devices, the network, users and
-  updates.
-- **One shape.** Every command is `verb object [field=value ...] [--option ...]`.
+- **Few words, learned once.** Ten common verbs, ten kinds of object, twelve
+  actions and six filters cover files, disks, processes, services, devices,
+  the network, users and updates.
+- **One shape.** Every command is `verb object [field=value ...] [--option ...]`,
+  with the verb first for files and for system objects alike.
+- **Guessable.** The words people already type (`ls`, `cd`, `cp`, `rm`,
+  `grep`, `ping`, `install`, `update`, `restart`) mean what they expect, and a
+  habit from another shell that adkos spells differently gets a hint, not a
+  bare error.
 - **Structured data.** Commands exchange records, not text to be cut apart with
   regular expressions.
 - **Safe by default.** The shell never holds more rights than the user gave it,
-  it can hand a program even fewer, and a secret is never typed on the
-  command line.
+  it can hand a program even fewer, a secret is never typed on the
+  command line, and what cannot be undone asks for more than a yes.
 - **Discoverable.** `help` on any object tells what it holds and what can be
-  done with it.
+  done with it, and completion offers only what fits.
 
 ## What we take and what we leave
 
 | Source | Taken | Left out |
 | --- | --- | --- |
-| Unix shells | short names, pipes, file paths, `cd`, `cp`, `grep`, optional aliases (`cat`, `ps`, `kill`) | text as the only data type, hundreds of tools each with its own flags and output format, quoting traps |
+| Unix shells | short names, pipes, file paths, `cd`, `cp`, `grep`, `*` in a file name, `>` to save output, programs started by name, optional aliases (`cat`, `ps`, `kill`) | text as the only data type, hundreds of tools each with its own flags and output format, quoting and word-splitting traps |
 | PowerShell | objects in pipes, consistent verb set, common options such as `-WhatIf` | `Verb-Noun` explosion, long names, a large runtime |
 | Nushell | tables as the native data, `where` and `sort` on fields | a separate language for every task |
-| fish | sane defaults, good completion and suggestions, readable errors | features that only matter for interactive styling |
+| fish | suggestions from history, completion with descriptions, readable errors that say what to type | features that only matter for interactive styling |
 | Plan 9 | everything is a named object, per-process namespaces | file-only interface that forces text parsing of control files |
 | kubectl, apt | `verb kind name`, `install` and `update` as words people already know | a tool per subsystem |
+| NixOS | every change of the system's configuration is a generation that can be rolled back | a configuration language of its own |
 
 ## Grammar
 
 ```
-verb object [field=value ...] [--option ...] [| filter ...]
+verb object [word] [field=value ...] [--option ...] [with object, ...] [| filter ...] [> file]
 ```
 
-The object is one of two things. If the first word after the verb is one of
-the ten kinds below, the object is a system object; any other word is a file.
+The first word of a line is a verb, an action, one of the shell's own
+commands (`help`, `grep`, `edit`), a script keyword, or else the name of an
+installed program ([below](#programs-by-name)). After a verb or an action
+comes the object, which is one of two things. If the word is one of the ten
+kinds below, or its long word, the object is a system object; any other
+word is a file. An action of a single kind written without its kind
+([below](#actions)) takes its argument instead.
 
 - **A file**: a path, as in any system. `/srv/www` starts at the root,
   `web.conf` and `../logs` start at the current directory, `~` is the
@@ -45,38 +56,55 @@ the ten kinds below, the object is a system object; any other word is a file.
   `svc web`, `proc 42`, `net if eth0`. The shell descends while a word names a
   child of the object it has reached.
 
-The ten kinds are reserved words:
+The ten kinds are reserved words. Each also accepts its whole English word,
+which the shell reads as the short one; completion and `help` show the short
+one with the long one beside it.
 
-| Kind | Holds |
-| --- | --- |
-| `proc` | processes and threads |
-| `svc` | supervised services, drivers and scheduled tasks |
-| `net` | interfaces (`if`), routes (`route`), connections (`conn`), names (`dns`) and firewall rules (`rule`) |
-| `vol` | volumes, mounts and snapshots |
-| `dev` | hardware: `cpu`, `gpu`, `usb`, `disk`, `disp`, `input`, `audio` |
-| `user` | users, owners and their sealed files |
-| `cap` | rights and grants: which program or service may reach which object |
-| `pkg` | the base, the installed and available packages, and their updates |
-| `log` | the system log, one child per source (`log web`), and the audit log (`log audit`) |
-| `sys` | `mem`, `power`, `temp`, `time` |
+| Kind | Long word | Holds |
+| --- | --- | --- |
+| `proc` | `process` | processes and threads |
+| `svc` | `service` | supervised services, drivers and scheduled tasks |
+| `net` | `network` | interfaces (`if`), wireless networks (`wifi`), routes (`route`), connections (`conn`), names (`dns`) and firewall rules (`rule`) |
+| `disk` | `disk` | disks, their partitions and volumes, and snapshots |
+| `dev` | `device` | the rest of the hardware: `cpu`, `gpu`, `usb`, `disp`, `input`, `audio` |
+| `user` | `user` | accounts and owners; their files are files (`~`) |
+| `cap` | `capability` | rights and grants: which program or service may reach which object |
+| `pkg` | `package` | the base, the installed and available packages, their sources and updates |
+| `log` | `log` | the system log, one child per source (`log web`), and the audit log (`log audit`) |
+| `sys` | `system` | `mem`, `power`, `temp`, `time`, `boot`, `mode`, `phrase` and the changes of the configuration (`change`) |
 
-A file in the current directory whose name is a kind is written `./pkg`, as
-in Unix a file named `-x` is written `./-x`.
+A file in the current directory whose name is a kind or a long word is
+written `./disk` or `./process`, as in Unix a file named `-x` is written
+`./-x`.
 
 After the object come, in this order: at most one more bare word, then
 `field=value` arguments, then options. The bare word is the name of the object
 being created (`new user ana`, `install pkg nginx`), the field to read
 (`get sys mem free`), the target of `cp` and `mv` (`mv a.txt b.txt`), or the
-main argument an action declares (`ping net 9.9.9.9`).
+main argument an action declares (`ping 9.9.9.9`).
 Without a name, `new` numbers the new object. Every other argument is
 `field=value` (`set proc 42 prio=high`,
 `new net route default via=192.0.2.1`), so there is one way to pass them. A
 value with spaces or commas is written in double quotes (`text="disk full"`).
-Values carry units: sizes (`10M`, `2G`) and durations
-(`15m`, `7d`); a duration with a minus sign is a time in the past
-(`-1h` is one hour ago). A `*` has a meaning only after `like`; the shell
-never expands it into file names, so `rm *.log` removes a file named `*.log`
-or fails, and `ls | where name like *.log | rm` is how many files go at once.
+
+**Values carry units.** Sizes are `10M` or `2G` (powers of 1024), durations
+`30s`, `15m`, `2h`, `7d` or `2w`, and a date is `2026-12-01` or
+`2026-12-01T14:30`, in local time.
+
+**Patterns.** A `*` in a file object is a pattern the shell resolves to the
+files it matches, as `ls <dir> | where name like <pattern>` would: `rm *.log`.
+It is never expanded anywhere else, so in `where name like *.conf` it is
+the filter's own pattern. `cp` and `mv` with a pattern need a directory as
+their target. Names
+are records, never text split on spaces, so a name with spaces or a leading
+dash is one file. A destructive verb on a pattern shows how many files match,
+and which, before it asks. A pattern that matches nothing is an error.
+
+**Saving output.** `> file` at the end writes what the command gives to a
+file: a table as text, or JSON with `--json`; `--append` adds to the file
+instead of replacing it. It is the only redirection. The shell writes the
+file itself, so a program never gets it, and replacing a file that exists
+is a destructive step.
 
 **Secrets never go on the command line.** A password, a recovery key or any
 other secret is asked for at a prompt after the command, without echo, and a
@@ -86,44 +114,141 @@ new password is asked for twice.
 
 | Verb | Meaning | Example |
 | --- | --- | --- |
-| `ls` | list the children of an object as records | `ls proc` |
-| `get` | read one object, or one of its fields | `get sys mem free` |
+| `ls` | list the children of an object as records; on a file, its record | `ls proc` |
+| `get` | read one object, or one of its fields; on a file, its contents | `get sys mem free` |
 | `set` | change fields | `set net if eth0 addr=192.0.2.10/24` |
 | `new` | create an object | `new user ana` |
 | `rm` | remove an object | `rm old.log` |
 | `mv` | move or rename | `mv a.txt b.txt` |
 | `cp` | copy | `cp web.conf web.conf.bak` |
 | `cd` | change the current directory | `cd /srv/www` |
-| `run` | start a program or script as a new process | `run ./backup.ash with vol data` |
+| `run` | start a program, a script or a program file | `run ./backup.ash with /srv/data` |
 | `watch` | stream changes of an object or a list | `watch log web` |
 
 Ten verbs is the full set. They map to the generic operations every object
 supports through its handle: enumerate, read, write, create, destroy, rename,
 copy, start and wait for events (`cd` only changes the shell's own state).
 `ls` always gives a list, and `get` gives one record, or one value when a
-field is named.
+field is named. A file is the exception that matches every other system:
+`ls web.conf` gives a list of one record (size, dates, owner), as `ls -l` does, and
+`get web.conf` gives its contents, as `cat` does.
+
+## Programs by name
+
+An installed program starts when its name is written in the verb's place,
+as in every shell: `notes`, `remote 192.0.2.10`; `run notes` is the same.
+It gets what its manifest and the profile allow and nothing else
+([capsules](capsules.md#capsules)); an argument is only text, so a path
+written on its line grants nothing. `with` lends it more: `notes with
+todo.txt`. `run` is needed for a script or a program file named by its path
+(`run ./clean.ash`), which starts only if its signature verifies, as
+[scripts](#scripts) and signed programs do.
+
+The shell's own words always win: verbs, actions, kinds and their long
+words, filters, script keywords, `help`, `grep` and `edit`, the optional
+aliases and the habits from other shells that get a hint
+([below](#help-completion-and-errors)). Installing a package whose short
+name is one of them is refused, so no package can stand in for `ls` or
+`sudo`. If a base update reserves a word that an installed package already
+uses, the package keeps working as `run <name>` and the shell says so once.
 
 ## Actions
 
 An operation that is not one of the common verbs is an **action** that the
-object declares, written in the verb's place:
+object declares, written in the verb's place. Actions with the same meaning
+share a name across kinds, and the list is closed: a new action is added only
+by changing this document.
+
+| Action | Meaning | Kinds |
+| --- | --- | --- |
+| `start`, `stop`, `restart` | start, stop, restart | `svc`, `proc`, `sys` |
+| `install`, `update`, `rollback` | put software in place, bring it up to date, go back | `pkg`, `disk`, `sys` |
+| `search` | find what can be installed | `pkg` |
+| `lock`, `unlock` | close or open with a secret | `user`, `disk` |
+| `erase` | destroy the key, so that everything under it is unreadable | `disk`, `sys` |
+| `ping` | check that something answers | `net` |
+| `check` | verify without changing anything | `disk`, `pkg`, `sys` |
 
 ```
 restart svc web
 stop proc 4242
-ping net 9.9.9.9
 install pkg nginx
+install disk nvme0
 update pkg
 rollback pkg base
-format vol data
+erase disk usb1
 unlock user ana
 ```
 
+**An action of a single kind may leave the kind out**: `ping 9.9.9.9` is
+`ping net 9.9.9.9` and `search editor` is `search pkg editor`. Today that is
+`ping` and `search`. Every other action names its kind, which keeps
+`install nvme0` from meaning anything. If an action later reaches a second
+kind, the short form keeps meaning the first, so scripts do not change
+meaning.
+
 `help <object>` lists its actions with their arguments, the rights they need
-and whether they are destructive. Actions with the same meaning share a name
-across kinds (`stop` works the same on `svc` and `proc`), so the whole
-system has a short list of them. An unknown word in the
-verb's place is an error that names the actions of that object.
+and their level of danger. An unknown word in the verb's place is an error
+that names the actions of that object. An action exists only on the kinds
+where its meaning is described in their `help`; the table above is the
+list of names, not a promise that every pair exists.
+
+## Levels of danger
+
+Every verb and action declares, for each kind, one of three levels in the
+object's description, so `help` shows it and the shell cannot forget it
+(`rm` on a file is destructive, `rm user` irreversible).
+
+| Level | Examples | Confirmation | `--force` | In a script |
+| --- | --- | --- | --- | --- |
+| Normal | `ls`, `get`, `restart svc web` | none | not needed | yes |
+| Destructive | `rm`, `stop proc 42`, `rollback pkg base` | yes or no, after the list of what it touches | skips it, and is written to `log audit` | only with `--force` |
+| Irreversible | `install disk`, `erase disk`, `rm user`, `erase sys` | the person types back what names the object for good, on the trusted path: the end of a disk's serial number, or the account's name | does not skip it | never |
+
+Every destructive or irreversible step supports `--dry`.
+
+**Owner steps.** There is no root: a change to accounts, owners, grants
+(`cap`), firewall rules, sources, services or the base needs, besides its
+level, an owner's confirmation on the trusted path with their PIN or
+fingerprint, which gives the shell a handle narrowed to that one action
+for a few minutes ([authority](authority.md#owners)). A script gets none,
+so it makes such changes only through the profile, whose new generation an
+owner signs. `rm user` follows the account removal of
+[authority](authority.md#owners): the account stays locked for the waiting
+period, and its user cancels by logging in. `erase sys` resets the machine
+as an owner action; erasing by destroying a key held in the TPM is not
+built yet ([Known debt](debt.md#known-debt)).
+
+## Disks
+
+Disks are named by their bus and order: `nvme0`, `sata0`, `usb0`,
+`virtio0`, the same on x86-64 and AArch64. The order can change between
+boots, so a name is good for reading, and an irreversible step on a disk
+asks for the end of its serial number, which belongs to the disk itself.
+`ls disk` shows a disk's model, size, free space and the last four
+characters of its serial number; the whole serial number appears only in
+`get disk <name> serial`, and never in a test mode report or any log that
+leaves the machine. `ls disk <name>` lists its partitions and volumes.
+
+The confirmation asks for as many final characters of the serial number as
+it takes to tell that disk from every other one attached, four at least.
+A disk that reports no serial number is confirmed by its model, size and
+name; if another disk attached matches all three, the step is refused
+until one of them is removed. `erase` on a disk without a key of adkos's
+own writes a new empty table over it, so its old contents are not
+readable through the system, which flash storage does not guarantee
+underneath.
+
+## Time
+
+Every record with a time also has `age`, the time since then, so the
+filters read as they are said:
+
+```
+ls /srv/logs | where age > 7d
+ls log | where age < 1h
+ls log | where time > 2026-12-01
+```
 
 ## Filters
 
@@ -139,21 +264,26 @@ Filters take records in and give records out:
 ```
 ls proc | sort cpu desc | first 5
 ls svc | where state = failed | pick name since
-ls log web | where time > -1h | last 50
+ls log web | where age < 1h | last 50
 ls /srv --deep | where name like *.conf
+watch proc | sort cpu desc | first 10
 ```
+
+`watch` with filters redraws the filtered view as the records change.
 
 A verb or action at the end of a pipeline, without an object, acts on the
 object of every record that reaches it, and asks one confirmation for all of
 them when it is destructive:
 
 ```
-ls /srv/logs | where modified < -7d | rm --dry
+ls /srv/logs | where age > 7d | rm --dry
 ls svc | where state = failed | restart
 ```
 
 Output is rendered as a table when it reaches the terminal and as JSON with
-`--json`, so scripts never parse the human format.
+`--json`, so scripts never parse the human format. A table shows the useful
+columns and readable sizes and times (`1.2G`, `3h ago`); `--all` shows
+the rest and `--json` the exact values.
 
 ## Text
 
@@ -167,12 +297,40 @@ the fixed forms below, and no other command is added.
 
 Files are found by name with `ls <dir> --deep | where name like <pattern>`.
 
-## Help
+## Help, completion and errors
 
-`help <object>` describes any object: its fields with their types and whether
-they can be set, its children and every action with its arguments and the
-rights it needs. `help` alone lists the verbs, the kinds and the filters.
-Completion uses the same description, so it is always in sync with the object.
+- `help <object>` describes any object, in this order: what it is, two or
+  three real examples, its fields with their types and whether they can be
+  set, its children, and every action with its arguments, the rights it
+  needs and its level of danger. `help` alone lists the verbs, the kinds,
+  the actions and the filters. `--help` after any command is `help` on its
+  object.
+- A kind written alone (`disk`) shows its actions and suggests `ls disk`
+  and `help disk`.
+- Completion uses the same descriptions, so it is always in sync with the
+  object: after a verb it offers only the kinds that accept it (`restart`
+  offers `svc`, `proc` and `sys`), and after a kind its names, each with a
+  short description.
+- Completion and suggestions use only what is on the machine; only
+  `search`, `install` and `update` reach a package source, and only when
+  run.
+- Suggestions from the history appear in grey as the line is typed and are
+  taken with the right arrow. The history belongs to each user, is sealed
+  with their files, and never keeps a line that asked for a secret.
+- A word that is almost a known one (`restrat`) is not run: the shell puts
+  the corrected line back for the person to check.
+- A habit from another shell gets the adkos spelling: `find`, `kill`, `df`,
+  `ps`, `top`, `sudo`, `reboot` and `poweroff` answer with the command that
+  does it here, unless an alias of that name is on.
+- Every error says what happened, why, and what to type: `rm: /srv/www is a
+  directory with 312 files; to remove it all: rm /srv/www --deep`.
+- The command words are English, as in every shell, so a tutorial or a
+  script works anywhere; messages, help and confirmations are in the user's
+  language.
+- The prompt shows the current directory and only what changes what can be
+  done: `TEST · NOT SECURE` in test mode, the action and minutes left of
+  an owner's narrowed handle while one is held, and the machine's name in a
+  remote session.
 
 ## Common options
 
@@ -187,21 +345,60 @@ option belongs to a single verb: `set --keep` seals a file of a user in the
 | `--deep` | walk every level below the object, not only its children |
 | `--force` | skip the confirmation of a destructive step |
 | `--dry` | show what would change and change nothing |
-
-Destructive steps (`rm`, `format`, `rollback`) ask for confirmation unless
-`--force` is given, and support `--dry`.
+| `--help` | `help` on the command's object |
 
 ## Lending rights: `with`
 
-`run <program> [field=value ...] [--option ...] with <object>, <object>...`
-starts a program that can reach only the objects named, separated by commas,
-and nothing else: `run backup with vol data`, `run shout with notes.txt`.
-`with` and its list end the command. A program named without a slash
+`[run] <program> [field=value ...] [--option ...] with <object>, <object>...`
+starts a program that can reach, beyond what it is allowed, only the
+objects named, separated by commas: `run backup with /srv/data`,
+`run shout with notes.txt`. `with` and its list end the command's
+arguments; only `|` and `>` may follow. A program named without a slash
 (`backup`) is an installed one; a file is named by its path (`./backup.ash`),
 so a file in the current directory never stands in for an installed program.
-`with` is the only way to give a program a right, and a path or name that is
-just an argument gives none. A service gets a lasting right with a grant:
+`with` is the only way to give a program a right beyond its profile, and a
+path or name that is just an argument gives none. A service gets a lasting right with a grant, an owner step:
 `new cap svc=web to=/srv/www rights=read`.
+
+A program's output that reaches a verb or action at the end of a pipeline
+is only data: that verb acts on objects the shell itself resolved from the
+records' paths and names, with the same confirmation as when typed, and
+records from a program never carry a handle into it.
+
+## Undoing changes
+
+Every `set`, `new` or `rm` that changes the
+[profile](capsules.md#profiles) (services, the network, firewall rules,
+grants and the profile's sources) makes a new generation of it, signed by
+the owner who confirmed the step and recorded with the command and the
+time:
+
+```
+ls sys change
+rollback sys change=41
+```
+
+`rollback sys change=<n>` returns the profile to what it was before that
+change, as a new generation that an owner confirms, so it can itself be
+undone. Accounts and owners are not in the profile, so they are never
+rolled back: the list of owners only moves forward
+([authority](authority.md#owners)). An irreversible step is not a change of
+configuration and says so. Files come back from snapshots of their disk,
+not from here.
+
+## Remote administration
+
+A server is administered from another machine with the remote console, an
+optional package ([roadmap](roadmap.md) item 10). Once installed, its
+service is off until an owner turns it on: `start svc remote`, and
+`set svc remote boot=yes` to start it at boot. It accepts only keys, never
+a password: `set user ana key` asks for the public key ana uses, a hybrid
+key whose exchange and signatures follow the cryptography principle of
+[FOUNDATIONS](FOUNDATIONS.md). `remote <host>` opens the same shell on that
+machine, with its name in the prompt. The trusted path exists only on the
+machine itself, so a remote session refuses irreversible steps and `with`,
+and confirms an owner step only by a signature of an administrator's key
+registered as an owner ([authority](authority.md#owners)).
 
 ## How it fits the kernel
 
@@ -218,8 +415,8 @@ owning service grants with some rights.
   write fields, an action invokes a named method. Unknown methods or newer
   versions fail with a clear error instead of undefined behaviour.
 - **Rights travel with handles.** A handle carries rights, and duplicating it
-  can only narrow them or give the copy an expiry. `run backup with vol data`
-  gives the new process a handle to that volume and nothing else, so a
+  can only narrow them or give the copy an expiry. `run backup with /srv/data`
+  gives the new process a handle to that directory and nothing else, so a
   compromised program cannot touch the rest of the system. Naming the object
   on the command line is the person's choice. As an unprivileged launcher
   capsule the shell will only propose it: the session grants the object after
@@ -234,31 +431,37 @@ owning service grants with some rights.
 ## Rules for growing the shell
 
 1. **No new common verbs.** An operation that is not one of the ten is an
-   action declared by the object it affects.
+   action declared by the object it affects, from the list of actions.
 2. **No new commands** beyond `help`, `grep` and `edit`. A new feature is a
    new object, field or action under
-   an existing kind. Tools that do not fit are programs started with `run`.
-3. **New kinds only by changing this document**, after showing that the
-   objects belong under none of the ten.
+   an existing kind. Tools that do not fit are programs, started by name.
+3. **New kinds and new actions only by changing this document**, after
+   showing that the objects belong under none of the ten kinds, or that no
+   action on the list has that meaning.
 4. **Every object describes itself**: fields with types and units, children,
-   actions with arguments, the rights each action needs and whether it is
-   destructive. Nothing is reachable without a description.
+   actions with arguments, the rights each action needs, its level of
+   danger and two or three examples. Nothing is reachable without a
+   description.
 5. **Actions are versioned.** Changing the arguments of an action adds a new
    version; old callers keep working until the old version is retired.
-6. **Destructive actions** declare it, so the shell asks for confirmation and
-   supports `--dry`.
+6. **Destructive and irreversible steps** declare it, so the shell asks the
+   right confirmation and supports `--dry`.
 7. **Names** are short, lower case, English words or common abbreviations
-   (`mem`, `temp`, `disp`), consistent across kinds. An action reuses the
+   (`mem`, `temp`, `disp`), consistent across kinds, and never tied to an
+   architecture: hardware is grouped by what it does or by a bus every
+   architecture has (`dev usb`, `disk`, disks named by bus and order), never
+   by one that only some have, such as PCI, and the architecture is a field
+   (`arch`). An action reuses the
    name another kind already gives the same meaning.
 8. **Arguments are `field=value`**, secrets are asked for at a prompt, and
-   `with` is the only way to lend a right.
+   `with` is the only way to lend a right beyond the profile.
 9. **Aliases are optional.** Unix aliases (`cat`, `ps`, `kill`) can be turned
    on, and they only expand to the native verbs and actions.
 
 ## Packages and `adk`
 
 On the machine, packages are objects of the shell, like everything else:
-`search pkg editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
+`search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
 `update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
 ([names](naming.md#capsules)) is looked up in every source the profile names
 or the user added; before anything is installed the shell shows the publisher,
@@ -345,23 +548,37 @@ cd /srv/www
 cp web.conf web.conf.bak
 grep timeout /srv/conf --deep
 ls /srv --deep | sort size desc | first 10
-ls /srv/logs | where modified < -7d
+rm /srv/logs/*.gz --dry
+ls /srv/logs | where age > 7d
 ls svc | where state = failed
 get svc web
 ls log web | last 50
 restart svc web
-ls proc | sort cpu desc | first 5
+watch proc | sort cpu desc | first 10
 stop proc 4242
+ls disk
 ls net conn | where state = listen
-ping net example.org:443
+ping example.org:443
 new net rule action=allow port=443
 new user ana
 set user ana owner=yes
 new cap svc=web to=/srv/www rights=read
 update pkg
-new svc backup script=/srv/backup.ash every=1d at=03:00 with vol data
+new svc backup script=/srv/backup.ash every=1d at=03:00 with /srv/data
+ls sys change
 watch log | where level = error
 ```
+
+Installing from the install image:
+
+```
+check sys
+ls disk
+install disk nvme0 --dry
+install disk nvme0
+restart sys
+```
+
 
 ## Status
 
