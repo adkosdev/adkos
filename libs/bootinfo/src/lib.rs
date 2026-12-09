@@ -44,7 +44,7 @@ pub struct BootInfo {
     pub display: Display,
     pub physical_offset: u64,
     pub acpi_rsdp: u64,
-    /// Token of the base slot on trial this boot (`adkos_gpt::Partition::token`), 0 if none.
+    /// Token of the base slot booted (`adkos_gpt::Partition::token`), 0 for the ESP files.
     pub base_slot: u64,
     /// Physical address of the SMBIOS entry point, or 0; see [`Self::smbios`].
     pub smbios: u64,

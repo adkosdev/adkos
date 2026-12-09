@@ -208,9 +208,10 @@ boot stops, so `files` never confirms a refused trial. The security floor is rai
 successful slot, so a release on trial cannot lock out the one before it.
 
 The running system confirms the slot. The loader hands the kernel a token of
-the slot on trial (`base_slot` in the boot information: the unique partition
-GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
-`files` above the block device count. `files` reads the table of every disk
+the slot it booted (`base_slot` in the boot information: the unique partition
+GUID folded to 56 bits, 0 when it booted the ESP files), and the kernel passes
+it to `files`, or to `install`, which finds its own disk by it, above the block
+device count. `files` reads the table of every disk
 when it starts and marks successful only the trying slot whose token matches,
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
@@ -312,7 +313,7 @@ All addresses are virtual, inside the physical memory window.
 | `display` | The boot framebuffer, or none |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
-| `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+| `base_slot` | Token of the base slot booted, or 0 (see [base slots](#base-slots-ab)) |
 | `smbios` | From version 7: physical address of the SMBIOS entry point, or 0 |
 | `clock` | From version 7: the firmware clock when the loader ran, or all zero when it gave none or a value out of range |
 
@@ -338,6 +339,7 @@ Space separated. Unknown options are reported and ignored.
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
 | `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
+| `install` | Install mode, on the install image: `install` runs as process 14 in place of `files`, with its grants but none of the channels to `users`, which does not start, so no volume is opened, no account exists and a base slot on trial is not confirmed; the DMA rules stay those of a normal boot; the shell's argument is 2 and it is ready without the disk (see the [installer](installer.md#the-installer)). `selftest` wins over it |
 
 ## Self-test
 
