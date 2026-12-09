@@ -1579,16 +1579,17 @@ While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
 `failed` need nothing.
 
-- `new`: the shell prints `new disk: type the first user's name, or nothing
-  for a server`. On a personal machine the person types a name and a
+- `new`: the shell prints `new disk: type the first user's name`, the same
+  on every machine, and refuses an empty one. The person types a name and a
   password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `volume::strong_pin` (eight characters with letters and
   digits), and `setup` creates that first account with it, already claimed since
   its own user typed the password, so the shell prints the account's recovery key
-  and the disk recovery code. On a server the name is empty: `users` makes a
-  random 256-bit disk secret and the shell prints it once (`disk secret:`)
-  with the disk recovery code; no account is created. Both are shown only
-  then.
+  and the disk recovery code, both shown only then. `users` also sets up a
+  server, with an empty name: it makes a random 256-bit disk secret and
+  creates no account; the shell does not offer it, which the advanced
+  install will, with a disk PIN apart from the first user's password
+  ([installer](installer.md#the-installer)).
 - `locked`: the shell prints `disk locked: type its password or recovery
   code` and sends what is typed with `start`. `users` tries the PIN slot with
   the TPM's secret, which it released when `files` asked, and, when the text
@@ -1611,10 +1612,10 @@ While `files` waits for its answer, `users` serves the shell, which asks
   kept apart has another length and never matches. The shell
   then asks for the disk recovery code (`tpm changed: type the disk recovery
   code; each user then needs their recovery key`) and a new disk password,
-  twice, or nothing for a server, and sends them with `reseal`. `users` opens
+  twice, refusing an empty one, and sends them with `reseal`. `users` opens
   the recovery slot (a wrong code counts as a wrong disk secret), seals a new
   machine secret to the TPM, builds a header with the same volume key, a slot
-  for the new password (or a new server secret, which the shell prints once)
+  for the new password (or, for an empty one, a new server secret)
   with that secret, and the recovery slot, and answers `open` with it. The
   old password's slot is dropped, since it needs the old secret. When the TPM
   still holds the boot counter, the volume is checked against it as on any
