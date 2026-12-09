@@ -239,15 +239,12 @@ impl Platform for Machine {
         pci: &adkos_kernel::process::Pci,
         owner: u32,
     ) -> Option<u32> {
-        if !table.is_multiple_of(16) {
-            return None;
-        }
         let entry = with_exposed_provenance_mut::<u32>(map_register_page(table)? as usize);
         let message = arch::claim_message(pci, owner)?;
         let (address, data) = (message.address, message.data);
         let words = [address as u32, (address >> 32) as u32, data, 0];
         for (index, word) in words.into_iter().enumerate() {
-            // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
+            // SAFETY: the kernel checked that the entry is aligned and lies on the device's own registers, which hold no memory.
             unsafe { entry.add(index).write_volatile(word) };
         }
         Some(message.interrupt)

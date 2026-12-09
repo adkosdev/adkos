@@ -121,6 +121,9 @@ pub enum Failure {
     /// The boot has options, which keep the TPM's secret: remove them, or
     /// open the disk with its recovery code.
     BootOptions,
+    /// The account waits for its first unlock: the code typed was right,
+    /// and `claim` with it and a new password unlocks the account.
+    FirstUnlock,
 }
 
 impl Failure {
@@ -149,6 +152,7 @@ impl Failure {
             Self::TpmChanged => 19,
             Self::Reseal => 21,
             Self::BootOptions => 22,
+            Self::FirstUnlock => 23,
         }
     }
 
@@ -177,6 +181,7 @@ impl Failure {
             19 => Some(Self::TpmChanged),
             21 => Some(Self::Reseal),
             22 => Some(Self::BootOptions),
+            23 => Some(Self::FirstUnlock),
             _ => None,
         }
     }
@@ -198,7 +203,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -220,14 +225,17 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             18 => Self::TpmChanged,
             19 => Self::Reseal,
             20 => Self::BootOptions,
+            21 => Self::FirstUnlock,
             _ => Self::BadRequest,
         }
     }
 }
 
-/// Creates an account and unlocks it; answers its recovery code, shown once.
-/// `proof` is the disk password or the disk recovery code: only the
-/// machine's owner adds accounts.
+/// Creates an account that waits for its first unlock, with no password
+/// or key yet; answers the one-use code its user types at that unlock,
+/// shown once. `proof` is the disk password or the disk recovery code:
+/// only the machine's owner adds accounts, and the owner never learns
+/// the password or the recovery code its user then sets.
 ///
 /// Fails with [`Failure`].
 pub const CREATE: u32 = 0;
@@ -237,7 +245,6 @@ pub const CREATE: u32 = 0;
 #[non_exhaustive]
 pub struct CreateRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
-    pub password: wire::Text<'a, MAX_SECRET>,
     pub proof: wire::Text<'a, MAX_SECRET>,
 }
 
@@ -246,13 +253,6 @@ impl<'a> CreateRequest<'a> {
     #[must_use]
     pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
         self.name = name;
-        self
-    }
-
-    /// Sets `password`.
-    #[must_use]
-    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
-        self.password = password;
         self
     }
 
@@ -267,7 +267,6 @@ impl<'a> CreateRequest<'a> {
 impl<'a> wire::Wire<'a> for CreateRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.name, encoder)?;
-        wire::Wire::encode(&self.password, encoder)?;
         wire::Wire::encode(&self.proof, encoder)?;
         Ok(())
     }
@@ -275,7 +274,6 @@ impl<'a> wire::Wire<'a> for CreateRequest<'a> {
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
-            password: wire::Wire::decode(decoder)?,
             proof: wire::Wire::decode(decoder)?,
         })
     }
@@ -286,7 +284,6 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
             proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
@@ -296,37 +293,27 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct CreateResponse<'a> {
-    pub recovery: wire::Text<'a, MAX_CODE>,
-    pub session: wire::Handle,
+    pub code: wire::Text<'a, MAX_CODE>,
 }
 
 impl<'a> CreateResponse<'a> {
-    /// Sets `recovery`.
+    /// Sets `code`.
     #[must_use]
-    pub const fn with_recovery(mut self, recovery: wire::Text<'a, MAX_CODE>) -> Self {
-        self.recovery = recovery;
-        self
-    }
-
-    /// Sets `session`.
-    #[must_use]
-    pub const fn with_session(mut self, session: wire::Handle) -> Self {
-        self.session = session;
+    pub const fn with_code(mut self, code: wire::Text<'a, MAX_CODE>) -> Self {
+        self.code = code;
         self
     }
 }
 
 impl<'a> wire::Wire<'a> for CreateResponse<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
-        wire::Wire::encode(&self.recovery, encoder)?;
-        wire::Wire::encode(&self.session, encoder)?;
+        wire::Wire::encode(&self.code, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
-            recovery: wire::Wire::decode(decoder)?,
-            session: wire::Wire::decode(decoder)?,
+            code: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -335,8 +322,7 @@ impl<'a> wire::Wire<'a> for CreateResponse<'a> {
 impl<'a> wire::arbitrary::Arbitrary<'a> for CreateResponse<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
-            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            session: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1476,6 +1462,123 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ResealResponse<'a> {
     }
 }
 
+/// The first unlock of an account `create` made: with the `code` it
+/// answered, sets the user's own `password` and a new key, which the
+/// code no longer opens, then unlocks; answers the account's recovery
+/// code, shown once to the user alone.
+///
+/// Fails with [`Failure`].
+pub const CLAIM: u32 = 17;
+
+/// The request of [`CLAIM`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ClaimRequest<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+    pub code: wire::Text<'a, MAX_CODE>,
+    pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> ClaimRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `code`.
+    #[must_use]
+    pub const fn with_code(mut self, code: wire::Text<'a, MAX_CODE>) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ClaimRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.code, encoder)?;
+        wire::Wire::encode(&self.password, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            code: wire::Wire::decode(decoder)?,
+            password: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            code: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The response to [`CLAIM`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ClaimResponse<'a> {
+    pub recovery: wire::Text<'a, MAX_CODE>,
+    pub session: wire::Handle,
+}
+
+impl<'a> ClaimResponse<'a> {
+    /// Sets `recovery`.
+    #[must_use]
+    pub const fn with_recovery(mut self, recovery: wire::Text<'a, MAX_CODE>) -> Self {
+        self.recovery = recovery;
+        self
+    }
+
+    /// Sets `session`.
+    #[must_use]
+    pub const fn with_session(mut self, session: wire::Handle) -> Self {
+        self.session = session;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for ClaimResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.recovery, encoder)?;
+        wire::Wire::encode(&self.session, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            recovery: wire::Wire::decode(decoder)?,
+            session: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            session: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1494,6 +1597,7 @@ pub enum Request<'a> {
     Setup(SetupRequest<'a>),
     Start(StartRequest<'a>),
     Reseal(ResealRequest<'a>),
+    Claim(ClaimRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1515,6 +1619,7 @@ impl<'a> Request<'a> {
             Self::Setup(_) => SETUP,
             Self::Start(_) => START,
             Self::Reseal(_) => RESEAL,
+            Self::Claim(_) => CLAIM,
         }
     }
 
@@ -1543,6 +1648,7 @@ impl<'a> Request<'a> {
             SETUP => wire::decode(body, handles, level).map(Self::Setup),
             START => wire::decode(body, handles, level).map(Self::Start),
             RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
+            CLAIM => wire::decode(body, handles, level).map(Self::Claim),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1576,6 +1682,7 @@ impl<'a> Request<'a> {
             Self::Setup(body) => wire::message(header, body, level, bytes, handles),
             Self::Start(body) => wire::message(header, body, level, bytes, handles),
             Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
+            Self::Claim(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1585,6 +1692,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+            true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -1599,6 +1707,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             11 => Self::Setup(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             12 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             13 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            14 => Self::Claim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -1651,6 +1760,7 @@ mod tests {
             round_trip!(Failure::TpmChanged, level);
             round_trip!(Failure::Reseal, level);
             round_trip!(Failure::BootOptions, level);
+            round_trip!(Failure::FirstUnlock, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1679,6 +1789,8 @@ mod tests {
             round_trip!(StartResponse, level);
             round_trip!(ResealRequest::default(), level);
             round_trip!(ResealResponse::default(), level);
+            round_trip!(ClaimRequest::default(), level);
+            round_trip!(ClaimResponse::default(), level);
         }
     }
 
@@ -1713,6 +1825,7 @@ mod tests {
             Request::Setup(SetupRequest::default()),
             Request::Start(StartRequest::default()),
             Request::Reseal(ResealRequest::default()),
+            Request::Claim(ClaimRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -1746,14 +1859,11 @@ mod tests {
         assert_eq!(
             CreateRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
                 .with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
             CreateRequest::default()
         );
         assert_eq!(
-            CreateResponse::default()
-                .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
-                .with_session(<wire::Handle>::default()),
+            CreateResponse::default().with_code(<wire::Text<'_, MAX_CODE>>::default()),
             CreateResponse::default()
         );
         assert_eq!(
@@ -1871,6 +1981,23 @@ mod tests {
         assert_eq!(
             ResealResponse::default().with_secret(<wire::Text<'_, DISK_CODE>>::default()),
             ResealResponse::default()
+        );
+        assert_eq!(
+            ClaimRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_code(<wire::Text<'_, MAX_CODE>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            ClaimRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
+        assert_eq!(
+            ClaimResponse::default()
+                .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
+                .with_session(<wire::Handle>::default()),
+            ClaimResponse::default()
         );
     }
 }

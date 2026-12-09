@@ -88,6 +88,13 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A device cannot make the kernel write past its own registers: the MSI-X
+  entry the kernel programs must lie on registers of the device that no
+  memory, kernel register or other device holds or decodes, and a refused
+  table leaves the device's memory decoding and MSI-X off:
+  `kernel/src/lib.rs::the_kernel_writes_a_message_table_only_on_the_device_own_pages`,
+  `kernel/src/lib.rs::a_message_table_on_another_device_registers_is_not_written`,
+  `kernel/src/lib.rs::a_refused_message_table_leaves_memory_decoding_and_msix_off`.
 - Every IOMMU unit blocks DMA from the loader on, and a device reaches only
   the pages mapped for it:
   `xtask/src/scenarios.rs::isolation_holds`,
@@ -372,6 +379,15 @@ the shared check once instead of every scenario.
 
 ## Administration without root
 
+- The owner creates an account but never learns its password or recovery
+  key: the account waits for its first unlock, where its user types the
+  one-use code the owner was shown and sets their own password, and that
+  code opens nothing afterwards:
+  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`. An
+  owner who can write the volume can still remove or replace an account,
+  for instance by putting back a saved `pending` record and claiming it
+  again, but that makes a new key: what the user sealed stays unreadable,
+  and their password stops working, so they notice.
 - Planned: administration as a capability asked for through the trusted
   path, and the device phrase of [authority](authority.md), item 10 of the
   [roadmap](roadmap.md#roadmap).

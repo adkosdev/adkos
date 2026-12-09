@@ -2203,15 +2203,18 @@ impl Service {
             return Err("too many attempts, wait");
         }
         let machine = match (self.bound_to(name, machine)?, record) {
-            (Some(false), "key") => return Err("tpm changed"),
+            (Some(false), "key" | "pending") => return Err("tpm changed"),
             (Some(_), "recovery") => &[][..],
             _ => machine,
         };
-        let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
+        let context = wrap_context(name, record);
+        let sealed = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
         self.files
             .write(&counter, &failures.saturating_add(1).to_le_bytes())
             .map_err(|_| "too many attempts, wait")?;
-        if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
+        if let Some(key) =
+            adkos_vault::unlock(&context, password.as_bytes(), machine, &sealed, COST)
+        {
             let _ = self.files.write(&counter, &0u32.to_le_bytes());
             self.attempts.forget(name);
             return Ok(key);
@@ -2233,7 +2236,9 @@ impl Service {
 
     /// Wraps `key` under `password` with `machine` and under the recovery
     /// `code` alone, and records the machine, so the code still recovers the
-    /// account once the TPM releases a new machine secret.
+    /// account once the TPM releases a new machine secret. The `key` record
+    /// is written last, as it ends a first unlock (see `is_pending`): a claim
+    /// cut short before it is claimed again, never left without a recovery.
     fn bind(
         &mut self,
         name: &str,
@@ -2244,8 +2249,8 @@ impl Service {
     ) -> Result<(), Failure> {
         self.files
             .write(&machine_path(name), &machine_tag(machine))?;
-        self.rewrap(name, password, machine, key, "key")?;
-        self.rewrap(name, code, &[], key, "recovery")
+        self.rewrap(name, code, &[], key, "recovery")?;
+        self.rewrap(name, password, machine, key, "key")
     }
 
     fn rewrap(
@@ -2257,8 +2262,15 @@ impl Service {
         record: &str,
     ) -> Result<(), Failure> {
         let random = self.random::<WRAP_RANDOM>()?;
-        let wrapped = adkos_vault::wrap(name, password.as_bytes(), machine, &random, key, COST)
-            .ok_or("no memory")?;
+        let wrapped = adkos_vault::wrap(
+            &wrap_context(name, record),
+            password.as_bytes(),
+            machine,
+            &random,
+            key,
+            COST,
+        )
+        .ok_or("no memory")?;
         self.files
             .write(&alloc::format!("{ROOT}/{name}/{record}"), &wrapped)
     }
@@ -2363,21 +2375,98 @@ impl Service {
         password: &str,
         machine: &[u8],
     ) -> Result<(String, Key), Failure> {
-        match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
-            Err("not found") => {}
-            Ok(_) => return Err("exists"),
-            Err(failure) => return Err(failure),
+        self.make_home(name)?;
+        self.new_key(name, password, machine)
+    }
+
+    /// Creates account `name` waiting for its first unlock: its record
+    /// `pending` wraps a throwaway key under a one-use code, so the code
+    /// proves the user at that unlock and never opens the key `claim` makes.
+    /// Answers the code.
+    fn create_pending(&mut self, name: &str, machine: &[u8]) -> Result<String, Failure> {
+        self.make_home(name)?;
+        let code = self.new_code()?;
+        self.files
+            .write(&machine_path(name), &machine_tag(machine))?;
+        let throwaway = self.random::<KEY>()?;
+        self.rewrap(name, &code, machine, &throwaway, "pending")?;
+        Ok(code)
+    }
+
+    /// The first unlock of a pending account: `code` proves its user, who
+    /// gets a new key, wrapped under `password` and a new recovery code that
+    /// only they see. Answers that recovery code and the key.
+    fn claim(
+        &mut self,
+        name: &str,
+        code: &str,
+        password: &str,
+        machine: &[u8],
+    ) -> Result<(String, Key), Failure> {
+        if !self.is_pending(name)? {
+            return Err(if self.exists(name)? {
+                "exists"
+            } else {
+                "not found"
+            });
         }
-        let key = self.random::<KEY>()?;
-        let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
-        let code = core::str::from_utf8(&code).map_err(|_| "output")?;
+        self.check(name, code, machine, "pending")?;
+        self.room_to_unlock(name)?;
+        let claimed = self.new_key(name, password, machine)?;
+        self.files
+            .remove(&alloc::format!("{ROOT}/{name}/pending"))?;
+        Ok(claimed)
+    }
+
+    /// Makes the home of a new account `name`, with no key yet.
+    fn make_home(&mut self, name: &str) -> Result<(), Failure> {
+        if self.exists(name)? {
+            return Err("exists");
+        }
         self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
         self.files
             .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-        self.files
-            .write(&failures_path(name), &0u32.to_le_bytes())?;
-        self.bind(name, password, code, machine, &key)?;
-        Ok((String::from(code), key))
+        self.files.write(&failures_path(name), &0u32.to_le_bytes())
+    }
+
+    /// Gives account `name` a new random key, bound to `password` and
+    /// `machine` and to a new recovery code; answers the code and the key.
+    fn new_key(
+        &mut self,
+        name: &str,
+        password: &str,
+        machine: &[u8],
+    ) -> Result<(String, Key), Failure> {
+        let key = self.random::<KEY>()?;
+        let code = self.new_code()?;
+        self.bind(name, password, &code, machine, &key)?;
+        Ok((code, key))
+    }
+
+    fn new_code(&mut self) -> Result<String, Failure> {
+        let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
+        core::str::from_utf8(&code)
+            .map(String::from)
+            .map_err(|_| "output")
+    }
+
+    /// Whether account `name` has a key or waits for its first unlock.
+    fn exists(&self, name: &str) -> Result<bool, Failure> {
+        Ok(self.has_record(name, "key")? || self.has_record(name, "pending")?)
+    }
+
+    /// Whether account `name` waits for its first unlock. A `pending` record
+    /// left beside a key, by a `claim` cut short, no longer counts.
+    fn is_pending(&self, name: &str) -> Result<bool, Failure> {
+        Ok(!self.has_record(name, "key")? && self.has_record(name, "pending")?)
+    }
+
+    fn has_record(&self, name: &str, record: &str) -> Result<bool, Failure> {
+        match self.files.read(&alloc::format!("{ROOT}/{name}/{record}")) {
+            Ok(_) => Ok(true),
+            Err("not found") => Ok(false),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Checks that `typed` is the disk password or the disk recovery code (see
@@ -2403,7 +2492,7 @@ impl Service {
     /// Checks that `typed` is the account's own password or proves the
     /// machine's owner. The owner proof is tried even while the account's own
     /// attempts are delayed, so a user cannot keep the owner from removing
-    /// them.
+    /// them, and alone for an account waiting for its first unlock.
     fn prove_self_or_owner(
         &mut self,
         name: &str,
@@ -2412,7 +2501,7 @@ impl Service {
     ) -> Result<(), Failure> {
         match self.check(name, typed, machine, "key") {
             Ok(_) => Ok(()),
-            Err("wrong password" | "too many attempts, wait" | "tpm changed") => {
+            Err("wrong password" | "too many attempts, wait" | "tpm changed" | "not found") => {
                 self.prove_owner(typed, machine)
             }
             Err(failure) => Err(failure),
@@ -2435,17 +2524,23 @@ impl Service {
             return Err("bad name");
         }
         match request {
-            Request::Create(create) if !create.password.0.is_empty() => {
+            Request::Create(create) => {
                 let proved = self.prove_owner(create.proof.0, &machine);
                 record("create", name, proved)?;
-                self.room_to_unlock(name)?;
-                let (code, key) = self.create(name, create.password.0, &machine)?;
-                let session = self.open_session(name, key)?;
-                Ok(Answer::Created(code, session))
+                self.create_pending(name, &machine).map(Answer::Pending)
+            }
+            Request::Unlock(unlock) if self.is_pending(name)? => {
+                self.check(name, unlock.password.0, &machine, "pending")?;
+                Err("first unlock")
             }
             Request::Unlock(unlock) => {
                 let key = self.check(name, unlock.password.0, &machine, "key")?;
                 self.open_session(name, key).map(Answer::Session)
+            }
+            Request::Claim(claim) if !claim.password.0.is_empty() => {
+                let (code, key) = self.claim(name, claim.code.0, claim.password.0, &machine)?;
+                let session = self.open_session(name, key)?;
+                Ok(Answer::Claimed(code, session))
             }
             Request::Password(change) if !change.new.0.is_empty() => {
                 let key = self.check(name, change.old.0, &machine, "key")?;
@@ -2460,19 +2555,21 @@ impl Service {
             }
             Request::Remove(remove) => {
                 let home = alloc::format!("{ROOT}/{name}");
-                self.files.read(&alloc::format!("{home}/key"))?;
+                if !self.exists(name)? {
+                    return Err("not found");
+                }
                 let proved = self.prove_self_or_owner(name, remove.proof.0, &machine);
                 record("remove", name, proved)?;
                 self.forget(name);
                 for item in self.files.names(&alloc::format!("{home}/files"))? {
                     self.files.remove(&alloc::format!("{home}/files/{item}"))?;
                 }
-                for part in ["files", "key", "recovery", "failures"] {
-                    self.files.remove(&alloc::format!("{home}/{part}"))?;
-                }
-                match self.files.remove(&machine_path(name)) {
-                    Ok(()) | Err("not found") => {}
-                    Err(failure) => return Err(failure),
+                self.files.remove(&alloc::format!("{home}/files"))?;
+                for part in ["key", "recovery", "pending", "failures", "machine"] {
+                    match self.files.remove(&alloc::format!("{home}/{part}")) {
+                        Ok(()) | Err("not found") => {}
+                        Err(failure) => return Err(failure),
+                    }
                 }
                 self.files.remove(&home)?;
                 Ok(Answer::Done)
@@ -2580,7 +2677,8 @@ struct UserSession {
 /// What a request answers when it succeeds.
 enum Answer {
     Done,
-    Created(String, u64),
+    Pending(String),
+    Claimed(String, u64),
     Session(u64),
     Data(Vec<u8>),
     Sealed(usize),
@@ -2667,6 +2765,7 @@ fn code_string(code: &[u8; slots::CODE]) -> String {
 fn account_name<'r>(request: &Request<'r>) -> &'r str {
     match *request {
         Request::Create(account::CreateRequest { name, .. })
+        | Request::Claim(account::ClaimRequest { name, .. })
         | Request::Unlock(account::UnlockRequest { name, .. })
         | Request::Password(account::PasswordRequest { name, .. })
         | Request::Remove(account::RemoveRequest { name, .. })
@@ -2699,6 +2798,7 @@ fn code(failure: Failure) -> account::Failure {
         "tpm changed" => Code::TpmChanged,
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
+        "first unlock" => Code::FirstUnlock,
         _ => Code::Unavailable,
     }
 }
@@ -2735,6 +2835,17 @@ fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
         core::hint::black_box(&entry.1);
     }
     keys.retain(|entry| entry.0 != name);
+}
+
+/// What a record of account `name` is wrapped with besides its secret: the
+/// name, and for a `pending` record its kind too, so that a copy of it put
+/// in place of `key` or `recovery` opens nothing. Names hold no `/`.
+fn wrap_context(name: &str, record: &str) -> String {
+    if record == "pending" {
+        alloc::format!("{name}/pending")
+    } else {
+        String::from(name)
+    }
 }
 
 fn machine_path(name: &str) -> String {
@@ -3111,7 +3222,7 @@ fn serve_one(
 
 /// Closes the session handle an answer carries that nobody will receive.
 fn close_session_in(answer: &Result<Answer, Failure>) {
-    if let Ok(Answer::Created(_, session) | Answer::Session(session)) = answer {
+    if let Ok(Answer::Claimed(_, session) | Answer::Session(session)) = answer {
         let _ = close(*session);
     }
 }
@@ -3135,8 +3246,12 @@ fn reply(
             Ok(&account::PasswordResponse::default()),
             level,
         ),
-        Ok(Answer::Created(code, session)) => {
-            let response = account::CreateResponse::default()
+        Ok(Answer::Pending(code)) => {
+            let response = account::CreateResponse::default().with_code(wire::Text(code));
+            protocol::answer(channel, request, Ok(&response), level)
+        }
+        Ok(Answer::Claimed(code, session)) => {
+            let response = account::ClaimResponse::default()
                 .with_recovery(wire::Text(code))
                 .with_session(wire::Handle(*session));
             protocol::answer(channel, request, Ok(&response), level)
