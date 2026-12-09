@@ -219,7 +219,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
-            if selftest || options.clone().any(|option| option == STRESS_OPTION) {
+            let asked = options.clone().any(|option| option == STRESS_OPTION);
+            if selftest || (asked && testing(mode)) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
@@ -236,6 +237,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let known = [STRESS_OPTION, SELFTEST_OPTION, ECHO_OPTION];
     for option in options.filter(|option| !known.contains(option)) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
+            Some(_) if !testing(mode) => writeln!(platform, "adkos: {option} needs test mode")?,
             Some(fault) => {
                 writeln!(platform, "adkos: injecting {option}")?;
                 platform.inject(fault);
@@ -496,7 +498,8 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
     (PING, "ping", 0, Expected::Exit),
     (PONG, "pong", 0, Expected::Exit),
 ];
-/// The boot option that runs [`check_stress`]; the boot scenarios set it.
+/// The boot option that runs [`check_stress`] while [`testing`]; the boot
+/// scenarios set it.
 const STRESS_OPTION: &str = "stress";
 /// The boot option that runs every check, [`check_stress`] among them, keeps
 /// the boot log and starts `selftest`, which shows the results.
@@ -505,7 +508,8 @@ const SELFTEST_OPTION: &str = "selftest";
 const TEST_MODE_WARNING: &str = "adkos: test mode, not secure: for diagnosis only; \
 disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
-/// network card; the boot scenarios set it to test the network.
+/// network card, while [`testing`]; the boot scenarios set it to test the
+/// network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
@@ -729,19 +733,14 @@ fn start_drivers(
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) =
         drivable(platform, &functions, &mut claims, mode == Mode::SelfTest);
-    let echo = net && has_option(boot.command_line, ECHO_OPTION);
+    let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) = protect(
-        platform,
-        &mut claims,
-        &hardware,
-        &functions,
-        serial_console(mode),
-    );
+    let (isolated, interrupts) =
+        protect(platform, &mut claims, &hardware, &functions, testing(mode));
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -750,7 +749,7 @@ fn start_drivers(
         for &id in &ids {
             system.create(id, service(free, &ids, id));
         }
-        terminal(system, keys, reader, serial_console(mode));
+        terminal(system, keys, reader, testing(mode));
         let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
         system.programs(initrd, program_keys);
         system.keep_release(boot.release);
@@ -912,13 +911,15 @@ fn grant_selftest(
     zone
 }
 
-/// Whether the serial port is a full console, showing what programs write
-/// and taking keys: only in test mode, or in a build with the
-/// `serial-console` feature, which boot scenarios drive. Otherwise it shows
-/// the kernel's own messages alone, so no secret, account or file a program
-/// shows leaves the machine through it, and no one types through it.
-fn serial_console(mode: Mode) -> bool {
-    mode == Mode::SelfTest || cfg!(feature = "serial-console")
+/// Whether this boot is for testing: test mode, or an image built with the
+/// `scenarios` feature, which boot scenarios drive. Only then is the serial
+/// port a full console, showing what programs write and taking keys, and
+/// are the test options (`stress`, `echo`, `fault=`) taken. Otherwise the
+/// serial port shows the kernel's own messages alone, so no secret, account
+/// or file a program shows leaves the machine through it, and no one types
+/// through it.
+fn testing(mode: Mode) -> bool {
+    mode == Mode::SelfTest || cfg!(feature = "scenarios")
 }
 
 /// Grants `input` the keyboard, and the serial port when it is a console,
@@ -2050,7 +2051,7 @@ mod tests {
             ..FakePlatform::new()
         };
         boot(&mut routed, "").unwrap();
-        if cfg!(feature = "serial-console") {
+        if cfg!(feature = "scenarios") {
             assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
         } else {
             assert_eq!(routed.legacy, [(1, INPUT)]);
@@ -2196,7 +2197,7 @@ mod tests {
     fn fault_options_are_injected_after_the_report() {
         for (name, fault) in Fault::ALL {
             let mut platform = FakePlatform::new();
-            let line = std::format!("fault={name}");
+            let line = std::format!("selftest fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 boot(&mut platform, &line)
             }));
@@ -2205,9 +2206,24 @@ mod tests {
             assert!(
                 platform
                     .console
-                    .ends_with(&std::format!("adkos: injecting {line}\n"))
+                    .ends_with(&std::format!("adkos: injecting fault={name}\n"))
             );
         }
+    }
+
+    #[test]
+    #[cfg(not(feature = "scenarios"))]
+    fn test_options_need_test_mode() {
+        let mut platform = FakePlatform::new();
+        boot(&mut platform, "stress echo fault=null-deref").unwrap();
+        assert_eq!(platform.injected, None);
+        assert!(!platform.console.contains("check stress"));
+        assert!(
+            platform
+                .console
+                .contains("adkos: fault=null-deref needs test mode\n")
+        );
+        assert!(platform.launched.iter().all(|entry| entry.0 != ECHO));
     }
 
     #[test]

@@ -344,7 +344,14 @@ longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
 
 ## Boot options
 
-Space separated. Unknown options are reported and ignored.
+Space separated. Unknown options are reported and ignored. `fault=`,
+`stress` and `echo` are test options: they are taken only in test mode, or
+in an image built with the kernel's `scenarios` feature, which only the boot
+scenarios and `cargo xtask run` build. Anywhere else the kernel ignores them
+(`fault=` with `adkos: fault=<kind> needs test mode`), so whoever can
+write the ESP cannot use them to stop a normal boot or open a network port in
+it; writing `selftest` with them still can, in a boot that opens no disk or
+account.
 
 | Option | Effect |
 |---|---|
@@ -391,8 +398,8 @@ QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
 <details>` or `adkos: check <name> failed: <error>`: `page-tables`,
-`memory`, `heap`, `threads`, `user-mode` and, with `stress` or `selftest`,
-`stress`. `adkos_user::checks::parse` reads them.
+`memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
+`stress`, `stress`. `adkos_user::checks::parse` reads them.
 
 With `selftest`, the kernel keeps a copy of everything written to the
 serial console from just after its page tables are set up, so that it can
@@ -475,7 +482,7 @@ password prompt. A serial line often ends at a server's BMC
 (Serial-over-LAN) and its logs, so this keeps whoever runs the BMC or the
 data centre from reading the session or typing into it. In test mode, which
 opens no disk and no account, the serial port is a full console, as it is in
-an image built with the kernel's `serial-console` feature, which only the
+an image built with the kernel's `scenarios` feature, which only the
 boot scenarios and `cargo xtask run` build: `cargo xtask build`, which makes
 the images that ship, leaves it out, and the
 `keeps_the_serial_port_quiet` check boots such an image and expects no
