@@ -296,7 +296,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
 | Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test; a result past the limit is measured again on other inputs and fails only if it repeats): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
-| `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
+| `cargo mutants` | `nightly`; `ci-full` in the merge queue, on the lines a change touches | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
 | KASAN | `ci-full`, `nightly` | out-of-bounds and use-after-free in the kernel's heap, stacks, globals and freed frames, on the boot scenarios in QEMU | device registers, the boot function's own frame, and reuse of a freed heap block (no quarantine) |
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
