@@ -6,16 +6,135 @@
 //! little-endian `u64`, followed by the text in whole sectors, the last one
 //! padded with zeros. The first sector that does not start with `MAGIC` ends
 //! the records. Reports are only ever added, never changed or removed.
+//!
+//! After the length, a header may keep [`Marks`]: the zone's salt, 32
+//! random bytes that the first record to keep one draws and every later
+//! one repeats, then a keyed tag of the machine, of its PCR 4 and of its
+//! PCR 7, each the first 32 bytes of HMAC-SHA-512 under the salt. They are
+//! never shown and never leave the stick, so the report can say whether PCR
+//! 4 and 7 are the same as on the machine's previous report on that stick,
+//! without carrying their values; without the stick they mean nothing, and
+//! tags from two sticks never match. Zeros stand for no marks, as in the
+//! headers written before them.
 
 use alloc::format;
 use alloc::vec::Vec;
 
+use adkos_crypto::hmac;
 use adkos_proto::block::{MAX_SECTORS, SECTOR};
 use adkos_serve::block::Disk;
 
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
 /// The longest text one record holds.
 pub const MAX_TEXT: usize = 1 << 20;
+
+/// The bytes of a salt and of each tag.
+pub const MARK: usize = 32;
+/// Where a header keeps the salt, after the magic and the length, then the
+/// tags of the machine, PCR 4 and PCR 7.
+const MARKS_AT: usize = 24;
+
+/// What a header keeps besides the length; see the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marks {
+    pub salt: [u8; MARK],
+    pub machine: [u8; MARK],
+    pub pcr4: [u8; MARK],
+    pub pcr7: [u8; MARK],
+}
+
+impl Marks {
+    /// The marks of `machine`, a name of the machine and its board, with
+    /// the values of its PCR 4 and PCR 7, under `salt`.
+    #[must_use]
+    pub fn new(salt: [u8; MARK], machine: &[u8], pcr4: &[u8], pcr7: &[u8]) -> Self {
+        let tag = |label: &[u8], value: &[u8]| {
+            let mut tag = [0; MARK];
+            copy_into(&mut tag, &hmac(&salt, &[label, value]));
+            tag
+        };
+        Self {
+            salt,
+            machine: tag(b"adkos report machine", machine),
+            pcr4: tag(b"adkos report pcr4", pcr4),
+            pcr7: tag(b"adkos report pcr7", pcr7),
+        }
+    }
+
+    fn to_bytes(self) -> [u8; 4 * MARK] {
+        let mut bytes = [0; 4 * MARK];
+        for (chunk, part) in
+            bytes
+                .chunks_exact_mut(MARK)
+                .zip([self.salt, self.machine, self.pcr4, self.pcr7])
+        {
+            chunk.copy_from_slice(&part);
+        }
+        bytes
+    }
+
+    /// The marks `header` keeps, unless its salt is zeros.
+    fn from_header(header: &[u8; SECTOR]) -> Option<Self> {
+        let part = |index: usize| -> Option<[u8; MARK]> {
+            let at = MARKS_AT.checked_add(index.checked_mul(MARK)?)?;
+            header.get(at..at.checked_add(MARK)?)?.try_into().ok()
+        };
+        let salt = part(0).filter(|salt| *salt != [0; MARK])?;
+        Some(Self {
+            salt,
+            machine: part(1)?,
+            pcr4: part(2)?,
+            pcr7: part(3)?,
+        })
+    }
+}
+
+/// Whether PCR 4 and PCR 7 of `now` are the same as in `before`, the
+/// newest earlier marks of the same machine: `same`, `changed`, or `first`
+/// when there are none.
+#[must_use]
+pub fn compared(before: Option<&Marks>, now: &Marks) -> [&'static str; 2] {
+    let Some(before) = before else {
+        return ["first"; 2];
+    };
+    let word = |same: bool| if same { "same" } else { "changed" };
+    [word(before.pcr4 == now.pcr4), word(before.pcr7 == now.pcr7)]
+}
+
+/// What a zone's marks say: the salt its records keep and the newest
+/// marks of one machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub salt: [u8; MARK],
+    pub newest: Option<Marks>,
+}
+
+/// The salt the zone's records keep, from the first that keeps one, and
+/// the newest marks among them whose machine tag `machine` gives, under
+/// that salt; `None` for a zone without marks.
+pub fn marks(
+    disk: &mut impl Disk,
+    machine: impl Fn([u8; MARK]) -> [u8; MARK],
+) -> Result<Option<Found>, Fault> {
+    let mut found: Option<(Found, [u8; MARK])> = None;
+    let mut at = 0;
+    while let Some((length, header)) = read_record(disk, at)? {
+        if let Some(kept) = Marks::from_header(&header) {
+            let (zone, tag) = found.get_or_insert_with(|| {
+                let zone = Found {
+                    salt: kept.salt,
+                    newest: None,
+                };
+                (zone, machine(kept.salt))
+            });
+            if kept.salt == zone.salt && kept.machine == *tag {
+                zone.newest = Some(kept);
+            }
+        }
+        at = at.saturating_add(1).saturating_add(sectors_for(length));
+    }
+    Ok(found.map(|(zone, _)| zone))
+}
 
 /// Why a report was not saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,11 +147,21 @@ pub enum Fault {
     Disk,
 }
 
+/// Adds `text` as a new record after the last one, without marks; see
+/// [`append_marked`].
+pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<(), Fault> {
+    append_marked(disk, text, None)
+}
+
 /// Adds `text` as a new record after the last one; on success it is on
 /// stable storage. The text and the zeroed sector after it are flushed
 /// before the header is written, so a record cut short by a power loss is
 /// never found.
-pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<(), Fault> {
+pub fn append_marked(
+    disk: &mut impl Disk,
+    text: &[u8],
+    marks: Option<&Marks>,
+) -> Result<(), Fault> {
     if text.len() > MAX_TEXT {
         return Err(Fault::TooLong);
     }
@@ -51,6 +180,9 @@ pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<(), Fault> {
     let (magic, length) = header.split_at_mut(MAGIC.len());
     magic.copy_from_slice(&MAGIC);
     copy_into(length, &(text.len() as u64).to_le_bytes());
+    if let (Some(marks), Some(kept)) = (marks, header.get_mut(MARKS_AT..)) {
+        copy_into(kept, &marks.to_bytes());
+    }
     write_sector(disk, at, &header)?;
     disk.flush().map_err(|_| Fault::Disk)
 }
@@ -149,6 +281,12 @@ pub fn end(disk: &mut impl Disk) -> Result<u64, Fault> {
 /// The text length of the record that starts at `sector`, if one does and
 /// it fits in the zone.
 pub fn record(disk: &mut impl Disk, sector: u64) -> Result<Option<usize>, Fault> {
+    Ok(read_record(disk, sector)?.map(|(length, _)| length))
+}
+
+/// The text length and the header of the record that starts at `sector`,
+/// as `record` finds it.
+fn read_record(disk: &mut impl Disk, sector: u64) -> Result<Option<(usize, [u8; SECTOR])>, Fault> {
     if sector >= disk.sectors() {
         return Ok(None);
     }
@@ -167,7 +305,8 @@ pub fn record(disk: &mut impl Disk, sector: u64) -> Result<Option<usize>, Fault>
             .and_then(|start| start.checked_add(sectors_for(length)))
             .is_some_and(|next| next <= disk.sectors())
     };
-    Ok(length.filter(|&length| magic == MAGIC && fits(length)))
+    let length = length.filter(|&length| magic == MAGIC && fits(length));
+    Ok(length.map(|length| (length, header)))
 }
 
 fn write_text(disk: &mut impl Disk, first: u64, text: &[u8]) -> Result<(), Fault> {
@@ -375,6 +514,50 @@ mod tests {
         assert_eq!(
             scrub(log),
             b"net ok mac=<mac> ip=<ip> mask=<ip>\nnet neighbor <ip> mac=<mac>.\nnet tcp <ip>:7 accepted\nclock 2026-12-06 12:49:19 pc-q35-8.2 at 0x1f.300.1".to_vec()
+        );
+    }
+
+    fn marks_of(disk: &mut Memory, machine: &[u8]) -> Option<([u8; MARK], Option<Marks>)> {
+        let found = marks(disk, |salt| Marks::new(salt, machine, b"", b"").machine).unwrap();
+        found.map(|found| (found.salt, found.newest))
+    }
+
+    #[test]
+    fn marks_keep_one_salt_and_find_the_machines_newest_report() {
+        let mut disk = Memory(vec![0; 64 * SECTOR]);
+        append(&mut disk, b"before marks").unwrap();
+        assert_eq!(marks_of(&mut disk, b"laptop"), None);
+
+        let salt = [7; MARK];
+        let laptop = Marks::new(salt, b"laptop", b"loader 1", b"keys 1");
+        append_marked(&mut disk, b"laptop", Some(&laptop)).unwrap();
+        let tower = Marks::new(salt, b"tower", b"loader 1", b"keys 1");
+        append_marked(&mut disk, b"tower", Some(&tower)).unwrap();
+        let fresh = Marks::new([9; MARK], b"laptop", b"loader 2", b"keys 1");
+        append_marked(&mut disk, b"other salt", Some(&fresh)).unwrap();
+
+        assert_eq!(marks_of(&mut disk, b"laptop"), Some((salt, Some(laptop))));
+        assert_eq!(marks_of(&mut disk, b"tower"), Some((salt, Some(tower))));
+        assert_eq!(marks_of(&mut disk, b"mini"), Some((salt, None)));
+        assert_eq!(texts(&mut disk).len(), 4);
+    }
+
+    #[test]
+    fn marks_compare_pcr_4_and_7_by_their_tags_alone() {
+        let salt = [3; MARK];
+        let before = Marks::new(salt, b"laptop", b"loader 1", b"keys 1");
+        let updated = Marks::new(salt, b"laptop", b"loader 2", b"keys 1");
+        assert_eq!(compared(None, &before), ["first", "first"]);
+        assert_eq!(compared(Some(&before), &before), ["same", "same"]);
+        assert_eq!(compared(Some(&before), &updated), ["changed", "same"]);
+        assert_ne!(
+            before.pcr4,
+            Marks::new([4; MARK], b"laptop", b"loader 1", b"").pcr4
+        );
+        assert!(
+            !before.to_bytes()[MARK..]
+                .windows(8)
+                .any(|window| window == b"loader 1")
         );
     }
 }
