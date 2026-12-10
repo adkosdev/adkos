@@ -280,7 +280,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | `cargo xtask guarantees` | `ci-fast` | every bullet of the security model links to its entry in [guarantees](guarantees.md), every test named there exists, and every claim names a test or says why it has none | whether those tests check the claim well |
 | `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
-| Clippy for `aarch64-unknown-none` | `ci-fast` | the kernel logic and the libraries build for a second architecture, so code that only `x86_64` can build stays in its own layer | the loader, the hardware layer and the user runtime, which have no `aarch64` port yet; nothing runs |
+| Clippy for `aarch64-unknown-none` and `riscv64gc-unknown-none-elf` | `ci-fast` | the kernel logic and the libraries build for the other architectures, so code that only `x86_64` can build stays in its own layer | the loader, the hardware layer and the user runtime, which have no `aarch64` or `riscv64` port yet; nothing runs |
 | Rustdoc | `ci-fast` | every documentation comment of the workspace, private items included, builds without warnings and its links resolve | whether the text is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |

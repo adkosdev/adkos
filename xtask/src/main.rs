@@ -41,7 +41,7 @@ commands:
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
-             kernel logic and the libraries for aarch64
+             kernel logic and the libraries for aarch64 and riscv64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
@@ -265,11 +265,11 @@ fn prove(crate_path: &str) -> Result {
     })
 }
 
-/// A second architecture, so code that only `x86_64` can build stays in the
-/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
-const PORTABLE_TARGET: &str = "aarch64-unknown-none";
+/// The other architectures, so code that only `x86_64` can build stays in the
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
+const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
-/// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
+/// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
 const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
 
@@ -293,10 +293,12 @@ fn lint() -> Result {
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
-    run(build::cargo()
-        .args(["clippy", "--target", PORTABLE_TARGET])
-        .args(portable_packages())
-        .args(["--", "-D", "warnings"]))?;
+    for target in PORTABLE_TARGETS {
+        run(build::cargo()
+            .args(["clippy", "--target", target])
+            .args(portable_packages())
+            .args(["--", "-D", "warnings"]))?;
+    }
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
