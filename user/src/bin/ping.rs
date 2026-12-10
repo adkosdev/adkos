@@ -1,9 +1,17 @@
+//! Checks a channel with `pong`: agrees on a level, lends handles, sends
+//! three pings, then shares a ring. Its argument is how many more round
+//! trips it times after the three, which a `selftest` boot sets and every
+//! other boot leaves at zero.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::format;
+
 use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
-use adkos_user::{Error, Ring, Shared, duplicate, protocol, rights, write};
+use adkos_user::{Error, Ring, Shared, duplicate, measure, protocol, rights, write};
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};
 
@@ -56,7 +64,7 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     }
 }
 
-fn main(_: u64) -> u64 {
+fn main(timed: u64) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let Some(level) = hello(&mut buffer) else {
         return 13;
@@ -77,29 +85,55 @@ fn main(_: u64) -> u64 {
         return 5;
     }
     for round in 0..ROUNDS {
-        let transaction = u32::try_from(round.saturating_add(2)).unwrap_or(0);
-        if send(
-            &Request::Ping(PingRequest::default().with_round(round)),
-            transaction,
-            level,
-        )
-        .is_err()
-        {
-            return 6;
-        }
-        match protocol::wait_message(CHANNEL, &mut buffer) {
-            Ok((answer, body, None))
-                if answer.transaction == transaction
-                    && answer.method == echo::PING
-                    && reply(&answer, body, &[], level)
-                        == Ok(Ok(PingResponse::default().with_round(round))) => {}
-            _ => return 7,
+        if !round_trip(round, level, &mut buffer) {
+            return 7;
         }
     }
     if write(CONSOLE, b"ping got 3 pongs").is_err() {
         return 8;
     }
+    if timed > 0 && !time_round_trips(timed, level, &mut buffer) {
+        return 14;
+    }
     share(level)
+}
+
+/// Sends `pong` the ping of `round` and checks its answer.
+fn round_trip(round: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
+    let transaction = u32::try_from(round.saturating_add(2)).unwrap_or(0);
+    let ping = Request::Ping(PingRequest::default().with_round(round));
+    if send(&ping, transaction, level).is_err() {
+        return false;
+    }
+    match protocol::wait_message(CHANNEL, buffer) {
+        Ok((answer, body, None)) => {
+            answer.transaction == transaction
+                && answer.method == echo::PING
+                && reply(&answer, body, &[], level)
+                    == Ok(Ok(PingResponse::default().with_round(round)))
+        }
+        _ => false,
+    }
+}
+
+/// Times `tries` more round trips and says their percentiles in
+/// nanoseconds as `ping rtt-ns=p50:..,p99:..,p999:..`; false if one failed.
+/// Without a cycle counter it says nothing.
+fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
+    let Some(rate) = measure::cycles_per_microsecond() else {
+        return true;
+    };
+    let mut round = ROUNDS;
+    let mut answered = true;
+    let timed = measure::cycles_of(usize::try_from(tries).unwrap_or(usize::MAX), || {
+        answered &= round_trip(round, level, buffer);
+        round = round.saturating_add(1);
+    });
+    let Some(timed) = timed.filter(|_| answered) else {
+        return answered;
+    };
+    let line = format!("ping rtt-ns={}", timed.nanoseconds(rate));
+    write(CONSOLE, line.as_bytes()).is_ok()
 }
 
 fn share(level: u32) -> u64 {

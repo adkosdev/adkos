@@ -186,7 +186,10 @@ fn summary(
     }
     let log = String::from_utf8_lossy(log);
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
-    let timing = adkos_report::timing(&log).into_iter().chain(measure());
+    let timing = adkos_report::timing(&log)
+        .into_iter()
+        .chain(adkos_report::round_trips(&log))
+        .chain(measure());
     add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));

@@ -1,14 +1,15 @@
 //! How long the boot stages took and how memory is spent, from the
-//! kernel's own lines in a boot log. Lines that programs wrote are never
-//! read, since they start with `adkos: process`.
+//! kernel's own lines in a boot log. Of the lines programs wrote, which
+//! start with `adkos: process <id> says`, only `ping`'s round trip times are
+//! read, by the process id the kernel gives `ping` and writes before them.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the timing section: the kernel's clock and stages, then
-/// what `selftest` measures with the CPU's cycle counter.
-pub const TIMING_KEYS: [&str; 8] = [
+/// what `ping` and `selftest` measure with the CPU's cycle counter.
+pub const TIMING_KEYS: [&str; 9] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -17,7 +18,12 @@ pub const TIMING_KEYS: [&str; 8] = [
     "drivers-ms",
     "cycles-per-us",
     "syscall-ns",
+    "ipc-rtt-ns",
 ];
+
+/// How a `selftest` boot's log starts the line on which `ping`, process 5,
+/// gives the percentiles of its timed round trips to `pong`.
+const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
 
 /// The keys of the memory section.
 pub const MEMORY_KEYS: [&str; 5] = [
@@ -49,6 +55,13 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
         }
     }
     fields
+}
+
+/// The percentiles of `ping`'s timed round trips to `pong` through a
+/// channel, in nanoseconds, as `ping` gives them.
+#[must_use]
+pub fn round_trips(log: &str) -> Option<(&'static str, String)> {
+    line_after(log, ROUND_TRIPS).map(|times| ("ipc-rtt-ns", String::from(times)))
 }
 
 /// In KiB: the usable memory, the part of it at or above 4 GiB, the memory

@@ -554,6 +554,20 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 }
 
 #[test]
+fn reads_round_trip_times_only_from_pings_process() {
+    let log = "adkos: process 9 says ping rtt-ns=p50:1,p99:1,p999:1\n\
+        adkos: process 5 says ping rtt-ns=p50:900,p99:1500,p999:4000\n";
+    assert_eq!(
+        round_trips(log),
+        Some(("ipc-rtt-ns", String::from("p50:900,p99:1500,p999:4000")))
+    );
+    assert_eq!(
+        round_trips("adkos: process 9 says ping rtt-ns=p50:1\n"),
+        None
+    );
+}
+
+#[test]
 fn leaves_out_what_the_kernel_did_not_log() {
     assert!(timing("").is_empty());
     let log = "adkos: memory usable=8000 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n";
