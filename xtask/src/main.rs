@@ -684,16 +684,29 @@ fn fuzz(seconds: u32) -> Result {
         .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
     let next = AtomicUsize::new(0);
     let workers = thread::available_parallelism().map_or(1, usize::from);
-    thread::scope(|scope| {
+    let failures: Vec<String> = thread::scope(|scope| {
         let jobs: Vec<_> = (0..workers.min(FUZZ_TARGETS.len()))
             .map(|_| scope.spawn(|| fuzz_targets_from(&next, &toolchain, &host, seconds)))
             .collect();
-        jobs.into_iter()
-            .try_for_each(|job| job.join().map_err(|_| "a fuzz job panicked")?)
-    })
+        jobs.into_iter().filter_map(failure_of).collect()
+    });
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
-/// Takes targets from the shared list until none is left or one fails.
+/// What went wrong in a finished fuzz job, if anything.
+fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
+    match job.join() {
+        Ok(outcome) => outcome.err().map(|error| error.to_string()),
+        Err(_) => Some("a fuzz job panicked".to_owned()),
+    }
+}
+
+/// Takes targets from the shared list until none is left or one of its own
+/// fails; the other jobs go on with the rest.
 fn fuzz_targets_from(next: &AtomicUsize, toolchain: &str, host: &str, seconds: u32) -> Result {
     while let Some(target) = FUZZ_TARGETS.get(next.fetch_add(1, Ordering::Relaxed)) {
         let mut fuzz = nightly_cargo(toolchain);
