@@ -361,14 +361,14 @@ impl AmdIommu {
     pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {
         let tail = (hardware.read(EVENT_TAIL, true) % RING) & !(ENTRY - 1);
         let mut found = None;
-        while self.event_head != tail {
+        while found.is_none() && self.event_head != tail {
             let index = (self.event_head / 8) as usize;
             let (event, address) = (
                 hardware.load(self.events, index),
                 hardware.load(self.events, index.saturating_add(1)),
             );
             self.event_head = self.event_head.saturating_add(16) % RING;
-            found = found.or(format::page_fault(event, address));
+            found = format::page_fault(event, address);
         }
         hardware.write(EVENT_HEAD, self.event_head, true);
         found

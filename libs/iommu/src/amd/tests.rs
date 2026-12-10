@@ -207,6 +207,25 @@ fn page_faults_are_read_from_the_event_log_once() {
 }
 
 #[test]
+fn each_read_takes_one_page_fault_and_leaves_the_rest_in_the_log() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let log = fake.registers[&EVENT_LOG] & ADDRESS;
+    fake.table(log)[..4].copy_from_slice(&[
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x10,
+        0x10_0000,
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x18,
+        0x20_0000,
+    ]);
+    fake.registers.insert(EVENT_TAIL, 32);
+    assert_eq!(iommu.fault(&mut fake), Some((0x10, 0x10_0000)));
+    assert_eq!(fake.registers[&EVENT_HEAD], 16);
+    assert_eq!(iommu.fault(&mut fake), Some((0x18, 0x20_0000)));
+    assert_eq!(iommu.fault(&mut fake), None);
+}
+
+#[test]
 fn missing_memory_and_hangs_are_errors() {
     let mut fake = Fake::new();
     fake.frames = 513;
