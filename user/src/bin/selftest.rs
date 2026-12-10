@@ -40,7 +40,7 @@ const CONSOLE: u64 = 0;
 const LOG: u64 = 1;
 const DONE: u64 = 2;
 /// The first reports channel; the TPM's pages come after the last, then the
-/// screen's channel.
+/// TPM event log and the screen's channel.
 const REPORTS: u64 = 3;
 const REPORTS_SHIFT: u32 = 16;
 const FIELD: u64 = 0xffff;
@@ -188,23 +188,21 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> Vec<(&'static str, Str
     };
     let answers = probe::questions().map(|question| tpm.read(&question).ok());
     let mut fields = probe::describe(&answers);
-    if fields
-        .iter()
-        .any(|field| *field == ("started", String::from("yes")))
-    {
-        let answer = tpm.read(&probe::read_boot_pcrs()).ok();
-        let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
-        let log = read_all(event_log).unwrap_or_default();
-        fields.extend(replay_fields(&log, pcrs.as_ref()));
-    }
+    let answer = tpm.read(&probe::read_boot_pcrs()).ok();
+    let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
+    let log = read_all(event_log).unwrap_or_default();
+    fields.extend(replay_fields(&log, pcrs.as_ref()));
     fields
 }
 
 /// Whether there is an event `log`, how many entries extend a register,
 /// and whether replaying it gives the `read` values of PCRs 0 to 7:
 /// `matches`, `differs:` and the PCRs that do not, or `unchecked` when the
-/// log or the values cannot be read.
-fn replay_fields(log: &[u8], read: Option<&[[u8; 32]; 8]>) -> Vec<(&'static str, String)> {
+/// TPM did not answer with them.
+fn replay_fields(
+    log: &[u8],
+    read: Option<&[[u8; 32]; replay::BOOT_PCRS]>,
+) -> Vec<(&'static str, String)> {
     if log.is_empty() {
         return Vec::from([("event-log", String::from("no"))]);
     }
@@ -338,8 +336,8 @@ impl Disk for Stick {
     }
 }
 
-/// The whole boot record at handle `record`: the boot log, or the TPM event
-/// log, which the kernel keeps no larger than the loader handed it over.
+/// The whole boot record at handle `record`: the boot log or the TPM event
+/// log.
 fn read_all(record: u64) -> Result<Vec<u8>, Error> {
     let (mut log, mut chunk) = (Vec::new(), [0; MAX_MESSAGE]);
     loop {
