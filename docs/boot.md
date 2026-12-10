@@ -37,7 +37,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    virtualization off and which VMX controls may be set (`msr=none` under a
    hypervisor, whose values would not be the hardware's). No register that
    differs between two units of one model is logged. It also lists every PCI
-   function it finds with its vendor and device ids and class (`adkos: pci
+   function it finds, those past a gap in a device's functions included,
+   with its vendor and device ids and class (`adkos: pci
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
    on|off|unknown`, from the state the loader hands over),
@@ -534,7 +535,8 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 process the kernel names as `display` alone. `[tpm]` gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
 kernel kept a TPM, what `selftest` asks it: whether the firmware started it
-(`started=yes|no`), its `vendor` and `firmware` version, its dictionary
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
 `lockout-recovery-s`, and the PCR `banks` it allocates
 (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
