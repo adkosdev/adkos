@@ -76,6 +76,8 @@ variant states the level it appeared in with `@since(N)`; without it, it is as
 old as its protocol. Level 0 is the unstable level used until the first
 public release; from then on a level never changes once released, and the
 level and the release share one number ([names and versions](naming.md)).
+A base keeps every released level for at least five years after the level
+that replaces it ([updates](updates.md#protocol-compatibility)).
 
 - **Negotiation.** The first message on a channel is the control method
   `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`).

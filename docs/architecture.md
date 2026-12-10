@@ -314,7 +314,8 @@ The system discovers what the machine has at boot and adapts to it:
   saved at each switch, and only for threads that use it,
   never lazily, since lazy saving leaks registers between processes (LazyFP).
 - **Power and frequency**: idle cores enter deep sleep states, frequency follows
-  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores.
+  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores
+  (roadmap item 12).
   Policy can favour performance or battery.
 - **Huge pages**: 2 MiB and 1 GiB pages (and their aarch64 and riscv64
   equivalents) for the kernel, large allocations and DMA buffers, to reduce TLB
@@ -366,7 +367,7 @@ after, and the simple path stays as the reference it must match.
    generations to recycle tags and a Kani proof of the allocator. Page table
    isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
    different trust.
-4. **IPC fast path**: combined call and reply-receive, a direct switch to the
+4. **IPC fast path** (roadmap item 12): combined call and reply-receive, a direct switch to the
    server that donates the time slice, and short messages in registers. Any
    unusual case falls back to the slow path, and differential fuzzing checks
    that both agree.
@@ -378,12 +379,12 @@ after, and the simple path stays as the reference it must match.
 6. **Scheduler affinity**: the server runs on the client's core for synchronous
    IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
    where it can.
-7. **Adaptive polling**: an interrupt switches a queue to polling with a budget
+7. **Adaptive polling** (roadmap item 17): an interrupt switches a queue to polling with a budget
    until it drains, as NAPI does; a dedicated core only under sustained load,
    within the energy policy.
 8. **Page cache**: read-only cache pages mapped to clients by capability, with
    read-ahead on sequential access (roadmap items 7 and 8).
-9. **Performance per watt for servers and AI**: a tickless kernel; deep idle
+9. **Performance per watt for servers and AI**: deep idle
    states through `MWAIT` and ACPI `_CST`, and frequency that follows load
    through HWP or ACPI CPPC; work gathered on few CPUs so the rest sleep (roadmap
    item 21); memory from the node near the CPU that uses it, from the ACPI SRAT;
