@@ -241,6 +241,29 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
     assert_eq!(pm_timer(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
+#[test]
+fn the_fadt_says_whether_there_is_a_keyboard_controller() {
+    let with = |revision: u8, boot_flags: u16, flags: u32| {
+        let mut bytes = fadt(0, None, flags);
+        bytes[FADT_REVISION] = revision;
+        bytes[BOOT_FLAGS..][..2].copy_from_slice(&boot_flags.to_le_bytes());
+        checksum(&mut bytes, 9);
+        keyboard_controller(&with_fadt(bytes), RSDP)
+    };
+    assert_eq!(with(3, KEYBOARD_CONTROLLER, 0), Ok(true));
+    assert_eq!(with(6, 0, 0), Ok(false));
+    assert_eq!(with(2, 0, 0), Ok(true));
+    assert_eq!(with(6, KEYBOARD_CONTROLLER, HARDWARE_REDUCED), Ok(false));
+    assert_eq!(
+        keyboard_controller(&machine(2, standard_madt()), RSDP),
+        Ok(true)
+    );
+    let mut short = sdt(*b"FACP", &[0; BOOT_FLAGS - HEADER]);
+    short[FADT_REVISION] = 6;
+    checksum(&mut short, 9);
+    assert_eq!(keyboard_controller(&with_fadt(short), RSDP), Ok(true));
+}
+
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
     let len = scopes.iter().fold(16, |len: usize, scope| {
         len.checked_add(scope.len()).unwrap()

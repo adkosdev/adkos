@@ -38,6 +38,12 @@ const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
+const FADT_REVISION: usize = 8;
+/// The IA-PC boot architecture flags, which say from FADT revision
+/// [`BOOT_FLAGS_REVISION`] (ACPI 2.0) on whether the machine has an 8042.
+const BOOT_FLAGS: usize = 109;
+const BOOT_FLAGS_REVISION: u8 = 3;
+const KEYBOARD_CONTROLLER: u16 = 1 << 1;
 const SYSTEM_IO: u8 = 1;
 const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
@@ -571,6 +577,23 @@ pub fn topology(
 
 pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
+}
+
+/// Whether the machine has a PS/2 (8042) keyboard controller: no when the
+/// FADT is hardware-reduced, which has no legacy devices, or clears its
+/// 8042 flag; yes without a FADT, or with one older than ACPI 2.0 or too
+/// short to hold the flag, which does not say.
+pub fn keyboard_controller(memory: &impl PhysicalMemory, rsdp: u64) -> Result<bool, Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.is_none_or(|(fadt, _)| has_keyboard_controller(fadt)))
+}
+
+fn has_keyboard_controller(fadt: &[u8]) -> bool {
+    if u32_at(fadt, FADT_FLAGS) & HARDWARE_REDUCED != 0 {
+        return false;
+    }
+    let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
+    let flags = u16_at(fadt, BOOT_FLAGS);
+    revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
 }
 
 /// The I/O ports of the chipset's power management, timer and general purpose event blocks the

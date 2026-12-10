@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
@@ -240,6 +240,10 @@ impl Platform for Machine {
         CHIPSET_PORTS.lock().to_vec()
     }
 
+    fn keyboard_controller(&mut self) -> bool {
+        KEYBOARD_CONTROLLER.load(Ordering::Relaxed)
+    }
+
     fn interrupt(
         &mut self,
         table: u64,
@@ -281,6 +285,7 @@ static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 /// The chipset's power management, timer and event ports the FADT lists.
 static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
+static KEYBOARD_CONTROLLER: AtomicBool = AtomicBool::new(true);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -359,6 +364,9 @@ fn discover(
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
         *CHIPSET_PORTS.lock() = ports;
+    }
+    if let Ok(found) = adkos_acpi::keyboard_controller(&firmware, rsdp) {
+        KEYBOARD_CONTROLLER.store(found, Ordering::Relaxed);
     }
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
