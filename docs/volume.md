@@ -38,72 +38,91 @@ below, so no volume is converted twice.
 
 What `adkfs` keeps inside the volume for the people and programs that use it.
 Its code comes with the file system of item 8; the fields are fixed here so
-no volume is converted for them later.
+no volume is converted for them later. Every integer it writes is
+little-endian.
 
 ### Feature flags
 
 - The `adkfs` superblock, sealed and with its own generation, carries three
-  64-bit sets of feature flags, as ext4 and ZFS do: `compat` (an older
-  version mounts the volume and ignores the feature), `ro_compat` (it mounts
-  it only to read) and `incompat` (it does not mount it). The header keeps
-  only what the container needs (suite, slots).
-- The flags are checked before the journal is replayed, since a feature may
-  add journal records an older version cannot read.
+  64-bit sets of feature flags, as ext4 does: `compat` (an older version
+  mounts the volume and ignores the feature, so the feature must stay
+  consistent when that version writes), `ro_compat` (it mounts it only to
+  read) and `incompat` (it does not mount it). The header keeps only what
+  the container needs, such as the suite, the bounds and the slots.
+- The flags are checked before the journal is replayed, both in the
+  superblock in force and in the one the journal would install, since a
+  feature may add journal records an older version cannot read.
 - A flag is set only when its feature is first used, never when the volume
   is made, so returning to the previous release (A/B) still mounts a volume
-  that has not used it. An unknown bit in `ro_compat` or `incompat` refuses
-  the mount (or the write) with a clear message.
+  that has not used it. An unknown bit in `incompat` refuses the mount, and
+  one in `ro_compat` refuses every write, each with a clear message.
 
 ### Inodes
 
 - Inodes live in an inode file, mapped by extents like any file, as in XFS,
   ZFS, Btrfs and APFS, instead of a table fixed when the volume is made. Free
   inodes are found through a structure of that file, never by a linear scan.
+  The superblock holds the inode file's own inode, and the root directory has
+  a fixed number.
 - An inode number is a `u64`. Each inode has a 64-bit generation that
-  changes whenever its number is used again, and a handle names both, so a
-  handle kept from a deleted file never opens the file that took its place.
+  rises whenever its number is used again and never goes back, and a handle
+  to a file names both, so a handle kept from a deleted file never opens the
+  file that took its place.
 - An inode takes 256 bytes: its size and type, three dates as `u64`
-  nanoseconds since 1970 in UTC, little-endian, the unit of the `clock`
-  protocol (`idl/clock.adl`, good until 2554): created, content changed and
+  nanoseconds since 1970 in UTC, the unit of the `clock` protocol
+  (`idl/clock.adl`, good until 2554): created, content changed and
   inode changed, its generation, its extents, and reserved bytes that are
   zero. Extents also keep reserved bytes at zero. A reserved byte is used
   only under a feature flag.
-- There is no owner field: a file belongs to the account whose key holds it
-  ([escrow](#escrow-for-an-organization)).
+- There is no owner field: a file under `/user/<name>` belongs to the
+  account whose key holds it ([escrow](#escrow-for-an-organization)), and
+  every other file to the system.
 
 ### Names
 
 - The rule on disk is about bytes and names no Unicode version: valid UTF-8,
   1 to 255 bytes, no `/`, no control character (U+0000 to U+001F and U+007F
-  to U+009F), and never `.` or `..`. Reading checks only this rule, so a
-  later release that creates more names never makes an earlier one see a
-  volume as corrupt.
+  to U+009F), and never `.` or `..`. Reading checks only this rule. A later
+  release may accept more names when they are created, but only within this
+  rule, so an earlier release never sees its volume as corrupt; a name
+  outside it needs an `incompat` flag.
 - Spaces inside a name are allowed. When a name is created, the `files`
   service also requires Unicode normalization form C and no space at the
-  start or end, so two names that look the same are the same bytes; reading
-  never checks this.
+  start or end, so a name typed composed or decomposed is stored as the same
+  bytes; reading never checks this.
 - Lookups compare bytes, and the directory hash is over the bytes. Finding a
   name whatever its case or form is left to the program that asks, such as a
   file picker.
 - The names of `/user/<name>` are encrypted under the account key
-  ([escrow](#escrow-for-an-organization)); an encrypted name takes more room
-  than its 255 bytes in clear, so its limit on disk is fixed apart from
-  them.
+  ([escrow](#escrow-for-an-organization)). There the rule above and the
+  255-byte limit apply to the name in clear, once the account key opens it;
+  the stored name is bytes, longer than the name in clear, with a larger
+  limit of its own, and the directory hash is over those stored bytes. A name is
+  encrypted deterministically under a key of its directory, as fscrypt does,
+  so the same name in the same directory always gives the same bytes and is
+  found by its hash; equal names in one directory cannot exist, so this
+  reveals nothing, and the same name in two directories gives different
+  bytes.
 
 ### Growing
 
 A volume can grow without being made again when its partition or virtual
-disk grows: the new blocks join the free space, and the inode file and tag
-tree grow with them. It never shrinks.
+disk grows. The header's bounds are raised first; then one transaction adds
+the new blocks to the free space and to the tag tree, which gains a level
+when the number of blocks passes a power of 128, and changes the size in the
+superblock. A power loss before that transaction leaves the old size. The
+new blocks need no writes, since a tag of zeros reads as a block never
+written, as in format 6. The inode file grows as files are created, not
+with the volume. A volume never shrinks.
 
 ### Snapshots
 
 Not built; the format leaves room for them so they come without converting a
 volume. One `incompat` bit is reserved for shared blocks (a reference count
 or lists of dead blocks), and the inode file, the generations and the dates
-above are what snapshots of files and of the whole volume need. Until that
-bit exists, the snapshots of the [shell](shell.md#disks) design
-are a plan, not a feature.
+above are part of what snapshots of files and of the whole volume need.
+Until they are built, the snapshots of the
+[shell](shell.md#undoing-changes) design are a plan, not a feature.
 
 ## The cipher suite
 
