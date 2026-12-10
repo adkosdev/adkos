@@ -839,6 +839,15 @@ kernel stack of the next thread on every switch.
   `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
+  Every address a program passes to the kernel must lie below 2^47 with every
+  bit above it zero, or the call is refused: user space is 47 bits wide on
+  every architecture, with no five-level paging or linear address masking for
+  programs by default, so runtimes that keep data in the high bits of their
+  pointers keep working, and a tagged pointer is refused at level 0 (taking
+  tagged addresses later is only an addition). On `aarch64` the hardware will
+  ignore the top byte of user pointers (top-byte ignore on), so memory tagging
+  can come to the user allocator with item 26 without changing what programs
+  may assume.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
