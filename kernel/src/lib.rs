@@ -613,8 +613,9 @@ const FILES: u32 = 14;
 const NET: u32 = 15;
 const ECHO: u32 = 16;
 const USB: u32 = 17;
-/// The process ids of the `xhci` drivers, one per USB controller.
-const USB_IDS: [u32; 4] = [USB, 26, 27, 28];
+/// The process ids of the `xhci` drivers past the first, [`USB`]: one per
+/// further USB controller, up to the first id the shell's programs take.
+const MORE_USB: core::ops::Range<u32> = 26..process::FIRST_LAUNCHED;
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
 /// `selftest`'s argument holds the shell's process id below this bit and
@@ -703,6 +704,11 @@ fn shell_waits(system: &mut process::System) -> process::Object {
     done
 }
 
+/// Whether `id` is one of the `xhci` drivers, [`USB`] and [`MORE_USB`].
+fn is_usb(id: u32) -> bool {
+    id == USB || MORE_USB.contains(&id)
+}
+
 /// Whether `id` is one of the disk drivers, which test mode does not start.
 fn is_disk(id: u32) -> bool {
     (BLOCK..FILES).contains(&id)
@@ -713,7 +719,7 @@ fn driver(id: u32, pci: &process::Pci) -> &'static str {
         NVME_CLASS => "nvme",
         AHCI_CLASS => "ahci",
         _ if id == NET => "net",
-        _ if USB_IDS.contains(&id) => "xhci",
+        _ if is_usb(id) => "xhci",
         _ => "block",
     }
 }
@@ -805,7 +811,7 @@ fn start_drivers(
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
-        .filter(|id| USB_IDS.contains(id))
+        .filter(|&id| is_usb(id))
         .collect();
     let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
     let free = platform.free_frames() as u64;
@@ -899,7 +905,7 @@ fn grant_hardware(
         system.grant(id, object, rights);
         system.grant(id, Object::Dma, Rights::MAP);
         system.grant(id, Object::Console, Rights::WRITE);
-        if USB_IDS.contains(&id) {
+        if is_usb(id) {
             system.grant(id, keys, Rights::WRITE);
             continue;
         }
@@ -1197,14 +1203,15 @@ fn hardware(
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
     let controllers = usb_controllers(platform, &hardware, claims);
-    for ((registers, pci), id) in controllers.into_iter().zip(USB_IDS) {
+    let ids = core::iter::once(USB).chain(MORE_USB);
+    for ((registers, pci), id) in controllers.into_iter().zip(ids) {
         hardware.push((id, registers, pci));
     }
     (hardware, blocks, net)
 }
 
-/// The USB controllers to drive, one `xhci` each, at most
-/// [`USB_IDS`]: every one that gets DMA once the devices already `driven`
+/// The USB controllers to drive, one `xhci` each, as many as there are
+/// ids for them ([`USB`] and [`MORE_USB`]): every one that gets DMA once the devices already `driven`
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
@@ -1227,7 +1234,7 @@ fn usb_controllers(
     };
     let mut usable = Vec::new();
     for pci in &controllers {
-        if usable.len() == USB_IDS.len() {
+        if usable.len() > MORE_USB.len() {
             break;
         }
         let _ = platform.isolate(pci);
@@ -2792,7 +2799,50 @@ mod tests {
             .iter()
             .map(|&(id, _, pci)| (id, pci.device))
             .collect();
-        assert_eq!(driven, [(USB, 2), (USB_IDS[1], 4)]);
+        assert_eq!(driven, [(USB, 2), (MORE_USB.start, 4)]);
+    }
+
+    #[test]
+    fn more_than_four_usb_controllers_are_driven() {
+        let mut platform = FakePlatform::new();
+        let devices = 2_u8..9;
+        for device in devices.clone() {
+            let address = u32::from(device) << 11;
+            add_xhci(&mut platform, address);
+            platform.config.insert(0x8000_0004 | address, 0x0006);
+            platform
+                .config
+                .insert(0x8000_0010 | address, 0xfe00_0000 | u32::from(device) << 16);
+            platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        }
+        platform.iommu = Some(devices.clone().collect());
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &[], claims);
+        let driven: Vec<_> = driven
+            .iter()
+            .map(|&(id, _, pci)| (id, pci.device))
+            .collect();
+        let expected: Vec<_> = core::iter::once(USB).chain(MORE_USB).zip(devices).collect();
+        assert_eq!(driven, expected);
+    }
+
+    #[test]
+    fn usb_ids_stop_before_the_first_launched_program() {
+        let ids: Vec<_> = core::iter::once(USB).chain(MORE_USB).collect();
+        assert!(
+            ids.iter()
+                .all(|&id| is_usb(id) && id < process::FIRST_LAUNCHED)
+        );
+        assert!(
+            !ids.iter()
+                .any(|id| [USERS, SELFTEST, FILES, NET].contains(id))
+        );
+        assert_eq!(ids.len(), 75);
     }
 
     #[test]
@@ -2833,7 +2883,7 @@ mod tests {
                 .filter(|object| matches!(object, process::Object::Channel { .. }))
                 .collect::<Vec<_>>()
         };
-        let (first, second) = (channels(USB), channels(USB_IDS[1]));
+        let (first, second) = (channels(USB), channels(MORE_USB.start));
         let shared = first.iter().filter(|end| second.contains(end)).count();
         assert_eq!((first.len(), shared), (2, 1));
         let selftest = u64::from(SHELL) | 2 << REPORTS_COUNT;

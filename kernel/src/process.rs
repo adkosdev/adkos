@@ -26,7 +26,8 @@ use handles::Table;
 
 use crate::speculation;
 
-const FIRST_LAUNCHED: u32 = 100;
+/// The first id of a process the shell launches; lower ids are the base's.
+pub(crate) const FIRST_LAUNCHED: u32 = 100;
 /// Kernel heap bytes that one handle of a quota can take at most: its slot
 /// and its place in a wait list, both arrays that grow by doubling and leave
 /// their old blocks in the kernel heap, and its share of a channel or exit.

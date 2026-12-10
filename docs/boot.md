@@ -1205,7 +1205,8 @@ Not done yet: devices that are not legacy virtio.
 ## USB (xHCI)
 
 The kernel starts one `xhci` per xHCI controller (class 0x0c03, interface
-0x30, BAR 0), up to four, as processes 17, 26, 27 and 28: every controller
+0x30, BAR 0), as process 17 and then 26 upward, so up to 75, the ids
+below the first program the shell launches (100): every controller
 that gets DMA once the disks and the network device are isolated, or else
 only the first whose registers it can claim, which then logs why it cannot
 work. Functions past a gap in a device's functions count here, because the
