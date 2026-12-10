@@ -674,13 +674,29 @@ fn fuzz(seconds: u32) -> Result {
     let host = host_triple(&toolchain)?;
     for target in FUZZ_TARGETS {
         let mut fuzz = nightly_cargo(&toolchain);
-        fuzz.args(["fuzz", "run", "--target", &host, target, "--"])
+        fuzz.args(["fuzz", "run", "--target", &host, target])
+            .args(inputs(target)?)
+            .arg("--")
             .arg(format!("-max_total_time={seconds}"));
         run(&mut fuzz).map_err(|error| {
             format!("{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
         })?;
     }
     Ok(())
+}
+
+/// The input folders of `target`: the corpus that grows, which libFuzzer
+/// writes to and the CI caches, then the hand-made seeds and the saved
+/// regressions in the repository, which every run replays first.
+fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
+    let fuzz = build::workspace().join("fuzz");
+    let corpus = fuzz.join("corpus").join(target);
+    std::fs::create_dir_all(&corpus)?;
+    let kept = ["seeds", "regressions"].map(|kind| fuzz.join(kind).join(target));
+    Ok([corpus]
+        .into_iter()
+        .chain(kept.into_iter().filter(|folder| folder.is_dir()))
+        .collect())
 }
 
 /// Crates whose public API apps build against: the app library and the
@@ -800,6 +816,26 @@ mod tests {
         for bad in ["libs/nope", "libs/net libs/ring", "--since", "--release"] {
             assert!(verified_crate(&options(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn every_fuzz_target_has_seeds_and_kept_inputs_name_a_target() -> Result {
+        let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
+        for target in FUZZ_TARGETS {
+            let seeds = std::fs::read_dir(fuzz.join("seeds").join(target))?;
+            assert!(seeds.count() > 0, "{target} has no seeds");
+        }
+        for kind in ["seeds", "regressions"] {
+            for folder in std::fs::read_dir(fuzz.join(kind))? {
+                let name = folder?.file_name();
+                let name = name.to_string_lossy();
+                assert!(
+                    FUZZ_TARGETS.contains(&&*name),
+                    "{kind}/{name} names no target"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

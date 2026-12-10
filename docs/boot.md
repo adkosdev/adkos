@@ -114,7 +114,17 @@ highest floor it has recorded, kept in the `AdkosBaseFloor` UEFI variable
 the security floor M`; a higher floor raises it. The floor is not the version:
 a release that fixes nothing urgent keeps the old floor, so the previous
 release can still boot, and one that closes a vulnerability raises it so no
-earlier release ever runs again ([updates](updates.md)). Both variables are
+earlier release ever runs again ([updates](updates.md)). Both variables live
+under a vendor GUID of their root key's own, the first 16 bytes of the
+SHA-384 of `adkos rollback variables v1`, a zero byte and the root key
+(`adkos_keys::rollback_namespace`), so an unaltered loader with another
+root key, such as a stick of another build, never reads or raises them and
+does not stop the installed system from booting. A hostile program the
+firmware runs can still compute the GUID and raise them (see Known debt).
+Variables kept under the single GUID of loaders before this change are left
+in place and never read: a machine without a TPM starts again from version
+0 and floor 0 on the first boot of a loader that keeps them per root, which
+is accepted because no release came before it. Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
@@ -214,7 +224,9 @@ and the previous slot boots again. A slot whose image, signature, release or
 kernel ELF is refused prints `slot N refused: <reason>` and loses its priority, unless it
 was successful, in which case it is only skipped for this boot so a passing
 read error cannot disable a good slot; if that refusal cannot be written the
-boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
+boot stops, so `files` never confirms a refused trial. Each slot image is read into
+pages of its own, and a refused one's go back to the firmware before the next slot is
+read, so a boot holds one image at a time. The security floor is raised only by a
 successful slot, so a release on trial cannot lock out the one before it.
 
 The running system confirms the slot. The loader hands the kernel a token of
@@ -250,8 +262,7 @@ confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
 a newer valid release at a higher priority, and expects it to be ignored.
 
-Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
-the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
+Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; a table copy found invalid is not rewritten
 from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 

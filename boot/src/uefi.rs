@@ -1,5 +1,6 @@
 use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
 use adkos_gpt::device_path;
+use adkos_keys::RootKey;
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::fmt;
@@ -225,12 +226,12 @@ pub struct RuntimeServices {
         unsafe extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const c_void) -> Status,
 }
 
-const ADKOS_VARIABLES: Guid = Guid(
-    0x6164_6b6f,
-    0x7376,
-    0x4172,
-    [0x8a, 0x5d, 0x2f, 0x41, 0x6b, 0x65, 0x79, 0x73],
-);
+/// The vendor GUID the key list version and security floor of `root` are
+/// kept under, one per root key ([`adkos_keys::rollback_namespace`]).
+fn rollback_variables(root: &RootKey) -> Guid {
+    Guid::from_bytes(adkos_keys::rollback_namespace(root))
+}
+
 const KEY_VERSION: [u16; 16] = utf16(b"AdkosKeyVersion");
 const BASE_FLOOR: [u16; 15] = utf16(b"AdkosBaseFloor");
 const NON_VOLATILE_BOOT_ONLY: u32 = 0x1 | 0x2;
@@ -307,7 +308,7 @@ struct BootServicesTable {
     raise_tpl: usize,
     restore_tpl: usize,
     allocate_pages: unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> Status,
-    free_pages: usize,
+    free_pages: unsafe extern "efiapi" fn(u64, usize) -> Status,
     get_memory_map:
         unsafe extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> Status,
     allocate_pool: unsafe extern "efiapi" fn(u32, usize, *mut *mut u8) -> Status,
@@ -754,27 +755,35 @@ impl Firmware {
         unsafe { self.system_table.runtime_services.as_ref() }
     }
 
-    pub fn key_version(&self) -> Option<u32> {
+    /// The highest key list version recorded for `root`.
+    pub fn key_version(&self, root: &RootKey) -> Option<u32> {
         let mut value = [0; 4];
-        self.variable(&KEY_VERSION, &mut value)
+        self.variable(&rollback_variables(root), &KEY_VERSION, &mut value)
             .then(|| u32::from_le_bytes(value))
     }
 
-    pub fn set_key_version(&self, version: u32) -> bool {
-        self.set_variable(&KEY_VERSION, &version.to_le_bytes())
+    /// Records `version` as the highest key list version seen for `root`.
+    pub fn set_key_version(&self, root: &RootKey, version: u32) -> bool {
+        self.set_variable(
+            &rollback_variables(root),
+            &KEY_VERSION,
+            &version.to_le_bytes(),
+        )
     }
 
-    pub fn base_floor(&self) -> Option<u64> {
+    /// The highest security floor recorded for `root`.
+    pub fn base_floor(&self, root: &RootKey) -> Option<u64> {
         let mut value = [0; 8];
-        self.variable(&BASE_FLOOR, &mut value)
+        self.variable(&rollback_variables(root), &BASE_FLOOR, &mut value)
             .then(|| u64::from_le_bytes(value))
     }
 
-    pub fn set_base_floor(&self, floor: u64) -> bool {
-        self.set_variable(&BASE_FLOOR, &floor.to_le_bytes())
+    /// Records `floor` as the highest security floor seen for `root`.
+    pub fn set_base_floor(&self, root: &RootKey, floor: u64) -> bool {
+        self.set_variable(&rollback_variables(root), &BASE_FLOOR, &floor.to_le_bytes())
     }
 
-    fn variable(&self, name: &[u16], value: &mut [u8]) -> bool {
+    fn variable(&self, vendor: &Guid, name: &[u16], value: &mut [u8]) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
         };
@@ -785,7 +794,7 @@ impl Firmware {
         let status = unsafe {
             (runtime.get_variable)(
                 name.as_ptr(),
-                &ADKOS_VARIABLES,
+                vendor,
                 &raw mut attributes,
                 &raw mut size,
                 value.as_mut_ptr().cast(),
@@ -797,14 +806,12 @@ impl Firmware {
         }
         if found || status == Status::BUFFER_TOO_SMALL {
             // SAFETY: the name is null terminated UTF-16 and the GUID is valid; size 0 deletes.
-            let _ = unsafe {
-                (runtime.set_variable)(name.as_ptr(), &ADKOS_VARIABLES, 0, 0, ptr::null())
-            };
+            let _ = unsafe { (runtime.set_variable)(name.as_ptr(), vendor, 0, 0, ptr::null()) };
         }
         false
     }
 
-    fn set_variable(&self, name: &[u16], value: &[u8]) -> bool {
+    fn set_variable(&self, vendor: &Guid, name: &[u16], value: &[u8]) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
         };
@@ -812,7 +819,7 @@ impl Firmware {
         let status = unsafe {
             (runtime.set_variable)(
                 name.as_ptr(),
-                &ADKOS_VARIABLES,
+                vendor,
                 NON_VOLATILE_BOOT_ONLY,
                 value.len(),
                 value.as_ptr().cast(),
@@ -1035,6 +1042,17 @@ impl Firmware {
         );
         // SAFETY: the firmware just allocated `pages` pages at `pointer` for the loader only.
         Ok(unsafe { core::slice::from_raw_parts_mut(pointer, len) })
+    }
+
+    /// Gives back `pages` to the firmware.
+    ///
+    /// # Safety
+    ///
+    /// `pages` must be a whole allocation of [`Self::allocate_pages`].
+    pub unsafe fn free_pages(&self, pages: &'static mut [u8]) {
+        let address = pages.as_mut_ptr().expose_provenance() as u64;
+        // SAFETY: the caller passes a whole allocation, taken here, so nothing refers to it after.
+        let _ = unsafe { (self.boot_services.free_pages)(address, pages.len() / PAGE_SIZE) };
     }
 
     /// The handles that carry the protocol `guid`.

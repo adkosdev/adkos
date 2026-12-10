@@ -12,6 +12,24 @@ const ENTRY: usize = 1 + PUBLIC_KEY;
 pub type Key = [u8; PUBLIC_KEY];
 pub type RootKey = [u8; ROOT_PUBLIC_KEY];
 
+const ROLLBACK_DOMAIN: &[u8] = b"adkos rollback variables v1\0";
+
+/// The 16 bytes that name where the loader keeps the key list version and
+/// the security floor it has seen for `root`: the start of the SHA-384 of
+/// the root under a domain of its own, so a loader with another root never
+/// reads or raises them.
+#[must_use]
+pub fn rollback_namespace(root: &RootKey) -> [u8; 16] {
+    let mut message = [0; ROLLBACK_DOMAIN.len() + ROOT_PUBLIC_KEY];
+    let (domain, key) = message.split_at_mut(ROLLBACK_DOMAIN.len());
+    domain.copy_from_slice(ROLLBACK_DOMAIN);
+    key.copy_from_slice(root);
+    let digest = adkos_sign::sha384(&message);
+    let mut namespace = [0; 16];
+    namespace.copy_from_slice(&digest[..16]);
+    namespace
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct List<'a> {
     pub version: u32,
