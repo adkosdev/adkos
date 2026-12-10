@@ -69,7 +69,7 @@ impl core::fmt::Display for Percentiles {
 
 /// How many cycles the CPU's counter counts a microsecond, measured over
 /// [`CALIBRATION_MS`] of the system clock from one of its ticks to another;
-/// `None` without a counter.
+/// `None` without a counter or with one slower than a cycle a microsecond.
 #[must_use]
 pub fn cycles_per_microsecond() -> Option<u64> {
     let first = next_tick(clock());
@@ -77,7 +77,7 @@ pub fn cycles_per_microsecond() -> Option<u64> {
     let last = next_tick(first.saturating_add(CALIBRATION_MS).saturating_sub(1));
     let counted = arch::cycles()?.saturating_sub(start);
     let microseconds = last.saturating_sub(first).saturating_mul(1000);
-    counted.checked_div(microseconds)
+    counted.checked_div(microseconds).filter(|&rate| rate > 0)
 }
 
 /// The first system clock reading after `after`.
@@ -92,7 +92,8 @@ fn next_tick(after: u64) -> u64 {
 }
 
 /// Runs `operation` `tries` times and gives the percentiles of how many
-/// counter cycles each took; `None` without a counter.
+/// counter cycles each took, keeping `tries` samples on the heap; `None`
+/// without a counter or with no tries.
 pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Percentiles> {
     let mut samples = Vec::with_capacity(tries);
     for _ in 0..tries {
@@ -138,5 +139,11 @@ mod tests {
             alloc::format!("{}", cycles.nanoseconds(0)),
             alloc::format!("p50:300000,p99:3000000,p999:{}", u64::MAX)
         );
+        let widest = Percentiles {
+            p50: u64::MAX,
+            p99: u64::MAX,
+            p999: u64::MAX,
+        };
+        assert!(alloc::format!("{widest}").len() <= 96);
     }
 }
