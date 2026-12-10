@@ -1517,8 +1517,8 @@ after taking its locality. A standard CRB's locality counts as taken when
 its status register says granted, or when its state register is valid and
 shows locality 0 assigned and active, which is all some firmware TPMs
 show; otherwise opening it fails as `locality-invalid`,
-`locality-unassigned` or `locality-other`, after the part of the state that
-is missing. Such a TPM is not started with the ACPI `_DSM` method, which
+`locality-unassigned` or `locality-other`, named for the part of the state
+that is missing. Such a TPM is not started with the ACPI `_DSM` method, which
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
 requests. `users` drives the TIS FIFO with byte accesses and burst counts,
