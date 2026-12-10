@@ -459,7 +459,17 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 `secure-boot`, taken from the first of the kernel's own lines that give
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
-`time-ms`. `[cpu]` decodes the kernel's `adkos: processor` line
+`time-ms`. `[verdict]` says whether the machine meets the
+[minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
+(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed `nx`,
+`iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
+turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
+the kernel's own `adkos: protections`, `adkos: iommu`, `adkos: interrupt
+remapping` and `adkos: tpm` lines, and whether the TPM answered that the
+firmware started it. `no-iommu` allows a missing IOMMU and interrupt
+remapping alone. A CPU whose microcode leaves the kernel open never gets
+a verdict: the kernel stops before any program runs. `selftest` also shows
+the verdict and the fixes on the screen. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
 `family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
 (such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
@@ -521,7 +531,7 @@ the standard interface of its class that was not started for it, an open standar
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
-fixed list for the header and the totals, a check's name for the checks, a
+fixed list for the header, the totals and the verdict, a check's name for the checks, a
 PCI address for the devices, the address and a port for the USB devices,
 a fixed list for the processor, the timing, the memory, the screen and the TPM), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.

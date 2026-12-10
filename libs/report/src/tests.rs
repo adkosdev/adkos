@@ -587,3 +587,76 @@ fn names_the_tpm_interface_the_kernel_kept() {
     assert_eq!(tpm_interface(log).as_deref(), Some("none"));
     assert_eq!(tpm_interface("adkos: idle\n"), None);
 }
+
+const FIT: &str = "adkos: protections nx=on smep=on\n\
+    adkos: tpm interface=crb control=0xfed40040\n\
+    adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1\n\
+    adkos: interrupt remapping=yes\n";
+
+#[test]
+fn a_machine_with_every_minimum_fits_both_install_modes() {
+    let fields = verdict(FIT, Some(true));
+    assert_eq!(
+        fields,
+        [
+            ("strict", String::from("yes")),
+            ("no-iommu", String::from("yes"))
+        ]
+    );
+}
+
+#[test]
+fn a_machine_without_an_iommu_fits_only_no_iommu_and_is_told_how_to_fix_it() {
+    let log = FIT
+        .replace("active=yes", "active=no")
+        .replace("remapping=yes", "remapping=no");
+    let fields = verdict(&log, Some(true));
+    let keys: Vec<&str> = fields.iter().map(|field| field.0).collect();
+    assert_eq!(keys, ["strict", "no-iommu", "iommu", "interrupt-remapping"]);
+    assert_eq!(fields[0].1, "no");
+    assert_eq!(fields[1].1, "yes");
+    assert!(fields[2].1.contains("VT-d or AMD-Vi"));
+}
+
+#[test]
+fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
+    let no_tpm = FIT.replace("interface=crb", "interface=none");
+    for (log, started, fix) in [
+        (no_tpm.as_str(), Some(true), "turn on the TPM 2.0"),
+        (FIT, Some(false), "did not start"),
+        (FIT, None, "did not answer"),
+    ] {
+        let fields = verdict(log, started);
+        assert_eq!(
+            fields[..2],
+            [
+                ("strict", String::from("no")),
+                ("no-iommu", String::from("no"))
+            ]
+        );
+        assert_eq!(fields[2].0, "tpm");
+        assert!(fields[2].1.contains(fix));
+    }
+}
+
+#[test]
+fn the_verdict_reads_only_the_kernels_own_lines_and_every_fix_fits_a_value() {
+    let forged = "adkos: process 9 says adkos: protections nx=on\n\
+        adkos: process 9 says adkos: iommu units=1 active=yes\n\
+        adkos: process 9 says adkos: interrupt remapping=yes\n\
+        adkos: process 9 says adkos: tpm interface=crb\n";
+    let fields = verdict(forged, Some(true));
+    let keys: Vec<&str> = fields.iter().map(|field| field.0).collect();
+    assert_eq!(keys, VERDICT_KEYS);
+    assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
+}
+
+#[test]
+fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
+    let report = |strict: &str| format!("{FIRST_LINE}\n[verdict]\nstrict={strict}\n");
+    let (before, after) = (report("yes"), report("no"));
+    let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+    assert!(changes.iter().all(Change::is_worse));
+    let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
+    assert!(!changes.iter().any(Change::is_worse));
+}
