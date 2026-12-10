@@ -115,7 +115,7 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// devices, the USB devices and the devices without a driver.
+/// devices, the USB devices, the screen and the devices without a driver.
 /// A key a section does not allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
@@ -145,8 +145,8 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
-/// USB controllers and devices, then the functions without a driver and
-/// what the base offers for them.
+/// USB controllers and devices, the screen, then the functions without a
+/// driver and what the base offers for them.
 fn devices(summary: &mut Summary, log: &str) {
     let devices = adkos_report::devices(log);
     let _ = summary.section(Section::Devices);
@@ -156,6 +156,10 @@ fn devices(summary: &mut Summary, log: &str) {
     let _ = summary.section(Section::Usb);
     for (key, value) in adkos_report::usb(log) {
         let _ = summary.field(&key, &value);
+    }
+    let _ = summary.section(Section::Display);
+    for (key, value) in adkos_report::display(log) {
+        let _ = summary.field(key, &value);
     }
     let _ = summary.section(Section::Missing);
     for device in &devices {

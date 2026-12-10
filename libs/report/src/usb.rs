@@ -50,9 +50,7 @@ fn xhci_drivers(log: &str) -> Vec<(String, &str)> {
             let process = rest
                 .split(' ')
                 .find_map(|word| word.strip_prefix("process="))?;
-            let digits = !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit());
-            (digits && is_address(address))
-                .then(|| (format!("adkos: process {process} says xhci "), address))
+            is_address(address).then_some((crate::said_by(process, "xhci")?, address))
         })
         .collect()
 }

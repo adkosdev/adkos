@@ -6,16 +6,20 @@ use core::fmt::Write;
 
 use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
-    WIDTH, coverage, mix,
+    WIDTH, coverage, glyph, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
-use adkos_user::{Framebuffer, MAX_MESSAGE, Text, display, protocol, write};
+use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, protocol, write};
 
 adkos_user::entry!(main);
 
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
+/// Set in the argument in test mode, which also times the drawing.
+const TEST_MODE: u64 = 1 << 8;
+/// How many times test mode scrolls the empty grid to time it.
+const SCROLLS: u64 = 16;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -108,24 +112,27 @@ impl Screen for Cells<'_> {
     }
 }
 
-fn main(_: u64) -> u64 {
+fn main(argument: u64) -> u64 {
     let Ok(mut framebuffer) = Framebuffer::open(SCREEN) else {
         return 1;
     };
     let scale = scale(&framebuffer);
     let mut grid = grid(&framebuffer, scale);
-    let (_, rows) = grid.size();
+    let (columns, rows) = grid.size();
+    let start = clock();
     if !clear_and_check(&mut framebuffer) {
         return 2;
     }
-    grid.write(
-        b"",
-        &mut Cells {
-            framebuffer: &mut framebuffer,
-            scale,
-            rows,
-        },
-    );
+    let paint = clock().saturating_sub(start);
+    let mut cells = Cells {
+        framebuffer: &mut framebuffer,
+        scale,
+        rows,
+    };
+    if argument & TEST_MODE != 0 {
+        time_drawing(&mut cells, columns, paint);
+    }
+    grid.write(b"", &mut cells);
     let Some(line) = report(&framebuffer, &grid, scale) else {
         return 3;
     };
@@ -151,6 +158,39 @@ fn main(_: u64) -> u64 {
             };
             grid.write(data.0, &mut cells);
         }
+    }
+}
+
+/// Logs how many milliseconds painting the whole screen took (`paint`),
+/// drawing every cell of the empty grid and scrolling it `SCROLLS` times, so
+/// a test mode report shows a console that got slower. What is drawn is the
+/// background alone, before the cursor, so nothing shows.
+fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
+    let blank = Cell {
+        glyph: glyph(' '),
+        ink: 0,
+        paper: None,
+    };
+    let start = clock();
+    for row in 0..cells.rows {
+        for column in 0..columns {
+            cells.draw(column, row, blank, false);
+        }
+    }
+    let redraw = clock().saturating_sub(start);
+    let start = clock();
+    for _ in 0..SCROLLS {
+        cells.scroll();
+    }
+    let scrolls = clock().saturating_sub(start);
+    let mut line = Text::<96>::new();
+    if write!(
+        line,
+        "display timing paint-ms={paint} redraw-ms={redraw} scroll-{SCROLLS}-ms={scrolls}"
+    )
+    .is_ok()
+    {
+        let _ = write(CONSOLE, line.as_bytes());
     }
 }
 
