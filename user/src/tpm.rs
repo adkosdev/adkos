@@ -59,8 +59,11 @@ pub type Failure = &'static str;
 /// its command and response buffers.
 #[derive(Debug, Clone, Copy)]
 pub struct Handles {
+    /// The TPM's register page, FIFO or CRB.
     pub registers: u64,
+    /// The pages of a CRB's command buffer; a FIFO TPM leaves it unmapped.
     pub command: u64,
+    /// The pages of a CRB's response buffer; a FIFO TPM leaves it unmapped.
     pub response: u64,
 }
 
