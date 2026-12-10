@@ -1650,7 +1650,9 @@ factor, so factors can be added or removed without encrypting the volume
 again. A slot is a kind, a version, a length and its payload; the kinds are a
 PIN with the TPM secret, a PIN on a machine without a TPM and the recovery
 code (which works without the TPM), and two reserved for later, a network key
-combined with the TPM secret and an escrow to an organization's key. No kind
+combined with the TPM secret and an escrow to an organization's key, which
+opens the volume and never an account, since no account key is derived from
+the volume key. No kind
 opens with the TPM alone, PINs need eight characters with letters and digits,
 and each factor goes through Argon2id outside the TPM, so a TPM whose attempt
 limit is bypassed still leaves an offline search. Kinds fix their algorithms

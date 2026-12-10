@@ -31,7 +31,9 @@ Every rule below answers a real failure of another system; the
   and the transparency log, never from the registry, its tags or its JSON.
   The client fetches each blob by the hash its signed manifest names, a hash
   of at least 384 bits, and parses nothing the registry wrote. Downloads
-  need no account and carry nothing that identifies the machine.
+  need no account and carry nothing that identifies the machine: the release
+  index, the proofs of the transparency log and the blobs are the same files
+  for every machine that asks for them.
 
 ## Atomicity and rollback
 
@@ -96,7 +98,9 @@ list that already exists.
   at a few machines is visible to everyone.
 - **Staged rollout with a stop button**: every release goes out in waves and
   can be halted. Nothing skips the waves, including configuration and data
-  files.
+  files. Each machine draws its own wave at random and keeps it; the release
+  index says which waves may install, so no server assigns or learns a
+  machine's wave.
 
 ## The update client
 
