@@ -1517,7 +1517,12 @@ page lies outside the memory map or in memory it marks reserved or ACPI
 non-volatile, never memory the kernel or the firmware's runtime services
 use, and clear of the kernel's own registers and the framebuffer; a
 standard CRB's buffers must stay in its register page, which `users` checks
-after taking its locality. Such a TPM is not started with the ACPI `_DSM` method, which
+after taking its locality. A standard CRB's locality counts as taken when
+its status register says granted, or when its state register is valid and
+shows locality 0 assigned and active, which is all some firmware TPMs
+show; otherwise opening it fails as `locality-invalid`,
+`locality-unassigned` or `locality-other`, named for the part of the state
+that is missing. Such a TPM is not started with the ACPI `_DSM` method, which
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
 requests. `users` drives the TIS FIFO with byte accesses and burst counts,
