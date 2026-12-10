@@ -14,7 +14,7 @@ use libfuzzer_sys::fuzz_target;
 /// The only level the formats have until the first release.
 const LEVEL: u32 = 0;
 /// How many record types [`records!`] lists.
-const RECORDS: usize = 19;
+const RECORDS: usize = 22;
 
 fn reads_back<'a, T: Wire<'a>>(bytes: &'a [u8], checks: impl FnOnce(&T)) {
     let Ok(record) = decode::<T>(bytes, &[], LEVEL) else {
@@ -70,12 +70,15 @@ fuzz_target!(|data: &[u8]| {
         capsule::RoutePage => |record| { let _ = profile::check_routes(core::slice::from_ref(record), LEVEL); },
         capsule::QuotaPage => |record| { let _ = profile::check_quotas(core::slice::from_ref(record)); },
         capsule::DevicePage => |record| { let _ = profile::check_devices(core::slice::from_ref(record), LEVEL); },
-        capsule::UserIndex => |record| { let _ = profile::check_index(record.users.as_slice()); },
+        capsule::UserIndex => |record| { let _ = profile::check_present_index(record.users.as_slice()); },
         capsule::UserRules => |record| { let _ = profile::check_user(record); },
         capsule::IdList => |record| { let _ = profile::check_ids(record); },
         capsule::NarrowList => |record| { let _ = profile::check_narrow(record, LEVEL); },
         capsule::DestinationList => |record| { let _ = profile::check_destinations(record, LEVEL); },
-        capsule::Stores => |record| { let _ = profile::check_stores(record); }
+        capsule::Stores => |record| { let _ = profile::check_stores(record); },
+        capsule::RouteIndex => |record| { let _ = profile::check_index(record.pages.as_slice()); },
+        capsule::QuotaIndex => |record| { let _ = profile::check_index(record.pages.as_slice()); },
+        capsule::DeviceIndex => |record| { let _ = profile::check_present_index(record.pages.as_slice()); }
     );
     assert_eq!(listed, RECORDS);
 });

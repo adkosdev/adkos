@@ -1,6 +1,6 @@
 use adkos_proto::capsule::{
-    Destination, DeviceRule, Entry, Extension, Machine, Match, Narrow, Powerbox, ProtocolRef,
-    Quota, Route, Stores, Virtio, Whole,
+    Destination, DeviceRule, Entry, Extension, Grants, Machine, Match, Narrow, Powerbox,
+    ProtocolRef, Quota, Route, Stores, Virtio, Whole,
 };
 use adkos_wire::{Blob, Bytes, List, Ref, Text};
 
@@ -216,4 +216,59 @@ fn user_lists_hold_something_in_one_order() {
     );
     let twice = [host("example.org"), host("example.org")];
     assert_eq!(check_destinations(&reach(&twice), 0), Err(Error::Order));
+    let any_port = host("example.org").with_port(0);
+    assert_eq!(
+        check_destinations(&reach(&[any_port, host("example.org")]), 0),
+        Err(Error::Order)
+    );
+    assert_eq!(
+        check_destinations(&reach(&[any_port, host("example.net")]), 0),
+        Err(Error::Order)
+    );
+    assert_eq!(
+        check_destinations(&reach(&[host("example.net"), any_port]), 0),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_user_record_narrows_something() {
+    let free = UserRules::default()
+        .with_account(1)
+        .with_capsules(CapsuleChoice::Whole(Whole::default()))
+        .with_network(Network::Whole(Whole::default()))
+        .with_may_install(true);
+    assert_eq!(check_user(&free), Err(Error::Rule));
+    assert_eq!(check_user(&free.with_may_install(false)), Ok(()));
+    let offline = free.with_network(Network::None(Whole::default()));
+    assert_eq!(check_user(&offline), Ok(()));
+}
+
+#[test]
+fn an_optional_index_is_absent_rather_than_empty() {
+    let (a, b) = (Ref::<UserRules<'_>>::new([1; 64]), Ref::new([2; 64]));
+    assert_eq!(check_index::<UserRules<'_>>(&[]), Ok(()));
+    assert_eq!(check_present_index::<UserRules<'_>>(&[]), Err(Error::Pages));
+    assert_eq!(check_present_index(&[a, b]), Ok(()));
+    assert_eq!(check_present_index(&[a, a]), Err(Error::Order));
+}
+
+#[test]
+fn guests_get_devices_only_from_capsules_that_make_them() {
+    let page = |grants| {
+        let root = entry("org.example.a", true).with_grants(grants);
+        [EntryPage::default().with_entries(list(&[root]))]
+    };
+    let both = Grants::VIRTUAL_MACHINES.union(Grants::GUEST_DEVICES);
+    assert_eq!(check_entries(&page(both)), Ok(()));
+    assert_eq!(
+        check_entries(&page(Grants::GUEST_DEVICES)),
+        Err(Error::Rule)
+    );
+}
+
+#[test]
+fn an_install_id_of_zeros_names_no_machine() {
+    let zeros = Target::Machine(Machine::default().with_install_id(Bytes(&[0; INSTALL_ID])));
+    assert_eq!(check(&profile().with_target(zeros)), Err(Error::Profile));
 }

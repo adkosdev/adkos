@@ -137,12 +137,14 @@ that the DMA limits agree. For a profile it checks that it names one machine
 by the identifier made at installation and a version above 0, that exactly
 one capsule is the session root, that no protocol is routed twice to one
 client nor a client to itself, that publishers come only with a fixed list
-of stores, and that zone, channel and restart minute are ones a clock and an
-update can follow; the user section holds only what the session intersects
+of stores, that an optional index is absent rather than empty, and that
+zone, channel and restart minute are ones a clock and an update can follow;
+the user section holds only what the session intersects
 (capsules, narrowing, network, installing) and rules the base does not apply
 itself, such as hours of use, as extensions a capsule serves, which refuse
-the session when marked critical and served by none. Every record fits one 4080-byte body; a profile is a
-signed list of records addressed by hash, as a package manifest lists blobs,
+the session when marked critical and served by none, and a user's record
+narrows something, since one that narrows nothing means what no record
+does. Every record fits one 4080-byte body; a profile is a signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.
 

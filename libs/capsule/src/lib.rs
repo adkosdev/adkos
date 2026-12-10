@@ -30,7 +30,8 @@ pub enum Error {
     Health,
     /// The publisher's text holds a control or bidirectional character.
     Text,
-    /// A page of needs is empty, or a page before the last is not full.
+    /// A page of a list is empty, a page before the last is not full, or an
+    /// index a profile names only when it has something is empty.
     Pages,
     /// Items of a list out of order or repeated.
     Order,
@@ -51,8 +52,9 @@ pub enum Error {
     Profile,
     /// Not exactly one session root among a profile's capsules.
     Root,
-    /// A rule that names the same capsule on both sides, or narrows a list
-    /// to nothing.
+    /// A rule that names the same capsule on both sides, narrows a list to
+    /// nothing, names a host that is not a lowercase host name, or a user's
+    /// record that narrows nothing.
     Rule,
 }
 

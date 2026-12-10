@@ -3887,7 +3887,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for NarrowList<'a> {
 pub struct Destination<'a> {
     /// A lowercase host name.
     pub host: wire::Text<'a, MAX_HOST>,
-    /// 0 for any port.
+    /// 0 for any port; a host with any port is not listed again.
     pub port: u16,
 }
 
@@ -4111,7 +4111,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Extension<'a> {
 }
 
 /// What a profile narrows for one user; nothing here can grant more
-/// than the rest of the profile.
+/// than the rest of the profile, and a record narrows something.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UserRules<'a> {
@@ -4269,11 +4269,13 @@ pub struct Profile<'a> {
     pub capsules: wire::Ref<EntryIndex>,
     pub routes: wire::Ref<RouteIndex>,
     pub quotas: wire::Ref<QuotaIndex>,
+    /// Absent when no driver is narrowed; an index named is not empty.
     pub devices: Option<wire::Ref<DeviceIndex>>,
     pub sources: Sources,
     /// Key ids accepted beyond the stores, only with a fixed list of
     /// them, in ascending order, none twice.
     pub publishers: wire::List<wire::Blob, MAX_PUBLISHERS>,
+    /// Absent when no user is narrowed; an index named is not empty.
     pub users: Option<wire::Ref<UserIndex>>,
     pub policy: Policy<'a>,
 }

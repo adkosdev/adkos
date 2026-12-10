@@ -5,9 +5,9 @@
 //! profile is applied, with all its records at hand.
 
 use adkos_proto::capsule::{
-    DestinationList, DevicePage, ENTRIES_PER_PAGE, EntryPage, INSTALL_ID, IdList, NarrowList,
-    Network, Policy, Profile, QUOTAS_PER_PAGE, QuotaPage, ROUTES_PER_PAGE, RULES_PER_PAGE,
-    RoutePage, Sources, Stores, Target, UserRules,
+    CapsuleChoice, Destination, DestinationList, DevicePage, ENTRIES_PER_PAGE, Entry, EntryPage,
+    Grants, INSTALL_ID, IdList, Narrow, NarrowList, Network, Policy, Profile, QUOTAS_PER_PAGE,
+    QuotaPage, ROUTES_PER_PAGE, RULES_PER_PAGE, RoutePage, Sources, Stores, Target, UserRules,
 };
 use adkos_wire::Ref;
 
@@ -17,14 +17,16 @@ use crate::{Ascending, Error, ascending, distinct, is_identifier, page_shape, st
 /// Minutes in a day.
 const DAY_MINUTES: u16 = 24 * 60;
 
-/// Checks the profile's own record: a machine to apply to, a version above
+/// Checks the profile's own record: a machine to apply to (an install id
+/// that is not all zero), a version above
 /// 0, publishers sorted with none twice and only with a fixed list of
 /// stores, and a policy a clock can follow.
 pub fn check(profile: &Profile<'_>) -> Result<(), Error> {
     let Target::Machine(machine) = &profile.target else {
         return Err(Error::Profile);
     };
-    if profile.version == 0 || machine.install_id.0.len() != INSTALL_ID {
+    let id = machine.install_id.0;
+    if profile.version == 0 || id.len() != INSTALL_ID || id.iter().all(|byte| *byte == 0) {
         return Err(Error::Profile);
     }
     let publishers = profile.publishers.as_slice();
@@ -51,8 +53,19 @@ pub fn check_index<T>(pages: &[Ref<T>]) -> Result<(), Error> {
     distinct(pages)
 }
 
+/// Checks an index the profile names only when it has something, those of
+/// devices and users: not empty, since an empty one means what its absence
+/// does, and no page or record named twice.
+pub fn check_present_index<T>(pages: &[Ref<T>]) -> Result<(), Error> {
+    if pages.is_empty() {
+        return Err(Error::Pages);
+    }
+    distinct(pages)
+}
+
 /// Checks the pages of capsules, in their index's order: pages full but the
-/// last, identifiers spelled right and ascending, and one session root.
+/// last, identifiers spelled right and ascending, devices handed to guests
+/// only by a capsule that may make them, and one session root.
 pub fn check_entries(pages: &[EntryPage<'_>]) -> Result<(), Error> {
     page_shape(
         pages.iter().map(|page| page.entries.as_slice().len()),
@@ -63,6 +76,13 @@ pub fn check_entries(pages: &[EntryPage<'_>]) -> Result<(), Error> {
         return Err(Error::Id);
     }
     strictly_ascending(entries().map(|entry| entry.id.0))?;
+    let lone_device_grant = |entry: &&Entry<'_>| {
+        entry.grants.contains(Grants::GUEST_DEVICES)
+            && !entry.grants.contains(Grants::VIRTUAL_MACHINES)
+    };
+    if entries().any(|entry| lone_device_grant(&entry)) {
+        return Err(Error::Rule);
+    }
     let mut roots = entries().filter(|entry| entry.root);
     match (roots.next(), roots.next()) {
         (Some(_), None) => Ok(()),
@@ -145,9 +165,13 @@ pub fn check_users(users: &[UserRules<'_>]) -> Result<(), Error> {
     strictly_ascending(users.iter().map(|rules| rules.account))
 }
 
-/// Checks one user's record: a filter spelled as a capsule, and extensions
-/// of kinds spelled as capsules, ascending, none twice.
+/// Checks one user's record: some rule, since a record that narrows
+/// nothing means what its absence does, a filter spelled as a capsule, and
+/// extensions of kinds spelled as capsules, ascending, none twice.
 pub fn check_user(rules: &UserRules<'_>) -> Result<(), Error> {
+    if narrows_nothing(rules) {
+        return Err(Error::Rule);
+    }
     if let Network::Through(filter) = &rules.network
         && !is_identifier(filter.0)
     {
@@ -164,6 +188,14 @@ pub fn check_user(rules: &UserRules<'_>) -> Result<(), Error> {
         return Err(Error::Id);
     }
     strictly_ascending(kinds())
+}
+
+fn narrows_nothing(rules: &UserRules<'_>) -> bool {
+    matches!(rules.capsules, CapsuleChoice::Whole(_))
+        && rules.narrow.is_none()
+        && matches!(rules.network, Network::Whole(_))
+        && rules.may_install
+        && rules.extensions.as_slice().is_empty()
 }
 
 /// Checks the capsules a user may run: some, spelled right, ascending.
@@ -196,15 +228,14 @@ pub fn check_narrow(list: &NarrowList<'_>, level: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn same_target(
-    first: &adkos_proto::capsule::Narrow<'_>,
-    second: &adkos_proto::capsule::Narrow<'_>,
-) -> bool {
+fn same_target(first: &Narrow<'_>, second: &Narrow<'_>) -> bool {
     first.id == second.id && first.protocol == second.protocol
 }
 
 /// Checks the destinations a user may reach, encoded at `level`: some, host
-/// names in lowercase, ascending by encoded bytes, none twice.
+/// names in lowercase, ascending by encoded bytes, none twice, and a host
+/// with any port (0) not listed again with one port, which it already
+/// covers.
 pub fn check_destinations(list: &DestinationList<'_>, level: u32) -> Result<(), Error> {
     let destinations = list.destinations.as_slice();
     if destinations.is_empty() {
@@ -213,7 +244,18 @@ pub fn check_destinations(list: &DestinationList<'_>, level: u32) -> Result<(), 
     if !destinations.iter().all(|each| is_host(each.host.0)) {
         return Err(Error::Rule);
     }
-    ascending(destinations, level)
+    ascending(destinations, level)?;
+    let covered = |pair: &[_]| matches!(pair, [first, second] if one_covers_other(first, second));
+    if destinations.windows(2).any(covered) {
+        return Err(Error::Order);
+    }
+    Ok(())
+}
+
+/// The same host, once with any port. The host is encoded before the port,
+/// so in ascending order a host's destinations sit next to each other.
+fn one_covers_other(first: &Destination<'_>, second: &Destination<'_>) -> bool {
+    first.host == second.host && (first.port == 0 || second.port == 0)
 }
 
 /// A host name: labels of lowercase ASCII letters, digits and `-`, none
