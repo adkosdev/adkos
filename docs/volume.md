@@ -29,6 +29,10 @@ below, so no volume is converted twice.
   ([boot](boot.md#pci-and-disks)), so a whole disk copied back from an
   earlier boot is refused.
 - An older format is refused with a clear message, never read half-way.
+  Volumes of format 6 hold no real data when this format ships, so it is
+  one of the exceptions of
+  [names and versions](naming.md#on-disk-and-signed-formats) to reading the
+  previous format.
 
 ## The cipher suite
 
