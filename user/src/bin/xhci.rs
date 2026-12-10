@@ -114,10 +114,12 @@ const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
-/// The speeds a port reports for a full-speed, a high-speed and a
-/// USB 3 device; faster USB 3 speeds are above them.
+/// The speed a port reports for a full-speed device.
 const FULL_SPEED: u32 = 1;
+/// The speed a port reports for a high-speed device.
 const HIGH_SPEED: u32 = 3;
+/// The speed a port reports for a USB 3 device; faster USB 3 speeds are
+/// above it.
 const SUPER_SPEED: u32 = 4;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_EVENT: u32 = 33;
@@ -152,6 +154,18 @@ const PORT_POWER: u64 = 8;
 const RESET_PORT: u64 = 4;
 const CONNECTION_CHANGE: u64 = 16;
 const RESET_CHANGE: u64 = 20;
+const LINK_STATE_CHANGE: u64 = 25;
+const WARM_RESET: u64 = 28;
+const WARM_RESET_CHANGE: u64 = 29;
+/// The changes a hub port reports after a reset, which are cleared.
+const USB2_PORT_CHANGES: [u64; 2] = [RESET_CHANGE, CONNECTION_CHANGE];
+/// The same for a USB 3 hub's port, after a warm reset.
+const USB3_PORT_CHANGES: [u64; 4] = [
+    RESET_CHANGE,
+    CONNECTION_CHANGE,
+    WARM_RESET_CHANGE,
+    LINK_STATE_CHANGE,
+];
 const HUB_CONNECTED: u16 = 1;
 const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
@@ -693,7 +707,7 @@ impl Controller {
         )?;
         let packet = match place.speed {
             HIGH_SPEED => 64,
-            4.. => 512,
+            SUPER_SPEED.. => 512,
             _ => 8,
         };
         let [low, high] = ring_pointer(&memory, CONTROL_RING);
@@ -908,14 +922,7 @@ impl Controller {
     fn hub(&mut self, device: usize, configuration: u8) -> Result<u8, Error> {
         let place = self.device(device)?.place;
         let superspeed = place.speed >= SUPER_SPEED;
-        let (request, length) = if superspeed {
-            (SUPERSPEED_HUB_DESCRIPTOR, 12)
-        } else {
-            (HUB_DESCRIPTOR, 9)
-        };
-        self.request(device, request, length)?;
-        let descriptor = self.memory.read::<12>(DATA_AT).ok_or(Error::BadAddress)?;
-        let (ports, power, think) = hub_ports(&descriptor).ok_or(Error::NotFound)?;
+        let (ports, power, think) = self.hub_descriptor(device, superspeed)?;
         self.request(
             device,
             SET_CONFIGURATION | u64::from(configuration) << 16,
@@ -939,6 +946,19 @@ impl Controller {
         }
         sleep(u64::from(power).saturating_mul(2).saturating_add(20));
         Ok(ports)
+    }
+
+    /// The ports, power-on time and think time from the hub `device`'s
+    /// USB 2 or, for a `superspeed` hub, USB 3 hub descriptor.
+    fn hub_descriptor(&mut self, device: usize, superspeed: bool) -> Result<(u8, u8, u8), Error> {
+        let (request, length) = if superspeed {
+            (SUPERSPEED_HUB_DESCRIPTOR, 12)
+        } else {
+            (HUB_DESCRIPTOR, 9)
+        };
+        self.request(device, request, length)?;
+        let descriptor = self.memory.read::<12>(DATA_AT).ok_or(Error::BadAddress)?;
+        hub_ports(&descriptor, superspeed).ok_or(Error::NotFound)
     }
 
     fn port_status(&mut self, device: usize, port: u8) -> Result<u16, Error> {
@@ -970,23 +990,7 @@ impl Controller {
         if parent.depth >= MAX_DEPTH {
             return Err(Error::NoMemory);
         }
-        let feature = |feature: u64| feature << 16 | u64::from(port) << 32;
-        self.request(device, SET_PORT_FEATURE | feature(RESET_PORT), 0)?;
-        let limit = deadline(LIMIT);
-        let status = loop {
-            let status = self.port_status(device, port)?;
-            if status & HUB_RESETTING == 0 && status & HUB_ENABLED != 0 {
-                break status;
-            }
-            if clock() >= limit {
-                return Err(Error::TimedOut);
-            }
-            sleep(PAUSE);
-        };
-        for change in [RESET_CHANGE, CONNECTION_CHANGE] {
-            self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
-        }
-        sleep(RECOVERY_MS);
+        let status = self.reset_hub_port(device, port, parent.speed >= SUPER_SPEED)?;
         let speed = if parent.speed >= SUPER_SPEED {
             SUPER_SPEED
         } else {
@@ -1005,6 +1009,36 @@ impl Controller {
             translator,
         };
         Ok(Some(place))
+    }
+
+    /// Resets `port` of the hub `device`, waits until it is enabled and
+    /// returns its status. A `superspeed` hub's port gets a warm reset,
+    /// which also brings back a link left inactive, and its link changes
+    /// are cleared with the others.
+    fn reset_hub_port(&mut self, device: usize, port: u8, superspeed: bool) -> Result<u16, Error> {
+        let feature = |feature: u64| feature << 16 | u64::from(port) << 32;
+        let (reset, changes) = if superspeed {
+            (WARM_RESET, &USB3_PORT_CHANGES[..])
+        } else {
+            (RESET_PORT, &USB2_PORT_CHANGES[..])
+        };
+        self.request(device, SET_PORT_FEATURE | feature(reset), 0)?;
+        let limit = deadline(LIMIT);
+        let status = loop {
+            let status = self.port_status(device, port)?;
+            if status & HUB_RESETTING == 0 && status & HUB_ENABLED != 0 {
+                break status;
+            }
+            if clock() >= limit {
+                return Err(Error::TimedOut);
+            }
+            sleep(PAUSE);
+        };
+        for &change in changes {
+            self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
+        }
+        sleep(RECOVERY_MS);
+        Ok(status)
     }
 
     fn keyboard(&mut self, device: usize, found: Keyboard) -> Result<u32, Error> {

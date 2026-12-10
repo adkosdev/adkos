@@ -21,8 +21,10 @@ fn check_descriptors(data: &[u8]) {
         assert!((1..=MAX_PACKET).contains(&storage.packet_in));
         assert!((1..=MAX_PACKET).contains(&storage.packet_out));
     }
-    if let Some((ports, _, _)) = adkos_hid::hub_ports(data) {
-        assert!(ports <= adkos_hid::MAX_HUB_PORTS);
+    for superspeed in [false, true] {
+        if let Some((ports, _, _)) = adkos_hid::hub_ports(data, superspeed) {
+            assert!(ports <= adkos_hid::MAX_HUB_PORTS);
+        }
     }
     let interfaces = (0..4).take_while(|&index| adkos_hid::interface_class(data, index).is_some());
     assert!(interfaces.count() <= data.len() / 8);

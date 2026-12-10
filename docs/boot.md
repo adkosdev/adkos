@@ -1267,7 +1267,8 @@ and the shell's echo of the line.
 Hubs are enumerated (five tiers, eight devices; the first keyboard found
 is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
 USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
-port takes in the route string of the devices below them. A device below a
+port takes in the route string of the devices below them, and whose ports
+get a warm reset, which also brings back a link left inactive. A device below a
 USB 3 hub is addressed with the SuperSpeed speed id even when it runs
 faster, since such a hub reports a faster port only in its extended port
 status. No scenario runs a USB 3 hub, because QEMU's hub is USB 1.1; the

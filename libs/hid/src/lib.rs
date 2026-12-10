@@ -286,14 +286,15 @@ fn block_command(operation: u8, block: u32, count: u16) -> [u8; 10] {
 /// A hub's ports (at most [`MAX_HUB_PORTS`]), the time its ports take to
 /// power on (in 2 ms units) and its transaction translator's think time
 /// (bits 6:5 of its characteristics), from its USB 2.0 hub descriptor or
-/// its USB 3 hub descriptor, which has no translator.
+/// its USB 3 hub descriptor (`superspeed`), which has no translator. A
+/// descriptor of the other kind is refused.
 #[must_use]
-pub fn hub_ports(descriptor: &[u8]) -> Option<(u8, u8, u8)> {
-    match *descriptor {
-        [len, HUB_DESCRIPTOR, ports, characteristics, _, power, ..] if len >= 7 => {
+pub fn hub_ports(descriptor: &[u8], superspeed: bool) -> Option<(u8, u8, u8)> {
+    match (descriptor, superspeed) {
+        (&[len, HUB_DESCRIPTOR, ports, characteristics, _, power, ..], false) if len >= 7 => {
             Some((ports.min(MAX_HUB_PORTS), power, characteristics >> 5 & 3))
         }
-        [len, SUPERSPEED_HUB_DESCRIPTOR, ports, _, _, power, ..] if len >= 12 => {
+        (&[len, SUPERSPEED_HUB_DESCRIPTOR, ports, _, _, power, ..], true) if len >= 12 => {
             Some((ports.min(MAX_HUB_PORTS), power, 0))
         }
         _ => None,
