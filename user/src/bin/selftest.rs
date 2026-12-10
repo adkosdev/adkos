@@ -100,11 +100,13 @@ fn main(argument: u64) -> u64 {
             tally.checks, tally.failed
         ),
     );
-    show(screen, "saving the report");
     let tpm = read_tpm(tpm_argument, reports.end, event_log);
+    let verdict = adkos_report::verdict(&String::from_utf8_lossy(&log), tpm_started(&tpm));
+    show_verdict(screen, &verdict);
+    show(screen, "saving the report");
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
-    let summary = report::scrub(summary(described, &tally, time, tpm).as_bytes());
+    let summary = report::scrub(summary(described, &tally, time, tpm, &verdict).as_bytes());
     let saved = quiet
         .map_err(|_| Saving::Log)
         .and_then(|quiet| save(&summary, &quiet, shell, reports));
@@ -130,10 +132,16 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// processor, the boot's timing and memory, the TPM, the devices, the USB devices,
+/// verdict, the processor, the boot's timing and memory, the TPM, the devices, the USB devices,
 /// the screen and the devices without a driver. A key a section does not
 /// allow is left out.
-fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)>) -> String {
+fn summary(
+    log: &[u8],
+    tally: &Tally,
+    time: u64,
+    tpm: Vec<(&'static str, String)>,
+    verdict: &[(&'static str, String)],
+) -> String {
     let mut summary = Summary::new();
     let _ = summary.section(Section::Header);
     let build = [
@@ -156,6 +164,10 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
     let _ = summary.field("checks", &format!("{}", tally.checks));
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
+    let _ = summary.section(Section::Verdict);
+    for (key, value) in verdict {
+        let _ = summary.field(key, value);
+    }
     let log = String::from_utf8_lossy(log);
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     add(&mut summary, Section::Timing, adkos_report::timing(&log));
@@ -168,6 +180,27 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
     );
     devices(&mut summary, &log);
     String::from(summary.text())
+}
+
+/// What the TPM said in `fields` about whether the firmware started it.
+fn tpm_started(fields: &[(&'static str, String)]) -> Option<bool> {
+    let started = fields.iter().find(|(key, _)| *key == "started")?;
+    Some(started.1 == "yes")
+}
+
+/// Shows whether the machine meets the minimums of each install mode, and
+/// how to fix each one it misses.
+fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
+    let is_mode = |key: &str| key == "strict" || key == "no-iommu";
+    let modes: Vec<String> = verdict
+        .iter()
+        .filter(|(key, _)| is_mode(key))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    show(screen, &format!("verdict {}", modes.join(" ")));
+    for (key, fix) in verdict.iter().filter(|(key, _)| !is_mode(key)) {
+        show(screen, &format!("  {key}: {fix}"));
+    }
 }
 
 /// What the TPM the kernel described in `argument`, with its pages granted

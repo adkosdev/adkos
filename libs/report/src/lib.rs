@@ -23,6 +23,7 @@ mod tests;
 mod timing;
 mod tpm;
 mod usb;
+mod verdict;
 
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
@@ -30,6 +31,7 @@ pub use display::{DISPLAY_KEYS, display};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
 pub use usb::usb;
+pub use verdict::{VERDICT_KEYS, verdict};
 
 /// The first line of every report.
 pub const FIRST_LINE: &str = "adkos-report-text 1";
@@ -80,6 +82,10 @@ pub enum Section {
     /// The keys of `TOTALS_KEYS`: how many checks ran, how many failed and
     /// the milliseconds since the timer started.
     Totals,
+    /// The keys of `VERDICT_KEYS`: whether the machine meets the minimums
+    /// of the `strict` and `no-iommu` install modes, and how to fix each one
+    /// it misses.
+    Verdict,
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
@@ -112,6 +118,7 @@ impl Section {
             Self::Header => "header",
             Self::Checks => "checks",
             Self::Totals => "totals",
+            Self::Verdict => "verdict",
             Self::Cpu => "cpu",
             Self::Timing => "timing",
             Self::Memory => "memory",
@@ -131,6 +138,7 @@ impl Section {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
+            Self::Verdict => VERDICT_KEYS.contains(&key),
             Self::Cpu => CPU_KEYS.contains(&key),
             Self::Timing => TIMING_KEYS.contains(&key),
             Self::Memory => MEMORY_KEYS.contains(&key),
@@ -348,7 +356,8 @@ pub const SLOWER_PERCENT: u64 = 25;
 
 impl Change<'_> {
     /// Whether the change is a regression: a check that was `ok` and no
-    /// longer is, more failed checks, or a time in milliseconds (a key
+    /// longer is, an install mode the verdict no longer allows, more failed
+    /// checks, or a time in milliseconds (a key
     /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
     /// than `SLOWER_PERCENT` larger.
     #[must_use]
@@ -356,6 +365,7 @@ impl Change<'_> {
         let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
         match (self.section, number(self.before), number(self.after)) {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
+            ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after))
                 if self.key.ends_with("-ms") || self.key == "base-used-kib" =>
