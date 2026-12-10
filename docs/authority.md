@@ -6,7 +6,9 @@ stage 2 (roadmap item 10). What is built today is in the
 
 Authority over a machine is not an account. It has three parts:
 
-- **The device phrase**: 24 words shown once at setup, written on paper and
+- **The device phrase**: 24 words shown once at setup (a server installed
+  without a screen writes them encrypted to its administrator instead, see
+  [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu) item 10), written on paper and
   kept away from the machine. It recovers authority; it is not used to
   administer, and it never opens a user's files.
 - **Owners**: people, or an administrator's hybrid key, each holding

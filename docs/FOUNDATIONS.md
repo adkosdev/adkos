@@ -125,8 +125,8 @@ The minimums, because the security model rests on each of them:
 
 - **64-bit UEFI.** On `aarch64`, machines that follow Arm SystemReady (UEFI
   with ACPI, or with a standard Devicetree). No legacy BIOS.
-- **An IOMMU**: Intel VT-d, AMD-Vi, an Arm SMMU or the RISC-V IOMMU, or virtio-iommu in a virtual machine. Without
-  one a device can reach any memory, so a driver could not be isolated.
+- **An IOMMU**: Intel VT-d, AMD-Vi, an Arm SMMU or the RISC-V IOMMU, or
+  virtio-iommu in a virtual machine. Without one a device can reach any memory, so a driver could not be isolated.
 - **A TPM 2.0**, discrete or in firmware, for sealed keys and measured boot.
 - **Current CPU microcode.** A CPU whose microcode leaves the kernel open to
   transient execution attacks runs no program until it is updated, or until
