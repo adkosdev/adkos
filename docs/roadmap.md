@@ -292,6 +292,11 @@ are fixed in part A, before any driver outside the project depends on them:
   name instead of fixed slots, the class protocols it serves and its limits,
   and any firmware it loads, named by hash and shipped in its signed package
   (item 11) and given to it as read-only memory, never by a path (item 15).
+  Which identifier wins when several drivers match is fixed by the base,
+  never by a driver, and a profile may narrow the devices a driver may
+  claim. A source's catalog lists the match keys of every driver, so a
+  machine downloads them whole and finds its driver without naming its
+  devices ([capsules](capsules.md#how-a-machine-gets-its-drivers)).
 - DMA through bus addresses of the driver's own domain, never physical
   addresses, with the device's limits (alignment, address width, boundaries),
   a field for a sub-domain (PASID) that is zero until it is used (ATS stays

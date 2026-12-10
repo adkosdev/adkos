@@ -98,7 +98,9 @@ list that already exists.
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
   refuses an update without a proof of inclusion, so a malicious update aimed
-  at a few machines is visible to everyone.
+  at a few machines is visible to everyone. The proof a machine fetches
+  covers a whole release or catalog, never one package, and is the same file
+  for everyone, so fetching it reveals nothing about what is installed.
 - **Staged rollout with a stop button**: every release goes out in waves and
   can be halted. Nothing skips the waves, including configuration and data
   files. Each machine draws its own wave at random and keeps it; the release
