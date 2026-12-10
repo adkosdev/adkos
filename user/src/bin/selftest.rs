@@ -185,6 +185,11 @@ fn summary(
         let _ = summary.field(key, value);
     }
     let log = String::from_utf8_lossy(log);
+    add(
+        &mut summary,
+        Section::Proofs,
+        adkos_report::proofs(&log, &tpm),
+    );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     add(&mut summary, Section::Timing, adkos_report::timing(&log));
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
