@@ -14,7 +14,8 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, port_speed, pressed, read_command, scratchpad_pages, write_command,
+    hub_ports, interface_class, port_speed, pressed, read_command, scratchpad_pages, speed_name,
+    write_command,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -291,6 +292,31 @@ struct Controller {
     devices: Vec<Device>,
     stashed: Vec<Trb>,
     tag: u32,
+    /// The interface version, in binary-coded decimal (0x0110 for 1.10).
+    version: u32,
+    /// The scratchpad pages the controller asked for.
+    scratchpads: usize,
+    /// The completion code of the last transfer or command that failed.
+    failed_code: u32,
+}
+
+/// Why a device was not attached: the stage that failed, its error and the
+/// controller's completion code, 0 when it gave none.
+struct Skipped {
+    stage: &'static str,
+    error: Error,
+    code: u32,
+}
+
+/// Names the stage of a result that failed, for a `Skipped`.
+trait At<T> {
+    fn at(self, stage: &'static str) -> Result<T, (&'static str, Error)>;
+}
+
+impl<T> At<T> for Result<T, Error> {
+    fn at(self, stage: &'static str) -> Result<T, (&'static str, Error)> {
+        self.map_err(|error| (stage, error))
+    }
 }
 
 fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
@@ -368,6 +394,7 @@ impl Controller {
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
         let scratch = scratchpad_pages(registers.read(SCRATCHPADS));
+        let version = registers.read(0) >> 16;
         let extended = ((features >> 16) as usize).saturating_mul(4);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
@@ -394,6 +421,9 @@ impl Controller {
             devices: Vec::new(),
             stashed: Vec::new(),
             tag: 0,
+            version,
+            scratchpads: scratch,
+            failed_code: 0,
         };
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
@@ -555,11 +585,11 @@ impl Controller {
                     && (kind == COMMAND_EVENT
                         || (event.slot() == slot && event.endpoint() == endpoint));
                 if mine {
-                    return if event.succeeded() {
-                        Ok(event)
-                    } else {
-                        Err(Error::BadAddress)
-                    };
+                    if event.succeeded() {
+                        return Ok(event);
+                    }
+                    self.failed_code = event.status >> 24;
+                    return Err(Error::BadAddress);
                 }
                 if found == TRANSFER_EVENT && self.stashed.len() < MAX_STASHED {
                     self.stashed.push(event);
@@ -797,23 +827,40 @@ impl Controller {
             .map(drop)
     }
 
-    fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
-        let device = self.address(place)?;
+    /// Addresses the device at `place`, logs what it is, and sets it up as a
+    /// hub, the keyboard or a stick, or logs it as unused.
+    fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Skipped> {
+        self.failed_code = 0;
+        self.attach_stages(place, found)
+            .map_err(|(stage, error)| Skipped {
+                stage,
+                error,
+                code: self.failed_code,
+            })
+    }
+
+    fn attach_stages(
+        &mut self,
+        place: Place,
+        found: &mut Found,
+    ) -> Result<(), (&'static str, Error)> {
+        let device = self.address(place).at("address")?;
         if place.speed == FULL_SPEED {
-            self.learn_packet_size(device)?;
+            self.learn_packet_size(device).at("packet size")?;
         }
-        let (identity, configuration) = self.descriptors(device)?;
+        let (identity, configuration) = self.descriptors(device).at("descriptors")?;
+        say_device(place, &identity, &configuration);
         let mut line = Text::<96>::new();
         let _ = write!(line, "xhci ");
         if identity[4] == HUB {
-            let ports = self.hub(device, configuration[5])?;
+            let ports = self.hub(device, configuration[5]).at("hub")?;
             let _ = write!(line, "hub port=");
             place.say(&mut line);
             let _ = write!(line, " ports={ports}");
             say_text(&line);
             for port in 1..=ports {
-                if let Err(error) = self.hub_port(device, port, found) {
-                    say(format_args!("xhci hub port {port} skipped: {error:?}"));
+                if let Err(skipped) = self.hub_port(device, port, found) {
+                    say_skipped(place, Some(port), &skipped);
                 }
             }
             return Ok(());
@@ -821,16 +868,16 @@ impl Controller {
         if found.keyboard.is_none()
             && let Some(keyboard) = find_keyboard(&configuration)
         {
-            let target = self.keyboard(device, keyboard)?;
+            let target = self.keyboard(device, keyboard).at("keyboard")?;
             let _ = write!(line, "keyboard port=");
             place.say(&mut line);
-            let _ = write!(line, " slot={}", self.device(device)?.slot);
+            let _ = write!(line, " slot={}", self.device(device).at("keyboard")?.slot);
             say_text(&line);
             found.keyboard = Some((device, target));
             return Ok(());
         }
         if let Some(storage) = find_storage(&configuration) {
-            let (stick, head) = self.storage(device, storage)?;
+            let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
             let _ = write!(line, "storage port=");
             place.say(&mut line);
@@ -846,7 +893,10 @@ impl Controller {
             say_text(&line);
             return Ok(());
         }
-        Err(Error::NotFound)
+        let _ = write!(line, "unused port=");
+        place.say(&mut line);
+        say_text(&line);
+        Ok(())
     }
 
     fn hub(&mut self, device: usize, configuration: u8) -> Result<u8, Error> {
@@ -880,10 +930,25 @@ impl Controller {
         Ok(u16::from_le_bytes(status))
     }
 
-    fn hub_port(&mut self, device: usize, port: u8, found: &mut Found) -> Result<(), Error> {
+    fn hub_port(&mut self, device: usize, port: u8, found: &mut Found) -> Result<(), Skipped> {
+        self.failed_code = 0;
+        match self.hub_port_place(device, port) {
+            Ok(Some(place)) => self.attach(place, found),
+            Ok(None) => Ok(()),
+            Err(error) => Err(Skipped {
+                stage: "hub port",
+                error,
+                code: self.failed_code,
+            }),
+        }
+    }
+
+    /// Resets `port` of the hub `device` and returns where its device is,
+    /// or `None` when nothing is connected to it.
+    fn hub_port_place(&mut self, device: usize, port: u8) -> Result<Option<Place>, Error> {
         let parent = self.device(device)?.place;
         if self.port_status(device, port)? & HUB_CONNECTED == 0 {
-            return Ok(());
+            return Ok(None);
         }
         if parent.depth >= MAX_DEPTH {
             return Err(Error::NoMemory);
@@ -918,7 +983,7 @@ impl Controller {
             speed,
             translator,
         };
-        self.attach(place, found)
+        Ok(Some(place))
     }
 
     fn keyboard(&mut self, device: usize, found: Keyboard) -> Result<u32, Error> {
@@ -1311,6 +1376,49 @@ fn say_text(text: &Text<96>) {
     let _ = write(CONSOLE, text.as_bytes());
 }
 
+/// Logs the device at `place`: its speed, vendor and product ids, class
+/// and the class, subclass and protocol of up to three interfaces, as many
+/// as fit the line whole.
+fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
+    let mut line = Text::<96>::new();
+    let _ = write!(line, "xhci device port=");
+    place.say(&mut line);
+    let _ = write!(
+        line,
+        " speed={} id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces=",
+        speed_name(place.speed),
+        identity[9],
+        identity[8],
+        identity[11],
+        identity[10],
+        identity[4]
+    );
+    for index in 0..3 {
+        let Some([class, subclass, protocol]) = interface_class(configuration, index) else {
+            break;
+        };
+        if line.len.saturating_add(",cc.ss.pp".len()) > line.bytes.len() {
+            break;
+        }
+        let comma = if index == 0 { "" } else { "," };
+        let _ = write!(line, "{comma}{class:02x}.{subclass:02x}.{protocol:02x}");
+    }
+    say_text(&line);
+}
+
+/// Logs why the device at `place`, or at its hub's `port`, was skipped.
+fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
+    let mut line = Text::<96>::new();
+    let _ = write!(line, "xhci port=");
+    place.say(&mut line);
+    if let Some(port) = port {
+        let _ = write!(line, ".{port}");
+    }
+    let Skipped { stage, error, code } = skipped;
+    let _ = write!(line, " skipped at {stage}: {error:?} code={code}");
+    say_text(&line);
+}
+
 fn say(line: core::fmt::Arguments<'_>) {
     let mut text = Text::<96>::new();
     if text.write_fmt(line).is_ok() {
@@ -1327,7 +1435,18 @@ fn main(argument: u64) -> u64 {
             return 1;
         }
     };
-    say(format_args!("xhci ok ports={}", controller.ports));
+    say(format_args!(
+        "xhci ok ports={} version={:x}.{:02x} scratchpad={} interrupts={}",
+        controller.ports,
+        controller.version >> 8,
+        controller.version & 0xff,
+        controller.scratchpads,
+        if controller.line.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
     controller.power_ports();
     let mut found = Found::default();
     for (port, root) in (0..controller.ports).zip(1..) {
@@ -1346,8 +1465,8 @@ fn main(argument: u64) -> u64 {
             speed,
             translator: 0,
         };
-        if let Err(error) = controller.attach(place, &mut found) {
-            say(format_args!("xhci port={root} skipped: {error:?}"));
+        if let Err(skipped) = controller.attach(place, &mut found) {
+            say_skipped(place, None, &skipped);
         }
     }
     let typing = found.keyboard.and_then(|(device, target)| {

@@ -180,3 +180,42 @@ fn scratchpad_count_puts_the_high_bits_above_the_low_ones() {
     assert_eq!(scratchpad_pages(u32::MAX), 1023);
     assert_eq!(scratchpad_pages(!(0x1f << 21 | 0x1f << 27)), 0);
 }
+
+#[test]
+fn names_each_interface_class_within_the_total_length() {
+    assert_eq!(interface_class(&QEMU_KEYBOARD, 0), Some([3, 1, 1]));
+    assert_eq!(interface_class(&QEMU_KEYBOARD, 1), None);
+    let two = [
+        9, 2, 27, 0, 2, 1, 0, 0x80, 50, //
+        9, 4, 0, 0, 0, 8, 6, 0x50, 0, //
+        9, 4, 1, 0, 0, 0xe0, 1, 1, 0,
+    ];
+    assert_eq!(interface_class(&two, 1), Some([0xe0, 1, 1]));
+    assert_eq!(interface_class(&two[..18], 0), Some([8, 6, 0x50]));
+    assert_eq!(interface_class(&two[..18], 1), None);
+    let mut alternate = two;
+    alternate[21] = 1;
+    assert_eq!(interface_class(&alternate, 1), None);
+    let mut cut = two;
+    cut[2] = 18;
+    assert_eq!(interface_class(&cut, 0), Some([8, 6, 0x50]));
+    assert_eq!(interface_class(&cut, 1), None);
+    assert_eq!(interface_class(&[9, 2], 0), None);
+}
+
+#[test]
+fn names_the_port_speeds() {
+    let names: Vec<&str> = (0..7).map(speed_name).collect();
+    assert_eq!(
+        names,
+        [
+            "other",
+            "full",
+            "low",
+            "high",
+            "super",
+            "super-plus",
+            "other"
+        ]
+    );
+}

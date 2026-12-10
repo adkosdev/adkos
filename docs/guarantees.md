@@ -329,13 +329,15 @@ the shared check once instead of every scenario.
   report:
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
   `scenario saves_the_report_without_an_iommu_in_test_mode`.
-- The report's summary holds only the keys each section allows, and its
+- The report's summary holds only the keys each section allows; its
   header takes the machine only from the kernel's own lines, never from a
-  line a program wrote:
+  line a program wrote, and its USB devices only known words of the `xhci`
+  drivers' lines, never what a device wrote:
   `libs/report/src/tests.rs::a_section_holds_only_the_keys_it_allows`,
   `libs/report/src/tests.rs::takes_the_header_only_from_the_kernels_own_lines`,
   `libs/report/src/tests.rs::a_value_keeps_only_one_line_of_printable_ascii`,
-  `libs/report/src/tests.rs::a_device_section_takes_only_pci_addresses`.
+  `libs/report/src/tests.rs::a_device_section_takes_only_pci_addresses`,
+  `libs/report/src/tests.rs::describes_each_usb_controller_and_device_from_its_drivers_lines_alone`.
 - Only test mode makes the serial port a full console: outside it, what
   programs write never reaches the serial port, which shows the kernel's
   own messages alone, and `input` gets neither its ports nor its interrupt,

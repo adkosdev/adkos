@@ -447,14 +447,25 @@ them, never from a line a program wrote. `[checks]` gives each check as
 by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
-driver and DMA lines. `[missing]` gives each function without a driver
+driver and DMA lines. `[usb]` gives each USB
+controller, keyed by its address, with its ports, interface version,
+scratchpad pages, whether it has an interrupt and whether its stick has a
+reports zone (`reports-zone=yes|no`), and each device on its ports, keyed
+by the address, `/` and the port (`00:14.0/5.2`), with its speed, ids,
+class and interfaces and what the driver made of it (`use=hub ports=<n>`,
+`keyboard`, `storage` or `none`), or the stage at which it was skipped,
+put first so that a value cut at 96 bytes keeps it
+(`adkos_report::usb`). It reads only the lines of the processes the kernel
+names as `xhci` drivers and keeps only known words of them, so nothing a
+device wrote, such as its serial number or the first sector of a stick, is
+taken. `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
 open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header and the totals, a check's name for the checks, a
-PCI address for the devices), and a value only printable ASCII,
+PCI address for the devices, the address and a port for the USB devices), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary
@@ -472,7 +483,8 @@ no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
 none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), adds the report to the zone of the first channel whose driver serves one,
+most), builds the summary from that log, so it lists what the drivers said
+after the checks (from the log it read first when that fails), adds the report to the zone of the first channel whose driver serves one,
 with the log's lines from the shell left out, since they can hold what its
 user was shown, such as a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
@@ -1189,7 +1201,18 @@ every keyboard without knowing where they come from. The driver:
   arrows, home, end and delete as VT sequences, as `input` sends them).
 
 It sleeps on its interrupt between events, or polls every 10 ms when it
-was given none. The `types_on_a_usb_keyboard`
+was given none. It logs, so a test mode report can say what each controller found:
+`xhci ok ports=<n> version=<x.yy> scratchpad=<pages> interrupts=yes|no`
+once the controller runs; for every device it addresses, `xhci device
+port=<port> speed=low|full|high|super|super-plus id=<vendor>:<product>
+class=<class> interfaces=<class>.<subclass>.<protocol>` for up to three
+interfaces (each one's first alternate setting, as many as fit the line), the port being the root port and each hub port below it, as
+`5.2`; then what it made of it, `xhci hub`, `xhci keyboard`, `xhci storage`
+or `xhci unused port=<port>`; and for a device it could not set up, `xhci
+port=<port> skipped at <stage>: <error> code=<completion code>`, the stage
+being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
+`storage` or, for a hub's port, `hub port`, and the code that of the last
+transfer or command the controller failed (0 for none). The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
