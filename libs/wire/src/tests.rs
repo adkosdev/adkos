@@ -115,6 +115,28 @@ fn text_and_bytes_carry_their_length_and_respect_the_maximum() {
 }
 
 #[test]
+fn refs_are_sixty_four_bytes_with_no_length() {
+    let digest: [u8; REF_SIZE] = core::array::from_fn(|index| u8::try_from(index).unwrap());
+    let mut bytes = [0; REF_SIZE + 1];
+    assert_eq!(
+        encode(&Ref::<u8>::new(digest), 1, &mut bytes, &mut []),
+        Ok((REF_SIZE, 0))
+    );
+    assert_eq!(bytes[..REF_SIZE], digest);
+    let decoded: Ref<u8> = decode(&bytes[..REF_SIZE], &[], 1).unwrap();
+    assert_eq!(decoded.digest(), &digest);
+    assert_eq!(
+        decode::<Ref<u8>>(&bytes[..REF_SIZE - 1], &[], 1),
+        Err(Error::Short)
+    );
+    assert_eq!(decode::<Ref<u8>>(&bytes, &[], 1), Err(Error::Trailing));
+    assert_eq!(
+        encode(&Ref::<u8>::default(), 1, &mut [0; REF_SIZE - 1], &mut []),
+        Err(Error::Full)
+    );
+}
+
+#[test]
 fn lists_keep_items_inline_up_to_their_maximum() {
     let list = List::<u16, 3>::from_slice(&[1, 2]).unwrap();
     assert_eq!(list.as_slice(), [1, 2]);

@@ -18,6 +18,8 @@ pub mod power_source;
 pub mod process;
 #[cfg(test)]
 pub mod sample;
+#[cfg(test)]
+pub mod sample_document;
 pub mod screen;
 pub mod sensor;
 pub mod serial;

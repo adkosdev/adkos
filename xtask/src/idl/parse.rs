@@ -86,6 +86,8 @@ pub enum Type {
     Bytes(Size),
     List(Box<Type>, Size),
     Handle,
+    /// `ref<T>`: the SHA-512 of a record of the struct `T`.
+    Ref(String),
     Named(String),
     Optional(Box<Type>),
 }
@@ -173,7 +175,8 @@ pub enum Decl {
 pub struct Protocol {
     pub docs: Vec<String>,
     pub name: String,
-    pub id: u64,
+    /// `None` for a format: records that travel outside messages.
+    pub id: Option<u64>,
     pub since: u64,
     pub decls: Vec<Decl>,
     pub at: Position,
@@ -379,15 +382,20 @@ impl Parser {
     fn protocol(&mut self) -> Result<Protocol, Error> {
         let docs = self.docs();
         let at = self.at();
-        if !self.keyword("protocol") {
-            return Err(self.unexpected("`protocol`"));
+        let format = self.keyword("format");
+        if !format && !self.keyword("protocol") {
+            return Err(self.unexpected("`protocol` or `format`"));
         }
         let name = self.word()?;
-        self.expect("=")?;
-        let id = self.number()?;
+        let id = if format {
+            None
+        } else {
+            self.expect("=")?;
+            Some(self.number()?)
+        };
         let since = self
             .since()?
-            .ok_or_else(|| self.unexpected("`@since(<level>)` on the protocol"))?;
+            .ok_or_else(|| self.unexpected("`@since(<level>)` after the name"))?;
         self.expect("{")?;
         let mut decls = Vec::new();
         while !self.eat("}") {
@@ -616,6 +624,12 @@ impl Parser {
                 Type::List(Box::new(item), size)
             }
             "handle" => Type::Handle,
+            "ref" => {
+                self.expect("<")?;
+                let target = self.word()?;
+                self.expect(">")?;
+                Type::Ref(target)
+            }
             _ => Scalar::from_name(&word).map_or(Type::Named(word), Type::Scalar),
         };
         if self.eat("?") {

@@ -56,6 +56,7 @@ no padding and no alignment.
 | `union`        | ordinal `u32` of the variant, then its value                    |
 | `struct`       | its fields in order                                             |
 | `handle`       | index `u32` in the message's handles                            |
+| `ref<T>`       | 64 bytes, no length: the SHA-512 of a record of the struct `T`  |
 
 Handle indices count up from 0 in the order the handles appear in the body,
 and every handle sent must appear exactly once. So each value has exactly one
@@ -67,6 +68,17 @@ same bytes, which the fuzzer checks.
 Every container has a maximum, and the generator refuses a message whose
 largest value would not fit in 4080 bytes, so a decoder never allocates on the
 peer's word. Larger data moves through lanes or shared memory.
+
+## Records
+
+A record is a body that travels outside a message, such as a signed
+document or one of its parts: the same encoding as a body, with no header and
+no handles, at most 4080 bytes, read at the level of the document it belongs
+to. A record names another by `ref<T>`, the SHA-512 of that record's bytes,
+and the field says which struct the named record is, so a reader decodes it as
+that type and no other, after checking its hash. Records are declared in a
+`format` instead of a `protocol` (below), and the generator refuses one whose
+largest value would not fit in 4080 bytes, as it does for a message.
 
 ## Levels
 
@@ -147,6 +159,22 @@ those that move handles, travel only on the channel. The generator adds
 `LANE`, the listed ordinals, and `on_lane(method)`, which a server uses to
 refuse the rest when they arrive on the lane.
 
+A `format` declares records, with a name and a first level but no
+identifier, since nothing in a header names it:
+
+```
+/// What the format is for.
+format sample_document @since(1) {
+    struct Page { name: string<8>; size: u64; }
+    struct Root { level: u32; pages: vec<ref<Page>, 3>; }
+}
+```
+
+It holds constants, enums, bits, structs and unions, never methods, events or
+a lane, and no field may hold a handle. A `ref<T>` names a struct declared
+above it in the same file, and only a format's records hold one. A record's
+hash is that of its bytes at its document's level.
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -163,6 +191,15 @@ header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/proto/sample.adl` uses every feature and is compiled only for tests.
+
+A format's module has `SINCE` and one type per declaration, and nothing else:
+a record is written with `adkos_wire::encode` and read with
+`adkos_wire::decode`, both with no handles. Each struct implements
+`adkos_wire::Record` (on `Name<'static>` when it borrows), whose `Value<'a>`
+is the struct decoded from bytes that live for `'a`, and a `ref<T>` field is
+an `adkos_wire::Ref<T>`, whose type parameter only names the struct to decode
+the record as. `libs/proto/sample_document.adl` uses every feature of a format
+and is compiled only for tests.
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 
