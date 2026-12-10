@@ -49,11 +49,10 @@ exclude_re = [
     # silent change, which cargo mutants can only report as a timeout.
     "^kernel/src/process/launch\\.rs:\\d+:24: delete ! in System::launch$",
     "^kernel/src/process/launch\\.rs:\\d+:60: delete ! in System::launch$",
-    # Loops that then never advance: the scopes never end, a device entry
-    # takes no bytes, or a fill copies nothing into each frame.
+    # Loops that then never advance: the scopes never end, or a device entry
+    # takes no bytes.
     "^libs/acpi/src/lib\\.rs:\\d+:9: replace <impl Iterator for Scopes<'a>>::next -> Option<Self::Item> with Some\\(Default::default\\(\\)\\)$",
     "^libs/acpi/src/lib\\.rs:\\d+:5: replace device_entry_len -> usize with 0$",
-    "^kernel/src/process\\.rs:\\d+:25: replace % with \\+ in fill$",
     # Expiry mutants that sweep on every call: the handle tests catch them
     # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
     "^kernel/src/process\\.rs:\\d+:9: replace System::next_expiry -> u64 with [01]$",
