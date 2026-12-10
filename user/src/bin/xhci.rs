@@ -114,10 +114,11 @@ const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
-/// The speeds a port reports for a full-speed and a high-speed device; the
-/// faster ones are above them.
+/// The speeds a port reports for a full-speed, a high-speed and a
+/// USB 3 device; faster USB 3 speeds are above them.
 const FULL_SPEED: u32 = 1;
 const HIGH_SPEED: u32 = 3;
+const SUPER_SPEED: u32 = 4;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_EVENT: u32 = 33;
 const CYCLE: u32 = 1;
@@ -139,6 +140,8 @@ const GET_DESCRIPTOR: u64 = 0x0680;
 const DEVICE: u64 = 0x0100;
 const CONFIGURATION: u64 = 0x0200;
 const HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2900 << 16;
+const SUPERSPEED_HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2a00 << 16;
+const SET_HUB_DEPTH: u64 = 0x0c20;
 const SET_CONFIGURATION: u64 = 0x0900;
 const SET_PROTOCOL: u64 = 0x0b21;
 const SET_IDLE: u64 = 0x0a21;
@@ -899,15 +902,29 @@ impl Controller {
         Ok(())
     }
 
+    /// Sets up the hub `device` and powers its ports. A USB 3 hub
+    /// reads its own descriptor and is told its depth, its place in the
+    /// route string of the devices below it.
     fn hub(&mut self, device: usize, configuration: u8) -> Result<u8, Error> {
-        self.request(device, HUB_DESCRIPTOR, 9)?;
-        let descriptor = self.memory.read::<9>(DATA_AT).ok_or(Error::BadAddress)?;
+        let place = self.device(device)?.place;
+        let superspeed = place.speed >= SUPER_SPEED;
+        let (request, length) = if superspeed {
+            (SUPERSPEED_HUB_DESCRIPTOR, 12)
+        } else {
+            (HUB_DESCRIPTOR, 9)
+        };
+        self.request(device, request, length)?;
+        let descriptor = self.memory.read::<12>(DATA_AT).ok_or(Error::BadAddress)?;
         let (ports, power, think) = hub_ports(&descriptor).ok_or(Error::NotFound)?;
         self.request(
             device,
             SET_CONFIGURATION | u64::from(configuration) << 16,
             0,
         )?;
+        if superspeed {
+            let depth = u64::from(place.depth) << 16;
+            self.request(device, SET_HUB_DEPTH | depth, 0)?;
+        }
         let entry = self.device_mut(device)?;
         if entry.place.speed == HIGH_SPEED {
             entry.place.translator |= u32::from(think) << 16;
@@ -970,7 +987,11 @@ impl Controller {
             self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
         }
         sleep(RECOVERY_MS);
-        let speed = port_speed(status);
+        let speed = if parent.speed >= SUPER_SPEED {
+            SUPER_SPEED
+        } else {
+            port_speed(status)
+        };
         let translator = if parent.speed == HIGH_SPEED && speed < HIGH_SPEED {
             self.device(device)?.slot | u32::from(port) << 8
         } else {

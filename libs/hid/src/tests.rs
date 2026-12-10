@@ -165,6 +165,13 @@ fn hub_descriptors_and_port_speeds_are_read() {
     );
     assert_eq!(hub_ports(&[9, 0x21, 4, 0, 0, 1, 0]), None);
     assert_eq!(hub_ports(&[3, 0x29, 4]), None);
+    let superspeed = [12, 0x2a, 4, 0x60, 0, 50, 0, 0, 0, 0, 0, 0];
+    assert_eq!(hub_ports(&superspeed), Some((4, 50, 0)));
+    assert_eq!(
+        hub_ports(&[12, 0x2a, 200, 0, 0, 1, 0, 0, 0, 0, 0, 0]).map(|hub| hub.0),
+        Some(MAX_HUB_PORTS)
+    );
+    assert_eq!(hub_ports(&[9, 0x2a, 4, 0, 0, 1, 0, 0, 0]), None);
     assert_eq!(
         (port_speed(0x0303), port_speed(0x0503), port_speed(0x0103)),
         (2, 3, 1)

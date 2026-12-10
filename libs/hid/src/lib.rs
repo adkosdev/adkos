@@ -151,6 +151,7 @@ pub const STATUS: usize = 13;
 const BLOCK_SIGNATURE: u32 = 0x4342_5355;
 const STATUS_SIGNATURE: u32 = 0x5342_5355;
 const HUB_DESCRIPTOR: u8 = 0x29;
+const SUPERSPEED_HUB_DESCRIPTOR: u8 = 0x2a;
 pub const MAX_HUB_PORTS: u8 = 15;
 const PORT_LOW_SPEED: u16 = 1 << 9;
 const PORT_HIGH_SPEED: u16 = 1 << 10;
@@ -282,11 +283,18 @@ fn block_command(operation: u8, block: u32, count: u16) -> [u8; 10] {
     [operation, 0, a, b, c, d, 0, high, low, 0]
 }
 
+/// A hub's ports (at most [`MAX_HUB_PORTS`]), the time its ports take to
+/// power on (in 2 ms units) and its transaction translator's think time
+/// (bits 6:5 of its characteristics), from its USB 2.0 hub descriptor or
+/// its USB 3 hub descriptor, which has no translator.
 #[must_use]
 pub fn hub_ports(descriptor: &[u8]) -> Option<(u8, u8, u8)> {
     match *descriptor {
         [len, HUB_DESCRIPTOR, ports, characteristics, _, power, ..] if len >= 7 => {
             Some((ports.min(MAX_HUB_PORTS), power, characteristics >> 5 & 3))
+        }
+        [len, SUPERSPEED_HUB_DESCRIPTOR, ports, _, _, power, ..] if len >= 12 => {
+            Some((ports.min(MAX_HUB_PORTS), power, 0))
         }
         _ => None,
     }

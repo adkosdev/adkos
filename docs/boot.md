@@ -1264,8 +1264,14 @@ expects both driven, waits for `xhci keyboard port=` from the second, types
 `get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
 and the shell's echo of the line.
 
-Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
-keyboard found is used), and bulk-only
+Hubs are enumerated (five tiers, eight devices; the first keyboard found
+is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
+USB 3 hub descriptor and tells their depth (SET_HUB_DEPTH), the place their
+port takes in the route string of the devices below them. A device below a
+USB 3 hub is addressed with the SuperSpeed speed id even when it runs
+faster, since such a hub reports a faster port only in its extended port
+status. No scenario runs a USB 3 hub, because QEMU's hub is USB 1.1; the
+descriptor is tested on the host (`libs/hid`). Bulk-only
 mass storage is probed: the driver reads its capacity and first sector, but
 nothing mounts it yet. With `selftest` the driver also serves the stick's
 reports zone ([Self-test](#self-test)), reading and writing it with SCSI
@@ -1273,7 +1279,7 @@ READ (10), WRITE (10) and SYNCHRONIZE CACHE (10) between keyboard events.
 The `reads_usb_storage_behind_a_hub` scenario puts a keyboard and a disk
 behind a hub and expects both.
 
-Not done yet: SuperSpeed hubs, mounting mass storage, other HID devices,
+Not done yet: mounting mass storage, other HID devices,
 key repeat, and keyboards that only speak the report protocol.
 
 ## File system
