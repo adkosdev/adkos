@@ -37,6 +37,12 @@ schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
+The queue also runs cargo mutants on the lines the queued change touches in
+the files of `.cargo/mutants.toml` (`cargo mutants --in-diff <diff>`), so a
+change whose tests miss a mutant, or let one hang, stops before it merges and
+not the night after. A change that touches none of those lines has no mutants
+and passes at once.
+
 Kani checks a crate's harnesses at once, one per core, on a runner with
 16 GB, so each harness keeps its unwinding bound as low as its loops need: a
 bound of 40 on the ring's harnesses once took about 10 GB for one of them and
