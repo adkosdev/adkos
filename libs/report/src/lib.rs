@@ -365,6 +365,7 @@ impl Change<'_> {
         let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
         match (self.section, number(self.before), number(self.after)) {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
+            ("verdict", _, _) if self.key == "dma-refused" => self.before.is_none(),
             ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after))
