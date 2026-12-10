@@ -3,18 +3,14 @@
 //! microcode revision and what the firmware did to virtualization. No
 //! register that differs between two units of one model is logged.
 
-use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
 use core::fmt;
 
-use super::{read_msr, write_msr};
+use super::{AMD_VENDOR, HYGON_VENDOR, HYPERVISOR, INTEL_VENDOR, read_msr, write_msr};
 
 const EXTENDED: u32 = 0x8000_0000;
-const INTEL: [u32; 3] = [0x756e_6547, 0x4965_6e69, 0x6c65_746e];
-const AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
-const HYGON: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
 /// CPUID leaf 1, ECX.
 const VMX: u32 = 1 << 5;
-const HYPERVISOR: u32 = 1 << 31;
 /// CPUID leaf `0x8000_0001`, ECX.
 const SVM: u32 = 1 << 2;
 /// `IA32_BIOS_SIGN_ID` on Intel, `PATCH_LEVEL` on AMD.
@@ -32,56 +28,55 @@ const SECONDARY_CONTROLS: u64 = 1 << 63;
 const VM_CR: u32 = 0xc001_0114;
 const SVM_DISABLED: u64 = 1 << 4;
 
+/// Picks the registers to log from a CPUID leaf.
+type Pick = fn(CpuidResult) -> [u32; 3];
+
+/// The CPUID leaves logged, each with the registers a report decodes, in
+/// that order: the vendor string; the signature and features; structured
+/// features; extended features; invariant TSC; SVM features. A leaf above
+/// the highest of its range, which leaf 0 or `0x8000_0000` gives, is zeros.
+const LEAVES: [(u32, Pick); 6] = [
+    (0, |leaf| [leaf.ebx, leaf.edx, leaf.ecx]),
+    (1, |leaf| [leaf.eax, leaf.ecx, 0]),
+    (7, |leaf| [leaf.ebx, leaf.ecx, leaf.edx]),
+    (EXTENDED + 1, |leaf| [leaf.ecx, leaf.edx, 0]),
+    (EXTENDED + 7, |leaf| [leaf.edx, 0, 0]),
+    (EXTENDED + 0xa, |leaf| [leaf.edx, 0, 0]),
+];
+
 /// This processor's description, as `x86_64` and `<leaf>=<registers>`
-/// words in hexadecimal, then `msr=<microcode>,<virtualization off>,<VMX
-/// secondary controls>` on bare metal or `msr=none`.
+/// words in hexadecimal, zeros for a leaf it lacks, then `msr=<microcode>,
+/// <virtualization off>,<VMX secondary controls>` on bare metal or
+/// `msr=none`. Run on the boot processor only.
 pub fn processor() -> impl fmt::Display {
-    Processor
+    let registers = LEAVES.map(|(leaf, pick)| {
+        let present = __cpuid(leaf & EXTENDED).eax >= leaf;
+        let words = present.then(|| pick(__cpuid_count(leaf, 0)));
+        (leaf, words.unwrap_or_default())
+    });
+    let [(_, leaf_0), (_, leaf_1), _, (_, extended_1), ..] = registers;
+    let [vendor, features, extended] = [leaf_0[0], leaf_1[1], extended_1[0]];
+    let bare_metal = features & HYPERVISOR == 0;
+    let msr = match vendor {
+        INTEL_VENDOR if bare_metal => Some(intel(features & VMX != 0)),
+        AMD_VENDOR | HYGON_VENDOR if bare_metal => Some(amd(extended & SVM != 0)),
+        _ => None,
+    };
+    Processor { registers, msr }
 }
 
-struct Processor;
+struct Processor {
+    registers: [(u32, [u32; 3]); 6],
+    msr: Option<[u64; 3]>,
+}
 
 impl fmt::Display for Processor {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let leaf_0 = __cpuid(0);
-        let leaf_1 = __cpuid(1);
-        let leaf_7 = (leaf_0.eax >= 7).then(|| __cpuid_count(7, 0));
-        let highest = __cpuid(EXTENDED).eax;
-        let extended = |leaf: u32| (highest >= leaf).then(|| __cpuid(leaf));
-        let extended_1 = extended(0x8000_0001);
-        let words = [
-            ("0", [leaf_0.ebx, leaf_0.edx, leaf_0.ecx]),
-            ("1", [leaf_1.eax, leaf_1.ecx, 0]),
-            (
-                "7",
-                leaf_7.map_or([0; 3], |leaf| [leaf.ebx, leaf.ecx, leaf.edx]),
-            ),
-            (
-                "80000001",
-                extended_1.map_or([0; 3], |leaf| [leaf.ecx, leaf.edx, 0]),
-            ),
-            (
-                "80000007",
-                [extended(0x8000_0007).map_or(0, |leaf| leaf.edx), 0, 0],
-            ),
-            (
-                "8000000a",
-                [extended(0x8000_000a).map_or(0, |leaf| leaf.edx), 0, 0],
-            ),
-        ];
         out.write_str("x86_64")?;
-        for (leaf, [first, second, third]) in words {
-            write!(out, " {leaf}={first:#x},{second:#x},{third:#x}")?;
+        for (leaf, [first, second, third]) in self.registers {
+            write!(out, " {leaf:x}={first:#x},{second:#x},{third:#x}")?;
         }
-        let vendor = [leaf_0.ebx, leaf_0.edx, leaf_0.ecx];
-        let bare_metal = leaf_1.ecx & HYPERVISOR == 0;
-        let svm = extended_1.is_some_and(|leaf| leaf.ecx & SVM != 0);
-        let metal = match vendor {
-            INTEL if bare_metal => Some(intel(leaf_1.ecx & VMX != 0)),
-            AMD | HYGON if bare_metal => Some(amd(svm)),
-            _ => None,
-        };
-        match metal {
+        match self.msr {
             Some([microcode, off, secondary]) => {
                 write!(out, " msr={microcode:#x},{off:#x},{secondary:#x}")
             }

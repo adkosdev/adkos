@@ -60,9 +60,12 @@ const PAGE_ATTRIBUTE_TABLE: u32 = 0x277;
 const PAGE_ATTRIBUTES: u64 = 0x0007_0406_0007_0106;
 const EFER: u32 = 0xc000_0080;
 /// The first four bytes of the CPU vendor string, in EBX of CPUID leaf 0:
-/// "Genu" and "Auth".
+/// "Genu", "Auth" and "Hygo".
 const INTEL_VENDOR: u32 = 0x756e_6547;
 const AMD_VENDOR: u32 = 0x6874_7541;
+const HYGON_VENDOR: u32 = 0x6f67_7948;
+/// CPUID leaf 1, ECX: set when running under a hypervisor.
+const HYPERVISOR: u32 = 1 << 31;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
 const INTERRUPT_FLAG: u64 = 1 << 9;
 

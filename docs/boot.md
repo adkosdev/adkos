@@ -27,12 +27,13 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    top of its log (`adkos: machine ...`, `adkos: firmware clock ...`), so a
    log says where and when it was taken. It also names the main board, from
    the Baseboard Information structure, and the processor, from its CPUID
-   brand string (`adkos: board ...`, `adkos: cpu ...`). The processor's
-   architecture layer then logs its raw registers after its name
+   brand string (`adkos: board ...`, `adkos: cpu ...`). Each architecture's
+   layer then logs the processor's raw registers after the architecture's
+   name, as `<name>=<number>,...` words in hexadecimal
    (`adkos: processor x86_64 <leaf>=<registers> ... msr=...`): on `x86_64`
    the CPUID leaves that say who made it, its family, model and stepping
-   and what it offers, and on bare metal with an Intel or AMD processor
-   the microcode revision, whether the firmware locked hardware
+   and what it offers, and on bare metal with an Intel, AMD or Hygon processor
+   the microcode revision, whether the firmware turned hardware
    virtualization off and which VMX controls may be set (`msr=none` under a
    hypervisor, whose values would not be the hardware's). No register that
    differs between two units of one model is logged. It also lists every PCI
@@ -457,10 +458,11 @@ them, never from a line a program wrote. `[checks]` gives each check as
 (such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
 `protections` (such as `nx`, `smep`, `smap`, `cet-ss`, `rdrand`) and
 `virt` (`vmx`, `ept`, `apicv`, `svm`, `npt`, `avic`, and `firmware-off`
-when the firmware locked it off), each `unknown` when the line does not
-tell it; an architecture without a decoder gives every key as `unknown`,
-so reports of all architectures have the same keys. `[devices]` gives each PCI function the kernel lists, keyed
-by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
+when the firmware turned it off), each `unknown` when the line does not
+tell it, never from a line a program wrote. Without the line, or for an
+architecture without a decoder, every key is `unknown`, so reports of all
+architectures have the same keys. `[devices]` gives each PCI function the
+kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
 driver and DMA lines. `[usb]` gives each USB

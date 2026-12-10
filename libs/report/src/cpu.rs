@@ -22,14 +22,13 @@ pub const CPU_KEYS: [&str; 8] = [
 const LINE: &str = "adkos: processor ";
 
 /// The processor's vendor, model, microcode and what it offers, from the
-/// kernel's own line in `log`, with every key of `CPU_KEYS`; none when the
-/// log has no such line.
+/// kernel's own line in `log`, with every key of `CPU_KEYS`, each `unknown`
+/// when the log has no such line. Lines that programs wrote are never read,
+/// since they start with `adkos: process`.
 #[must_use]
 pub fn cpu(log: &str) -> Vec<(&'static str, String)> {
-    let Some(line) = log.lines().find_map(|line| line.strip_prefix(LINE)) else {
-        return Vec::new();
-    };
-    let mut words = line.split(' ');
+    let line = log.lines().find_map(|line| line.strip_prefix(LINE));
+    let mut words = line.unwrap_or_default().split(' ');
     let decoded = match words.next() {
         Some("x86_64") => x86_64::decode(&Registers::read(words)),
         _ => Vec::new(),
@@ -188,9 +187,9 @@ mod x86_64 {
         ])
     }
 
-    /// Intel's VMX with EPT and APIC virtualization (virtual APIC accesses
-    /// and interrupt delivery), or AMD's SVM with nested paging and AVIC,
-    /// and `firmware-off` when the firmware locked it off. EPT, APIC
+    /// Intel's VMX with EPT and APIC virtualization (APIC-register
+    /// virtualization and virtual-interrupt delivery), or AMD's SVM with nested paging and AVIC,
+    /// and `firmware-off` when the firmware turned it off. EPT, APIC
     /// virtualization and `firmware-off` need the bare-metal registers.
     fn virtualization(registers: &Registers<'_>) -> String {
         let vmx = bit(registers.register("1", 1), 5);

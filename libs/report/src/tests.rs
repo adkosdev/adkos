@@ -472,9 +472,50 @@ fn under_a_hypervisor_the_microcode_is_unknown() {
 }
 
 #[test]
-fn an_architecture_without_a_decoder_gives_every_key_as_unknown() {
-    let fields = cpu("adkos: processor riscv64 misa=0x1\n");
-    assert_eq!(fields.len(), CPU_KEYS.len());
-    assert!(fields.iter().all(|(_, value)| value == "unknown"));
-    assert!(cpu("adkos: process 3 says adkos: processor x86_64\n").is_empty());
+fn an_architecture_without_a_decoder_or_a_line_gives_every_key_as_unknown() {
+    for log in [
+        "adkos: processor riscv64 misa=0x1\n",
+        "adkos: process 3 says adkos: processor x86_64 1=0xa06a4,0x0,0x0\n",
+    ] {
+        let fields = cpu(log);
+        assert_eq!(fields.len(), CPU_KEYS.len());
+        assert!(fields.iter().all(|(_, value)| value == "unknown"));
+    }
+}
+
+#[test]
+fn decodes_every_intel_feature_and_protection_and_firmware_off() {
+    let log = "adkos: processor x86_64 0=0x756e6547,0x49656e69,0x6c65746e \
+        1=0x906ea,0x42200020,0x0 7=0x201500a0,0x1028c,0x100000 \
+        80000001=0x0,0x100000,0x0 80000007=0x100,0x0,0x0 8000000a=0x0,0x0,0x0 \
+        msr=0xf4,0x1,0x0";
+    let fields = cpu(log);
+    for expected in [
+        ("family", "0x6"),
+        ("model", "0x9e"),
+        ("stepping", "0xa"),
+        ("microcode", "0xf4"),
+        (
+            "features",
+            "x2apic,invariant-tsc,aes-ni,vaes,sha,avx2,avx512f,la57",
+        ),
+        (
+            "protections",
+            "nx,smep,smap,umip,pku,cet-ss,cet-ibt,rdrand,rdseed",
+        ),
+        ("virt", "vmx,firmware-off"),
+    ] {
+        assert!(fields.contains(&(expected.0, String::from(expected.1))));
+    }
+}
+
+#[test]
+fn adds_the_extended_family_only_to_family_15() {
+    let hygon = "adkos: processor x86_64 0=0x6f677948,0x6e65476e,0x656e6975 1=0x900f02,0x0,0x0";
+    let fields = cpu(hygon);
+    assert!(fields.contains(&("vendor", String::from("hygon"))));
+    assert!(fields.contains(&("family", String::from("0x18"))));
+    let pentium = cpu("adkos: processor x86_64 1=0xff00543,0x0,0x0");
+    assert!(pentium.contains(&("family", String::from("0x5"))));
+    assert!(pentium.contains(&("model", String::from("0x4"))));
 }
