@@ -77,7 +77,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   Security comes from the base, not from the source: every capsule is isolated
   whatever its source, its permissions are shown in plain words before it is
   installed, every source signs with TUF roles and publishes in a transparency
-  log, a package without a proof of inclusion is refused
+  log, a package whose release or catalog lacks a proof of inclusion is refused
   ([updates](updates.md)), and an update must carry the publisher's key or its
   signed lineage. A source installs only its own capsules: never the base, nor
   another source's capsules. All sources form one catalogue, the same in the
@@ -93,16 +93,25 @@ system above the base, the same format on a server, a laptop and a kiosk.
   own. It skips the transparency log because it is never published; a source
   that republishes such software ships ordinary packages.
 - **Users**: a section per user may narrow, never widen, the rest of the
-  profile: the hours the machine may be used, which capsules may run, which
-  protocols and rights each may receive (so a tool loses only the parts it
-  reaches through them, such as the network, printing or a folder), the
-  network, and whether the user may install. The session enforces it when it
-  grants handles and starts capsules, so no capsule can skip it. One
+  profile: which capsules may run, which protocols and rights each may
+  receive (so a tool loses only the parts it reaches through them, such as
+  the network, printing or a folder), the network, and whether the user may
+  install. The session enforces it when it grants handles and starts
+  capsules, so no capsule can skip it. Rules that only some uses need, such
+  as the hours a child may use the machine, are extensions of this section,
+  each enforced by a rules capsule; the session checks that a running
+  capsule declares every extension marked critical, and stops otherwise, so
+  such a rule fails closed. One
   mechanism serves a family, a company and a kiosk; the screens to set it up
   are a capsule on top that others build, none installed by default, which only
   drafts the change: an owner confirms and signs it on the trusted path
   ([authority](authority.md)). Whoever sets the rules reads none of that
   user's data.
+- **Target**: the machines the profile applies to, each named by an
+  installation id drawn at random at setup and kept by `users`, independent
+  of the device phrase and the device key, so a new phrase leaves every
+  profile valid. The id leaves the machine only inside profiles its owners
+  sign.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
@@ -122,7 +131,17 @@ Manifests and profiles use the [wire format](wire.md) and are described in
 fuzzed and resting on the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
-level, and new fields are added at the end with a higher `@since`.
+level, and new fields are added at the end with a higher `@since`. A list
+that could overflow one body is a reference to records of its own. Every
+signed record of a capsule, profile, catalog or script travels in one signed
+envelope, `adkos-signed-1`, with a kind; only the signed formats checked
+before any wire decoder runs (`adkos-boot-3`, `adkos-keys-2`, `adkos-slot-2`
+and `adkos-program-1`) keep their own, with the same signature suites and a
+domain string of their own before the signed bytes
+([names and versions](naming.md#on-disk-and-signed-formats)). Disk and report
+formats are not signed records and are outside this rule. What a
+store shows about a capsule (icon, screenshots, categories) is an optional
+record that the base never requires.
 
 ## Session and launcher
 
@@ -221,8 +240,10 @@ inside the one base image.
   belong to, so an update writes the new release and the same set of drivers
   into the inactive slot, and a rollback returns to both at once.
 - When a device appears that no kept driver matches, the device manager looks
-  in the driver index of the current base release and then in the sources the
-  owner added. The first time, the person is asked on screen whether to look
+  in the driver index of the current base release and then in the catalogs of
+  the sources the owner added, which list every driver's match keys. When
+  several drivers match, the base decides which identifier wins, never a
+  driver, and a profile may narrow the devices a driver may claim. The first time, the person is asked on screen whether to look
   online, and the answer becomes a setting of the profile. The whole index is
   downloaded and matched on the machine, so no source learns which devices it
   has ([connections](architecture.md#connections-the-base-makes)).

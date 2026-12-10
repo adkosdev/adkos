@@ -51,6 +51,8 @@ key, is decided with the first edition that asks for it.
 Every format carries its own number in its magic or domain string,
 independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-2`, `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the
+envelope of capsule, profile, catalog and script records `adkos-signed-1`
+(planned, [capsules](capsules.md#encoding)), the
 USB stick's boot reports `adkos-report-1`, the
 encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`. A format is
 named by that number alone. A change that an older reader would misread takes

@@ -95,7 +95,10 @@ whose TPM changed but never one that was reset.
   security delay does for stolen devices. Replacing it rewraps the recovery
   slot and the machine-secret slot, derives a new device key and replaces its
   public half; a copy of the old header still opens with the old
-  phrase, so after a theft a new volume key is offered too.
+  phrase, so after a theft a new volume key is offered too. The installation
+  id that profiles and scripts name their machines by is random and kept by
+  `users`, so it outlives a new phrase and device key; only a reset of the
+  machine draws a new one.
 - Removing an account that holds data waits seven days by default, a period
   the profile may change: the account stays locked and its user cancels by
   logging in.

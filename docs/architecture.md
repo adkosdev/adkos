@@ -263,7 +263,7 @@ it only when its owner exports them by hand.
 | Name lookups (DNS) | A program that asks for a name; none at boot | The name asked for, to the server the DHCP lease names or the one set in `/net/dns` | Built |
 | Signed base and package updates | The update setting, on by default, as a background task | That the machine fetches the current release; the release index, proofs of the transparency log and blobs are the same files for everyone | Planned (item 11) |
 | Store catalog | Opening the store or installing a capsule | That the catalog is read; the catalog is fetched whole, page by page, never by name, and a capsule's screenshots and long text only when someone opens its page | Planned (item 27) |
-| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That the driver index is read; the whole index is fetched and the device is matched on the machine | Planned (item 15) |
+| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That a driver index or catalog is read; it is fetched whole and the device is matched on the machine | Planned (item 15) |
 | Network unlock of a disk | Only on a machine whose owner added a network slot, to the owner's own server | That this machine boots, to that server | Planned (item 10) |
 
 Staged rollout ([updates](updates.md#supply-chain)) is
