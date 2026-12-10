@@ -368,9 +368,10 @@ impl Tpm {
     /// [`adkos_tpm::WRITER_HANDLE`] when its public area, read before any
     /// use so a planted object never costs a lockout try, has the writer's
     /// name; otherwise the header's blob, loaded under the primary it pins
-    /// and made persistent for the next boots. The writer is used only on a
-    /// boot whose seal released its secret or that makes a new writer, so
-    /// that may evict another object at the handle. A TPM that keeps no
+    /// and made persistent for the next boots once the release index is
+    /// written only with it. The writer is used only on a boot whose seal
+    /// released its secret or that makes a new writer, so that may evict
+    /// another object at the handle. A TPM that keeps no
     /// persistent copy is told once on the console, and the blob serves.
     fn ready_writer(&mut self, key: &WriterKey) -> Result<ReadyKey, Failure> {
         if let Some(modulus) = self.persistent_writer(&key.name) {
@@ -385,7 +386,7 @@ impl Tpm {
         let ready = self.load_writer(key)?;
         if !self.persist_tried {
             self.persist_tried = true;
-            if let Err(failure) = self.persist(ready.handle) {
+            if let Err(failure) = self.persist(&key.name, ready.handle) {
                 let mut line = Text::<96>::new();
                 let _ = write!(
                     line,
@@ -443,9 +444,15 @@ impl Tpm {
         }
     }
 
-    /// Makes the loaded writer at `handle` persistent, evicting the object
-    /// another system left at its handle.
-    fn persist(&mut self, handle: u32) -> Result<(), Failure> {
+    /// Makes the loaded writer `name` at `handle` persistent, once the
+    /// release index is written only with it, evicting the object at its
+    /// handle: one another system left or this disk's earlier writer. The
+    /// check keeps a header naming some other key from evicting the writer.
+    fn persist(&mut self, name: &[u8], handle: u32) -> Result<(), Failure> {
+        let public = self.call(&adkos_tpm::read_release_public())?;
+        if adkos_tpm::release_written_by(&public, name) != Ok(true) {
+            return Err("not the release writer");
+        }
         let mut persisted = adkos_tpm::done(&self.call(&adkos_tpm::persist(handle))?);
         if persisted == Err(adkos_tpm::DEFINED) {
             adkos_tpm::done(&self.call(&adkos_tpm::evict())?).map_err(persist_refusal)?;

@@ -354,6 +354,33 @@ const COUNTER_READ: &str = concat!(
 );
 
 #[test]
+fn the_release_index_is_written_only_by_its_own_writer() {
+    let writer = [&[0, 0x0b][..], &[0x77; 32]].concat();
+    let other = [&[0, 0x0b][..], &[0x78; 32]].concat();
+    let answer = |public: &[u8]| {
+        let mut body = (public.len() as u16).to_be_bytes().to_vec();
+        body.extend_from_slice(public);
+        body.extend_from_slice(&release_name(&writer, false));
+        response(0, &body)
+    };
+    let public = release_public(&writer);
+    let mut written = public.clone();
+    written[6] |= 1 << 5;
+    assert_eq!(read_release_public(), hex("80010000000e000001690180ad01"));
+    assert_eq!(release_written_by(&answer(&public), &writer), Ok(true));
+    assert_eq!(release_written_by(&answer(&written), &writer), Ok(true));
+    assert_eq!(release_written_by(&answer(&public), &other), Ok(false));
+    assert_eq!(
+        release_written_by(&answer(&public[..6]), &writer),
+        Ok(false)
+    );
+    assert_eq!(
+        release_written_by(&response(0x18b, &[]), &writer),
+        Err(0x18b)
+    );
+}
+
+#[test]
 fn only_our_counter_is_genuine_and_its_value_is_read() {
     let public = |attributes: u32, size: u16| {
         let mut body = hex("000e0180ad00000b");

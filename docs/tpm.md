@@ -93,7 +93,9 @@ the key list version, then the floor, each a big-endian `u64`.
   boot after this change or after another system evicted it, `users` loads
   the header's blob and makes it persistent, evicting any other object at
   the handle; it does so only on a boot whose seal released its secret or
-  that makes a new writer. A TPM that refuses, such as one with no room
+  that makes a new writer, and only once the release index's public area
+  shows it is written with that key, so a header naming another key cannot
+  evict the writer (`reason=not the release writer`). A TPM that refuses, such as one with no room
   left (`users secure boot key not persistent reason=...`), is used with
   the blob as before and the seal is not affected; while it holds no
   persistent copy the attack on the blob works again (the release index

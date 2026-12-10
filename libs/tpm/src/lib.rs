@@ -129,6 +129,7 @@ const RELEASE_ATTRIBUTES: u32 = POLICY_WRITE | WRITE_ALL | OWNER_READ | NO_DA;
 pub const WRITER_HANDLE: u32 = 0x8102_ad01;
 const EVICT_CONTROL: u32 = 0x120;
 const READ_PUBLIC: u32 = 0x173;
+const NV_READ_PUBLIC: u32 = 0x169;
 /// `TPM_RC_NV_SPACE`: no room left for another persistent object.
 pub const NV_SPACE: u32 = 0x14b;
 /// `TPM_EO_EQ`: the index's bytes equal the operand.
@@ -891,7 +892,7 @@ pub fn define_counter() -> Vec<u8> {
 
 #[must_use]
 pub fn read_counter_public() -> Vec<u8> {
-    Command::new(false, 0x169).u32(COUNTER).finish()
+    Command::new(false, NV_READ_PUBLIC).u32(COUNTER).finish()
 }
 
 #[must_use]
@@ -1663,12 +1664,30 @@ fn kdfa(
 /// Checks that the index is our boot counter, defined as [`define_counter`]
 /// defines it, rather than an index someone else defined in its place.
 pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
+    index_is(response, &counter_public())
+}
+
+/// `TPM2_NV_ReadPublic` of the [`RELEASE`] index, which needs no auth value.
+#[must_use]
+pub fn read_release_public() -> Vec<u8> {
+    Command::new(false, NV_READ_PUBLIC).u32(RELEASE).finish()
+}
+
+/// Checks, from an answer to [`read_release_public`], that the [`RELEASE`]
+/// index is written only with `writer`, the name of a Secure Boot key.
+pub fn release_written_by(response: &[u8], writer: &[u8]) -> Result<bool, u32> {
+    index_is(response, &release_public(writer))
+}
+
+/// Checks that the public area in an answer to `TPM2_NV_ReadPublic` is
+/// `expected`, whether or not the index was written since.
+fn index_is(response: &[u8], expected: &[u8]) -> Result<bool, u32> {
     let mut public = Vec::from(body(response)?.sized().ok_or(MALFORMED)?);
     let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) else {
         return Ok(false);
     };
     *attributes = (u32::from_be_bytes(*attributes) & !WRITTEN).to_be_bytes();
-    Ok(public == counter_public())
+    Ok(public == expected)
 }
 
 /// The boot counter's value, once the response HMAC of `session` proves it
