@@ -670,7 +670,7 @@ fn devices_only_test_mode_gave_dma_are_named_without_changing_the_install_modes(
     assert!(
         fields[2]
             .1
-            .starts_with("03:00.3,03:00.4: no DMA outside test mode")
+            .starts_with("03:00.3,03:00.4: DMA only in test mode")
     );
 }
 
@@ -694,8 +694,31 @@ fn a_long_list_of_devices_without_dma_is_counted_to_fit() {
     assert!(
         fields[2]
             .1
-            .contains("00:00.0,00:01.0,00:02.0,00:03.0 and 16 more: ")
+            .contains("00:00.0,00:01.0,00:02.0 and 17 more: ")
     );
+}
+
+#[test]
+fn an_address_too_long_to_fit_is_only_counted() {
+    let address = "f".repeat(200);
+    let both = format!(
+        "{FIT}adkos: dma only in test mode for {address}\n\
+        adkos: dma only in test mode for 03:00.3\n"
+    );
+    let fields = verdict_of(&both, Some(true));
+    assert!(fields[2].1.starts_with("03:00.3 and 1 more: "));
+    let fields = verdict_of(
+        &format!("{FIT}adkos: dma only in test mode for {address}\n"),
+        None,
+    );
+    assert!(fields.last().unwrap().1.starts_with("1 devices: "));
+}
+
+#[test]
+fn devices_without_dma_are_not_named_when_the_iommu_misses_a_minimum() {
+    let log = "adkos: iommu units=0 active=no\nadkos: dma only in test mode for 03:00.3\n";
+    let fields = verdict_of(log, Some(true));
+    assert!(!keys(&fields).contains(&"dma-refused"));
 }
 
 #[test]

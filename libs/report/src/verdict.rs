@@ -1,8 +1,8 @@
 //! Whether the machine meets the minimums of the `strict` install mode and
 //! of `no-iommu`, as the installer checks them, and how to fix each one it
-//! misses, and the devices that `strict` leaves without DMA, from the kernel's own lines in a boot log and what the TPM
-//! answered. Lines that programs wrote are never read, since they start
-//! with `adkos: process`. Two minimums never reach a verdict: the loader
+//! misses, and the devices that `strict` leaves without DMA, from the
+//! kernel's own lines in a boot log and what the TPM answered. Lines that
+//! programs wrote are never read, since they start with `adkos: process`. Two minimums never reach a verdict: the loader
 //! refuses a CPU without no-execute pages, and the kernel stops before any
 //! program runs on a CPU whose microcode leaves it open.
 
@@ -22,11 +22,16 @@ pub const VERDICT_KEYS: [&str; 6] = [
 ];
 
 /// Why the devices under `dma-refused` get no DMA outside test mode.
-const SHARED_GROUP: &str = ": no DMA outside test mode (shared IOMMU group)";
+const SHARED_GROUP: &str = ": DMA only in test mode, shared IOMMU group";
 
 /// The most bytes of device addresses `dma-refused` names before it
 /// counts the rest, so that its value fits a report's 96 bytes.
-const LISTED: usize = 32;
+const LISTED: usize = 23;
+
+/// The longest count of the devices `dma-refused` does not name.
+const MOST_UNLISTED: &str = " and 18446744073709551615 more";
+
+const _: () = assert!(LISTED + MOST_UNLISTED.len() + SHARED_GROUP.len() <= crate::MAX_VALUE);
 
 /// A minimum the machine misses, and how to fix it in at most 96 bytes, a
 /// report value's limit.
@@ -62,9 +67,10 @@ const TPM_SILENT: Miss = Miss {
 
 /// The verdict for the boot `log`, with `tpm_started` the TPM's answer to
 /// whether the firmware started it (`None` when it gave none): `strict` and
-/// `no-iommu` as `yes` or `no`, then each minimum missed with its fix, then
-/// under `dma-refused` the devices only test mode gave DMA, which `strict`
-/// leaves without it (their drivers then cannot start).
+/// `no-iommu` as `yes` or `no`, then each minimum missed with its fix, then,
+/// when the IOMMU misses none, under `dma-refused` the devices only test
+/// mode gave DMA, which `strict` leaves without it as they share an IOMMU
+/// group (their drivers then cannot start).
 /// `no-iommu` needs a machine whose firmware lists no IOMMU, as the
 /// installer refuses it on one that does.
 #[must_use]
@@ -90,30 +96,51 @@ pub fn verdict(log: &str, tpm_started: Option<bool>) -> Vec<(&'static str, Strin
             .chain(tpm_miss)
             .map(|miss| (miss.key, String::from(miss.fix))),
     );
-    fields.extend(dma_refused(log).map(|devices| ("dma-refused", devices)));
+    let refused = iommu_miss.is_none().then(|| dma_refused(log)).flatten();
+    fields.extend(refused.map(|devices| ("dma-refused", devices)));
     fields
 }
 
 /// The devices of the kernel's `adkos: dma only in test mode for` lines, as
-/// `00:14.0,03:00.3: why`, or `None` when there are none.
+/// `00:14.0,03:00.3: why`, or `None` when there are none. Devices past
+/// `LISTED` bytes, or too long to fit, are only counted.
 fn dma_refused(log: &str) -> Option<String> {
-    let mut devices = log
+    let devices = log
         .lines()
         .filter_map(|line| line.strip_prefix("adkos: dma only in test mode for "));
-    let mut listed = String::from(devices.next()?);
-    let mut more = 0_usize;
+    let mut listed = String::new();
+    let mut unlisted = 0_usize;
     for device in devices {
-        if listed.len().saturating_add(device.len()) < LISTED {
-            listed.push(',');
+        let comma = usize::from(!listed.is_empty());
+        let length = listed
+            .len()
+            .saturating_add(comma)
+            .saturating_add(device.len());
+        if length <= LISTED {
+            if comma == 1 {
+                listed.push(',');
+            }
             listed.push_str(device);
         } else {
-            more = more.saturating_add(1);
+            unlisted = unlisted.saturating_add(1);
         }
     }
-    if more > 0 {
-        let _ = write!(listed, " and {more} more");
+    let mut value = with_unlisted(listed, unlisted)?;
+    value.push_str(SHARED_GROUP);
+    Some(value)
+}
+
+/// The `listed` devices followed by how many were `unlisted`, or `None`
+/// when there are no devices at all.
+fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
+    match (listed.is_empty(), unlisted) {
+        (true, 0) => return None,
+        (true, _) => listed = alloc::format!("{unlisted} devices"),
+        (false, 0) => {}
+        (false, _) => {
+            let _ = write!(listed, " and {unlisted} more");
+        }
     }
-    listed.push_str(SHARED_GROUP);
     Some(listed)
 }
 
