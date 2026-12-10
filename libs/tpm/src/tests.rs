@@ -358,7 +358,8 @@ fn the_release_index_is_written_only_by_its_own_writer() {
     let writer = [&[0, 0x0b][..], &[0x77; 32]].concat();
     let other = [&[0, 0x0b][..], &[0x78; 32]].concat();
     let answer = |public: &[u8]| {
-        let mut body = (public.len() as u16).to_be_bytes().to_vec();
+        let size = u16::try_from(public.len()).unwrap();
+        let mut body = size.to_be_bytes().to_vec();
         body.extend_from_slice(public);
         body.extend_from_slice(&release_name(&writer, false));
         response(0, &body)
