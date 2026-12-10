@@ -443,8 +443,18 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 `secure-boot`, taken from the first of the kernel's own lines that give
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
-`time-ms`. A section takes only the keys it allows (`Section::allows`: a
-fixed list for the header and the totals, a check's name for the checks), and a value only printable ASCII,
+`time-ms`. `[devices]` gives each PCI function the kernel lists, keyed
+by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
+`bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
+with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
+driver and DMA lines. `[missing]` gives each function without a driver
+that needs one, with what the base offers for its kind: a base driver for
+the standard interface of its class that was not started for it, an open standard whose base driver is planned
+(roadmap item 20), a display shown through the firmware framebuffer, no
+open standard (a vendor's or the community's capsule), a legacy interface
+the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
+fixed list for the header and the totals, a check's name for the checks, a
+PCI address for the devices), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary
@@ -1074,6 +1084,11 @@ claim it as a BAR.
   off while it is sized and is turned on only once its BAR is claimed.
   Otherwise its decoding and bus mastering stay off, the kernel prints
   `registers refused` with its address, and the device gets no driver.
+- **Drivers.** Each device given a driver is logged as `adkos: driver
+  <name> for <bus>:<device>.<function> process=<id> isolated=yes|no`, where
+  `isolated` says whether the IOMMU gave it a domain of its own, and each
+  disk that test mode or a closed boot leaves off as `adkos: driver <name>
+  for <address> off`.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
   once an IOMMU has isolated it and interrupts are remapped; a machine
   without an IOMMU gives no driver DMA. Otherwise the kernel turns its bus

@@ -184,3 +184,110 @@ fn a_time_too_large_to_scale_still_compares() {
     };
     assert!(change.is_worse());
 }
+
+const DEVICES_LOG: &str = "adkos: pci 00:08.1 1022:15db class=0604\n\
+    adkos: pci 01:00.0 14a4:3500 class=0108\n\
+    adkos: pci 02:00.0 10ec:c822 class=0280\n\
+    adkos: pci 03:00.1 1022:15de class=0403\n\
+    adkos: pci 03:00.3 1022:15e0 class=0c03\n\
+    adkos: pci 03:00.4 1022:15e1 class=0c03\n\
+    adkos: process 9 says adkos: pci 09:00.0 1234:5678 class=0200\n\
+    adkos: driver nvme for 01:00.0 off\n\
+    adkos: driver xhci for 03:00.3 process=17 isolated=no\n\
+    adkos: dma only in test mode for 03:00.3\n\
+    adkos: process 9 says adkos: driver net for 02:00.0 process=15 isolated=yes\n";
+
+#[test]
+fn lists_each_device_with_its_driver_isolation_and_dma() {
+    let found = devices(DEVICES_LOG);
+    let described: Vec<(&str, String)> = found
+        .iter()
+        .map(|device| (device.address, device.describe()))
+        .collect();
+    assert_eq!(
+        described,
+        vec![
+            (
+                "00:08.1",
+                String::from("1022:15db class=0604 kind=bridge driver=none")
+            ),
+            (
+                "01:00.0",
+                String::from("14a4:3500 class=0108 kind=nvme driver=nvme off")
+            ),
+            (
+                "02:00.0",
+                String::from("10ec:c822 class=0280 kind=wireless driver=none")
+            ),
+            (
+                "03:00.1",
+                String::from("1022:15de class=0403 kind=hd-audio driver=none")
+            ),
+            (
+                "03:00.3",
+                String::from("1022:15e0 class=0c03 kind=usb driver=xhci isolated=no dma=test-only")
+            ),
+            (
+                "03:00.4",
+                String::from("1022:15e1 class=0c03 kind=usb driver=none")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn says_what_the_base_offers_for_each_device_without_a_driver() {
+    let missing: Vec<(&str, String)> = devices(DEVICES_LOG)
+        .iter()
+        .filter_map(|device| Some((device.address, device.missing()?)))
+        .collect();
+    assert_eq!(
+        missing,
+        vec![
+            (
+                "02:00.0",
+                String::from("wireless: no open standard, needs a vendor or community capsule")
+            ),
+            (
+                "03:00.1",
+                String::from("hd-audio: open standard, base driver planned (roadmap item 20)")
+            ),
+            (
+                "03:00.4",
+                String::from(
+                    "usb: a base driver serves its standard interface but was not started for it"
+                )
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_device_section_takes_only_pci_addresses() {
+    for (key, allowed) in [
+        ("03:00.3", true),
+        ("ff:1f.7", true),
+        ("03:00.30", false),
+        ("3:00.3", false),
+        ("03:0G.3", false),
+        ("03:00:3", false),
+        ("serial", false),
+        ("", false),
+    ] {
+        assert_eq!(Section::Devices.allows(key), allowed, "{key}");
+        assert_eq!(Section::Missing.allows(key), allowed, "{key}");
+    }
+}
+
+#[test]
+fn names_each_kind_by_its_pci_class_and_subclass() {
+    for (class, name) in [
+        (0x0104, "raid"),
+        (0x0107, "sas"),
+        (0x0c0a, "other"),
+        (0x0c03, "usb"),
+        (0x0403, "hd-audio"),
+    ] {
+        assert_eq!(kind(class).0, name, "{class:04x}");
+    }
+}
