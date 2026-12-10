@@ -216,6 +216,14 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::policy_or_matches_the_specification`,
   `libs/tpm/src/tests.rs::a_seal_during_a_raise_records_both_branches`,
   `xtask/src/scenarios.rs::opens_after_a_cut_raise`.
+- The release index's writer is kept as a persistent TPM object, checked
+  by the name its public area hashes to before each use, so a header whose
+  writer blob does not load, as a compromised `files` could store, no
+  longer stops a raise; with the object evicted too, the raise fails and
+  the index keeps its values:
+  `libs/tpm/src/tests.rs::the_writer_is_persisted_and_evicted_at_its_own_handle`,
+  `libs/tpm/src/tests.rs::a_persistent_writer_is_taken_only_by_the_name_its_public_area_hashes_to`,
+  `scenario raises_the_release_index_with_the_persistent_tpm_key`.
 - Programs are signed too, and an unsigned one is refused:
   `xtask/src/scenarios.rs::runs_programs`,
   `kernel/src/process/tests.rs::signed_programs_load_and_others_are_refused_and_audited`.
