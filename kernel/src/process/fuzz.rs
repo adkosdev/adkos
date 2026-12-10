@@ -99,8 +99,8 @@ impl UserAccess for Machine {
     fn held(&mut self) -> u64 {
         0
     }
-    fn blocked_dma(&mut self, _: Pci) -> Option<u64> {
-        None
+    fn blocked_dma(&mut self, _: Pci) -> Result<Option<u64>, Error> {
+        Ok(Some(0x8_0000))
     }
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
     fn map_heap(&mut self, _: u64) -> Option<u64> {
@@ -205,6 +205,15 @@ fn random_system_calls_never_panic_or_leak() {
     ] {
         system.grant(a, object, Rights::ALL);
     }
+    let device = Pci {
+        bus: 0,
+        device: 4,
+        function: 0,
+        vendor: 0x1b36,
+        id: 0x000d,
+        class: 0x0c03,
+    };
+    system.supervise(a, Some(device), 0);
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut machine = Machine {
         queue: vec![0; QUEUE_BYTES],
@@ -226,7 +235,7 @@ fn random_system_calls_never_panic_or_leak() {
         let arguments = [(); 4].map(|()| argument());
         match random.next() % 32 {
             0 => {
-                let number = random.next() % 26;
+                let number = random.next() % CALLS;
                 let _ = system.syscall(caller, &mut machine, number, arguments);
                 let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             }
@@ -237,7 +246,7 @@ fn random_system_calls_never_panic_or_leak() {
                     let at = head.wrapping_add(step) % queue::SLOTS;
                     let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                     machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % 26);
+                    machine.store(entry + 1, random.next() % CALLS);
                     for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
                         machine.store(entry + offset, value);
                     }

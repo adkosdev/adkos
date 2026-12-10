@@ -28,6 +28,7 @@ struct User {
     stuck_clock: bool,
     stray: u64,
     blocked: Vec<(Pci, u64)>,
+    no_iommu: bool,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -157,9 +158,12 @@ impl UserAccess for User {
         self.held
     }
 
-    fn blocked_dma(&mut self, device: Pci) -> Option<u64> {
-        let at = self.blocked.iter().position(|(from, _)| *from == device)?;
-        Some(self.blocked.remove(at).1)
+    fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
+        if self.no_iommu {
+            return Err(Error::NotFound);
+        }
+        let at = self.blocked.iter().position(|(from, _)| *from == device);
+        Ok(at.map(|at| self.blocked.remove(at).1))
     }
 
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
@@ -3532,4 +3536,28 @@ fn a_dma_handle_with_the_read_right_reads_its_own_devices_blocked_dma() {
         (8, 0xdead_0000u64.to_le_bytes().to_vec())
     );
     assert_eq!(read(&mut system, dma), (0, Vec::new()));
+}
+
+#[test]
+fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
+    let (mut system, mut user) = system();
+    let pci = Pci {
+        bus: 0,
+        device: 4,
+        function: 0,
+        vendor: 0x1b36,
+        id: 0x000d,
+        class: 0x0c03,
+    };
+    user.blocked = vec![(pci, 0x8_0000)];
+    let dma = system
+        .grant(A, Object::Dma, Rights::MAP.with(Rights::READ))
+        .unwrap();
+    system.supervise(A, Some(pci), 2);
+    let short = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 4]);
+    assert_eq!(short, Error::BadAddress.code());
+    assert_eq!(user.blocked, vec![(pci, 0x8_0000)]);
+    user.no_iommu = true;
+    let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
+    assert_eq!(unserved, Error::NotFound.code());
 }

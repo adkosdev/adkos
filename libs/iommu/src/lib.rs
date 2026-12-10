@@ -398,7 +398,7 @@ impl Iommu {
         if status & PRIMARY_FAULT == 0 {
             return None;
         }
-        let index = u64::from(status >> 8 & 0xff);
+        let index = u64::from(status >> 8 & 0xff).min(self.capability >> 40 & 0xff);
         let record = (self.capability >> 24 & 0x3ff)
             .saturating_add(index)
             .saturating_mul(16) as u32;

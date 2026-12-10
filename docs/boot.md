@@ -551,11 +551,12 @@ its DMA handle, which the kernel gives the read right in test mode alone,
 the next DMA of its device that the IOMMU logged as blocked
 (`adkos_user::blocked_dma`; the kernel reads the unit's fault log, VT-d or
 AMD-Vi, for the caller's device). It says `xhci iommu blocked-dma=yes` when
-the fault names that address, `elsewhere` when it names another, `no`
-without a fault within 200 ms (as without an IOMMU, where the fetch reads
-the first MiB, which holds nothing of the system), or `untested` when the
-controller did not reset, then resets the controller and starts it as in a
-normal boot.
+the fault names that address, `elsewhere` when it names another (QEMU's
+AMD-Vi logs address 0), `no` without a fault within 200 ms, or `untested`
+when the controller did not reset or no IOMMU serves it, without ringing,
+since the controller would then run whatever lies at that address; it
+first reads away the faults its device left before. It then resets the
+controller and starts it as in a normal boot.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`

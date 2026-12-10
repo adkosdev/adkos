@@ -42,6 +42,9 @@ const STRAY: u64 = 0x8_0000;
 /// How long the controller has to fetch from [`STRAY`] and the IOMMU to log
 /// it, in milliseconds.
 const STRAY_WAIT: u64 = 200;
+/// The most DMA of the controller blocked before the proof that
+/// [`iommu_cleared`] reads away.
+const STALE_FAULTS: usize = 16;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -541,10 +544,13 @@ impl Controller {
     /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
     /// the fetch: `yes` when it logged it at that address, `elsewhere` at
     /// another, `no` without a fault, `untested` when the controller did
-    /// not reset. [`Self::start`] resets the
-    /// controller again after it.
+    /// not reset or no IOMMU serves it, which leaves the command ring
+    /// unrung. [`Self::start`] resets the controller again after it.
     fn prove_blocked_dma(&mut self) {
-        let stopped = self.halt_and_reset().is_ok();
+        if self.halt_and_reset().is_err() || !iommu_cleared() {
+            say(format_args!("xhci iommu blocked-dma=untested"));
+            return;
+        }
         self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
         self.operational(COMMAND, RUN);
         self.doorbell(0, 0);
@@ -558,7 +564,6 @@ impl Controller {
         };
         self.operational(COMMAND, 0);
         let outcome = match blocked {
-            _ if !stopped => "untested",
             Some(STRAY) => "yes",
             Some(_) => "elsewhere",
             None => "no",
@@ -1515,6 +1520,14 @@ fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     let Skipped { stage, error, code } = skipped;
     let _ = write!(line, " skipped at {stage}: {error:?} code={code}");
     say_text(&line);
+}
+
+/// Whether an IOMMU serves the controller, once the DMA of it that the
+/// IOMMU blocked before, at most [`STALE_FAULTS`], is read away.
+fn iommu_cleared() -> bool {
+    (0..STALE_FAULTS)
+        .map_while(|_| blocked_dma(MEMORY).ok())
+        .any(|blocked| blocked.is_none())
 }
 
 fn say(line: core::fmt::Arguments<'_>) {

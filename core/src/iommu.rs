@@ -8,7 +8,7 @@ use core::ptr::with_exposed_provenance_mut;
 use alloc::vec::Vec;
 
 use adkos_iommu::{DmaRules, Hardware};
-use adkos_kernel::process::Pci;
+use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 
 use crate::arch::{self, IommuEngine as Engine};
@@ -406,17 +406,17 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
     owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
 
-/// The address of the next DMA of `pci` its unit blocked, reading at most
-/// [`MAX_FAULTS`] entries of the unit's fault log; those of other devices
-/// are dropped.
-pub fn blocked_dma(pci: &Pci) -> Option<u64> {
+/// The address of the next DMA of `pci` its unit blocked, if any, reading
+/// at most [`MAX_FAULTS`] entries of the unit's fault log; those of other
+/// devices are dropped. [`Error::NotFound`] when no unit serves `pci`.
+pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
     with_domain(pci, |engine, unit| {
         (0..MAX_FAULTS)
             .map_while(|_| engine.fault(unit))
             .find(|(from, _)| *from == source(pci))
             .map(|(_, address)| address)
     })
-    .flatten()
+    .ok_or(Error::NotFound)
 }
 
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {

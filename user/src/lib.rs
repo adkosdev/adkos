@@ -360,7 +360,8 @@ pub fn read_record(handle: u64, offset: u64, buffer: &mut [u8]) -> Result<usize,
 
 /// The address of the next DMA of the caller's device that its IOMMU
 /// blocked, read through the DMA `handle`, which needs the read right
-/// (granted in test mode only); `None` when there is none.
+/// (granted in test mode only); `None` when there is none, and
+/// `Error::NotFound` when no IOMMU serves the device.
 pub fn blocked_dma(handle: u64) -> Result<Option<u64>, Error> {
     let mut bytes = [0; 8];
     let read = read_record(handle, 0, &mut bytes)?;

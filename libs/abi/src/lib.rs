@@ -41,8 +41,8 @@ pub mod call {
     pub const FREE: u64 = 25;
     pub const FILL: u64 = 26;
     /// Copies bytes of a boot record from an offset, or through a DMA handle the
-    /// address of a blocked DMA; see `adkos_user::read_record` and
-    /// `adkos_user::blocked_dma`.
+    /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
+    /// `adkos_user::read_record` and `adkos_user::blocked_dma`.
     pub const READ: u64 = 27;
 }
 
