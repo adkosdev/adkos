@@ -17,6 +17,8 @@ mod slots;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use build::Profile;
 
@@ -672,20 +674,43 @@ fn host_triple(toolchain: &str) -> Result<String> {
 /// How long ci-full fuzzes each target.
 const SHORT_FUZZ_SECONDS: u32 = 10;
 
+/// Fuzzes every target for `seconds`, as many at a time as the machine has
+/// CPUs, since a libFuzzer run uses one. The targets are built first, in one
+/// cargo run, so that no job waits for another's build.
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
-    for target in FUZZ_TARGETS {
-        let mut fuzz = nightly_cargo(&toolchain);
-        fuzz.args(["fuzz", "run", "--target", &host, target])
+    run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
+        .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    thread::scope(|scope| {
+        let jobs: Vec<_> = (0..workers.min(FUZZ_TARGETS.len()))
+            .map(|_| scope.spawn(|| fuzz_targets_from(&next, &toolchain, &host, seconds)))
+            .collect();
+        jobs.into_iter()
+            .try_for_each(|job| job.join().map_err(|_| "a fuzz job panicked")?)
+    })
+}
+
+/// Takes targets from the shared list until none is left or one fails.
+fn fuzz_targets_from(next: &AtomicUsize, toolchain: &str, host: &str, seconds: u32) -> Result {
+    while let Some(target) = FUZZ_TARGETS.get(next.fetch_add(1, Ordering::Relaxed)) {
+        let mut fuzz = nightly_cargo(toolchain);
+        fuzz.args(["fuzz", "run", "--target", host, target])
             .args(inputs(target)?)
             .arg("--")
             .arg(format!("-max_total_time={seconds}"));
-        run(&mut fuzz).map_err(|error| {
-            format!("{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
-        })?;
+        run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
     }
     Ok(())
+}
+
+/// `error` with what fuzzing needs installed, in case a tool is missing.
+fn with_fuzz_hint(error: &dyn Error, toolchain: &str) -> String {
+    format!(
+        "{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}"
+    )
 }
 
 /// The input folders of `target`: the corpus that grows, which libFuzzer
