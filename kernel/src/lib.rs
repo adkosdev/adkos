@@ -935,10 +935,10 @@ fn grant_hardware(
     }
 }
 
-/// One line per PCI function, including a multi-function device's functions
-/// after a missing one, which no disk or network driver is offered yet: its
-/// address, vendor and device ids and class, so a boot log says which
-/// devices the machine has.
+/// One line per PCI function, with its address, vendor and device ids and
+/// class, so a boot log says which devices the machine has: those past a gap
+/// in a device's functions too, though no disk or network driver is offered
+/// them yet.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
         let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
