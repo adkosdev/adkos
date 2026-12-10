@@ -7,7 +7,7 @@ use adkos_proto::capsule::{
     ResourceKind, Selector,
 };
 
-use crate::{Error, ascending, check_pages, distinct};
+use crate::{Error, ascending, check_pages, distinct, strictly_ascending};
 
 /// The base address registers of a PCI function.
 const PCI_BARS: u8 = 6;
@@ -59,28 +59,14 @@ pub fn check_firmware(list: &FirmwareList<'_>) -> Result<(), Error> {
     {
         return Err(Error::Firmware);
     }
-    sorted_by_name(files.iter().map(|file| file.name.0))
+    strictly_ascending(files.iter().map(|file| file.name.0))
 }
 
 fn check_resources(resources: &[NamedResource<'_>]) -> Result<(), Error> {
     if !resources.iter().all(resource_holds) {
         return Err(Error::Resource);
     }
-    sorted_by_name(resources.iter().map(|resource| resource.name.0))
-}
-
-/// Names in ascending order of their bytes, none twice.
-fn sorted_by_name<'n>(mut names: impl Iterator<Item = &'n str>) -> Result<(), Error> {
-    let Some(mut previous) = names.next() else {
-        return Ok(());
-    };
-    for name in names {
-        if previous >= name {
-            return Err(Error::Order);
-        }
-        previous = name;
-    }
-    Ok(())
+    strictly_ascending(resources.iter().map(|resource| resource.name.0))
 }
 
 /// Not empty, and only visible ASCII: no space, control or other character
@@ -106,7 +92,7 @@ fn resource_holds(resource: &NamedResource<'_>) -> bool {
     }
 }
 
-fn can_match(each: &Match<'_>) -> bool {
+pub(crate) fn can_match(each: &Match<'_>) -> bool {
     match each {
         Match::PciId(id) => id.vendor != NO_PCI_VENDOR && id.revision_min <= id.revision_max,
         Match::PciClass(class) => {

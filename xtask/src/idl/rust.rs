@@ -36,6 +36,8 @@ pub fn camel(name: &str) -> String {
 /// Setter checks per generated test, so that no test function grows past
 /// Clippy's limit.
 const SETTERS_PER_TEST: usize = 8;
+/// Round trips per generated test, for the same reason.
+const ROUND_TRIPS_PER_TEST: usize = 80;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
@@ -778,14 +780,16 @@ impl Writer<'_> {
         let latest = self.latest();
         let _ = writeln!(
             self.out,
-            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    const LATEST: u32 = {latest};\n\n{ROUND_TRIP}\n    #[test]\n    fn every_value_round_trips_at_the_first_and_latest_level() {{\n        for level in [SINCE, LATEST] {{"
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    const LATEST: u32 = {latest};\n\n{ROUND_TRIP}"
         );
         let mut refused = String::new();
         let protocol = self.protocol;
+        let before = std::mem::take(&mut self.out);
         for decl in &protocol.decls {
             self.test_decl(decl, &mut refused);
         }
-        self.out.push_str("        }\n    }\n\n");
+        let trips = std::mem::replace(&mut self.out, before);
+        self.round_trip_tests(&trips);
         if refused.contains("later!") {
             self.out.push_str(LATER);
         }
@@ -811,6 +815,25 @@ impl Writer<'_> {
             );
         }
         self.out.push_str("}\n");
+    }
+
+    /// The round trips, in one test or, when they are too many for one
+    /// function, in tests of `ROUND_TRIPS_PER_TEST` each.
+    fn round_trip_tests(&mut self, trips: &str) {
+        let lines: Vec<&str> = trips.lines().collect();
+        let chunks: Vec<&[&str]> = lines.chunks(ROUND_TRIPS_PER_TEST).collect();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let suffix = if chunks.len() == 1 {
+                String::new()
+            } else {
+                format!("_{index}")
+            };
+            let _ = writeln!(
+                self.out,
+                "    #[test]\n    fn every_value_round_trips_at_the_first_and_latest_level{suffix}() {{\n        for level in [SINCE, LATEST] {{\n{}\n        }}\n    }}\n",
+                chunk.join("\n")
+            );
+        }
     }
 
     /// Round trips of one declaration into the test body, and what earlier

@@ -121,7 +121,7 @@ fixes the list of sources.
 ## Encoding
 
 Manifests and profiles use the [wire format](wire.md) and are described in
-`idl/` as formats (`idl/capsule.adl` holds the manifest), so the base gains no
+`idl/` as formats (`idl/capsule.adl` holds both), so the base gains no
 new parser and their decoders are the generated ones, fuzzed and resting on
 the Kani-checked `libs/wire`. `libs/capsule` checks what the encoding cannot:
 the identifier's spelling, which runtime suits which kind (`vm` only for a
@@ -133,8 +133,18 @@ one manifest has one hash. For a driver it also checks that every match can
 be met and has one encoding (a class match leaves out only bytes that are 0,
 ACPI and Devicetree identifiers are spelled as their standards spell them),
 that resources are sorted by name and their selectors suit their kind, and
-that the DMA limits agree. Every record fits one 4080-byte body; a profile is a
-signed list of records addressed by hash, as a package manifest lists blobs,
+that the DMA limits agree. For a profile it checks that it names one machine
+by the identifier made at installation and a version above 0, that exactly
+one capsule is the session root, that no protocol is routed twice to one
+client nor a client to itself, that publishers come only with a fixed list
+of stores, that an optional index is absent rather than empty, and that
+zone, channel and restart minute are ones a clock and an update can follow;
+the user section holds only what the session intersects
+(capsules, narrowing, network, installing) and rules the base does not apply
+itself, such as hours of use, as extensions a capsule serves, which refuse
+the session when marked critical and served by none, and a user's record
+narrows something, since one that narrows nothing means what no record
+does. Every record fits one 4080-byte body; a profile is a signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.
 
