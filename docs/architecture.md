@@ -99,7 +99,8 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
 
 - **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
-  and has a fallback.
+  and has a fallback. The CMOS real-time clock is never read: the loader
+  takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)).
 - **Ask the CPU.** Features such as x2APIC, invariant TSC or large pages are
   checked with CPUID before use; the system degrades instead of faulting. NX is
   required: W^X rests on it, so the loader refuses a CPU without it.
@@ -194,7 +195,7 @@ its vendor documents it for every guest. A standard found missing is added to th
 | USB | xHCI host (also DWC3 and other SoC controllers in host mode) plus USB classes: HID, mass storage (bulk-only and UAS), CDC (ACM, ECM, NCM, MBIM), RNDIS (Microsoft, documented), audio, video (UVC), CCID, Bluetooth HCI | Keyboards, mice, pen drives and USB 3 disks, serial consoles, network adapters and phone tethering, LTE and 5G modems, headsets, webcams, smart cards, Bluetooth adapters (many load vendor firmware) |
 | Security devices | FIDO2 (CTAP over USB HID), CCID smart cards, TPM through TIS (LPC, SPI) and CRB | Security keys, smart cards, discrete and firmware TPMs |
 | Input and sensors | USB HID, I2C-HID on the platform I2C controllers, HID over SPI, HID sensor usages | Keyboards, mice, laptop touchpads and touchscreens, accelerometers and light sensors |
-| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree; EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
+| Display | UEFI GOP framebuffer, and simple-framebuffer on Devicetree (VESA VBE needs a BIOS, which adkos never uses); EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
 | Network | virtio-net, ENA, MANA, gVNIC, netvsc, vmxnet3, USB CDC-ECM/NCM/MBIM and RNDIS | Servers, VMs, USB network adapters and phone tethering |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter and the embedded controller interface (power off, sleep, lid, buttons, fans, thermal, battery), ACPI CPPC and idle states, UEFI runtime services (reset, variables, clock, signed firmware updates through capsules), PSCI on ARM | Shutdown, reboot, firmware settings and updates, time, CPU frequency and power management on laptops and desktops |
