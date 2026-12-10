@@ -123,9 +123,11 @@ talks to each one through a class interface. Four layers, each depending only
 on the one below:
 
 1. **Architecture layer** (`core/src/arch/<arch>`): the only place with
-   CPU-specific code. It exposes one trait set for every architecture: CPU
-   bring-up and per-CPU state, page tables, interrupt controller, timers,
-   atomics and barriers, context switch, user entry and exit. Adding an
+   CPU-specific code. It exposes one trait set for every architecture
+   (planned, [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)): `Cpu`
+   (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
+   `Timer`, `Context` (context switch, user entry and exit, vector state),
+   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
    architecture means implementing these traits and nothing else.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns

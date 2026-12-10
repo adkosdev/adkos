@@ -151,8 +151,8 @@ would otherwise have to do twice:
 - Every architecture prepared: the memory map constants and the DMA barriers
   moved into each architecture's layer, `riscv64` added to the portable lint
   beside `aarch64`, and [architecture](architecture.md) updated. The layer
-  becomes the trait set that [architecture](architecture.md#hardware-model-generic-parts)
-  describes (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
+  becomes a trait set, written into
+  [architecture](architecture.md#hardware-model-generic-parts) (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt
   routing and chipset registers behind the `x86_64` layer alone; the
   kernel's `Platform` names devices by bus (PCI by segment and address, a
@@ -170,7 +170,8 @@ formats of the signed profile, key slots and updates of items 10 and 11, and
 the driver interfaces described below, with the capsule manifest of item 14
 that the driver manifest extends. Each
 format is reviewed by a reviewer other than its authors before it is frozen,
-and part A closes when all of them are frozen. A protocol that no driver in
+and part A closes when all of them are frozen and `aarch64` reaches the
+kernel log on QEMU `virt` (above). A protocol that no driver in
 QEMU serves yet (the full `display` and `compute`, `i2c`, `spi`, `gpio`) is
 written and reviewed in part A but stays at level 0 ([naming](naming.md))
 until its first driver has run it, so a flaw that only a driver reveals costs
@@ -181,20 +182,29 @@ in part B is a new format version, never an edit of a frozen one.
 **The stable ABI.** The system calls freeze in part A with the IDL, and
 some of today's choices would otherwise be carried forever. Before the
 freeze: calls 10 and 11 (`PORT_IN`, `PORT_OUT`) are retired for good and port
-I/O becomes two `x86_64`-only operations on a ports handle, in a range of
-numbers reserved per architecture; call 4 (`VERSION`) is retired the same way
-instead of changing its meaning; calls 28 and 29 are reserved for the direct
-`call` and `reply_receive` of item 12, which pass up to six registers each
-way, so every entry preserves the registers it does not use today; quotas,
-`ALLOCATE`, `MAP` and `SHARE` count bytes, not pages; the system call queue
+I/O becomes two `x86_64`-only operations on a ports handle, numbered from
+4096, the range kept for each architecture's own calls; call 4 (`VERSION`) is
+retired too, instead of changing its meaning, and the ABI level is read
+through the final `hello`; calls 28 and 29 are reserved for the direct
+`call` and `reply_receive` of item 12, which enter the kernel directly, not
+through the queue, and pass up to six registers each way; the entry
+instruction (`syscall` on `x86_64`, `svc #0` on `aarch64`, `ecall` on
+`riscv64`), the number register, the six argument and result registers and
+the registers the hardware clobbers are fixed per architecture; quotas,
+`Launch`, `ALLOCATE`, `FREE`, `MAP` and `SHARE` count bytes in multiples of a
+page size the CPU query reports, since `aarch64` may use 16 or 64 KiB pages; the system call queue
 gets its final header of eight words, each index written by one side only;
 errors take the range −4095 to −1; reserved fields must be zero and every
-structure passed by pointer, such as `Launch`, carries its size; the rights
-of the handle a message came through are delivered with it; a lane keeps the
+structure passed by pointer, such as `Launch`, carries its size and is
+little-endian, as the wire format is; the rights of the handle a message came
+through are delivered with it, in the completion of `RECEIVE` and in the
+result registers of call 29; a lane keeps the
 rights of the handle it was opened through, and narrowing means opening a
 new lane through a narrower handle; the thread pointer register and the stack
 alignment at entry are fixed for every architecture before threads come
-(item 5); and the CPU query and the final `hello` are added. Each is a pull
+(item 5); and the CPU query and the final `hello` are added; once 28 and 29
+are built, the [native interface](architecture.md#native-interface) lists them
+beside `queue`, `submit` and `exit`. Each is a pull
 request of its own, reviewed with the format.
 
 **`aarch64` in QEMU.** By the end of the stage, the kernel boots on QEMU
