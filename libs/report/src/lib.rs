@@ -21,12 +21,14 @@ mod display;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod tpm;
 mod usb;
 
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, timing};
+pub use tpm::{TPM_KEYS, tpm_interface};
 pub use usb::usb;
 
 /// The first line of every report.
@@ -86,6 +88,9 @@ pub enum Section {
     Timing,
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
+    /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
+    /// counter and PCR banks.
+    Tpm,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,
     /// Each USB controller, by its PCI address, and each device on its
@@ -110,6 +115,7 @@ impl Section {
             Self::Cpu => "cpu",
             Self::Timing => "timing",
             Self::Memory => "memory",
+            Self::Tpm => "tpm",
             Self::Devices => "devices",
             Self::Usb => "usb",
             Self::Display => "display",
@@ -128,6 +134,7 @@ impl Section {
             Self::Cpu => CPU_KEYS.contains(&key),
             Self::Timing => TIMING_KEYS.contains(&key),
             Self::Memory => MEMORY_KEYS.contains(&key),
+            Self::Tpm => TPM_KEYS.contains(&key),
             Self::Devices | Self::Missing => devices::is_address(key),
             Self::Usb => usb::is_usb_key(key),
             Self::Display => DISPLAY_KEYS.contains(&key),

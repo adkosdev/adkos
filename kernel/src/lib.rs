@@ -617,9 +617,11 @@ const USB: u32 = 17;
 const USB_IDS: [u32; 4] = [USB, 26, 27, 28];
 const USERS: u32 = 18;
 const SELFTEST: u32 = 19;
-/// `selftest`'s argument holds the shell's process id below this bit and
-/// the number of its reports channels from it.
-const REPORTS_COUNT: u32 = 32;
+/// `selftest`'s argument holds the shell's process id below this bit, the
+/// number of its reports channels from it, and from [`SELFTEST_TPM`] the
+/// TPM's [`tpm::Tpm::argument`], zero without one.
+const REPORTS_COUNT: u32 = 16;
+const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
 /// Set in the argument of `xhci`, `net` and `display`, above their interrupt
@@ -830,7 +832,7 @@ fn start_drivers(
         let done = shell_waits(system);
         let text = display.map(|display| screen(system, display));
         let zones = if mode == Mode::SelfTest {
-            grant_selftest(system, done, text, usb.len())
+            grant_selftest(system, done, tpm.ok(), text, usb.len())
         } else {
             Vec::new()
         };
@@ -865,6 +867,7 @@ fn start_drivers(
         (SHELL, mode as u64),
     ]);
     arguments.extend(usb_arguments(&usb, &interrupts, mode));
+    arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
     let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
     let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
@@ -982,12 +985,14 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 
 /// The console, the boot log, the channel on which it tells the shell it is
 /// done, one channel to the reports zone of each of the `controllers` USB
-/// controllers and, when there is a display, the shell's text channel to
-/// it, in that order. Returns the zones' ends of the channels, one for each
+/// controllers, the TPM's register page and the pages of a CRB's command and
+/// response buffers, and, when there is a display, the shell's text channel
+/// to it, in that order. Returns the zones' ends of the channels, one for each
 /// `xhci` to serve, so that no two drivers answer on one channel.
 fn grant_selftest(
     system: &mut process::System,
     done: process::Object,
+    tpm: Option<tpm::Tpm>,
     text: Option<process::Object>,
     controllers: usize,
 ) -> Vec<process::Object> {
@@ -1002,6 +1007,9 @@ fn grant_selftest(
             zone
         })
         .collect();
+    for pages in tpm.iter().flat_map(tpm_pages) {
+        system.grant(SELFTEST, pages, Rights::MAP);
+    }
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
     }
@@ -1068,18 +1076,30 @@ fn users(
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
-    if let Some(tpm) = tpm {
-        let registers = |(base, size)| Object::Registers { base, size };
-        system.grant(USERS, registers((tpm.page(), TPM_SIZE)), Rights::MAP);
+    if let Some(tpm) = tpm.filter(|_| mode == Mode::Normal) {
+        let mut pages = tpm_pages(&tpm).into_iter();
+        if let Some(registers) = pages.next() {
+            system.grant(USERS, registers, Rights::MAP);
+        }
         system.grant(USERS, Object::Namespace, Rights::READ);
         system.grant(USERS, Object::Record(Record::EventLog), Rights::READ);
         system.grant(USERS, Object::Record(Record::Loader), Rights::READ);
         system.grant(USERS, stager, both);
-        for buffer in tpm.buffers.into_iter().flatten() {
-            system.grant(USERS, registers(buffer), Rights::MAP);
+        for buffer in pages {
+            system.grant(USERS, buffer, Rights::MAP);
         }
     }
     (mode == Mode::Normal).then_some([storage, staging])
+}
+
+/// The TPM's register page, then the pages of a CRB's command and response
+/// buffers.
+fn tpm_pages(tpm: &tpm::Tpm) -> Vec<process::Object> {
+    let registers = |(base, size)| process::Object::Registers { base, size };
+    let buffers = tpm.buffers.into_iter().flatten().map(registers);
+    core::iter::once(registers((tpm.page(), TPM_SIZE)))
+        .chain(buffers)
+        .collect()
 }
 
 /// What device registers must stay clear of: the memory map, the kernel's
@@ -1241,18 +1261,20 @@ fn usb_controllers(
     usable
 }
 
-/// Each `xhci` gets its [`driver_argument`]; `selftest` gets the shell's
-/// process id and, from bit [`REPORTS_COUNT`], the number of its reports
-/// channels, one per `xhci`.
+/// Each `xhci` gets its [`driver_argument`].
 fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32, u64)> {
     let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count();
-    let mut arguments: Vec<_> = usb
-        .iter()
+    usb.iter()
         .map(|&id| (id, driver_argument(count(id), mode)))
-        .collect();
-    let channels = usb.len() as u64;
-    arguments.push((SELFTEST, u64::from(SHELL) | channels << REPORTS_COUNT));
-    arguments
+        .collect()
+}
+
+/// `selftest`'s argument: the shell's process id, from bit
+/// [`REPORTS_COUNT`] the number of its reports channels, one per `xhci`, and
+/// from bit [`SELFTEST_TPM`] the TPM's argument.
+fn selftest_argument(reports: usize, tpm: Option<tpm::Tpm>) -> u64 {
+    let tpm = tpm.map_or(0, |tpm| tpm.argument());
+    u64::from(SHELL) | (reports as u64) << REPORTS_COUNT | tpm << SELFTEST_TPM
 }
 
 /// The argument of `xhci`, `net` and `display`: their interrupt count, with
@@ -2252,6 +2274,35 @@ mod tests {
         assert_eq!(users(Ok(crb)), Some((USERS, 0x40_0002)));
         let amd = tpm(0xfd21_0510, tpm::Interface::AcpiStart);
         assert_eq!(users(Ok(amd)), Some((USERS, 0x510_0003)));
+    }
+
+    #[test]
+    fn in_test_mode_selftest_gets_the_tpm_and_users_does_not() {
+        let crb = tpm::Tpm {
+            control: 0xfed4_0040,
+            interface: tpm::Interface::Crb,
+            buffers: Some([(0xfed4_0000, 0x1000); 2]),
+        };
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Running);
+        let hardware = Hardware {
+            tpm: Ok(crb),
+            ..HARDWARE
+        };
+        boot_with(&mut platform, SELFTEST_OPTION, Some(hardware)).unwrap();
+        let argument = platform.launched.iter().find(|entry| entry.0 == SELFTEST);
+        assert_eq!(
+            argument.map(|entry| entry.1 >> SELFTEST_TPM),
+            Some(crb.argument())
+        );
+        let registers = process::Object::Registers {
+            base: 0xfed4_0000,
+            size: TPM_SIZE,
+        };
+        platform.system(&mut |system| {
+            assert!(system.held(SELFTEST).contains(&registers));
+            assert!(!system.held(USERS).contains(&registers));
+        });
     }
 
     #[test]

@@ -1,0 +1,151 @@
+//! What a test mode report reads from a TPM: a fixed list of
+//! `GetCapability` questions, which read and change nothing in it, and what
+//! their answers say. No answer that identifies one TPM (its endorsement
+//! key, serial or PCR values) is asked for.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::{
+    CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, INITIALIZE, NO_SESSIONS, Reader, body,
+    pcr_banks,
+};
+
+/// `TPM_PT_MANUFACTURER`.
+const MANUFACTURER: u32 = 0x105;
+/// `TPM_PT_FIRMWARE_VERSION_1`, then `_2`.
+const FIRMWARE_VERSION: u32 = 0x10b;
+/// `TPM_PT_LOCKOUT_COUNTER`, then `TPM_PT_MAX_AUTH_FAIL`,
+/// `TPM_PT_LOCKOUT_INTERVAL` and `TPM_PT_LOCKOUT_RECOVERY`.
+const LOCKOUT_COUNTER: u32 = 0x20e;
+/// The PCR banks a report names, by algorithm id.
+const BANKS: [(u16, &str); 5] = [
+    (0x0004, "sha1"),
+    (0x000b, "sha256"),
+    (0x000c, "sha384"),
+    (0x000d, "sha512"),
+    (0x0012, "sm3"),
+];
+
+/// The questions a report asks, in the order [`describe`] reads their
+/// answers: the manufacturer, the firmware version, the lockout counter
+/// and its limits, and the PCR banks.
+#[must_use]
+pub fn questions() -> [Vec<u8>; 4] {
+    [
+        properties(MANUFACTURER, 1),
+        properties(FIRMWARE_VERSION, 2),
+        properties(LOCKOUT_COUNTER, 4),
+        pcr_banks(),
+    ]
+}
+
+/// Whether `command` only reads: a `GetCapability` without sessions, the
+/// one command a test mode report may send.
+#[must_use]
+pub fn reads_only(command: &[u8]) -> bool {
+    let mut reader = Reader(command);
+    let tag = reader.u16();
+    let len = reader.u32().and_then(|len| usize::try_from(len).ok());
+    let code = reader.u32();
+    tag == Some(NO_SESSIONS) && len == Some(command.len()) && code == Some(GET_CAPABILITY)
+}
+
+fn properties(first: u32, count: u32) -> Vec<u8> {
+    Command::new(false, GET_CAPABILITY)
+        .u32(CAP_PROPERTIES)
+        .u32(first)
+        .u32(count)
+        .finish()
+}
+
+/// What the answers to [`questions`] say, as report fields: `started`, `no`
+/// when the firmware did not start the TPM, then `vendor`, `firmware`,
+/// `lockout` (failures counted, then the most allowed), `lockout-interval-s`,
+/// `lockout-recovery-s` and `banks`, each left out when its answer is
+/// missing or malformed. `None` stands for a question that got no answer.
+#[must_use]
+pub fn describe(answers: &[Option<Vec<u8>>; 4]) -> Vec<(&'static str, String)> {
+    let [manufacturer, version, lockout, banks] = answers.each_ref().map(Option::as_deref);
+    if manufacturer.is_some_and(|answer| body(answer).err() == Some(INITIALIZE)) {
+        return Vec::from([("started", String::from("no"))]);
+    }
+    let mut fields = Vec::from([("started", String::from("yes"))]);
+    if let Some(&[(_, vendor)]) = manufacturer.and_then(property_values).as_deref() {
+        fields.push(("vendor", vendor_name(vendor)));
+    }
+    if let Some(&[(_, first), (_, second)]) = version.and_then(property_values).as_deref() {
+        let version = [first >> 16, first & 0xffff, second >> 16, second & 0xffff];
+        let [major, minor, build, patch] = version;
+        fields.push(("firmware", format!("{major}.{minor}.{build}.{patch}")));
+    }
+    if let Some(&[(_, counter), (_, max), (_, interval), (_, recovery)]) =
+        lockout.and_then(property_values).as_deref()
+    {
+        fields.push(("lockout", format!("{counter}/{max}")));
+        fields.push(("lockout-interval-s", format!("{interval}")));
+        fields.push(("lockout-recovery-s", format!("{recovery}")));
+    }
+    if let Some(names) = banks.and_then(bank_names) {
+        fields.push(("banks", names));
+    }
+    fields
+}
+
+/// The property and value pairs of a `GetCapability` answer about
+/// properties.
+fn property_values(response: &[u8]) -> Option<Vec<(u32, u32)>> {
+    let mut reader = body(response).ok()?;
+    reader.u8()?;
+    if reader.u32()? != CAP_PROPERTIES {
+        return None;
+    }
+    let count = reader.u32()?;
+    (0..count)
+        .map(|_| Some((reader.u32()?, reader.u32()?)))
+        .collect()
+}
+
+/// The manufacturer's four ASCII letters, as `AMD` or `IFX`, without the
+/// padding; any other byte as `?`.
+fn vendor_name(vendor: u32) -> String {
+    vendor
+        .to_be_bytes()
+        .iter()
+        .filter(|&&byte| byte != 0 && byte != b' ')
+        .map(|&byte| {
+            if byte.is_ascii_alphanumeric() {
+                char::from(byte)
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// The names of the banks with at least one PCR, joined by commas, from
+/// the answer to [`pcr_banks`]; an unknown algorithm by its id.
+fn bank_names(response: &[u8]) -> Option<String> {
+    let mut reader = body(response).ok()?;
+    reader.u8()?;
+    if reader.u32()? != CAP_PCRS {
+        return None;
+    }
+    let count = reader.u32()?;
+    let mut names = Vec::new();
+    for _ in 0..count {
+        let id = reader.u16()?;
+        let size = reader.u8()?;
+        let select = reader.take(usize::from(size))?;
+        if select.iter().any(|&byte| byte != 0) {
+            let known = BANKS.iter().find(|(known, _)| *known == id);
+            names.push(known.map_or_else(|| format!("{id:#06x}"), |(_, name)| String::from(*name)));
+        }
+    }
+    Some(if names.is_empty() {
+        String::from("none")
+    } else {
+        names.join(",")
+    })
+}

@@ -304,3 +304,36 @@ impl Tpm {
         Ok(response)
     }
 }
+
+/// A TPM that only reads: it sends only the commands
+/// `adkos_tpm::probe::reads_only` allows, so its holder cannot change the
+/// TPM, as test mode requires.
+#[derive(Debug)]
+pub struct ReadOnly(Tpm);
+
+impl ReadOnly {
+    /// Opens the TPM as [`Tpm::open`] does.
+    pub fn open(argument: u64, handles: Handles) -> Result<Self, Failure> {
+        Tpm::open(argument, handles).map(Self)
+    }
+
+    /// Sends `command` if it only reads, and returns the TPM's answer.
+    pub fn read(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
+        if !adkos_tpm::probe::reads_only(command) {
+            return Err("not read-only");
+        }
+        self.0.call(command)
+    }
+}
+
+/// How many handles the kernel grants for the TPM its `argument` describes:
+/// the register page alone for a FIFO, with the pages of the command and
+/// response buffers for a CRB, none without a TPM.
+#[must_use]
+pub const fn handle_count(argument: u64) -> u64 {
+    match argument & INTERFACE_BITS {
+        FIFO_TPM => 1,
+        CRB_TPM | ACPI_STARTED_TPM => 3,
+        _ => 0,
+    }
+}

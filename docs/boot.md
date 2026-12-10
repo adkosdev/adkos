@@ -495,7 +495,18 @@ device wrote, such as its serial number or the first sector of a stick, is
 taken. `[display]` gives the screen's `mode`, pixel `format`, `text` grid and `scale`,
 and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 ([Drivers in user space](#drivers-in-user-space); `adkos_report::display`), from the lines of the
-process the kernel names as `display` alone. `[missing]` gives each function without a driver
+process the kernel names as `display` alone. `[tpm]` gives the
+`interface` from the kernel's `adkos: tpm interface=` line and, when the
+kernel kept a TPM, what `selftest` asks it: whether the firmware started it
+(`started=yes|no`), its `vendor` and `firmware` version, its dictionary
+attack `lockout` count and maximum with `lockout-interval-s` and
+`lockout-recovery-s`, and the PCR `banks` it allocates
+(`adkos_tpm::probe`). In test mode the kernel hands the TPM to `selftest`
+instead of `users`, and `selftest` sends it only `GetCapability` without
+sessions, the one command that changes nothing in it: any other command
+is refused before it reaches the TPM (`adkos_user::tpm::ReadOnly`), so a
+test boot never seals, unseals, extends nor clears anything, and the
+report never carries a PCR value or a key. `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no
@@ -503,7 +514,7 @@ open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header and the totals, a check's name for the checks, a
 PCI address for the devices, the address and a port for the USB devices,
-a fixed list for the processor, the timing, the memory and the screen), and a value only printable ASCII,
+a fixed list for the processor, the timing, the memory, the screen and the TPM), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary
@@ -516,7 +527,8 @@ reports in a GPT partition of type `adkos-reports\0\0\0`
 (`adkos_gpt::REPORTS`), the reports zone, which the tool that writes the
 stick creates and fills with zeros. With `selftest` the kernel gives each
 `xhci` a channel of its own and `selftest` their other ends, in controller
-order, with their number above the shell's process id in its argument, so
+order, with their number in bits 16 to 31 of its argument (the shell's
+process id in bits 0 to 15, and the TPM's interface in bits 32 and up), so
 no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
