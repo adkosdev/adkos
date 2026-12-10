@@ -202,8 +202,9 @@ merge queue runs them in full, without `semver`, on the pull request applied
 on top of `main`.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
-on pull requests and `node --test .github/scripts/*.test.mjs` for the
-contribution gate, so any run can be reproduced locally. The gate itself,
+on pull requests, `node --test .github/scripts/*.test.mjs` for the
+contribution gate and `cargo mutants --in-diff <diff>` for the merge queue's
+mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -41,7 +41,8 @@ The queue also runs cargo mutants on the lines the queued change touches in
 the files of `.cargo/mutants.toml` (`cargo mutants --in-diff <diff>`), so a
 change whose tests miss a mutant, or let one hang, stops before it merges and
 not the night after. A change that touches none of those lines has no mutants
-and passes at once.
+and passes at once; one that only deletes lines, weakens tests or edits
+`.cargo/mutants.toml` is left to the nightly run.
 
 Kani checks a crate's harnesses at once, one per core, on a runner with
 16 GB, so each harness keeps its unwinding bound as low as its loops need: a

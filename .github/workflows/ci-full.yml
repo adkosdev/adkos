@@ -4,7 +4,8 @@
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios, and none when they change only Markdown files; the
 # merge queue tests every pull request in full on top of main before it
-# merges, so main gets no run of its own. The nightly schedule saves the
+# merges, with cargo mutants on the lines it changes, so main gets no run of
+# its own. The nightly schedule saves the
 # caches that the other runs read. The `ci-full` job sums up and always
 # reports, so it can stay a required check.
 name: ci-full
@@ -274,6 +275,7 @@ jobs:
           grep -qE '^\+\+\+ b/.*\.rs$' "$RUNNER_TEMP/changes.diff" || status=$?
           case $status in 0) ;; 1) rust=false ;; *) exit "$status" ;; esac
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+      # This job never saves a cache, so it reads the one `checks` saves.
       - if: steps.diff.outputs.rust == 'true'
         uses: ./.github/actions/setup
         with:
