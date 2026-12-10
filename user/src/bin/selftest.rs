@@ -39,7 +39,7 @@ const DONE: u64 = 2;
 /// The first reports channel; the TPM's pages come after the last, then the
 /// screen's channel.
 const REPORTS: u64 = 3;
-const FIELD_BITS: u32 = 16;
+const REPORTS_SHIFT: u32 = 16;
 const FIELD: u64 = 0xffff;
 const TPM_SHIFT: u32 = 32;
 /// How long the log must stay unchanged before the report is saved.
@@ -63,10 +63,9 @@ struct Tally {
 
 fn main(argument: u64) -> u64 {
     let shell = argument & FIELD;
-    let reports = REPORTS..REPORTS.saturating_add(argument >> FIELD_BITS & FIELD);
+    let reports = REPORTS..REPORTS.saturating_add(argument >> REPORTS_SHIFT & FIELD);
     let tpm_argument = argument >> TPM_SHIFT;
     let screen = reports.end.saturating_add(tpm::handle_count(tpm_argument));
-    let tpm = read_tpm(tpm_argument, reports.end);
     let mut tally = Tally {
         checks: 0,
         failed: 0,
@@ -98,6 +97,7 @@ fn main(argument: u64) -> u64 {
         ),
     );
     show(screen, "saving the report");
+    let tpm = read_tpm(tpm_argument, reports.end);
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
     let summary = report::scrub(summary(described, &tally, time, tpm).as_bytes());
@@ -170,14 +170,14 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
 /// from handle `first`, answers to the report's questions; nothing without
 /// a TPM or when it cannot be reached.
 fn read_tpm(argument: u64, first: u64) -> Vec<(&'static str, String)> {
+    if tpm::handle_count(argument) == 0 {
+        return Vec::new();
+    }
     let handles = tpm::Handles {
         registers: first,
         command: first.saturating_add(1),
         response: first.saturating_add(2),
     };
-    if tpm::handle_count(argument) == 0 {
-        return Vec::new();
-    }
     let Ok(mut tpm) = tpm::ReadOnly::open(argument, handles) else {
         return Vec::new();
     };

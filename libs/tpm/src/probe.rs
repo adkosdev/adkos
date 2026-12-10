@@ -68,20 +68,29 @@ fn properties(first: u32, count: u32) -> Vec<u8> {
 #[must_use]
 pub fn describe(answers: &[Option<Vec<u8>>; 4]) -> Vec<(&'static str, String)> {
     let [manufacturer, version, lockout, banks] = answers.each_ref().map(Option::as_deref);
-    if manufacturer.is_some_and(|answer| body(answer).err() == Some(INITIALIZE)) {
-        return Vec::from([("started", String::from("no"))]);
+    let mut fields = Vec::new();
+    match manufacturer.map(body) {
+        Some(Err(INITIALIZE)) => return Vec::from([("started", String::from("no"))]),
+        Some(Ok(_)) => fields.push(("started", String::from("yes"))),
+        _ => {}
     }
-    let mut fields = Vec::from([("started", String::from("yes"))]);
-    if let Some(&[(_, vendor)]) = manufacturer.and_then(property_values).as_deref() {
+    if let Some(&[vendor]) = manufacturer
+        .and_then(|answer| property_values(answer, MANUFACTURER))
+        .as_deref()
+    {
         fields.push(("vendor", vendor_name(vendor)));
     }
-    if let Some(&[(_, first), (_, second)]) = version.and_then(property_values).as_deref() {
+    if let Some(&[first, second]) = version
+        .and_then(|answer| property_values(answer, FIRMWARE_VERSION))
+        .as_deref()
+    {
         let version = [first >> 16, first & 0xffff, second >> 16, second & 0xffff];
         let [major, minor, build, patch] = version;
         fields.push(("firmware", format!("{major}.{minor}.{build}.{patch}")));
     }
-    if let Some(&[(_, counter), (_, max), (_, interval), (_, recovery)]) =
-        lockout.and_then(property_values).as_deref()
+    if let Some(&[counter, max, interval, recovery]) = lockout
+        .and_then(|answer| property_values(answer, LOCKOUT_COUNTER))
+        .as_deref()
     {
         fields.push(("lockout", format!("{counter}/{max}")));
         fields.push(("lockout-interval-s", format!("{interval}")));
@@ -93,9 +102,10 @@ pub fn describe(answers: &[Option<Vec<u8>>; 4]) -> Vec<(&'static str, String)> {
     fields
 }
 
-/// The property and value pairs of a `GetCapability` answer about
-/// properties.
-fn property_values(response: &[u8]) -> Option<Vec<(u32, u32)>> {
+/// The values of a `GetCapability` answer about properties, if they are
+/// those of `first` and the properties right after it, in order: a TPM
+/// skips the ones it lacks.
+fn property_values(response: &[u8], first: u32) -> Option<Vec<u32>> {
     let mut reader = body(response).ok()?;
     reader.u8()?;
     if reader.u32()? != CAP_PROPERTIES {
@@ -103,7 +113,11 @@ fn property_values(response: &[u8]) -> Option<Vec<(u32, u32)>> {
     }
     let count = reader.u32()?;
     (0..count)
-        .map(|_| Some((reader.u32()?, reader.u32()?)))
+        .map(|index| {
+            let property = reader.u32()?;
+            let value = reader.u32()?;
+            (Some(property) == first.checked_add(index)).then_some(value)
+        })
         .collect()
 }
 

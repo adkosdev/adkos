@@ -1465,7 +1465,9 @@ fn a_missing_or_malformed_answer_leaves_its_fields_out() {
         Some(properties_answer(&[(0x20e, 0)])),
         None,
     ];
-    let fields = probe::describe(&answers);
+    assert!(probe::describe(&answers).is_empty());
+    let skipped = Some(properties_answer(&[(0x106, 1)]));
+    let fields = probe::describe(&[skipped, None, None, None]);
     assert_eq!(fields.len(), 1);
-    assert_eq!(fields[0].0, "started");
+    assert_eq!((fields[0].0, fields[0].1.as_str()), ("started", "yes"));
 }
