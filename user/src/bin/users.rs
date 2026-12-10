@@ -1164,9 +1164,8 @@ impl Service {
 
     /// The blob of the Secure Boot key the open volume's header holds,
     /// when its name is the writer the header records. The header was
-    /// authenticated when the volume opened, the TPM checks the blob when
-    /// it loads it, and the seal released the machine secret only under
-    /// the index that name writes.
+    /// authenticated when the volume opened, and the TPM checks the blob
+    /// when it loads it.
     fn writer_key(&self) -> Result<Vec<u8>, Failure> {
         let Disk::Open(header) = &self.disk else {
             return Err("disk closed");
@@ -1996,6 +1995,9 @@ impl Service {
         let auth = self.signing_auth.ok_or("no signing auth")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let blob = tpm.create_signing_key(&auth)?;
+        if blob.len() > slots::MAX_WRITER_KEY {
+            return Err("too large");
+        }
         let name = tpm.define_release(&blob, &auth, values)?;
         Ok(Writer { name, blob, values })
     }

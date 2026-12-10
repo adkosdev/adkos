@@ -208,6 +208,14 @@ fn eight_slots_and_a_network_slot_fit_the_header() {
     assert!(3 + 498 + slot_header + network_slot <= MAX_HEADER);
 }
 
+#[test]
+fn a_tpm_disk_with_its_records_and_a_network_slot_fits_the_header() {
+    let records = (4 + MAX_BOOT) + (4 + MAX_WRITER) + (4 + 1) + (4 + MAX_WRITER_KEY);
+    let slots = 2 * (4 + crate::RECORD) + 1200;
+    let slot_header = MAGIC.len() + 1 + slots + records + TAG;
+    assert!(3 + 498 + slot_header <= MAX_HEADER);
+}
+
 /// A volume with a PIN slot for `pin` and a recovery slot for `code`.
 fn volume(factor: Factor, pin: &[u8], code: &[u8; super::CODE]) -> Vec<u8> {
     let pin = slot(factor, pin, &TPM, &[1; WRAP_RANDOM], &KEY, CHEAP).unwrap();

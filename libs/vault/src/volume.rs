@@ -55,8 +55,9 @@ const MODE: u8 = 8;
 /// [`WRITER`] records and cannot be lost apart from it. The TPM protects
 /// the blob itself. Like [`BOOT`], it wraps no key.
 const WRITER_KEY: u8 = 9;
-/// The longest blob of the release index's writer.
-pub const MAX_WRITER_KEY: usize = 1024;
+/// The longest blob of the release index's writer: an RSA-2048 key's,
+/// about 700 bytes, with room for a network slot beside it.
+pub const MAX_WRITER_KEY: usize = 832;
 
 /// What sealed the machine secret in a volume header, so that other
 /// mechanisms can be added without changing the format again.

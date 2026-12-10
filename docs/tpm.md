@@ -77,13 +77,14 @@ the key list version, then the floor, each a big-endian `u64`.
   is 1 again and the previous release reads the volume
   ([naming](naming.md#on-disk-and-signed-formats)). The writer's blob
   lives in the volume header beside its name, under the header's MAC, so a
-  genuine boot always holds the key that raises the index; a `files`
-  service that forges the header with another blob changes the writer the
-  seal needs, so the TPM refuses the secret: a denial, never a rollback.
-  Only a device on the TPM bus can make every raise fail, which leaves the
-  index at the held values while the seal keeps opening under them, with
-  `users release kept reason=...` on the console (see [the TPM
-  bus](#the-tpm-bus)). Someone who deletes
+  power loss or a failed write cannot lose the key that raises the index.
+  A compromised `files`, which holds the volume key and so can store a
+  header whose blob keeps the name but does not load, or a device on the
+  TPM bus can still make every raise fail, which leaves the index at the
+  held values while the seal keeps opening under them, with `users release
+  kept reason=...` on the console; keeping the key where `files` cannot
+  reach it, such as a persistent TPM object, closes the first (the release
+  index row of [Known debt](debt.md#known-debt)). Someone who deletes
   the index with the owner hierarchy (whose auth is empty) can define it
   again, but never write it: an index that was never written fails
   `PolicyNV`, so the TPM refuses the secret, as it does when the index is
@@ -176,5 +177,5 @@ first seal.
    is mounted `users` writes the index with the key whose name the header's
    MAC covers, whose blob the header holds beside its name
    (`users release raised keys=K floor=F`). Done for encrypted disks sealed
-   from now on; a device on the bus that fails every raise is the TPM bus
-   row of [Known debt](debt.md#known-debt).
+   from now on; the rest is the release index row of
+   [Known debt](debt.md#known-debt).
