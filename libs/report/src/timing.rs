@@ -1,0 +1,95 @@
+//! How long the boot stages took and how memory is spent, from the
+//! kernel's own lines in a boot log. Lines that programs wrote are never
+//! read, since they start with `adkos: process`.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// The keys of the timing section.
+pub const TIMING_KEYS: [&str; 6] = [
+    "clock",
+    "timer-hz",
+    "threads-ms",
+    "user-mode-ms",
+    "stress-ms",
+    "drivers-ms",
+];
+
+/// The keys of the memory section.
+pub const MEMORY_KEYS: [&str; 5] = [
+    "usable-kib",
+    "above-4g-kib",
+    "reclaimable-kib",
+    "free-kib",
+    "base-used-kib",
+];
+
+/// Each stage the kernel times, as `adkos: time <stage> ms=<n>`, and its key.
+const STAGES: [(&str, &str); 4] = [
+    ("threads", "threads-ms"),
+    ("user-mode", "user-mode-ms"),
+    ("stress", "stress-ms"),
+    ("drivers", "drivers-ms"),
+];
+
+/// The clock the kernel counts time with and its timer's rate, then how
+/// many milliseconds each stage after the timer started took, from the
+/// first of the kernel's lines that give them.
+#[must_use]
+pub fn timing(log: &str) -> Vec<(&'static str, String)> {
+    let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
+    let mut fields = words(hardware, &[("clock=", "clock"), ("timer=", "timer-hz")]);
+    for (stage, key) in STAGES {
+        if let Some(ms) = line_after(log, &format!("adkos: time {stage} ms=")) {
+            fields.push((key, String::from(ms)));
+        }
+    }
+    fields
+}
+
+/// In KiB: the usable memory, the part of it at or above 4 GiB, the memory
+/// the firmware gives back after boot, the memory still free before the
+/// drivers start, and `base-used-kib`, the usable memory less the free: the
+/// frames the kernel took for its heap and tables, those the boot checks
+/// left in use, the frame map and the first MiB, which is never handed out.
+#[must_use]
+pub fn memory(log: &str) -> Vec<(&'static str, String)> {
+    let summary = log
+        .lines()
+        .find(|line| line.starts_with("adkos: memory usable="))
+        .unwrap_or_default();
+    let mut fields = words(
+        summary,
+        &[
+            ("usable=", "usable-kib"),
+            ("above-4g=", "above-4g-kib"),
+            ("reclaimable=", "reclaimable-kib"),
+        ],
+    );
+    let free = line_after(log, "adkos: memory free=").and_then(|rest| rest.split(' ').next());
+    fields.extend(free.map(|free| ("free-kib", String::from(free))));
+    let number = |text: Option<&str>| text?.parse::<u64>().ok();
+    if let (Some(usable), Some(free)) = (number(word(summary, "usable=")), number(free)) {
+        fields.push(("base-used-kib", format!("{}", usable.saturating_sub(free))));
+    }
+    fields
+}
+
+/// The rest of the first line of `log` that starts with `start`.
+fn line_after<'a>(log: &'a str, start: &str) -> Option<&'a str> {
+    log.lines().find_map(|line| line.strip_prefix(start))
+}
+
+/// Each key whose `name` starts a word of `line`, with the rest of the word.
+fn words(line: &str, names: &[(&str, &'static str)]) -> Vec<(&'static str, String)> {
+    names
+        .iter()
+        .filter_map(|&(name, key)| Some((key, String::from(word(line, name)?))))
+        .collect()
+}
+
+/// The rest of the first word of `line` that starts with `name`.
+fn word<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.split(' ').find_map(|word| word.strip_prefix(name))
+}

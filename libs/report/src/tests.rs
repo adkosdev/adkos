@@ -519,3 +519,62 @@ fn adds_the_extended_family_only_to_family_15() {
     assert!(pentium.contains(&("family", String::from("0x5"))));
     assert!(pentium.contains(&("model", String::from("0x4"))));
 }
+
+#[test]
+fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
+    let log = "adkos: process 4 says adkos: memory usable=1 KiB above-4g=1 KiB\n\
+        adkos: memory usable=8000 KiB above-4g=2000 KiB reclaimable=300 KiB regions=9\n\
+        adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=100 Hz input=1000 Hz\n\
+        adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
+        adkos: process 4 says adkos: time stress ms=1\n\
+        adkos: process 4 says adkos: memory free=1 KiB\n\
+        adkos: memory free=6500 KiB before drivers\n";
+    assert_eq!(
+        timing(log),
+        vec![
+            ("clock", String::from("acpi-pm")),
+            ("timer-hz", String::from("100")),
+            ("threads-ms", String::from("40")),
+            ("user-mode-ms", String::from("120")),
+            ("drivers-ms", String::from("900")),
+        ]
+    );
+    assert_eq!(
+        memory(log),
+        vec![
+            ("usable-kib", String::from("8000")),
+            ("above-4g-kib", String::from("2000")),
+            ("reclaimable-kib", String::from("300")),
+            ("free-kib", String::from("6500")),
+            ("base-used-kib", String::from("1500")),
+        ]
+    );
+}
+
+#[test]
+fn leaves_out_what_the_kernel_did_not_log() {
+    assert!(timing("").is_empty());
+    let log = "adkos: memory usable=8000 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n";
+    assert_eq!(
+        memory(log),
+        vec![
+            ("usable-kib", String::from("8000")),
+            ("above-4g-kib", String::from("0")),
+            ("reclaimable-kib", String::from("0")),
+        ]
+    );
+}
+
+#[test]
+fn more_memory_used_by_the_base_is_worse() {
+    let report =
+        |used: &str| format!("{FIRST_LINE}\n[memory]\nbase-used-kib={used}\nusable-kib={used}\n");
+    let (before, after) = (report("1000"), report("1300"));
+    let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+    let worse: Vec<&str> = changes
+        .iter()
+        .filter(|change| change.is_worse())
+        .map(|change| change.key)
+        .collect();
+    assert_eq!(worse, ["base-used-kib"]);
+}

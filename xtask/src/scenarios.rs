@@ -1251,7 +1251,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// machine, has every check passed, lists the devices with their drivers
 /// (the stick's controller isolated, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
-/// protections, and the display as missing a driver, and ends with the boot
+/// protections, how long the drivers took to start and the memory the base
+/// uses, and the display as missing a driver, and ends with the boot
 /// log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -1287,6 +1288,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("display", "scroll-16-ms").is_some()
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
+        && field("timing", "drivers-ms").is_some()
+        && field("memory", "base-used-kib").is_some()
         && parsed.log.contains("adkos: machine QEMU ")
 }
 

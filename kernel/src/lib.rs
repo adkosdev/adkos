@@ -189,8 +189,9 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
-        "adkos: memory usable={} KiB reclaimable={} KiB regions={}",
+        "adkos: memory usable={} KiB above-4g={} KiB reclaimable={} KiB regions={}",
         summary.usable / 1024,
+        summary.above_4g / 1024,
         summary.reclaimable / 1024,
         summary.regions
     )?;
@@ -864,6 +865,8 @@ fn start_drivers(
         (SHELL, mode as u64),
     ]);
     arguments.extend(usb_arguments(&usb, &interrupts, mode));
+    let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
+    let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
         let _ = writeln!(platform, "adkos: driver display process={DISPLAY}");
@@ -2155,7 +2158,7 @@ mod tests {
              adkos: firmware clock 2026-12-06 09:05:07\n\
              adkos: secure-boot off\n\
              adkos: test mode, not secure: for diagnosis only; disks and accounts stay closed\n\
-             adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
+             adkos: memory usable=1024 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
@@ -2181,6 +2184,7 @@ mod tests {
              adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
+             adkos: memory free=1020 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
              adkos: idle\n"
