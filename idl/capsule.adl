@@ -195,7 +195,8 @@ format capsule @since(0) {
         device: u16;
     }
 
-    /// A PCI function by its identifiers, in a range of revisions.
+    /// A PCI function by its identifiers, in a range of revisions; vendor
+    /// `0xffff` is no device.
     struct PciId {
         vendor: u16;
         device: u16;
@@ -206,7 +207,7 @@ format capsule @since(0) {
 
     /// A PCI function by its class code; `mask` says which of the three
     /// bytes count, bit 0 the programming interface, bit 1 the subclass and
-    /// bit 2 the class.
+    /// bit 2 the class, and a byte that does not count is 0.
     struct PciClass {
         class: u8;
         subclass: u8;
@@ -228,24 +229,30 @@ format capsule @since(0) {
         interface = 2,
     }
 
+    /// A USB device or interface by its class code; `mask` says which of
+    /// the three bytes count, bit 0 the protocol, bit 1 the subclass and
+    /// bit 2 the class, and a byte that does not count is 0.
     struct UsbClass {
         class: u8;
         subclass: u8;
         protocol: u8;
         level: UsbLevel;
+        mask: u8;
     }
 
-    /// An ACPI device by its hardware identifier.
+    /// An ACPI device by its hardware identifier: a PNP ID of three
+    /// uppercase letters and four hexadecimal digits, or an ACPI ID of four
+    /// uppercase letters or digits and four hexadecimal digits.
     struct AcpiId {
         hid: string<MAX_HID>;
     }
 
-    /// A Devicetree node by its `compatible` string.
+    /// A Devicetree node by its `compatible` string, of visible ASCII.
     struct Compatible {
         name: string<MAX_ID>;
     }
 
-    /// A virtio device of any transport.
+    /// A virtio device of any transport, by its device ID, never 0.
     struct Virtio {
         device: u16;
     }
@@ -286,7 +293,8 @@ format capsule @since(0) {
         index: u8;
     }
 
-    /// A name the firmware's description gives the resource.
+    /// A name the firmware's description gives the resource, of visible
+    /// ASCII.
     struct FirmwareName {
         name: string<MAX_FIRMWARE_NAME>;
     }
@@ -298,7 +306,7 @@ format capsule @since(0) {
     }
 
     /// A resource of the device the driver asks for, under a name of its
-    /// own, unique in the manifest.
+    /// own of visible ASCII.
     struct NamedResource {
         name: string<MAX_NAME>;
         kind: ResourceKind;
@@ -316,7 +324,8 @@ format capsule @since(0) {
         optional: bool;
     }
 
-    /// The firmware files of a driver, sorted by name, none twice.
+    /// The firmware files of a driver, sorted by name, none twice, each
+    /// named in visible ASCII and of at least one byte.
     struct FirmwareList {
         files: vec<Firmware, MAX_FIRMWARE>;
     }
@@ -340,6 +349,7 @@ format capsule @since(0) {
     /// the classes it serves and consumes, its firmware and its DMA.
     struct Driver {
         matches: vec<ref<MatchPage>, MATCH_PAGES>;
+        /// Sorted by name, none twice.
         resources: vec<NamedResource, MAX_RESOURCES>;
         /// Class protocols it serves, sorted, none twice.
         serves: vec<ProtocolRef, MAX_DRIVER_PROTOCOLS>;

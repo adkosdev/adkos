@@ -1,5 +1,6 @@
 use adkos_proto::capsule::{
-    AcpiId, Bar, Firmware, FirmwareName, PciClass, PciId, ProtocolRef, UsbId, Virtio,
+    AcpiId, Bar, Compatible, Firmware, FirmwareName, PciClass, PciId, ProtocolRef, UsbClass, UsbId,
+    UsbLevel, Virtio,
 };
 use adkos_wire::{List, Ref, Text};
 
@@ -99,6 +100,56 @@ fn matches_have_one_encoding_and_can_be_met() {
 }
 
 #[test]
+fn devices_that_cannot_exist_are_not_matched() {
+    let pci = PciId::default().with_vendor(0xffff).with_revision_max(0xff);
+    assert_eq!(check_matches(&one(Match::PciId(pci)), 0), Err(Error::Match));
+    assert_eq!(check_matches(&one(virtio(0)), 0), Err(Error::Match));
+}
+
+#[test]
+fn a_class_match_leaves_out_only_bytes_that_are_zero() {
+    let pci = PciClass::default().with_class(1).with_mask(0b100);
+    assert_eq!(check_matches(&one(Match::PciClass(pci)), 0), Ok(()));
+    let pci = Match::PciClass(pci.with_subclass(6));
+    assert_eq!(check_matches(&one(pci), 0), Err(Error::Match));
+    let usb = UsbClass::default()
+        .with_class(9)
+        .with_level(UsbLevel::Device)
+        .with_mask(0b100);
+    assert_eq!(check_matches(&one(Match::UsbClass(usb)), 0), Ok(()));
+    for broken in [
+        usb.with_mask(0),
+        usb.with_mask(0b1100),
+        usb.with_protocol(2),
+    ] {
+        let each = Match::UsbClass(broken);
+        assert_eq!(check_matches(&one(each), 0), Err(Error::Match), "{each:?}");
+    }
+}
+
+#[test]
+fn firmware_identifiers_have_their_standard_spelling() {
+    let acpi = |hid: &'static str| Match::Acpi(AcpiId::default().with_hid(Text(hid)));
+    let tree = |name: &'static str| Match::Devicetree(Compatible::default().with_name(Text(name)));
+    for each in [acpi("PNP0A08"), acpi("MSFT0101"), tree("virtio,mmio")] {
+        assert_eq!(check_matches(&one(each), 0), Ok(()), "{each:?}");
+    }
+    for each in [
+        acpi("pnp0a08"),
+        acpi("PNP0a08"),
+        acpi("PN10A08"),
+        acpi("PNP0A0"),
+        acpi("PNP0A0G"),
+        acpi("ACPI00000"),
+        acpi("\u{e9}CPI0000"),
+        tree("virtio, mmio"),
+        tree(""),
+    ] {
+        assert_eq!(check_matches(&one(each), 0), Err(Error::Match), "{each:?}");
+    }
+}
+
+#[test]
 fn resources_have_names_of_their_own_and_fitting_selectors() {
     let with = |extra: NamedResource<'static>| {
         let mut resources = driver().resources;
@@ -107,13 +158,21 @@ fn resources_have_names_of_their_own_and_fitting_selectors() {
     };
     let named = Selector::Firmware(FirmwareName::default().with_name(Text("irq0")));
     assert_eq!(
-        check(&with(resource("irq", ResourceKind::Interrupt, named)), 0),
+        check(&with(resource("wake", ResourceKind::Interrupt, named)), 0),
         Ok(())
     );
     let broken = [
         (
             resource("registers", ResourceKind::Interrupt, named),
             Error::Order,
+        ),
+        (
+            resource("irq", ResourceKind::Interrupt, named),
+            Error::Order,
+        ),
+        (
+            resource("wake up", ResourceKind::Interrupt, named),
+            Error::Resource,
         ),
         (
             resource("", ResourceKind::Interrupt, named),
@@ -200,6 +259,10 @@ fn firmware_files_are_named_sorted_and_not_empty() {
     );
     assert_eq!(check_firmware(&list(&[])), Err(Error::Firmware));
     assert_eq!(check_firmware(&list(&[file("", 1)])), Err(Error::Firmware));
+    assert_eq!(
+        check_firmware(&list(&[file("a\nb", 1)])),
+        Err(Error::Firmware)
+    );
     assert_eq!(
         check_firmware(&list(&[file("a.bin", 0)])),
         Err(Error::Firmware)

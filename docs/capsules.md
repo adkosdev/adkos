@@ -130,8 +130,10 @@ restart and health waits that cannot loop, the publisher's text free of
 control and bidirectional characters, and one encoding for every list, its
 items sorted by their bytes, none twice, and its pages full but the last, so
 one manifest has one hash. For a driver it also checks that every match can
-be met, that resource names are unique and their selectors suit their kind,
-and that the DMA limits agree. Every record fits one 4080-byte body; a profile is a
+be met and has one encoding (a class match leaves out only bytes that are 0,
+ACPI and Devicetree identifiers are spelled as their standards spell them),
+that resources are sorted by name and their selectors suit their kind, and
+that the DMA limits agree. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.

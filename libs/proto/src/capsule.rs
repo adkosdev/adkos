@@ -1219,7 +1219,8 @@ impl wire::arbitrary::Arbitrary<'_> for PciSubsystem {
     }
 }
 
-/// A PCI function by its identifiers, in a range of revisions.
+/// A PCI function by its identifiers, in a range of revisions; vendor
+/// `0xffff` is no device.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PciId {
@@ -1307,7 +1308,7 @@ impl wire::arbitrary::Arbitrary<'_> for PciId {
 
 /// A PCI function by its class code; `mask` says which of the three
 /// bytes count, bit 0 the programming interface, bit 1 the subclass and
-/// bit 2 the class.
+/// bit 2 the class, and a byte that does not count is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct PciClass {
@@ -1508,6 +1509,9 @@ impl wire::arbitrary::Arbitrary<'_> for UsbLevel {
     }
 }
 
+/// A USB device or interface by its class code; `mask` says which of
+/// the three bytes count, bit 0 the protocol, bit 1 the subclass and
+/// bit 2 the class, and a byte that does not count is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct UsbClass {
@@ -1515,6 +1519,7 @@ pub struct UsbClass {
     pub subclass: u8,
     pub protocol: u8,
     pub level: UsbLevel,
+    pub mask: u8,
 }
 
 impl UsbClass {
@@ -1545,6 +1550,13 @@ impl UsbClass {
         self.level = level;
         self
     }
+
+    /// Sets `mask`.
+    #[must_use]
+    pub const fn with_mask(mut self, mask: u8) -> Self {
+        self.mask = mask;
+        self
+    }
 }
 
 impl wire::Wire<'_> for UsbClass {
@@ -1553,6 +1565,7 @@ impl wire::Wire<'_> for UsbClass {
         wire::Wire::encode(&self.subclass, encoder)?;
         wire::Wire::encode(&self.protocol, encoder)?;
         wire::Wire::encode(&self.level, encoder)?;
+        wire::Wire::encode(&self.mask, encoder)?;
         Ok(())
     }
 
@@ -1562,6 +1575,7 @@ impl wire::Wire<'_> for UsbClass {
             subclass: wire::Wire::decode(decoder)?,
             protocol: wire::Wire::decode(decoder)?,
             level: wire::Wire::decode(decoder)?,
+            mask: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1578,11 +1592,14 @@ impl wire::arbitrary::Arbitrary<'_> for UsbClass {
             subclass: wire::arbitrary::Arbitrary::arbitrary(source, level),
             protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
             level: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            mask: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
 
-/// An ACPI device by its hardware identifier.
+/// An ACPI device by its hardware identifier: a PNP ID of three
+/// uppercase letters and four hexadecimal digits, or an ACPI ID of four
+/// uppercase letters or digits and four hexadecimal digits.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct AcpiId<'a> {
@@ -1624,7 +1641,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AcpiId<'a> {
     }
 }
 
-/// A Devicetree node by its `compatible` string.
+/// A Devicetree node by its `compatible` string, of visible ASCII.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Compatible<'a> {
@@ -1666,7 +1683,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Compatible<'a> {
     }
 }
 
-/// A virtio device of any transport.
+/// A virtio device of any transport, by its device ID, never 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Virtio {
@@ -1952,7 +1969,8 @@ impl wire::arbitrary::Arbitrary<'_> for Bar {
     }
 }
 
-/// A name the firmware's description gives the resource.
+/// A name the firmware's description gives the resource, of visible
+/// ASCII.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FirmwareName<'a> {
@@ -2042,7 +2060,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Selector<'a> {
 }
 
 /// A resource of the device the driver asks for, under a name of its
-/// own, unique in the manifest.
+/// own of visible ASCII.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct NamedResource<'a> {
@@ -2194,7 +2212,8 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Firmware<'a> {
     }
 }
 
-/// The firmware files of a driver, sorted by name, none twice.
+/// The firmware files of a driver, sorted by name, none twice, each
+/// named in visible ASCII and of at least one byte.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct FirmwareList<'a> {
@@ -2334,6 +2353,7 @@ impl wire::arbitrary::Arbitrary<'_> for Dma {
 #[non_exhaustive]
 pub struct Driver<'a> {
     pub matches: wire::List<wire::Ref<MatchPage<'static>>, MATCH_PAGES>,
+    /// Sorted by name, none twice.
     pub resources: wire::List<NamedResource<'a>, MAX_RESOURCES>,
     /// Class protocols it serves, sorted, none twice.
     pub serves: wire::List<ProtocolRef<'a>, MAX_DRIVER_PROTOCOLS>,
@@ -2867,7 +2887,8 @@ mod tests {
                 .with_class(<u8>::default())
                 .with_subclass(<u8>::default())
                 .with_protocol(<u8>::default())
-                .with_level(<UsbLevel>::default()),
+                .with_level(<UsbLevel>::default())
+                .with_mask(<u8>::default()),
             UsbClass::default()
         );
     }

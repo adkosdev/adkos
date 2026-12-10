@@ -37,9 +37,11 @@ pub enum Error {
     Driver,
     /// A match that no device can meet.
     Match,
-    /// A resource with no name, or a selector that does not suit its kind.
+    /// A resource whose name is not visible ASCII, or a selector that does
+    /// not suit its kind.
     Resource,
-    /// A firmware list that is empty, or a file with no name or no bytes.
+    /// A firmware list that is empty, or a file with no bytes or a name that
+    /// is not visible ASCII.
     Firmware,
     /// DMA limits that contradict each other.
     Dma,
@@ -188,31 +190,39 @@ fn is_plain(c: char) -> bool {
 }
 
 /// Items of one list, each strictly after the one before in the order of
-/// their encoded bytes.
+/// their encoded bytes. The two buffers take turns holding the item before
+/// and the current one, so nothing else of a body's size sits on the stack.
 struct Ascending {
-    previous: [u8; MAX_BODY],
-    len: Option<usize>,
+    buffers: [[u8; MAX_BODY]; 2],
+    previous_len: Option<usize>,
+    current_first: bool,
 }
 
 impl Ascending {
     const fn new() -> Self {
         Self {
-            previous: [0; MAX_BODY],
-            len: None,
+            buffers: [[0; MAX_BODY]; 2],
+            previous_len: None,
+            current_first: true,
         }
     }
 
     fn push<'a, T: Wire<'a>>(&mut self, item: &T, level: u32) -> Result<(), Error> {
-        let mut bytes = [0; MAX_BODY];
-        let (len, _) = encode(item, level, &mut bytes, &mut []).map_err(|_| Error::Order)?;
-        let current = bytes.get(..len).ok_or(Error::Order)?;
-        if let Some(previous) = self.len
-            && self.previous.get(..previous) >= Some(current)
+        let [first, second] = &mut self.buffers;
+        let (current, previous) = if self.current_first {
+            (first, &*second)
+        } else {
+            (second, &*first)
+        };
+        let (len, _) = encode(item, level, current, &mut []).map_err(|_| Error::Order)?;
+        let current = current.get(..len).ok_or(Error::Order)?;
+        if let Some(previous_len) = self.previous_len
+            && previous.get(..previous_len) >= Some(current)
         {
             return Err(Error::Order);
         }
-        self.previous = bytes;
-        self.len = Some(len);
+        self.previous_len = Some(len);
+        self.current_first = !self.current_first;
         Ok(())
     }
 }
