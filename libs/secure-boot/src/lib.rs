@@ -33,6 +33,7 @@ pub use variable::{
 mod der;
 pub mod enrol;
 pub mod measured;
+pub mod replay;
 mod sign;
 pub mod staging;
 mod variable;
