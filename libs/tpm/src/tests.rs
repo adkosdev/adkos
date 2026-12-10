@@ -1439,7 +1439,7 @@ fn describes_the_tpm_from_its_answers() {
     let expected: [(&str, &str); 7] = [
         ("started", "yes"),
         ("vendor", "AMD"),
-        ("firmware", "3.87.0.5"),
+        ("firmware", "3.87 build 0.5"),
         ("lockout", "1/32"),
         ("lockout-interval-s", "600"),
         ("lockout-recovery-s", "86400"),

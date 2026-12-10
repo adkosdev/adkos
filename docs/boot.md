@@ -516,7 +516,8 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 process the kernel names as `display` alone. `[tpm]` gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
 kernel kept a TPM, what `selftest` asks it: whether the firmware started it
-(`started=yes|no`), its `vendor` and `firmware` version, its dictionary
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
 `lockout-recovery-s`, and the PCR `banks` it allocates
 (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
