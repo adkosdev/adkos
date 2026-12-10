@@ -441,9 +441,10 @@ failed=<n>`. Before it, the kernel logs how long each stage after the timer
 sleep took: `adkos: time threads ms=<n>`, then `user-mode`, `stress` and `drivers`.
 Early on it logs the memory the firmware handed over (`adkos: memory
 usable=<n> KiB above-4g=<n> KiB reclaimable=<n> KiB regions=<n>`, the part
-at or above 4 GiB counted within the usable memory), and once the drivers
-are started, before they set up their devices, the memory still free
-(`adkos: memory free=<n> KiB with the drivers started`).
+at or above 4 GiB counted within the usable memory), and, once it has set
+up the drivers' devices and just before it starts them and the services,
+the memory still free (`adkos: memory free=<n> KiB before drivers`), so
+the number does not depend on how far they got.
 
 It then saves a report on the USB stick: a summary, then the line `[log]`
 and the whole log. The summary is text in the format of `libs/report`
@@ -471,9 +472,12 @@ kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), and `[memory]` the `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
-usable memory less the free memory: what the kernel, its tables and the
-programs started at boot use as they start (`adkos_report::timing` and
-`adkos_report::memory`, from the kernel's own lines alone). `[devices]` gives each PCI function the
+usable memory less the free memory: the frames the kernel took for its
+heap and tables, those the boot checks left in use, the frame map and the
+first MiB, which is never handed out, but not the kernel's image nor the
+loader's memory, which are not usable memory, nor the drivers and services
+(`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
+lines alone). `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's

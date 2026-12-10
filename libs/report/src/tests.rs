@@ -527,7 +527,8 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
         adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=100 Hz input=1000 Hz\n\
         adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
         adkos: process 4 says adkos: time stress ms=1\n\
-        adkos: memory free=6500 KiB with the drivers started\n";
+        adkos: process 4 says adkos: memory free=1 KiB\n\
+        adkos: memory free=6500 KiB before drivers\n";
     assert_eq!(
         timing(log),
         vec![
@@ -546,6 +547,20 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
             ("reclaimable-kib", String::from("300")),
             ("free-kib", String::from("6500")),
             ("base-used-kib", String::from("1500")),
+        ]
+    );
+}
+
+#[test]
+fn leaves_out_what_the_kernel_did_not_log() {
+    assert!(timing("").is_empty());
+    let log = "adkos: memory usable=8000 KiB above-4g=0 KiB reclaimable=0 KiB regions=1\n";
+    assert_eq!(
+        memory(log),
+        vec![
+            ("usable-kib", String::from("8000")),
+            ("above-4g-kib", String::from("0")),
+            ("reclaimable-kib", String::from("0")),
         ]
     );
 }

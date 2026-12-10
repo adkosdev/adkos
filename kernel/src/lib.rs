@@ -239,11 +239,6 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
             stage.done(platform, "drivers")?;
-            let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
-            writeln!(
-                platform,
-                "adkos: memory free={free} KiB with the drivers started"
-            )?;
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
@@ -870,6 +865,8 @@ fn start_drivers(
         (SHELL, mode as u64),
     ]);
     arguments.extend(usb_arguments(&usb, &interrupts, mode));
+    let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
+    let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     if display.is_some() {
         let _ = writeln!(platform, "adkos: driver display process={DISPLAY}");
@@ -2187,9 +2184,9 @@ mod tests {
              adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
+             adkos: memory free=1020 KiB before drivers\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: time drivers ms=\n\
-             adkos: memory free=1020 KiB with the drivers started\n\
              adkos: idle\n"
         );
     }
