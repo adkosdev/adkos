@@ -149,8 +149,8 @@ would otherwise have to do twice:
   table, as an MMIO or port UART, instead of COM1 at a fixed port. The PS/2
   keyboard stays until another path exists.
 - Every architecture prepared: the memory map constants and the DMA barriers
-  moved into each architecture's layer, `riscv64` added to the portable lint
-  beside `aarch64`, and [architecture](architecture.md) updated.
+  moved into each architecture's layer, and [architecture](architecture.md)
+  updated (the portable lint already builds for `riscv64` beside `aarch64`).
 - The shell rebuilt to the design of [shell](shell.md).
 
 **Formats first.** The rest of the stage runs in two parts. Part A fixes what
