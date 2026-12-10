@@ -95,6 +95,12 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
+    /// The system calls made since the last call and the cycles they spent
+    /// waiting for and holding the lock on the process table, when this
+    /// boot times them; `None` otherwise.
+    fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+        None
+    }
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
@@ -228,12 +234,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
+            log_lock_cycles(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
+                log_lock_cycles(platform, "stress")?;
             }
             match start_drivers(platform, &boot, mode) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
@@ -508,6 +516,37 @@ enum UserCheckError {
     LeakedFrames(u32, u64),
     Leftovers(usize, usize),
     SameLayout,
+}
+
+/// What [`Platform::take_lock_cycles`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LockCycles {
+    pub calls: u64,
+    pub waited: u64,
+    pub held: u64,
+}
+
+impl LockCycles {
+    /// The line that says, for `stage`, how many calls there were and the
+    /// cycles each waited for and held the lock on average.
+    fn line(self, stage: &str) -> String {
+        let average = |total: u64| total.checked_div(self.calls).unwrap_or(0);
+        format!(
+            "adkos: lock cycles {stage} calls={} wait={} hold={}",
+            self.calls,
+            average(self.waited),
+            average(self.held)
+        )
+    }
+}
+
+/// Logs the lock cycles of the calls made during `stage`, when the platform
+/// times them.
+fn log_lock_cycles(platform: &mut impl Platform, stage: &str) -> fmt::Result {
+    match platform.take_lock_cycles() {
+        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2059,6 +2098,23 @@ mod tests {
                 install_mode: Some(adkos_bootinfo::STRICT),
             },
         )
+    }
+
+    #[test]
+    fn the_lock_line_gives_averages_per_call() {
+        let cycles = LockCycles {
+            calls: 4,
+            waited: 10,
+            held: 400,
+        };
+        assert_eq!(
+            cycles.line("stress"),
+            "adkos: lock cycles stress calls=4 wait=2 hold=100"
+        );
+        assert_eq!(
+            LockCycles::default().line("user-mode"),
+            "adkos: lock cycles user-mode calls=0 wait=0 hold=0"
+        );
     }
 
     #[test]

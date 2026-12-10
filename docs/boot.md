@@ -492,8 +492,13 @@ after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 speculation takes, as the median of 1,001 tries the kernel times at boot
 in a `selftest` boot alone (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
-the TLB but for global pages, without the misses that follow; left out
-on an architecture other than x86-64), then what `selftest` measures with
+the TLB but for global pages, without the misses that follow;
+`bhi-cycles`, the branch history clear; left out on an architecture other
+than x86-64), how many system calls the user-mode check made
+(`user-mode-calls`) and the cycles each waited for and held the lock on the
+process table on average, there and in the stress check
+(`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
+`stress-lock-hold`; the kernel counts them only in a `selftest` boot), then what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through

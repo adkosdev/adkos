@@ -10,7 +10,7 @@ pub use x86_64::{
     map_registers, physical_window, port_in, port_out, processor, protections, random, read_only,
     restore_interrupts, route_legacy, set_kernel_stack, set_root, share_kernel_half, speculation,
     speculation_left_open, start_interrupt_remapping, start_iommus, start_processors, start_timer,
-    switch, take_interrupt, ticks, usage, wait_for_interrupt, write_frame,
+    switch, take_interrupt, ticks, timestamp, usage, wait_for_interrupt, write_frame,
 };
 
 #[cfg(all(target_arch = "x86_64", kasan))]

@@ -251,7 +251,7 @@ pub fn jitter() -> u64 {
     timestamp().wrapping_sub(start)
 }
 
-pub(super) fn timestamp() -> u64 {
+pub fn timestamp() -> u64 {
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     unsafe { core::arch::x86_64::_rdtsc() }
 }

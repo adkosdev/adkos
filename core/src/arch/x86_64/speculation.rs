@@ -381,8 +381,9 @@ const TIMED: usize = 1001;
 /// The median cycles of the time stamp counter that each barrier the kernel
 /// may run on entry, exit or a switch takes, timed [`TIMED`] times: IBPB
 /// (`None` on a CPU without it), VERW, and reloading CR3 with the current
-/// root, which empties the TLB but for global pages. For test mode's report.
-pub fn barrier_costs() -> [(&'static str, Option<u64>); 3] {
+/// root, which empties the TLB but for global pages, and the branch history
+/// clear (`adkos_clear_branch_history`). For test mode's report.
+pub fn barrier_costs() -> [(&'static str, Option<u64>); 4] {
     let ibpb = PREDICTOR_BARRIER
         .load(Ordering::Relaxed)
         .then(|| median_cycles(|| write_msr(PRED_CMD, PRED_CMD_IBPB)));
@@ -393,7 +394,18 @@ pub fn barrier_costs() -> [(&'static str, Option<u64>); 3] {
         }
     });
     let cr3 = median_cycles(super::reload_root);
-    [("ibpb", ibpb), ("verw", Some(verw)), ("cr3", Some(cr3))]
+    let bhi = median_cycles(|| {
+        // SAFETY: the history clear only runs branches and calls of its own and clobbers rax and rcx alone.
+        unsafe {
+            asm!("call adkos_clear_branch_history", out("rax") _, out("rcx") _, options(nomem));
+        }
+    });
+    [
+        ("ibpb", ibpb),
+        ("verw", Some(verw)),
+        ("cr3", Some(cr3)),
+        ("bhi", Some(bhi)),
+    ]
 }
 
 fn median_cycles(mut operation: impl FnMut()) -> u64 {
