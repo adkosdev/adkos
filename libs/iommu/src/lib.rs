@@ -18,6 +18,7 @@ use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
 
 pub mod amd;
 mod entry;
+pub mod faults;
 
 /// When the kernel gives a device DMA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
