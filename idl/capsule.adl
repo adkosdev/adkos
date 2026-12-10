@@ -381,4 +381,246 @@ format capsule @since(0) {
         /// Present for a `driver`, and only for one.
         driver: ref<Driver>?;
     }
+
+    const INSTALL_ID = 32;
+    const ENTRIES_PER_PAGE = 16;
+    const ROUTES_PER_PAGE = 8;
+    const QUOTAS_PER_PAGE = 16;
+    const RULES_PER_PAGE = 4;
+    const MAX_DEVICE_MATCHES = 8;
+    const MAX_STORES = 8;
+    const MAX_PUBLISHERS = 4;
+    const MAX_USERS = 63;
+    const MAX_ZONE = 64;
+    const MAX_HOST = 253;
+    const MAX_USER_CAPSULES = 32;
+    const MAX_NARROW = 16;
+    const MAX_DESTINATIONS = 15;
+    const MAX_EXTENSIONS = 8;
+
+    /// The machine a profile is for: a random identifier made at
+    /// installation, kept by `users` and changed only by a reset. A profile
+    /// for another machine is refused.
+    struct Machine {
+        install_id: bytes<INSTALL_ID>;
+    }
+
+    /// Where a profile applies; it grows by levels.
+    union Target {
+        @1 machine: Machine;
+    }
+
+    /// Capabilities beyond a capsule's manifest that only a profile signed by
+    /// the machine's owners grants.
+    bits Grants : u8 {
+        /// The `realtime` scheduling class.
+        realtime = 0x1,
+        /// Making virtual machines.
+        virtual_machines = 0x2,
+        /// Handing a device to a guest.
+        guest_devices = 0x4,
+    }
+
+    /// A capsule the profile installs: by its identifier, the key id of its
+    /// publisher and the lowest build it accepts.
+    struct Entry {
+        id: string<MAX_ID>;
+        publisher: blob;
+        min_build: u64;
+        /// The session root; exactly one entry of a profile is.
+        root: bool;
+        grants: Grants;
+    }
+
+    /// Up to `ENTRIES_PER_PAGE` entries; every page but the last is full,
+    /// and across the pages the entries are in ascending order of their
+    /// identifiers, none twice.
+    struct EntryPage {
+        entries: vec<Entry, ENTRIES_PER_PAGE>;
+    }
+
+    struct EntryIndex {
+        pages: vec<ref<EntryPage>, PAGES_PER_INDEX>;
+    }
+
+    /// Who serves a protocol to whom. A protocol not routed to a capsule
+    /// does not exist in its namespace.
+    struct Route {
+        protocol: ProtocolRef;
+        client: string<MAX_ID>;
+        server: string<MAX_ID>;
+        rights: u64;
+        scope: Scope;
+    }
+
+    /// Up to `ROUTES_PER_PAGE` routes; every page but the last is full,
+    /// and across the pages the routes are in ascending order of their
+    /// encoded bytes, with no protocol routed twice to one client.
+    struct RoutePage {
+        routes: vec<Route, ROUTES_PER_PAGE>;
+    }
+
+    struct RouteIndex {
+        pages: vec<ref<RoutePage>, PAGES_PER_INDEX>;
+    }
+
+    /// What a capsule is lent out of the session's budget, and where.
+    struct Quota {
+        id: string<MAX_ID>;
+        resources: Resources;
+        /// The NUMA node its memory is bound to.
+        numa: u32?;
+        /// Cores it runs on alone; 0 for none.
+        isolated_cores: u16;
+    }
+
+    /// Up to `QUOTAS_PER_PAGE` quotas, as entries are paged and ordered.
+    struct QuotaPage {
+        quotas: vec<Quota, QUOTAS_PER_PAGE>;
+    }
+
+    struct QuotaIndex {
+        pages: vec<ref<QuotaPage>, PAGES_PER_INDEX>;
+    }
+
+    /// Narrows a driver to some of the devices its manifest matches.
+    struct DeviceRule {
+        driver: string<MAX_ID>;
+        /// In ascending order of their encoded bytes, none twice.
+        only: vec<Match, MAX_DEVICE_MATCHES>;
+    }
+
+    /// Up to `RULES_PER_PAGE` rules, as entries are paged and ordered by
+    /// driver.
+    struct DevicePage {
+        rules: vec<DeviceRule, RULES_PER_PAGE>;
+    }
+
+    struct DeviceIndex {
+        pages: vec<ref<DevicePage>, PAGES_PER_INDEX>;
+    }
+
+    /// Store files, each the bundle of a store's current root, by hash, in
+    /// ascending order, none twice.
+    struct Stores {
+        files: vec<blob, MAX_STORES>;
+    }
+
+    /// Where the machine installs from: the sources its owners added
+    /// (`whole`), or only a fixed list.
+    union Sources {
+        @1 whole: Whole;
+        @2 fixed: ref<Stores>;
+    }
+
+    enum Powerbox : u8 {
+        /// A capsule may ask the person for any object.
+        open = 1,
+        /// No capsule may ask.
+        none = 2,
+    }
+
+    struct Policy {
+        powerbox: Powerbox;
+        /// The update channel; absent for the default one.
+        channel: string<MAX_ID>?;
+        /// The minute of the day, in `zone`, when the system may restart
+        /// for an update; absent for only when the person restarts it.
+        restart_minute: u16?;
+        /// An IANA time zone name.
+        zone: string<MAX_ZONE>;
+        /// What happens when the session root gives up.
+        on_root_failure: GiveUp;
+    }
+
+    /// Capsule identifiers in ascending order, none twice.
+    struct IdList {
+        ids: vec<string<MAX_ID>, MAX_USER_CAPSULES>;
+    }
+
+    /// The capsules a user may run.
+    union CapsuleChoice {
+        @1 whole: Whole;
+        @2 only: ref<IdList>;
+    }
+
+    /// Takes rights away from what a capsule gets through one protocol.
+    struct Narrow {
+        id: string<MAX_ID>;
+        protocol: ProtocolRef;
+        rights_kept: u64;
+    }
+
+    /// In ascending order of their encoded bytes, with no protocol of one
+    /// capsule narrowed twice.
+    struct NarrowList {
+        narrow: vec<Narrow, MAX_NARROW>;
+    }
+
+    struct Destination {
+        /// A lowercase host name.
+        host: string<MAX_HOST>;
+        /// 0 for any port.
+        port: u16;
+    }
+
+    /// In ascending order of their encoded bytes, none twice.
+    struct DestinationList {
+        destinations: vec<Destination, MAX_DESTINATIONS>;
+    }
+
+    /// The network a user's capsules reach.
+    union Network {
+        /// As the rest of the profile says.
+        @1 whole: Whole;
+        @2 none: Whole;
+        /// Only through this filtering capsule.
+        @3 through: string<MAX_ID>;
+        @4 only: ref<DestinationList>;
+    }
+
+    /// Rules the base does not apply itself, such as hours of use, served
+    /// by a capsule of the kind named. A `critical` one that no capsule
+    /// serves refuses the session.
+    struct Extension {
+        kind: string<MAX_ID>;
+        critical: bool;
+        body: blob;
+    }
+
+    /// What a profile narrows for one user; nothing here can grant more
+    /// than the rest of the profile.
+    struct UserRules {
+        account: u64;
+        capsules: CapsuleChoice;
+        narrow: ref<NarrowList>?;
+        network: Network;
+        may_install: bool;
+        /// In ascending order of their kinds, none twice.
+        extensions: vec<Extension, MAX_EXTENSIONS>;
+    }
+
+    /// One record per user, in ascending order of their accounts.
+    struct UserIndex {
+        users: vec<ref<UserRules>, MAX_USERS>;
+    }
+
+    /// The signed configuration of everything above the base
+    /// ([profiles](../docs/capsules.md#profiles)). Its version never goes
+    /// down; `users` keeps the highest it applied.
+    struct Profile {
+        level: u32;
+        version: u64;
+        target: Target;
+        capsules: ref<EntryIndex>;
+        routes: ref<RouteIndex>;
+        quotas: ref<QuotaIndex>;
+        devices: ref<DeviceIndex>?;
+        sources: Sources;
+        /// Key ids accepted beyond the stores, only with a fixed list of
+        /// them, in ascending order, none twice.
+        publishers: vec<blob, MAX_PUBLISHERS>;
+        users: ref<UserIndex>?;
+        policy: Policy;
+    }
 }

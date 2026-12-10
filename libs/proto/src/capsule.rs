@@ -2623,6 +2623,1799 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Capsule<'a> {
     }
 }
 
+pub const INSTALL_ID: usize = 32;
+
+pub const ENTRIES_PER_PAGE: usize = 16;
+
+pub const ROUTES_PER_PAGE: usize = 8;
+
+pub const QUOTAS_PER_PAGE: usize = 16;
+
+pub const RULES_PER_PAGE: usize = 4;
+
+pub const MAX_DEVICE_MATCHES: usize = 8;
+
+pub const MAX_STORES: usize = 8;
+
+pub const MAX_PUBLISHERS: usize = 4;
+
+pub const MAX_USERS: usize = 63;
+
+pub const MAX_ZONE: usize = 64;
+
+pub const MAX_HOST: usize = 253;
+
+pub const MAX_USER_CAPSULES: usize = 32;
+
+pub const MAX_NARROW: usize = 16;
+
+pub const MAX_DESTINATIONS: usize = 15;
+
+pub const MAX_EXTENSIONS: usize = 8;
+
+/// The machine a profile is for: a random identifier made at
+/// installation, kept by `users` and changed only by a reset. A profile
+/// for another machine is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Machine<'a> {
+    pub install_id: wire::Bytes<'a, INSTALL_ID>,
+}
+
+impl<'a> Machine<'a> {
+    /// Sets `install_id`.
+    #[must_use]
+    pub const fn with_install_id(mut self, install_id: wire::Bytes<'a, INSTALL_ID>) -> Self {
+        self.install_id = install_id;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Machine<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.install_id, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            install_id: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Machine<'static> {
+    type Value<'a> = Machine<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Machine<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            install_id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Where a profile applies; it grows by levels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Target<'a> {
+    Machine(Machine<'a>),
+}
+
+impl<'a> Default for Target<'a> {
+    fn default() -> Self {
+        Self::Machine(<Machine<'a>>::default())
+    }
+}
+
+impl<'a> wire::Wire<'a> for Target<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::Machine(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::Machine),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Target<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self::Machine(wire::arbitrary::Arbitrary::arbitrary(source, level))
+    }
+}
+
+/// Capabilities beyond a capsule's manifest that only a profile signed by
+/// the machine's owners grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Grants(pub u8);
+
+impl Grants {
+    /// The `realtime` scheduling class.
+    pub const REALTIME: Self = Self(1);
+    /// Making virtual machines.
+    pub const VIRTUAL_MACHINES: Self = Self(2);
+    /// Handing a device to a guest.
+    pub const GUEST_DEVICES: Self = Self(4);
+    /// Every bit the protocol defines.
+    pub const ALL: Self = Self(7);
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Bits added after the protocol, which `level` does not have.
+    #[must_use]
+    pub const fn later(_level: u32) -> Self {
+        Self(0)
+    }
+
+    fn check(self, level: u32) -> Result<Self, wire::Error> {
+        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {
+            return Err(wire::Error::Enum);
+        }
+        Ok(self)
+    }
+}
+
+impl wire::Wire<'_> for Grants {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Self(wire::Wire::decode(decoder)?).check(decoder.level())
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Grants {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self(
+            <u8 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
+                & Self::ALL.0
+                & !Self::later(level).0,
+        )
+    }
+}
+
+/// A capsule the profile installs: by its identifier, the key id of its
+/// publisher and the lowest build it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Entry<'a> {
+    pub id: wire::Text<'a, MAX_ID>,
+    pub publisher: wire::Blob,
+    pub min_build: u64,
+    /// The session root; exactly one entry of a profile is.
+    pub root: bool,
+    pub grants: Grants,
+}
+
+impl<'a> Entry<'a> {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: wire::Text<'a, MAX_ID>) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `publisher`.
+    #[must_use]
+    pub const fn with_publisher(mut self, publisher: wire::Blob) -> Self {
+        self.publisher = publisher;
+        self
+    }
+
+    /// Sets `min_build`.
+    #[must_use]
+    pub const fn with_min_build(mut self, min_build: u64) -> Self {
+        self.min_build = min_build;
+        self
+    }
+
+    /// Sets `root`.
+    #[must_use]
+    pub const fn with_root(mut self, root: bool) -> Self {
+        self.root = root;
+        self
+    }
+
+    /// Sets `grants`.
+    #[must_use]
+    pub const fn with_grants(mut self, grants: Grants) -> Self {
+        self.grants = grants;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Entry<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.id, encoder)?;
+        wire::Wire::encode(&self.publisher, encoder)?;
+        wire::Wire::encode(&self.min_build, encoder)?;
+        wire::Wire::encode(&self.root, encoder)?;
+        wire::Wire::encode(&self.grants, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            id: wire::Wire::decode(decoder)?,
+            publisher: wire::Wire::decode(decoder)?,
+            min_build: wire::Wire::decode(decoder)?,
+            root: wire::Wire::decode(decoder)?,
+            grants: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Entry<'static> {
+    type Value<'a> = Entry<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            publisher: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            min_build: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            root: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            grants: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Up to `ENTRIES_PER_PAGE` entries; every page but the last is full,
+/// and across the pages the entries are in ascending order of their
+/// identifiers, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct EntryPage<'a> {
+    pub entries: wire::List<Entry<'a>, ENTRIES_PER_PAGE>,
+}
+
+impl<'a> EntryPage<'a> {
+    /// Sets `entries`.
+    #[must_use]
+    pub const fn with_entries(mut self, entries: wire::List<Entry<'a>, ENTRIES_PER_PAGE>) -> Self {
+        self.entries = entries;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for EntryPage<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.entries, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            entries: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for EntryPage<'static> {
+    type Value<'a> = EntryPage<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for EntryPage<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct EntryIndex {
+    pub pages: wire::List<wire::Ref<EntryPage<'static>>, PAGES_PER_INDEX>,
+}
+
+impl EntryIndex {
+    /// Sets `pages`.
+    #[must_use]
+    pub const fn with_pages(
+        mut self,
+        pages: wire::List<wire::Ref<EntryPage<'static>>, PAGES_PER_INDEX>,
+    ) -> Self {
+        self.pages = pages;
+        self
+    }
+}
+
+impl wire::Wire<'_> for EntryIndex {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.pages, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            pages: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for EntryIndex {
+    type Value<'a> = EntryIndex;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for EntryIndex {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            pages: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Who serves a protocol to whom. A protocol not routed to a capsule
+/// does not exist in its namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Route<'a> {
+    pub protocol: ProtocolRef<'a>,
+    pub client: wire::Text<'a, MAX_ID>,
+    pub server: wire::Text<'a, MAX_ID>,
+    pub rights: u64,
+    pub scope: Scope,
+}
+
+impl<'a> Route<'a> {
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: ProtocolRef<'a>) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets `client`.
+    #[must_use]
+    pub const fn with_client(mut self, client: wire::Text<'a, MAX_ID>) -> Self {
+        self.client = client;
+        self
+    }
+
+    /// Sets `server`.
+    #[must_use]
+    pub const fn with_server(mut self, server: wire::Text<'a, MAX_ID>) -> Self {
+        self.server = server;
+        self
+    }
+
+    /// Sets `rights`.
+    #[must_use]
+    pub const fn with_rights(mut self, rights: u64) -> Self {
+        self.rights = rights;
+        self
+    }
+
+    /// Sets `scope`.
+    #[must_use]
+    pub const fn with_scope(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Route<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.protocol, encoder)?;
+        wire::Wire::encode(&self.client, encoder)?;
+        wire::Wire::encode(&self.server, encoder)?;
+        wire::Wire::encode(&self.rights, encoder)?;
+        wire::Wire::encode(&self.scope, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            protocol: wire::Wire::decode(decoder)?,
+            client: wire::Wire::decode(decoder)?,
+            server: wire::Wire::decode(decoder)?,
+            rights: wire::Wire::decode(decoder)?,
+            scope: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Route<'static> {
+    type Value<'a> = Route<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Route<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            client: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            server: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            rights: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            scope: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Up to `ROUTES_PER_PAGE` routes; every page but the last is full,
+/// and across the pages the routes are in ascending order of their
+/// encoded bytes, with no protocol routed twice to one client.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RoutePage<'a> {
+    pub routes: wire::List<Route<'a>, ROUTES_PER_PAGE>,
+}
+
+impl<'a> RoutePage<'a> {
+    /// Sets `routes`.
+    #[must_use]
+    pub const fn with_routes(mut self, routes: wire::List<Route<'a>, ROUTES_PER_PAGE>) -> Self {
+        self.routes = routes;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for RoutePage<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.routes, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            routes: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for RoutePage<'static> {
+    type Value<'a> = RoutePage<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RoutePage<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            routes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RouteIndex {
+    pub pages: wire::List<wire::Ref<RoutePage<'static>>, PAGES_PER_INDEX>,
+}
+
+impl RouteIndex {
+    /// Sets `pages`.
+    #[must_use]
+    pub const fn with_pages(
+        mut self,
+        pages: wire::List<wire::Ref<RoutePage<'static>>, PAGES_PER_INDEX>,
+    ) -> Self {
+        self.pages = pages;
+        self
+    }
+}
+
+impl wire::Wire<'_> for RouteIndex {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.pages, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            pages: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for RouteIndex {
+    type Value<'a> = RouteIndex;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for RouteIndex {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            pages: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// What a capsule is lent out of the session's budget, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Quota<'a> {
+    pub id: wire::Text<'a, MAX_ID>,
+    pub resources: Resources,
+    /// The NUMA node its memory is bound to.
+    pub numa: Option<u32>,
+    /// Cores it runs on alone; 0 for none.
+    pub isolated_cores: u16,
+}
+
+impl<'a> Quota<'a> {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: wire::Text<'a, MAX_ID>) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `resources`.
+    #[must_use]
+    pub const fn with_resources(mut self, resources: Resources) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Sets `numa`.
+    #[must_use]
+    pub const fn with_numa(mut self, numa: Option<u32>) -> Self {
+        self.numa = numa;
+        self
+    }
+
+    /// Sets `isolated_cores`.
+    #[must_use]
+    pub const fn with_isolated_cores(mut self, isolated_cores: u16) -> Self {
+        self.isolated_cores = isolated_cores;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Quota<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.id, encoder)?;
+        wire::Wire::encode(&self.resources, encoder)?;
+        wire::Wire::encode(&self.numa, encoder)?;
+        wire::Wire::encode(&self.isolated_cores, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            id: wire::Wire::decode(decoder)?,
+            resources: wire::Wire::decode(decoder)?,
+            numa: wire::Wire::decode(decoder)?,
+            isolated_cores: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Quota<'static> {
+    type Value<'a> = Quota<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Quota<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            resources: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            numa: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            isolated_cores: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Up to `QUOTAS_PER_PAGE` quotas, as entries are paged and ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct QuotaPage<'a> {
+    pub quotas: wire::List<Quota<'a>, QUOTAS_PER_PAGE>,
+}
+
+impl<'a> QuotaPage<'a> {
+    /// Sets `quotas`.
+    #[must_use]
+    pub const fn with_quotas(mut self, quotas: wire::List<Quota<'a>, QUOTAS_PER_PAGE>) -> Self {
+        self.quotas = quotas;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for QuotaPage<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.quotas, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            quotas: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for QuotaPage<'static> {
+    type Value<'a> = QuotaPage<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for QuotaPage<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            quotas: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct QuotaIndex {
+    pub pages: wire::List<wire::Ref<QuotaPage<'static>>, PAGES_PER_INDEX>,
+}
+
+impl QuotaIndex {
+    /// Sets `pages`.
+    #[must_use]
+    pub const fn with_pages(
+        mut self,
+        pages: wire::List<wire::Ref<QuotaPage<'static>>, PAGES_PER_INDEX>,
+    ) -> Self {
+        self.pages = pages;
+        self
+    }
+}
+
+impl wire::Wire<'_> for QuotaIndex {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.pages, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            pages: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for QuotaIndex {
+    type Value<'a> = QuotaIndex;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for QuotaIndex {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            pages: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Narrows a driver to some of the devices its manifest matches.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct DeviceRule<'a> {
+    pub driver: wire::Text<'a, MAX_ID>,
+    /// In ascending order of their encoded bytes, none twice.
+    pub only: wire::List<Match<'a>, MAX_DEVICE_MATCHES>,
+}
+
+impl<'a> DeviceRule<'a> {
+    /// Sets `driver`.
+    #[must_use]
+    pub const fn with_driver(mut self, driver: wire::Text<'a, MAX_ID>) -> Self {
+        self.driver = driver;
+        self
+    }
+
+    /// Sets `only`.
+    #[must_use]
+    pub const fn with_only(mut self, only: wire::List<Match<'a>, MAX_DEVICE_MATCHES>) -> Self {
+        self.only = only;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for DeviceRule<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.driver, encoder)?;
+        wire::Wire::encode(&self.only, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            driver: wire::Wire::decode(decoder)?,
+            only: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for DeviceRule<'static> {
+    type Value<'a> = DeviceRule<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for DeviceRule<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            driver: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            only: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Up to `RULES_PER_PAGE` rules, as entries are paged and ordered by
+/// driver.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct DevicePage<'a> {
+    pub rules: wire::List<DeviceRule<'a>, RULES_PER_PAGE>,
+}
+
+impl<'a> DevicePage<'a> {
+    /// Sets `rules`.
+    #[must_use]
+    pub const fn with_rules(mut self, rules: wire::List<DeviceRule<'a>, RULES_PER_PAGE>) -> Self {
+        self.rules = rules;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for DevicePage<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.rules, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            rules: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for DevicePage<'static> {
+    type Value<'a> = DevicePage<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for DevicePage<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            rules: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct DeviceIndex {
+    pub pages: wire::List<wire::Ref<DevicePage<'static>>, PAGES_PER_INDEX>,
+}
+
+impl DeviceIndex {
+    /// Sets `pages`.
+    #[must_use]
+    pub const fn with_pages(
+        mut self,
+        pages: wire::List<wire::Ref<DevicePage<'static>>, PAGES_PER_INDEX>,
+    ) -> Self {
+        self.pages = pages;
+        self
+    }
+}
+
+impl wire::Wire<'_> for DeviceIndex {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.pages, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            pages: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for DeviceIndex {
+    type Value<'a> = DeviceIndex;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for DeviceIndex {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            pages: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Store files, each the bundle of a store's current root, by hash, in
+/// ascending order, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Stores {
+    pub files: wire::List<wire::Blob, MAX_STORES>,
+}
+
+impl Stores {
+    /// Sets `files`.
+    #[must_use]
+    pub const fn with_files(mut self, files: wire::List<wire::Blob, MAX_STORES>) -> Self {
+        self.files = files;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Stores {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.files, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            files: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Stores {
+    type Value<'a> = Stores;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Stores {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            files: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Where the machine installs from: the sources its owners added
+/// (`whole`), or only a fixed list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Sources {
+    Whole(Whole),
+    Fixed(wire::Ref<Stores>),
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self::Whole(<Whole>::default())
+    }
+}
+
+impl wire::Wire<'_> for Sources {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::Whole(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Fixed(value) => {
+                encoder.u32(2)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::Whole),
+            2 => wire::Wire::decode(decoder).map(Self::Fixed),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Sources {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Fixed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Whole(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Powerbox {
+    /// A capsule may ask the person for any object.
+    #[default]
+    Open,
+    /// No capsule may ask.
+    None,
+}
+
+impl Powerbox {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Open => 1,
+            Self::None => 2,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Open),
+            2 => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Powerbox {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Powerbox {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::None,
+            _ => Self::Open,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Policy<'a> {
+    pub powerbox: Powerbox,
+    /// The update channel; absent for the default one.
+    pub channel: Option<wire::Text<'a, MAX_ID>>,
+    /// The minute of the day, in `zone`, when the system may restart
+    /// for an update; absent for only when the person restarts it.
+    pub restart_minute: Option<u16>,
+    /// An IANA time zone name.
+    pub zone: wire::Text<'a, MAX_ZONE>,
+    /// What happens when the session root gives up.
+    pub on_root_failure: GiveUp,
+}
+
+impl<'a> Policy<'a> {
+    /// Sets `powerbox`.
+    #[must_use]
+    pub const fn with_powerbox(mut self, powerbox: Powerbox) -> Self {
+        self.powerbox = powerbox;
+        self
+    }
+
+    /// Sets `channel`.
+    #[must_use]
+    pub const fn with_channel(mut self, channel: Option<wire::Text<'a, MAX_ID>>) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// Sets `restart_minute`.
+    #[must_use]
+    pub const fn with_restart_minute(mut self, restart_minute: Option<u16>) -> Self {
+        self.restart_minute = restart_minute;
+        self
+    }
+
+    /// Sets `zone`.
+    #[must_use]
+    pub const fn with_zone(mut self, zone: wire::Text<'a, MAX_ZONE>) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// Sets `on_root_failure`.
+    #[must_use]
+    pub const fn with_on_root_failure(mut self, on_root_failure: GiveUp) -> Self {
+        self.on_root_failure = on_root_failure;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Policy<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.powerbox, encoder)?;
+        wire::Wire::encode(&self.channel, encoder)?;
+        wire::Wire::encode(&self.restart_minute, encoder)?;
+        wire::Wire::encode(&self.zone, encoder)?;
+        wire::Wire::encode(&self.on_root_failure, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            powerbox: wire::Wire::decode(decoder)?,
+            channel: wire::Wire::decode(decoder)?,
+            restart_minute: wire::Wire::decode(decoder)?,
+            zone: wire::Wire::decode(decoder)?,
+            on_root_failure: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Policy<'static> {
+    type Value<'a> = Policy<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Policy<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            powerbox: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            restart_minute: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            zone: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            on_root_failure: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Capsule identifiers in ascending order, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct IdList<'a> {
+    pub ids: wire::List<wire::Text<'a, MAX_ID>, MAX_USER_CAPSULES>,
+}
+
+impl<'a> IdList<'a> {
+    /// Sets `ids`.
+    #[must_use]
+    pub const fn with_ids(
+        mut self,
+        ids: wire::List<wire::Text<'a, MAX_ID>, MAX_USER_CAPSULES>,
+    ) -> Self {
+        self.ids = ids;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for IdList<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.ids, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            ids: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for IdList<'static> {
+    type Value<'a> = IdList<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for IdList<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            ids: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The capsules a user may run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum CapsuleChoice {
+    Whole(Whole),
+    Only(wire::Ref<IdList<'static>>),
+}
+
+impl Default for CapsuleChoice {
+    fn default() -> Self {
+        Self::Whole(<Whole>::default())
+    }
+}
+
+impl wire::Wire<'_> for CapsuleChoice {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::Whole(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Only(value) => {
+                encoder.u32(2)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::Whole),
+            2 => wire::Wire::decode(decoder).map(Self::Only),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CapsuleChoice {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Only(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Whole(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+/// Takes rights away from what a capsule gets through one protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Narrow<'a> {
+    pub id: wire::Text<'a, MAX_ID>,
+    pub protocol: ProtocolRef<'a>,
+    pub rights_kept: u64,
+}
+
+impl<'a> Narrow<'a> {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: wire::Text<'a, MAX_ID>) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: ProtocolRef<'a>) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets `rights_kept`.
+    #[must_use]
+    pub const fn with_rights_kept(mut self, rights_kept: u64) -> Self {
+        self.rights_kept = rights_kept;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Narrow<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.id, encoder)?;
+        wire::Wire::encode(&self.protocol, encoder)?;
+        wire::Wire::encode(&self.rights_kept, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            id: wire::Wire::decode(decoder)?,
+            protocol: wire::Wire::decode(decoder)?,
+            rights_kept: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Narrow<'static> {
+    type Value<'a> = Narrow<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Narrow<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            rights_kept: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// In ascending order of their encoded bytes, with no protocol of one
+/// capsule narrowed twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct NarrowList<'a> {
+    pub narrow: wire::List<Narrow<'a>, MAX_NARROW>,
+}
+
+impl<'a> NarrowList<'a> {
+    /// Sets `narrow`.
+    #[must_use]
+    pub const fn with_narrow(mut self, narrow: wire::List<Narrow<'a>, MAX_NARROW>) -> Self {
+        self.narrow = narrow;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for NarrowList<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.narrow, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            narrow: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for NarrowList<'static> {
+    type Value<'a> = NarrowList<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NarrowList<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            narrow: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Destination<'a> {
+    /// A lowercase host name.
+    pub host: wire::Text<'a, MAX_HOST>,
+    /// 0 for any port.
+    pub port: u16,
+}
+
+impl<'a> Destination<'a> {
+    /// Sets `host`.
+    #[must_use]
+    pub const fn with_host(mut self, host: wire::Text<'a, MAX_HOST>) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Destination<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.host, encoder)?;
+        wire::Wire::encode(&self.port, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            host: wire::Wire::decode(decoder)?,
+            port: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Destination<'static> {
+    type Value<'a> = Destination<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Destination<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            host: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// In ascending order of their encoded bytes, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct DestinationList<'a> {
+    pub destinations: wire::List<Destination<'a>, MAX_DESTINATIONS>,
+}
+
+impl<'a> DestinationList<'a> {
+    /// Sets `destinations`.
+    #[must_use]
+    pub const fn with_destinations(
+        mut self,
+        destinations: wire::List<Destination<'a>, MAX_DESTINATIONS>,
+    ) -> Self {
+        self.destinations = destinations;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for DestinationList<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.destinations, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            destinations: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for DestinationList<'static> {
+    type Value<'a> = DestinationList<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for DestinationList<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            destinations: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The network a user's capsules reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Network<'a> {
+    /// As the rest of the profile says.
+    Whole(Whole),
+    None(Whole),
+    /// Only through this filtering capsule.
+    Through(wire::Text<'a, MAX_ID>),
+    Only(wire::Ref<DestinationList<'static>>),
+}
+
+impl Default for Network<'_> {
+    fn default() -> Self {
+        Self::Whole(<Whole>::default())
+    }
+}
+
+impl<'a> wire::Wire<'a> for Network<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::Whole(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::None(value) => {
+                encoder.u32(2)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Through(value) => {
+                encoder.u32(3)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Only(value) => {
+                encoder.u32(4)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::Whole),
+            2 => wire::Wire::decode(decoder).map(Self::None),
+            3 => wire::Wire::decode(decoder).map(Self::Through),
+            4 => wire::Wire::decode(decoder).map(Self::Only),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Network<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::None(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Through(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Only(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Whole(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+/// Rules the base does not apply itself, such as hours of use, served
+/// by a capsule of the kind named. A `critical` one that no capsule
+/// serves refuses the session.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Extension<'a> {
+    pub kind: wire::Text<'a, MAX_ID>,
+    pub critical: bool,
+    pub body: wire::Blob,
+}
+
+impl<'a> Extension<'a> {
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: wire::Text<'a, MAX_ID>) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `critical`.
+    #[must_use]
+    pub const fn with_critical(mut self, critical: bool) -> Self {
+        self.critical = critical;
+        self
+    }
+
+    /// Sets `body`.
+    #[must_use]
+    pub const fn with_body(mut self, body: wire::Blob) -> Self {
+        self.body = body;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Extension<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.kind, encoder)?;
+        wire::Wire::encode(&self.critical, encoder)?;
+        wire::Wire::encode(&self.body, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            kind: wire::Wire::decode(decoder)?,
+            critical: wire::Wire::decode(decoder)?,
+            body: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Extension<'static> {
+    type Value<'a> = Extension<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Extension<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            critical: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            body: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// What a profile narrows for one user; nothing here can grant more
+/// than the rest of the profile.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct UserRules<'a> {
+    pub account: u64,
+    pub capsules: CapsuleChoice,
+    pub narrow: Option<wire::Ref<NarrowList<'static>>>,
+    pub network: Network<'a>,
+    pub may_install: bool,
+    /// In ascending order of their kinds, none twice.
+    pub extensions: wire::List<Extension<'a>, MAX_EXTENSIONS>,
+}
+
+impl<'a> UserRules<'a> {
+    /// Sets `account`.
+    #[must_use]
+    pub const fn with_account(mut self, account: u64) -> Self {
+        self.account = account;
+        self
+    }
+
+    /// Sets `capsules`.
+    #[must_use]
+    pub const fn with_capsules(mut self, capsules: CapsuleChoice) -> Self {
+        self.capsules = capsules;
+        self
+    }
+
+    /// Sets `narrow`.
+    #[must_use]
+    pub const fn with_narrow(mut self, narrow: Option<wire::Ref<NarrowList<'static>>>) -> Self {
+        self.narrow = narrow;
+        self
+    }
+
+    /// Sets `network`.
+    #[must_use]
+    pub const fn with_network(mut self, network: Network<'a>) -> Self {
+        self.network = network;
+        self
+    }
+
+    /// Sets `may_install`.
+    #[must_use]
+    pub const fn with_may_install(mut self, may_install: bool) -> Self {
+        self.may_install = may_install;
+        self
+    }
+
+    /// Sets `extensions`.
+    #[must_use]
+    pub const fn with_extensions(
+        mut self,
+        extensions: wire::List<Extension<'a>, MAX_EXTENSIONS>,
+    ) -> Self {
+        self.extensions = extensions;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for UserRules<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.account, encoder)?;
+        wire::Wire::encode(&self.capsules, encoder)?;
+        wire::Wire::encode(&self.narrow, encoder)?;
+        wire::Wire::encode(&self.network, encoder)?;
+        wire::Wire::encode(&self.may_install, encoder)?;
+        wire::Wire::encode(&self.extensions, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            account: wire::Wire::decode(decoder)?,
+            capsules: wire::Wire::decode(decoder)?,
+            narrow: wire::Wire::decode(decoder)?,
+            network: wire::Wire::decode(decoder)?,
+            may_install: wire::Wire::decode(decoder)?,
+            extensions: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for UserRules<'static> {
+    type Value<'a> = UserRules<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for UserRules<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            account: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            capsules: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            narrow: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            network: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            may_install: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            extensions: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// One record per user, in ascending order of their accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct UserIndex {
+    pub users: wire::List<wire::Ref<UserRules<'static>>, MAX_USERS>,
+}
+
+impl UserIndex {
+    /// Sets `users`.
+    #[must_use]
+    pub const fn with_users(
+        mut self,
+        users: wire::List<wire::Ref<UserRules<'static>>, MAX_USERS>,
+    ) -> Self {
+        self.users = users;
+        self
+    }
+}
+
+impl wire::Wire<'_> for UserIndex {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.users, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            users: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for UserIndex {
+    type Value<'a> = UserIndex;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for UserIndex {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            users: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The signed configuration of everything above the base
+/// ([profiles](../docs/capsules.md#profiles)). Its version never goes
+/// down; `users` keeps the highest it applied.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Profile<'a> {
+    pub level: u32,
+    pub version: u64,
+    pub target: Target<'a>,
+    pub capsules: wire::Ref<EntryIndex>,
+    pub routes: wire::Ref<RouteIndex>,
+    pub quotas: wire::Ref<QuotaIndex>,
+    pub devices: Option<wire::Ref<DeviceIndex>>,
+    pub sources: Sources,
+    /// Key ids accepted beyond the stores, only with a fixed list of
+    /// them, in ascending order, none twice.
+    pub publishers: wire::List<wire::Blob, MAX_PUBLISHERS>,
+    pub users: Option<wire::Ref<UserIndex>>,
+    pub policy: Policy<'a>,
+}
+
+impl<'a> Profile<'a> {
+    /// Sets `level`.
+    #[must_use]
+    pub const fn with_level(mut self, level: u32) -> Self {
+        self.level = level;
+        self
+    }
+
+    /// Sets `version`.
+    #[must_use]
+    pub const fn with_version(mut self, version: u64) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets `target`.
+    #[must_use]
+    pub const fn with_target(mut self, target: Target<'a>) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets `capsules`.
+    #[must_use]
+    pub const fn with_capsules(mut self, capsules: wire::Ref<EntryIndex>) -> Self {
+        self.capsules = capsules;
+        self
+    }
+
+    /// Sets `routes`.
+    #[must_use]
+    pub const fn with_routes(mut self, routes: wire::Ref<RouteIndex>) -> Self {
+        self.routes = routes;
+        self
+    }
+
+    /// Sets `quotas`.
+    #[must_use]
+    pub const fn with_quotas(mut self, quotas: wire::Ref<QuotaIndex>) -> Self {
+        self.quotas = quotas;
+        self
+    }
+
+    /// Sets `devices`.
+    #[must_use]
+    pub const fn with_devices(mut self, devices: Option<wire::Ref<DeviceIndex>>) -> Self {
+        self.devices = devices;
+        self
+    }
+
+    /// Sets `sources`.
+    #[must_use]
+    pub const fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// Sets `publishers`.
+    #[must_use]
+    pub const fn with_publishers(
+        mut self,
+        publishers: wire::List<wire::Blob, MAX_PUBLISHERS>,
+    ) -> Self {
+        self.publishers = publishers;
+        self
+    }
+
+    /// Sets `users`.
+    #[must_use]
+    pub const fn with_users(mut self, users: Option<wire::Ref<UserIndex>>) -> Self {
+        self.users = users;
+        self
+    }
+
+    /// Sets `policy`.
+    #[must_use]
+    pub const fn with_policy(mut self, policy: Policy<'a>) -> Self {
+        self.policy = policy;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Profile<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.level, encoder)?;
+        wire::Wire::encode(&self.version, encoder)?;
+        wire::Wire::encode(&self.target, encoder)?;
+        wire::Wire::encode(&self.capsules, encoder)?;
+        wire::Wire::encode(&self.routes, encoder)?;
+        wire::Wire::encode(&self.quotas, encoder)?;
+        wire::Wire::encode(&self.devices, encoder)?;
+        wire::Wire::encode(&self.sources, encoder)?;
+        wire::Wire::encode(&self.publishers, encoder)?;
+        wire::Wire::encode(&self.users, encoder)?;
+        wire::Wire::encode(&self.policy, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            level: wire::Wire::decode(decoder)?,
+            version: wire::Wire::decode(decoder)?,
+            target: wire::Wire::decode(decoder)?,
+            capsules: wire::Wire::decode(decoder)?,
+            routes: wire::Wire::decode(decoder)?,
+            quotas: wire::Wire::decode(decoder)?,
+            devices: wire::Wire::decode(decoder)?,
+            sources: wire::Wire::decode(decoder)?,
+            publishers: wire::Wire::decode(decoder)?,
+            users: wire::Wire::decode(decoder)?,
+            policy: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Profile<'static> {
+    type Value<'a> = Profile<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Profile<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            level: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            version: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            target: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            capsules: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            routes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            quotas: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            devices: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            sources: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            publishers: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            users: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            policy: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2643,7 +4436,7 @@ mod tests {
     }
 
     #[test]
-    fn every_value_round_trips_at_the_first_and_latest_level() {
+    fn every_value_round_trips_at_the_first_and_latest_level_0() {
         for level in [SINCE, LATEST] {
             round_trip!(Kind::App, level);
             round_trip!(Kind::Launcher, level);
@@ -2719,6 +4512,54 @@ mod tests {
             round_trip!(Dma::default(), level);
             round_trip!(Driver::default(), level);
             round_trip!(Capsule::default(), level);
+            round_trip!(Machine::default(), level);
+            round_trip!(Target::Machine(<Machine<'_>>::default()), level);
+            round_trip!(Grants(Grants::ALL.0 & !Grants::later(level).0), level);
+            round_trip!(Entry::default(), level);
+            round_trip!(EntryPage::default(), level);
+            round_trip!(EntryIndex::default(), level);
+            round_trip!(Route::default(), level);
+            round_trip!(RoutePage::default(), level);
+            round_trip!(RouteIndex::default(), level);
+        }
+    }
+
+    #[test]
+    fn every_value_round_trips_at_the_first_and_latest_level_1() {
+        for level in [SINCE, LATEST] {
+            round_trip!(Quota::default(), level);
+            round_trip!(QuotaPage::default(), level);
+            round_trip!(QuotaIndex::default(), level);
+            round_trip!(DeviceRule::default(), level);
+            round_trip!(DevicePage::default(), level);
+            round_trip!(DeviceIndex::default(), level);
+            round_trip!(Stores::default(), level);
+            round_trip!(Sources::Whole(<Whole>::default()), level);
+            round_trip!(Sources::Fixed(<wire::Ref<Stores>>::default()), level);
+            round_trip!(Powerbox::Open, level);
+            round_trip!(Powerbox::None, level);
+            round_trip!(Policy::default(), level);
+            round_trip!(IdList::default(), level);
+            round_trip!(CapsuleChoice::Whole(<Whole>::default()), level);
+            round_trip!(
+                CapsuleChoice::Only(<wire::Ref<IdList<'static>>>::default()),
+                level
+            );
+            round_trip!(Narrow::default(), level);
+            round_trip!(NarrowList::default(), level);
+            round_trip!(Destination::default(), level);
+            round_trip!(DestinationList::default(), level);
+            round_trip!(Network::Whole(<Whole>::default()), level);
+            round_trip!(Network::None(<Whole>::default()), level);
+            round_trip!(Network::Through(<wire::Text<'_, MAX_ID>>::default()), level);
+            round_trip!(
+                Network::Only(<wire::Ref<DestinationList<'static>>>::default()),
+                level
+            );
+            round_trip!(Extension::default(), level);
+            round_trip!(UserRules::default(), level);
+            round_trip!(UserIndex::default(), level);
+            round_trip!(Profile::default(), level);
         }
     }
 
@@ -2772,6 +4613,32 @@ mod tests {
         );
         assert_eq!(
             wire::decode::<Selector>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(
+            wire::decode::<Target>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert!(Grants::ALL.contains(Grants::default().union(Grants::ALL)));
+        assert_eq!(
+            wire::encode(&Grants(8), LATEST, &mut [0; 8], &mut []),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(
+            wire::decode::<Sources>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(Powerbox::from_value(0), None);
+        assert_eq!(
+            wire::decode::<Powerbox>(&0_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(
+            wire::decode::<CapsuleChoice>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(
+            wire::decode::<Network>(&u32::MAX.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Tag)
         );
     }
@@ -2973,6 +4840,176 @@ mod tests {
                 .with_health(<Option<HealthPolicy>>::default())
                 .with_driver(<Option<wire::Ref<Driver<'static>>>>::default()),
             Capsule::default()
+        );
+        assert_eq!(
+            Machine::default().with_install_id(<wire::Bytes<'_, INSTALL_ID>>::default()),
+            Machine::default()
+        );
+        assert_eq!(
+            Entry::default()
+                .with_id(<wire::Text<'_, MAX_ID>>::default())
+                .with_publisher(<wire::Blob>::default())
+                .with_min_build(<u64>::default())
+                .with_root(<bool>::default())
+                .with_grants(<Grants>::default()),
+            Entry::default()
+        );
+        assert_eq!(
+            EntryPage::default().with_entries(<wire::List<Entry<'_>, ENTRIES_PER_PAGE>>::default()),
+            EntryPage::default()
+        );
+        assert_eq!(
+            EntryIndex::default()
+                .with_pages(
+                    <wire::List<wire::Ref<EntryPage<'static>>, PAGES_PER_INDEX>>::default()
+                ),
+            EntryIndex::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_4() {
+        assert_eq!(
+            Route::default()
+                .with_protocol(<ProtocolRef<'_>>::default())
+                .with_client(<wire::Text<'_, MAX_ID>>::default())
+                .with_server(<wire::Text<'_, MAX_ID>>::default())
+                .with_rights(<u64>::default())
+                .with_scope(<Scope>::default()),
+            Route::default()
+        );
+        assert_eq!(
+            RoutePage::default().with_routes(<wire::List<Route<'_>, ROUTES_PER_PAGE>>::default()),
+            RoutePage::default()
+        );
+        assert_eq!(
+            RouteIndex::default()
+                .with_pages(
+                    <wire::List<wire::Ref<RoutePage<'static>>, PAGES_PER_INDEX>>::default()
+                ),
+            RouteIndex::default()
+        );
+        assert_eq!(
+            Quota::default()
+                .with_id(<wire::Text<'_, MAX_ID>>::default())
+                .with_resources(<Resources>::default())
+                .with_numa(<Option<u32>>::default())
+                .with_isolated_cores(<u16>::default()),
+            Quota::default()
+        );
+        assert_eq!(
+            QuotaPage::default().with_quotas(<wire::List<Quota<'_>, QUOTAS_PER_PAGE>>::default()),
+            QuotaPage::default()
+        );
+        assert_eq!(
+            QuotaIndex::default()
+                .with_pages(
+                    <wire::List<wire::Ref<QuotaPage<'static>>, PAGES_PER_INDEX>>::default()
+                ),
+            QuotaIndex::default()
+        );
+        assert_eq!(
+            DeviceRule::default()
+                .with_driver(<wire::Text<'_, MAX_ID>>::default())
+                .with_only(<wire::List<Match<'_>, MAX_DEVICE_MATCHES>>::default()),
+            DeviceRule::default()
+        );
+        assert_eq!(
+            DevicePage::default()
+                .with_rules(<wire::List<DeviceRule<'_>, RULES_PER_PAGE>>::default()),
+            DevicePage::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_5() {
+        assert_eq!(
+            DeviceIndex::default()
+                .with_pages(
+                    <wire::List<wire::Ref<DevicePage<'static>>, PAGES_PER_INDEX>>::default()
+                ),
+            DeviceIndex::default()
+        );
+        assert_eq!(
+            Stores::default().with_files(<wire::List<wire::Blob, MAX_STORES>>::default()),
+            Stores::default()
+        );
+        assert_eq!(
+            Policy::default()
+                .with_powerbox(<Powerbox>::default())
+                .with_channel(<Option<wire::Text<'_, MAX_ID>>>::default())
+                .with_restart_minute(<Option<u16>>::default())
+                .with_zone(<wire::Text<'_, MAX_ZONE>>::default())
+                .with_on_root_failure(<GiveUp>::default()),
+            Policy::default()
+        );
+        assert_eq!(
+            IdList::default()
+                .with_ids(<wire::List<wire::Text<'_, MAX_ID>, MAX_USER_CAPSULES>>::default()),
+            IdList::default()
+        );
+        assert_eq!(
+            Narrow::default()
+                .with_id(<wire::Text<'_, MAX_ID>>::default())
+                .with_protocol(<ProtocolRef<'_>>::default())
+                .with_rights_kept(<u64>::default()),
+            Narrow::default()
+        );
+        assert_eq!(
+            NarrowList::default().with_narrow(<wire::List<Narrow<'_>, MAX_NARROW>>::default()),
+            NarrowList::default()
+        );
+        assert_eq!(
+            Destination::default()
+                .with_host(<wire::Text<'_, MAX_HOST>>::default())
+                .with_port(<u16>::default()),
+            Destination::default()
+        );
+        assert_eq!(
+            DestinationList::default()
+                .with_destinations(<wire::List<Destination<'_>, MAX_DESTINATIONS>>::default()),
+            DestinationList::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_6() {
+        assert_eq!(
+            Extension::default()
+                .with_kind(<wire::Text<'_, MAX_ID>>::default())
+                .with_critical(<bool>::default())
+                .with_body(<wire::Blob>::default()),
+            Extension::default()
+        );
+        assert_eq!(
+            UserRules::default()
+                .with_account(<u64>::default())
+                .with_capsules(<CapsuleChoice>::default())
+                .with_narrow(<Option<wire::Ref<NarrowList<'static>>>>::default())
+                .with_network(<Network<'_>>::default())
+                .with_may_install(<bool>::default())
+                .with_extensions(<wire::List<Extension<'_>, MAX_EXTENSIONS>>::default()),
+            UserRules::default()
+        );
+        assert_eq!(
+            UserIndex::default()
+                .with_users(<wire::List<wire::Ref<UserRules<'static>>, MAX_USERS>>::default()),
+            UserIndex::default()
+        );
+        assert_eq!(
+            Profile::default()
+                .with_level(<u32>::default())
+                .with_version(<u64>::default())
+                .with_target(<Target<'_>>::default())
+                .with_capsules(<wire::Ref<EntryIndex>>::default())
+                .with_routes(<wire::Ref<RouteIndex>>::default())
+                .with_quotas(<wire::Ref<QuotaIndex>>::default())
+                .with_devices(<Option<wire::Ref<DeviceIndex>>>::default())
+                .with_sources(<Sources>::default())
+                .with_publishers(<wire::List<wire::Blob, MAX_PUBLISHERS>>::default())
+                .with_users(<Option<wire::Ref<UserIndex>>>::default())
+                .with_policy(<Policy<'_>>::default()),
+            Profile::default()
         );
     }
 }
