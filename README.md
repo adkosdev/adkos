@@ -79,18 +79,20 @@ and the [roadmap](docs/roadmap.md) in their own files.
 adkos boots on `x86_64` through its own UEFI loader, with signed, measured boot.
 It runs a preemptive SMP scheduler, a randomised kernel image, user processes
 in their own randomised address spaces, and user-space drivers for display,
-input (PS/2, serial, USB keyboard), storage (virtio, AHCI, NVMe) and
+input (PS/2, USB keyboard, and serial in test mode), storage (virtio, AHCI, NVMe) and
 networking, each confined by the IOMMU (Intel VT-d or AMD-Vi). On top come its
 own journaled file system, TCP/IP stack, users encrypted with keys sealed in
 the TPM, and a small shell.
 
 Its hardware minimums are 64-bit UEFI, an IOMMU, a TPM 2.0 and current CPU
 microcode ([hardware target](docs/FOUNDATIONS.md#hardware-target)). Without an
-IOMMU no driver gets DMA, so disks, network and USB do not work; without a TPM
+IOMMU no driver gets DMA, so disks, network and USB do not work, unless the
+disk was installed in the `no-iommu` mode, which is always shown as not
+secure; without a TPM
 the disk still opens with its password alone, until roadmap item 11 refuses it.
 
 A normal boot keeps every security rule with no exception, even if that leaves
-some hardware unused. The `selftest` boot option is test mode, for diagnosis
+some hardware unused; the `no-iommu` mode drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
 ([self-test](docs/boot.md#self-test)).
@@ -180,8 +182,8 @@ scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing or old tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
-`semver`; `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
+(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
+`semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
 

@@ -628,7 +628,8 @@ program ends. The channel carries a grant of 4 connections and 4 ports taken
 out of the shell's own (16 and 32), returned when the program ends; a program
 that opens a channel of its own can lend at most what it holds. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
 peer, by address or by name, and prints its answer. `get /net/dns/<name>`
-resolves a name through the DNS server the DHCP lease names, and `set /net/dns
+resolves a name through the DNS server the DHCP lease names (the network
+service asks for a lease only once a program first uses the network), and `set /net/dns
 <address>:<port>` replaces that server.
 Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
 one it asks for the first user's name and password, the same on every

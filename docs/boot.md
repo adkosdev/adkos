@@ -149,11 +149,11 @@ the higher of each value and its UEFI variable. It extends PCR 14 with the
 16 bytes it read, or with `none` when it finds no index (no TPM, no index,
 or an answer that is not a successful read), and stops with `cannot measure
 the release index` when the firmware refuses. That read is not
-authenticated; the seal will check the index inside the TPM. The key list
+authenticated; the seal checks the index inside the TPM. The key list
 version and the floor in force go to the kernel in the boot information
 (version 8), which shows them as `/sys/release` (`name=release keys=1
-floor=0`). Nothing defines the index yet, so today every boot measures
-`none`. `cargo xtask` writes version 1 with floor 0, and the
+floor=0`). `users` defines the index when it seals the disk, so only a
+machine without a TPM, or whose disk is not yet sealed, measures `none`. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).

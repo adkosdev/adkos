@@ -200,7 +200,9 @@ the shared check once instead of every scenario.
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
   `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
-  index is written only with the machine's writer key:
+  index is written only with the machine's writer key (while a raise keeps
+  failing, or once another system defines or deletes the index, see the
+  release index rows of [Known debt](debt.md#known-debt)):
   `libs/keys/src/tests.rs::raise_records_only_newer_values_and_fails_when_it_cannot`,
   `libs/tpm/src/tests.rs::the_release_index_is_written_only_with_the_writer_key`,
   `libs/tpm/src/tests.rs::the_release_index_is_read_and_measured_as_the_loader_does`,
@@ -324,7 +326,8 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
   `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
-- Only test mode relaxes the DMA rules, and the report names each device
+- Only test mode relaxes the DMA rules (the `no-iommu` install mode drops
+  the IOMMU alone, see [Install modes](#install-modes)), and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
   report:
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,
@@ -338,14 +341,14 @@ the shared check once instead of every scenario.
   `libs/report/src/tests.rs::a_value_keeps_only_one_line_of_printable_ascii`,
   `libs/report/src/tests.rs::a_device_section_takes_only_pci_addresses`,
   `libs/report/src/tests.rs::describes_each_usb_controller_and_device_from_its_drivers_lines_alone`.
-- Only test mode makes the serial port a full console: outside it, what
+- In the image that ships, only test mode makes the serial port a full console: outside it, what
   programs write never reaches the serial port, which shows the kernel's
   own messages alone, and `input` gets neither its ports nor its interrupt,
   so no one types through it:
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
   `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
-- Outside test mode the kernel ignores the test boot options, so a written
+- Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 - Outside test mode the launcher starts none of the test programs of the

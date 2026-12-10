@@ -12,7 +12,9 @@ Authority over a machine is not an account. It has three parts:
 - **Owners**: people, or an administrator's hybrid key, each holding
   one narrow capability, "manage the device". An owner creates and removes
   accounts, changes the profile and resets the machine, and reads no one's
-  data.
+  data. An account the owner creates waits for its first unlock, where its
+  user types a one-use code the owner was given and sets their own password
+  (built, see [shell](shell.md#status)).
 - **Users**: each logs in with a name and a strong password, which is their
   master key and keeps their own recovery key, apart from the phrase. Day to
   day they unlock with a short unlock PIN, a pattern or a fingerprint,
