@@ -498,53 +498,41 @@ the developer's machine, not in the base.
 
 ## Scripts
 
-A script is shell lines saved in a file, for the jobs a server administrator
-repeats: backups, log rotation, health checks and deployments, run by hand or
-on a schedule. It is the same language as the prompt, so there is nothing
-else to learn and no other interpreter to trust. Seven keywords are added;
-they control the lines and are not commands, so the common verbs stay the
-only ones. A keyword counts only at the start of a line or block, so
-`set net if eth0` is still a command.
+A script is shell lines saved in a file, for jobs repeated on any machine,
+from a laptop to a server: backups, cleanups and health checks, run by hand or
+on a schedule. It is a list of commands, not a language: anything that needs
+values, conditions or loops is a program, written in Rust or for WASI from the
+`cli` template of [`adk`](developers.md), so the base keeps one way to write
+logic and no interpreter of its own. Three keywords are added; they control
+the lines and are not commands, so the common verbs stay the only ones. A
+keyword counts only at the start of a line or block.
 
 | Keyword | Meaning |
 | --- | --- |
-| `params <name>...` | first line only: the arguments `run` must give, as `name=value` |
-| `let <name> = <line>` | keep a value: text, a number with its unit, a record or a list of records |
-| `if <a> <op> <b> { } else { }` | the comparisons of `where` |
-| `for <name> in <pipeline> { }` | once per record of a list; the only loop |
-| `fn <name> <param>... { }` | a group of lines; it may call only functions defined before it, and its name is not a verb, filter, keyword or alias |
+| `params <name>...` | first line only: the arguments `run` must give, as `name=value`, read as `$name` |
 | `try { } else { }` | the only way to go on after a failed line |
 | `exit <code>` | end with this code; `try` does not catch it |
 
-`$name` reads a value and `$name.field` one field of a record.
-
 ```
-params dir days
-fn old path {
-    ls $path | where age > $days
-}
-for f in old $dir {
-    rm $f.path --force
-}
-let free = get sys mem free
-if $free < 100M {
-    try { restart svc cache } else { exit 2 }
-}
+params dir
+rm $dir/*.gz --force
+try { restart svc cache } else { exit 2 }
 ```
 
-- **Every script ends.** There is no `while`, no recursion and no `eval`, and
-  `watch` is refused, since its stream never ends. The number of steps is
-  bounded by the text and the lists it reads. A loop that must run forever is
-  a service, not a script. The process quota bounds the memory a script holds.
-- **A script is a program.** `run ./clean.ash dir=/srv/logs days=7d with
-  /srv/logs, sys mem, svc cache` starts a new shell process holding only
+- **Every script ends.** There is no loop, no function and no `eval`, and
+  `watch` is refused, since its stream never ends. The number of steps is the
+  number of lines. Work that must run forever is a service, not a script.
+- **A script runs as a process.** `run ./clean.ash dir=/srv/logs with
+  /srv/logs, svc cache` starts a new shell process holding only
   those handles, which runs the file. An argument that names a path grants
   nothing; only `with` does. An object not reached through a handle fails and
   is written to `log audit`.
-- **Signed.** A script runs only with a signature (`clean.ash.sig`) by the
-  device owner ([authority](authority.md)) who signs the [profile](capsules.md#profiles), not by a
-  program key, under its own domain string so that a script signature never
-  passes for a program's. The new shell checks it before it reads a line.
+- **Signed.** A script runs only with a signature (`clean.ash.sig`) by an
+  owner of the machine ([authority](authority.md)), the same owners who sign
+  the [profile](capsules.md#profiles), not by a program key. The signature
+  names the script's hash and the machines it may run on, under its own domain
+  string, so it never passes for a program's and never replays on another
+  machine. The new shell checks it before it reads a line.
 - **Unattended.** A script never waits for a person: a destructive line
   without `--force` fails instead of asking, and it has no powerbox. `--dry`
   on `run` passes `--dry` to every destructive line.
@@ -555,7 +543,7 @@ if $free < 100M {
   with `new log text=<text>`, the one handle it gets without `with`.
 - **Scheduled.** A scheduled script is an object under `svc`, declared in the
   signed profile or created with `new svc clean script=/srv/clean.ash
-  every=1d at=03:00 dir=/srv/logs days=7d with /srv/logs, sys mem, svc cache`.
+  every=1d at=03:00 dir=/srv/logs with /srv/logs, svc cache`.
   Its handles are fixed when it is created: the person confirms them on the
   trusted path, as for `run ... with`. It has a time limit and the fields
   `last`, `code` and `next`. A run still going when the
