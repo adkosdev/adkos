@@ -117,8 +117,8 @@ any pixel format move to stage 2, see Known debt), and every rule relaxed to rea
 in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
-reason and stage; no critical entry is open, except the parts of the release index gaps
-and the TPM bus rows that only the installer can close, which become the
+reason and stage; no critical entry is open, except the parts of the TPM bus row that
+only attestation can close, which become the
 first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass, and seven nightly runs in a
 row finish green (a cancelled run does not count), the last two on the
 `main` the stage closes on.

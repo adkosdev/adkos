@@ -75,11 +75,15 @@ the key list version, then the floor, each a big-endian `u64`.
   new values, `users` seals the machine secret again to the index as it
   stands with one branch, and `files` stores that header, so the format byte
   is 1 again and the previous release reads the volume
-  ([naming](naming.md#on-disk-and-signed-formats)). A raise that fails on
-  every boot (the Secure Boot key's blob missing, a key that is not the
-  index's writer, or a device on the TPM bus failing the write) leaves the
-  index at the held values, so the seal keeps opening under them, and the
-  console shows only `users release kept reason=...`. Someone who deletes
+  ([naming](naming.md#on-disk-and-signed-formats)). The writer's blob
+  lives in the volume header beside its name, under the header's MAC, so a
+  genuine boot always holds the key that raises the index; a `files`
+  service that forges the header with another blob changes the writer the
+  seal needs, so the TPM refuses the secret: a denial, never a rollback.
+  Only a device on the TPM bus can make every raise fail, which leaves the
+  index at the held values while the seal keeps opening under them, with
+  `users release kept reason=...` on the console (see [the TPM
+  bus](#the-tpm-bus)). Someone who deletes
   the index with the owner hierarchy (whose auth is empty) can define it
   again, but never write it: an index that was never written fails
   `PolicyNV`, so the TPM refuses the secret, as it does when the index is
@@ -170,6 +174,7 @@ first seal.
    holds (an update raised them), `users` seals the same machine secret to
    them as the disk opens, `files` stores that header, and once the volume
    is mounted `users` writes the index with the key whose name the header's
-   MAC covers (`users release raised keys=K floor=F`). Done for encrypted
-   disks sealed from now on; the rest is the release index row of
-   [Known debt](debt.md#known-debt).
+   MAC covers, whose blob the header holds beside its name
+   (`users release raised keys=K floor=F`). Done for encrypted disks sealed
+   from now on; a device on the bus that fails every raise is the TPM bus
+   row of [Known debt](debt.md#known-debt).

@@ -50,6 +50,13 @@ pub const MAX_WRITER: usize = 2 + 64;
 /// without a TPM records none, since only the TPM says which mode booted.
 /// Like [`BOOT`], it wraps no key.
 const MODE: u8 = 8;
+/// The kind of the slot that holds the blob of the Secure Boot key that
+/// writes the TPM's release index, so that the key is stored with the name
+/// [`WRITER`] records and cannot be lost apart from it. The TPM protects
+/// the blob itself. Like [`BOOT`], it wraps no key.
+const WRITER_KEY: u8 = 9;
+/// The longest blob of the release index's writer.
+pub const MAX_WRITER_KEY: usize = 1024;
 
 /// What sealed the machine secret in a volume header, so that other
 /// mechanisms can be added without changing the format again.
@@ -179,6 +186,14 @@ pub fn writer_slot(writer: &[u8]) -> Option<Vec<u8>> {
     record_slot(WRITER, writer, MAX_WRITER)
 }
 
+/// A slot that holds `blob`, the Secure Boot key that writes the TPM's
+/// release index; `None` past [`MAX_WRITER_KEY`]. The header's MAC covers
+/// it.
+#[must_use]
+pub fn writer_key_slot(blob: &[u8]) -> Option<Vec<u8>> {
+    record_slot(WRITER_KEY, blob, MAX_WRITER_KEY)
+}
+
 /// A slot that records `mode`, the value of the mode the machine was
 /// installed in. The header's MAC covers it.
 #[must_use]
@@ -207,6 +222,14 @@ pub fn recorded_writer(header: &[u8]) -> Option<&[u8]> {
     recorded(header, WRITER)
 }
 
+/// The blob of the release index's writer held in `header`,
+/// unauthenticated: the TPM checks the blob when it loads it, and the seal
+/// opens only under the index its name writes.
+#[must_use]
+pub fn recorded_writer_key(header: &[u8]) -> Option<&[u8]> {
+    recorded(header, WRITER_KEY)
+}
+
 fn recorded(header: &[u8], kind: u8) -> Option<&[u8]> {
     let (slots, _) = parse(header)?;
     slots
@@ -227,6 +250,13 @@ pub fn authentic_boot<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
 #[must_use]
 pub fn authentic_writer<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
     authentic(header, key, WRITER)
+}
+
+/// The blob of the release index's writer held in `header`, once the
+/// header's MAC checks under the volume `key`.
+#[must_use]
+pub fn authentic_writer_key<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
+    authentic(header, key, WRITER_KEY)
 }
 
 /// The mode recorded in `header`, unauthenticated: use it only to choose
