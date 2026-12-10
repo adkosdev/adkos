@@ -468,7 +468,11 @@ the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
 `adkos: tpm` lines, and whether the TPM answered that the firmware started
 it. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
-at most. A CPU without no-execute pages or whose microcode leaves the
+at most. `dma-refused` then names the devices that only test mode gave
+DMA, as they share an IOMMU group with other devices: `strict` keeps the
+machine safe by leaving them without DMA, so their drivers cannot start
+(the kernel's `adkos: dma only in test mode for` lines; a comparison counts
+it as worse when it appears). A CPU without no-execute pages or whose microcode leaves the
 kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
 the verdict and the fixes on the screen. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),

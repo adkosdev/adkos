@@ -1,5 +1,6 @@
 use alloc::string::String;
 use alloc::{format, vec};
+use core::fmt::Write as _;
 
 use super::*;
 
@@ -654,6 +655,47 @@ fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
         assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
         assert!(fields[2].1.contains(fix));
     }
+}
+
+#[test]
+fn devices_only_test_mode_gave_dma_are_named_without_changing_the_install_modes() {
+    let log = format!(
+        "{FIT}adkos: dma only in test mode for 03:00.3\n\
+        adkos: process 9 says adkos: dma only in test mode for 00:01.0\n\
+        adkos: dma only in test mode for 03:00.4\n"
+    );
+    let fields = verdict_of(&log, Some(true));
+    assert_eq!(keys(&fields), ["strict", "no-iommu", "dma-refused"]);
+    assert_eq!(fields[0].1, "yes");
+    assert!(
+        fields[2]
+            .1
+            .starts_with("03:00.3,03:00.4: no DMA outside test mode")
+    );
+}
+
+#[test]
+fn devices_newly_left_without_dma_are_worse() {
+    let report = |extra: &str| format!("{FIRST_LINE}\n[verdict]\nstrict=yes\n{extra}");
+    let (before, after) = (report(""), report("dma-refused=03:00.3: why\n"));
+    let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+    assert!(changes.iter().all(Change::is_worse));
+    let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
+    assert!(!changes.iter().any(Change::is_worse));
+}
+
+#[test]
+fn a_long_list_of_devices_without_dma_is_counted_to_fit() {
+    let mut log = String::from(FIT);
+    for device in 0..20 {
+        writeln!(log, "adkos: dma only in test mode for 00:{device:02x}.0").unwrap();
+    }
+    let fields = verdict_of(&log, Some(true));
+    assert!(
+        fields[2]
+            .1
+            .contains("00:00.0,00:01.0,00:02.0,00:03.0 and 16 more: ")
+    );
 }
 
 #[test]
