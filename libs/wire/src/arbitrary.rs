@@ -126,8 +126,8 @@ impl<'a, const MAX: usize> Arbitrary<'a> for Bytes<'a, MAX> {
 impl<T> Arbitrary<'_> for Ref<T> {
     fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
         let mut digest = [0; REF_SIZE];
-        for (to, from) in digest.iter_mut().zip(source.bytes(REF_SIZE)) {
-            *to = *from;
+        for chunk in digest.chunks_exact_mut(size_of::<u64>()) {
+            chunk.copy_from_slice(&source.u64().to_le_bytes());
         }
         Self::new(digest)
     }

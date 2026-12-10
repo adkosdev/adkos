@@ -279,6 +279,17 @@ impl Writer<'_> {
             self.out.push_str("        })\n");
         }
         self.out.push_str("    }\n}\n\n");
+        if self.protocol.id.is_none() {
+            let (target, value) = if borrows {
+                ("<'static>", "<'a>")
+            } else {
+                ("", "")
+            };
+            let _ = writeln!(
+                self.out,
+                "impl wire::Record for {name}{target} {{\n    type Value<'a> = {name}{value};\n}}\n"
+            );
+        }
         self.arbitrary_header(name, borrows, (!fields.is_empty(), !fields.is_empty()));
         if fields.is_empty() {
             self.out.push_str("        Self\n");

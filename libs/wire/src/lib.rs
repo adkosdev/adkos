@@ -415,29 +415,25 @@ impl<'a> Decoder<'a> {
 
     /// Exactly `N` bytes, with no length in front.
     pub fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
-        self.array()
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         let mut out = [0; N];
         out.copy_from_slice(self.take(N)?);
         Ok(out)
     }
 
     pub fn u8(&mut self) -> Result<u8, Error> {
-        self.array().map(u8::from_le_bytes)
+        self.fixed().map(u8::from_le_bytes)
     }
 
     pub fn u16(&mut self) -> Result<u16, Error> {
-        self.array().map(u16::from_le_bytes)
+        self.fixed().map(u16::from_le_bytes)
     }
 
     pub fn u32(&mut self) -> Result<u32, Error> {
-        self.array().map(u32::from_le_bytes)
+        self.fixed().map(u32::from_le_bytes)
     }
 
     pub fn u64(&mut self) -> Result<u64, Error> {
-        self.array().map(u64::from_le_bytes)
+        self.fixed().map(u64::from_le_bytes)
     }
 
     pub fn bool(&mut self) -> Result<bool, Error> {
@@ -629,10 +625,18 @@ impl<'a, const MAX: usize> Wire<'a> for Bytes<'a, MAX> {
     }
 }
 
-/// A record of type `T`, named by the SHA-512 of its bytes. `T` only says
-/// which type the named record must be decoded as; nothing is checked here,
-/// so a reader hashes the record it fetches and compares it with
-/// [`Ref::digest`] before decoding it.
+/// A record type of a format, so that [`Ref`] can name it without a
+/// lifetime: the generated code implements it for each struct of a format,
+/// on the struct itself, with `'static` when it borrows.
+pub trait Record {
+    /// The record decoded from bytes that live for `'a`.
+    type Value<'a>: Wire<'a>;
+}
+
+/// A record of type `T` (a [`Record`]), named by the SHA-512 of its bytes as
+/// encoded at its document's level. `T` only says which type the named
+/// record must be decoded as; nothing is checked here, so a reader hashes the
+/// record it fetches and compares it with [`Ref::digest`] before decoding it.
 pub struct Ref<T> {
     digest: [u8; REF_SIZE],
     record: PhantomData<fn() -> T>,

@@ -172,7 +172,8 @@ format sample_document @since(1) {
 
 It holds constants, enums, bits, structs and unions, never methods, events or
 a lane, and no field may hold a handle. A `ref<T>` names a struct declared
-above it in the same file.
+above it in the same file, and only a format's records hold one. A record's
+hash is that of its bytes at its document's level.
 
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
@@ -193,8 +194,10 @@ Each module also gets generated tests: every type, value and message round-trips
 
 A format's module has `SINCE` and one type per declaration, and nothing else:
 a record is written with `adkos_wire::encode` and read with
-`adkos_wire::decode`, both with no handles. A `ref<T>` field is an
-`adkos_wire::Ref<T>`, whose type parameter only names the struct to decode
+`adkos_wire::decode`, both with no handles. Each struct implements
+`adkos_wire::Record` (on `Name<'static>` when it borrows), whose `Value<'a>`
+is the struct decoded from bytes that live for `'a`, and a `ref<T>` field is
+an `adkos_wire::Ref<T>`, whose type parameter only names the struct to decode
 the record as. `libs/proto/sample_document.adl` uses every feature of a format
 and is compiled only for tests.
 

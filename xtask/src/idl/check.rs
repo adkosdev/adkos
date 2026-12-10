@@ -23,6 +23,9 @@ pub struct Context {
     pub types: BTreeMap<String, Shape>,
     /// The structs among `types`: what a `ref<T>` may name.
     pub structs: BTreeSet<String>,
+    /// Whether these are the records of a format, the only place for a
+    /// `ref<T>`.
+    pub format: bool,
 }
 
 impl Context {
@@ -131,11 +134,19 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
 /// identifiers kept for tests.
 pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
     let at = protocol.at;
-    name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
+    let kind = if protocol.id.is_some() {
+        "protocol"
+    } else {
+        "format"
+    };
+    name(at, &protocol.name, is_snake(&protocol.name), kind)?;
     if let Some(id) = protocol.id {
         identifier(protocol, id, testing)?;
     }
-    let mut context = Context::default();
+    let mut context = Context {
+        format: protocol.id.is_none(),
+        ..Context::default()
+    };
     let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
@@ -391,6 +402,10 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
             }
             self::ty(context, at, inner)
         }
+        Type::Ref(_) if !context.format => Err(Error::at(
+            at,
+            "only the records of a format hold a ref".into(),
+        )),
         Type::Ref(name) if context.structs.contains(name) => Ok(()),
         Type::Ref(name) => Err(Error::at(
             at,

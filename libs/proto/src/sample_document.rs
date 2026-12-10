@@ -49,6 +49,10 @@ impl<'a> wire::Wire<'a> for Page<'a> {
     }
 }
 
+impl wire::Record for Page<'static> {
+    type Value<'a> = Page<'a>;
+}
+
 #[cfg(feature = "arbitrary")]
 impl<'a> wire::arbitrary::Arbitrary<'a> for Page<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
@@ -85,6 +89,10 @@ impl wire::Wire<'_> for Seal {
             key: wire::Wire::decode(decoder)?,
         })
     }
+}
+
+impl wire::Record for Seal {
+    type Value<'a> = Seal;
 }
 
 #[cfg(feature = "arbitrary")]
@@ -228,6 +236,10 @@ impl wire::Wire<'_> for Root {
             },
         })
     }
+}
+
+impl wire::Record for Root {
+    type Value<'a> = Root;
 }
 
 #[cfg(feature = "arbitrary")]

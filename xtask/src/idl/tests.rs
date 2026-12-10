@@ -36,6 +36,7 @@ fn a_format_has_records_that_name_each_other_and_no_identifier() {
     assert_eq!((name.as_str(), id), ("demo", None));
     assert!(!code.contains("PROTOCOL"));
     assert!(code.contains("pub pages: wire::List<wire::Ref<Page>, 2>,"));
+    assert!(code.contains("impl wire::Record for Page {"));
 }
 
 #[test]
@@ -77,6 +78,11 @@ fn a_format_refuses_what_a_record_cannot_carry() {
         let message = error(&format(body));
         assert!(message.ends_with(expected), "{body}: {message}");
     }
+    assert!(error("format Demo @since(1) {}").ends_with("Demo is not a valid format name"));
+    assert!(
+        error(&wrap("struct P {}\nstruct S { r: ref<P>; }"))
+            .ends_with("only the records of a format hold a ref")
+    );
 }
 
 #[test]
