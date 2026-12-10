@@ -333,7 +333,7 @@ fn save(
     text.push(b'\n');
     text.extend_from_slice(&report::scrub(&log));
     let mut stick = stick.ok_or(Saving::NoStick)?;
-    report::append(&mut stick, &text, marks).map_err(Saving::Report)
+    report::append_marked(&mut stick, &text, marks).map_err(Saving::Report)
 }
 
 /// The marks of this boot on `stick`, under the salt its reports keep or a

@@ -147,11 +147,21 @@ pub enum Fault {
     Disk,
 }
 
+/// Adds `text` as a new record after the last one, without marks; see
+/// [`append_marked`].
+pub fn append(disk: &mut impl Disk, text: &[u8]) -> Result<(), Fault> {
+    append_marked(disk, text, None)
+}
+
 /// Adds `text` as a new record after the last one; on success it is on
 /// stable storage. The text and the zeroed sector after it are flushed
 /// before the header is written, so a record cut short by a power loss is
 /// never found.
-pub fn append(disk: &mut impl Disk, text: &[u8], marks: Option<&Marks>) -> Result<(), Fault> {
+pub fn append_marked(
+    disk: &mut impl Disk,
+    text: &[u8],
+    marks: Option<&Marks>,
+) -> Result<(), Fault> {
     if text.len() > MAX_TEXT {
         return Err(Fault::TooLong);
     }
@@ -385,9 +395,9 @@ mod tests {
     fn appends_reports_after_the_ones_before() {
         let mut disk = Memory(vec![0; 64 * SECTOR]);
         let long = vec![b'x'; 9 * SECTOR + 3];
-        append(&mut disk, b"first boot", None).unwrap();
-        append(&mut disk, &long, None).unwrap();
-        append(&mut disk, b"", None).unwrap();
+        append(&mut disk, b"first boot").unwrap();
+        append(&mut disk, &long).unwrap();
+        append(&mut disk, b"").unwrap();
         assert_eq!(texts(&mut disk), [b"first boot".to_vec(), long, Vec::new()]);
         assert_eq!(end(&mut disk), Ok(2 + 11 + 1));
     }
@@ -418,8 +428,8 @@ mod tests {
     #[test]
     fn flushes_the_text_before_its_header() {
         let mut disk = Ordered(Memory(vec![0; 16 * SECTOR]), 0);
-        append(&mut disk, b"first", None).unwrap();
-        append(&mut disk, &[b'y'; 5 * SECTOR], None).unwrap();
+        append(&mut disk, b"first").unwrap();
+        append(&mut disk, &[b'y'; 5 * SECTOR]).unwrap();
         assert_eq!(disk.1, 0);
         assert_eq!(texts(&mut disk.0).len(), 2);
     }
@@ -427,14 +437,11 @@ mod tests {
     #[test]
     fn refuses_a_report_that_does_not_fit() {
         let mut disk = Memory(vec![0; 4 * SECTOR]);
+        assert_eq!(append(&mut disk, &[1; 3 * SECTOR + 1]), Err(Fault::Full));
+        assert_eq!(append(&mut disk, &[1; 3 * SECTOR]), Ok(()));
+        assert_eq!(append(&mut disk, b""), Err(Fault::Full));
         assert_eq!(
-            append(&mut disk, &[1; 3 * SECTOR + 1], None),
-            Err(Fault::Full)
-        );
-        assert_eq!(append(&mut disk, &[1; 3 * SECTOR], None), Ok(()));
-        assert_eq!(append(&mut disk, b"", None), Err(Fault::Full));
-        assert_eq!(
-            append(&mut disk, &vec![0; MAX_TEXT + 1], None),
+            append(&mut disk, &vec![0; MAX_TEXT + 1]),
             Err(Fault::TooLong)
         );
         assert_eq!(texts(&mut disk).len(), 1);
@@ -443,14 +450,14 @@ mod tests {
     #[test]
     fn a_header_that_claims_past_the_zone_ends_the_records() {
         let mut disk = Memory(vec![0; 8 * SECTOR]);
-        append(&mut disk, b"kept", None).unwrap();
+        append(&mut disk, b"kept").unwrap();
         disk.0[2 * SECTOR..2 * SECTOR + 16].copy_from_slice(&MAGIC);
         disk.0[2 * SECTOR + 16..2 * SECTOR + 24].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(end(&mut disk), Ok(2));
         disk.0[2 * SECTOR + 16..2 * SECTOR + 24]
             .copy_from_slice(&(6 * SECTOR as u64).to_le_bytes());
         assert_eq!(end(&mut disk), Ok(2));
-        append(&mut disk, b"next", None).unwrap();
+        append(&mut disk, b"next").unwrap();
         assert_eq!(texts(&mut disk), [b"kept".to_vec(), b"next".to_vec()]);
     }
 
@@ -458,7 +465,7 @@ mod tests {
     fn clears_the_sector_after_a_new_report() {
         let mut disk = Memory(vec![0; 8 * SECTOR]);
         disk.0[2 * SECTOR..2 * SECTOR + 16].copy_from_slice(&MAGIC);
-        append(&mut disk, b"one", None).unwrap();
+        append(&mut disk, b"one").unwrap();
         assert_eq!(texts(&mut disk), [b"one".to_vec()]);
     }
 
@@ -518,16 +525,16 @@ mod tests {
     #[test]
     fn marks_keep_one_salt_and_find_the_machines_newest_report() {
         let mut disk = Memory(vec![0; 64 * SECTOR]);
-        append(&mut disk, b"before marks", None).unwrap();
+        append(&mut disk, b"before marks").unwrap();
         assert_eq!(marks_of(&mut disk, b"laptop"), None);
 
         let salt = [7; MARK];
         let laptop = Marks::new(salt, b"laptop", b"loader 1", b"keys 1");
-        append(&mut disk, b"laptop", Some(&laptop)).unwrap();
+        append_marked(&mut disk, b"laptop", Some(&laptop)).unwrap();
         let tower = Marks::new(salt, b"tower", b"loader 1", b"keys 1");
-        append(&mut disk, b"tower", Some(&tower)).unwrap();
+        append_marked(&mut disk, b"tower", Some(&tower)).unwrap();
         let fresh = Marks::new([9; MARK], b"laptop", b"loader 2", b"keys 1");
-        append(&mut disk, b"other salt", Some(&fresh)).unwrap();
+        append_marked(&mut disk, b"other salt", Some(&fresh)).unwrap();
 
         assert_eq!(marks_of(&mut disk, b"laptop"), Some((salt, Some(laptop))));
         assert_eq!(marks_of(&mut disk, b"tower"), Some((salt, Some(tower))));
