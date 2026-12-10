@@ -79,7 +79,8 @@ whose TPM changed but never one that was reset.
   [capsules](capsules.md#profiles) and [scripts](shell.md#scripts). Each owner
   has a signing key (ML-DSA-65 + Ed25519) held by `users` under that owner's
   account key and used only after a confirmation on the trusted path; once the
-  volume is open, `users` checks a profile or script signature against the
+  volume is open, `users` checks a profile or script signature (a script's
+  covers its hash and the machines it may run on) against the
   list before the profile is applied and measured. The device key stands above
   them all.
 - Authority is a handle, not an identity. An owner confirms on the trusted
