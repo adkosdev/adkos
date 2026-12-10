@@ -784,12 +784,15 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
 #[test]
 fn proofs_never_claim_what_did_not_happen() {
     let forged = "adkos: process 9 says adkos: check page-tables ok\n\
-        adkos: check user-mode ok\n";
+        adkos: check user-mode ok\n\
+        adkos: process 9 says xhci iommu blocked-dma=yes\n";
     let fields = proofs(forged, &[("replay", String::from("differs"))]);
     assert!(fields[0].1.starts_with("untested: "));
     assert!(fields[1].1.starts_with("untested: "));
     assert_eq!(fields[2].1, "untested: replay=differs");
     assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
+    let no_log = [("event-log", String::from("no"))];
+    assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
 }
 
 #[test]

@@ -32,15 +32,17 @@ pub fn proofs(log: &str, tpm: &[(&str, String)]) -> Vec<(&'static str, String)> 
     ])
 }
 
-/// Whether the kernel's checks stopped programs that read the kernel, ran
-/// privileged instructions and wrote their own code, and found no page both
-/// writable and executable.
+/// Whether the kernel's `user-mode` check stopped the `fault` programs that
+/// read the kernel, run a privileged instruction and write their own code,
+/// and its `page-tables` check found the tables kept and freed as expected.
 fn memory(log: &str) -> String {
     let passed = MEMORY_CHECKS
         .iter()
         .all(|check| log.lines().any(|line| line.starts_with(check)));
     if passed {
-        String::from("attack: programs stopped reading the kernel and writing code")
+        String::from(
+            "attack: programs stopped reading the kernel, running privileged code, writing code",
+        )
     } else {
         String::from("untested: a memory check failed or is missing")
     }
@@ -53,7 +55,7 @@ fn dma(log: &str) -> String {
     let controllers = usb.iter().filter(|(key, _)| !key.contains('/'));
     let tried = controllers.clone().count();
     let blocked = controllers
-        .filter(|(_, said)| said.contains("blocked-dma=yes"))
+        .filter(|(_, said)| said.split(' ').any(|word| word == "blocked-dma=yes"))
         .count();
     if blocked > 0 {
         format!("attack: blocked on {blocked} of {tried} USB controllers, other drivers untested")
@@ -64,11 +66,17 @@ fn dma(log: &str) -> String {
 
 /// Whether the TPM event log replayed to the PCRs the TPM holds.
 fn boot_log(tpm: &[(&str, String)]) -> String {
-    match tpm.iter().find(|(key, _)| *key == "replay") {
-        Some((_, replay)) if replay == "matches" => {
+    let field = |name| {
+        tpm.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    };
+    match (field("replay"), field("event-log")) {
+        (Some(replay), _) if replay == "matches" => {
             String::from("computed: the event log replays to the TPM's PCRs")
         }
-        Some((_, replay)) => format!("untested: replay={replay}"),
-        None => String::from("untested: no TPM answered"),
+        (Some(replay), _) => format!("untested: replay={replay}"),
+        (None, Some(log)) => format!("untested: event-log={log}"),
+        (None, None) => String::from("untested: no TPM answered"),
     }
 }

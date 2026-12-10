@@ -481,11 +481,13 @@ pages or whose microcode leaves the kernel open never gets a verdict: the loader
 the verdict and the fixes on the screen. `[proofs]` says how this boot checked each guarantee, as
 `attack:`, `computed:`, `read:` or `untested:` followed by what it covers
 (`adkos_report::proofs`): `memory` is an attack when the kernel's own
-`page-tables` and `user-mode` checks passed, as their programs try to read
-the kernel, run privileged instructions and write their own code; `dma`
+`user-mode` check passed, as its `fault` programs try to read the kernel,
+run a privileged instruction and write their own code, and its
+`page-tables` check passed too; `dma`
 counts the USB controllers whose driver saw the IOMMU block the DMA it was
 told to make outside its memory, the only driver that tries one yet;
-`boot-log` is computed when the TPM event log replays to the PCRs;
+`boot-log` is computed when the TPM event log replays to the PCRs, and
+otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
 no speculative leak is tried. A comparison counts a guarantee a boot proved
 and a later one left untested as worse. `[cpu]` decodes the kernel's `adkos: processor` line
