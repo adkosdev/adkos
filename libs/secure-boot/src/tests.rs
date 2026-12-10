@@ -7,7 +7,7 @@ use adkos_crypto::sha256;
 use super::enrol::{self, Refusal};
 use super::{
     RSA_SIZE, SecureBootKey, Time, Update, Variable, authenticode_sha256, certificate_list, der,
-    hash_list, image_digest, measured, sign, staging,
+    hash_list, image_digest, measured, replay, sign, staging,
 };
 
 const OPTIONAL: usize = 0x58;
@@ -1230,4 +1230,63 @@ fn a_damaged_secure_boot_log_never_panics() {
             let _ = enrolled_key(&damaged, &pcr7);
         }
     }
+}
+
+fn extend(value: [u8; 32], digest: [u8; 32]) -> [u8; 32] {
+    sha256(&[value, digest].concat())
+}
+
+#[test]
+fn replaying_extends_each_sha256_digest_into_its_pcr_in_turn() {
+    let locality = [&b"StartupLocality\0"[..], &[3]].concat();
+    let log = event_log_with(&[
+        ((0, NO_ACTION, &[(SHA256, 0)]), &locality),
+        ((0, 8, &[(SHA1, 1), (SHA256, 0xa0)]), b"crtm"),
+        ((4, APPLICATION, &[(SHA256, 0xa4)]), b"app"),
+        ((4, APPLICATION, &[(SHA256, 0xb4)]), b"app"),
+        ((14, 13, &[(SHA256, 0xae)]), b"loader"),
+    ]);
+    let replayed = replay::replay(&log).unwrap();
+
+    let mut started = [0; 32];
+    started[31] = 3;
+    assert_eq!(replayed.events, 4);
+    assert_eq!(replayed.pcrs[0], extend(started, [0xa0; 32]));
+    assert_eq!(
+        replayed.pcrs[4],
+        extend(extend([0; 32], [0xa4; 32]), [0xb4; 32])
+    );
+    assert_eq!(replayed.pcrs[7], [0; 32]);
+}
+
+#[test]
+fn a_boot_pcr_entry_without_sha256_or_a_damaged_log_replays_to_nothing() {
+    assert_eq!(
+        replay::replay(&event_log(&[(4, APPLICATION, &[(SHA1, 1)])])),
+        None
+    );
+    let mut log = event_log(&[(4, APPLICATION, &[(SHA256, 1)])]);
+    log.pop();
+    assert_eq!(replay::replay(&log), None);
+    let later = replay::replay(&event_log(&[(14, 13, &[(SHA1, 1)])])).unwrap();
+    assert_eq!(later.events, 1);
+}
+
+#[test]
+fn only_pcrs_the_tpm_holds_otherwise_differ_and_pcr_5_allows_exit_boot_services() {
+    let replayed = replay::replay(&event_log(&[(5, 7, &[(SHA256, 0xa5)])])).unwrap();
+    let mut read = replayed.pcrs;
+    assert!(replayed.differing(&read).is_empty());
+
+    read[5] = [
+        &b"Exit Boot Services Invocation"[..],
+        b"Exit Boot Services Returned with Success",
+    ]
+    .iter()
+    .fold(read[5], |value, action| extend(value, sha256(action)));
+    assert!(replayed.differing(&read).is_empty());
+
+    read[2] = [0xff; 32];
+    read[5] = [0xff; 32];
+    assert_eq!(replayed.differing(&read), [2, 5]);
 }

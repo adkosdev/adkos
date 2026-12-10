@@ -32,7 +32,7 @@ const END_NODE: [u8; 2] = [0x7f, 0xff];
 /// The register the firmware measures the Secure Boot state into.
 const SECURE_BOOT_PCR: u32 = 7;
 /// `EV_NO_ACTION`: an entry that extends no register.
-const NO_ACTION: u32 = 3;
+pub(crate) const NO_ACTION: u32 = 3;
 /// `EV_EFI_VARIABLE_DRIVER_CONFIG`: a variable of the Secure Boot state.
 const VARIABLE_DRIVER_CONFIG: u32 = 0x8000_0001;
 /// The vendors of the variables firmware measures before the separator.
@@ -282,16 +282,16 @@ fn length(data: &[u8], offset: usize) -> Option<usize> {
 }
 
 /// What a `TCG_PCR_EVENT2` says, as far as this module reads it.
-struct Event<'a> {
-    pcr: u32,
-    kind: u32,
-    sha256: Option<[u8; 32]>,
-    data: &'a [u8],
+pub(crate) struct Event<'a> {
+    pub(crate) pcr: u32,
+    pub(crate) kind: u32,
+    pub(crate) sha256: Option<[u8; 32]>,
+    pub(crate) data: &'a [u8],
 }
 
 /// Calls `found` with each `TCG_PCR_EVENT2` in `log`; `None` when an entry
 /// cannot be read.
-fn each_event<'a>(log: &'a [u8], mut found: impl FnMut(Event<'a>)) -> Option<()> {
+pub(crate) fn each_event<'a>(log: &'a [u8], mut found: impl FnMut(Event<'a>)) -> Option<()> {
     let mut at = event_size(reader(log, 0), true)?;
     while at < log.len() {
         let size = event_size(reader(log, at), false)?;

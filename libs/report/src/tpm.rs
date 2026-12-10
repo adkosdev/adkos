@@ -1,10 +1,11 @@
 //! The TPM's section: the interface the kernel found it on, and what
-//! `selftest` read from it with `adkos_tpm::probe`, which only reads.
+//! `selftest` read from it with `adkos_tpm::probe`, which only reads, and
+//! whether the TPM event log replays to its PCRs 0 to 7.
 
 use alloc::string::String;
 
 /// The keys of the TPM section.
-pub const TPM_KEYS: [&str; 8] = [
+pub const TPM_KEYS: [&str; 11] = [
     "interface",
     "started",
     "vendor",
@@ -13,6 +14,9 @@ pub const TPM_KEYS: [&str; 8] = [
     "lockout-interval-s",
     "lockout-recovery-s",
     "banks",
+    "event-log",
+    "events",
+    "replay",
 ];
 
 /// The interface of the TPM the kernel hands out (`fifo`, `crb`,

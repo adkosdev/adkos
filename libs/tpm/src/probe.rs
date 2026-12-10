@@ -1,16 +1,20 @@
 //! What a test mode report reads from a TPM: a fixed list of
-//! `GetCapability` questions, which read and change nothing in it, and what
-//! their answers say. No answer that identifies one TPM (its endorsement
-//! key, serial or PCR values) is asked for.
+//! `GetCapability` questions and one `PCR_Read`, which read and change
+//! nothing in it, and what their answers say. No answer that identifies one
+//! TPM (its endorsement key or serial) is asked for, and the values of PCRs
+//! 0 to 7 are read only to compare them with the event log, never reported.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, INITIALIZE, NO_SESSIONS, Reader, body,
-    pcr_banks,
+    CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, Hash, INITIALIZE, NO_SESSIONS, PCR_READ,
+    Reader, body, pcr_banks, selection_of,
 };
+
+/// The PCRs the firmware measures the boot into, 0 to 7.
+pub const BOOT_PCRS: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /// `TPM_PT_MANUFACTURER`.
 const MANUFACTURER: u32 = 0x105;
@@ -41,15 +45,43 @@ pub fn questions() -> [Vec<u8>; 4] {
     ]
 }
 
-/// Whether `command` only reads: a `GetCapability` without sessions, the
-/// one command a test mode report may send.
+/// Whether `command` only reads: a `GetCapability` or a `PCR_Read` without
+/// sessions, the commands a test mode report may send.
 #[must_use]
 pub fn reads_only(command: &[u8]) -> bool {
     let mut reader = Reader(command);
     let tag = reader.u16();
     let len = reader.u32().and_then(|len| usize::try_from(len).ok());
     let code = reader.u32();
-    tag == Some(NO_SESSIONS) && len == Some(command.len()) && code == Some(GET_CAPABILITY)
+    tag == Some(NO_SESSIONS)
+        && len == Some(command.len())
+        && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ))
+}
+
+/// Reads [`BOOT_PCRS`] in the SHA-256 bank, which [`boot_pcr_values`]
+/// decodes.
+#[must_use]
+pub fn read_boot_pcrs() -> Vec<u8> {
+    Command::new(false, PCR_READ)
+        .bytes(&selection_of(Hash::Sha256, &BOOT_PCRS))
+        .finish()
+}
+
+/// The values of [`BOOT_PCRS`] in the answer to [`read_boot_pcrs`], once
+/// it holds all of them: a TPM leaves out the PCRs it does not return.
+#[must_use]
+pub fn boot_pcr_values(response: &[u8]) -> Option<[[u8; 32]; 8]> {
+    let mut reader = body(response).ok()?;
+    reader.u32()?;
+    let selected = selection_of(Hash::Sha256, &BOOT_PCRS);
+    if reader.take(selected.len())? != selected || reader.u32()? != 8 {
+        return None;
+    }
+    let mut values = [[0; 32]; 8];
+    for value in &mut values {
+        *value = reader.sized()?.try_into().ok()?;
+    }
+    Some(values)
 }
 
 fn properties(first: u32, count: u32) -> Vec<u8> {

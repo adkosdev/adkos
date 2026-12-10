@@ -997,7 +997,8 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 /// The console, the boot log, the channel on which it tells the shell it is
 /// done, one channel to the reports zone of each of the `controllers` USB
 /// controllers, the TPM's register page and the pages of a CRB's command and
-/// response buffers, and, when there is a display, the shell's text channel
+/// response buffers, the TPM event log (empty without one), and, when
+/// there is a display, the shell's text channel
 /// to it, in that order. Returns the zones' ends of the channels, one for each
 /// `xhci` to serve, so that no two drivers answer on one channel.
 fn grant_selftest(
@@ -1021,6 +1022,7 @@ fn grant_selftest(
     for pages in tpm.iter().flat_map(tpm_pages) {
         system.grant(SELFTEST, pages, Rights::MAP);
     }
+    system.grant(SELFTEST, Object::Record(Record::EventLog), Rights::READ);
     if let Some(text) = text {
         system.grant(SELFTEST, text, Rights::WRITE);
     }
@@ -2288,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    fn in_test_mode_selftest_gets_the_tpm_and_users_does_not() {
+    fn in_test_mode_selftest_gets_the_tpm_and_event_log_and_users_does_not() {
         let crb = tpm::Tpm {
             control: 0xfed4_0040,
             interface: tpm::Interface::Crb,
@@ -2313,6 +2315,8 @@ mod tests {
         platform.system(&mut |system| {
             assert!(system.held(SELFTEST).contains(&registers));
             assert!(!system.held(USERS).contains(&registers));
+            let event_log = process::Object::Record(process::Record::EventLog);
+            assert!(system.held(SELFTEST).contains(&event_log));
         });
     }
 

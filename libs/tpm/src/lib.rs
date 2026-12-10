@@ -61,6 +61,7 @@ const POLICY_PCR: u32 = 0x17f;
 const POLICY_AUTH_VALUE: u32 = 0x16b;
 const UNSEAL: u32 = 0x15e;
 const GET_CAPABILITY: u32 = 0x17a;
+const PCR_READ: u32 = 0x17e;
 const TEST_PARMS: u32 = 0x18a;
 const SIGN: u32 = 0x15d;
 /// `TPM_ST_HASHCHECK`: the tag of the empty ticket an unrestricted key signs with.
@@ -801,7 +802,9 @@ pub fn extend(banks: &[Hash], event: &[u8]) -> Vec<u8> {
 
 #[must_use]
 pub fn read_pcrs(hash: Hash) -> Vec<u8> {
-    Command::new(false, 0x17e).bytes(&selection(hash)).finish()
+    Command::new(false, PCR_READ)
+        .bytes(&selection(hash))
+        .finish()
 }
 
 #[must_use]
