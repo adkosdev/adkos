@@ -89,7 +89,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only.
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)).
 
 ## Real hardware first
 
@@ -124,9 +124,11 @@ talks to each one through a class interface. Four layers, each depending only
 on the one below:
 
 1. **Architecture layer** (`core/src/arch/<arch>`): the only place with
-   CPU-specific code. It exposes one trait set for every architecture: CPU
-   bring-up and per-CPU state, page tables, interrupt controller, timers,
-   atomics and barriers, context switch, user entry and exit. Adding an
+   CPU-specific code. It exposes one trait set for every architecture
+   (planned, [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)): `Cpu`
+   (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
+   `Timer`, `Context` (context switch, user entry and exit, vector state),
+   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
    architecture means implementing these traits and nothing else.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
