@@ -201,9 +201,12 @@ authority for both loaders.
    Done: boot information version 9 and `/sys/secureboot`; version 10
    passes the loader, and `users` reads it and the log and checks that the
    loader is the last application measured into PCR 4 ([boot.md](boot.md)).
-   The log is only the loader's copy, not replayed against the TPM: `users`
-   checks it only once the TPM released the machine secret to this boot's
-   PCR 4, so a log that names another loader cannot get that one signed.
+   The log is only the loader's copy: its PCR 7 entries are replayed
+   against the TPM before the Secure Boot state and keys are read from it
+   (`measured::enrolled_key`), while the loader's PCR 4 entry is not, so
+   `users` checks it only once the TPM released the machine secret to this
+   boot's PCR 4, and a log that names another loader cannot get that one
+   signed.
 3. The Authenticode hash, the self-signed certificate, the signature over
    the loader, the signed variable updates, and the staging partition.
    Started: `libs/secure-boot` computes the SHA-256 Authenticode hash of a

@@ -55,8 +55,9 @@ Every rule below answers a real failure of another system; the
   the lowest version allowed to run after it. A release that closes a
   vulnerability raises the floor; one that does not keeps it, so the previous
   release can still boot. The loader refuses any version below the highest
-  floor it has seen, kept in a boot-only UEFI variable today and in a TPM NV
-  counter later. (started: the release record and the floor, see
+  floor it has seen, kept in a boot-only UEFI variable and in the TPM's
+  release index, the higher of the two in force. (started: the release
+  record, the floor and the release index, see
   [boot](boot.md#signed-images).)
 
 ## Signatures, keys and revocation

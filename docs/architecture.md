@@ -152,8 +152,11 @@ Every driver also serves `Device` (`idl/device.adl`): what the device is, which
 protocols it speaks at which levels, and a channel to each. A class added
 later, such as `camera`, adds a protocol there without changing the others. Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
-that has a driver. Every class is defined in the base from the start, even
-before any driver serves it, so later drivers fit without redesign.
+that has a driver. Every class is defined in the base before any driver
+serves it, so later drivers fit without redesign (roadmap item 6: `block`,
+`input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`
+are defined in `idl/`; `network`, `wireless` and the display class are still
+to come).
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
@@ -278,6 +281,9 @@ Fuchsia). It cannot make all hardware work by itself:
   work. Real-hardware coverage grows slowly; VMs and servers come first.
 
 ## Using all available hardware
+
+These three sections are mostly design for later stages; what is already
+built is in the roadmap's [Done](roadmap.md#done) list.
 
 The system discovers what the machine has at boot and adapts to it:
 
