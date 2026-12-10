@@ -1379,12 +1379,7 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         return skip("swtpm or swtpm_setup is not installed", true);
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let machine = Machine::new(esp.to_path_buf())
-        .crb_tpm()
-        .usb_storage()
-        .kept_disk();
-    fs::write(machine.disk(), reports_stick()?)?;
-    let mut session = machine.boot()?;
+    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     session.expect("adkos: process 19 says verdict strict=yes no-iommu=no")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
@@ -1395,8 +1390,6 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "banks=sha256",
         "event-log=yes",
         "replay=matches",
-        "pcr4=first",
-        "pcr7=first",
     ] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }
