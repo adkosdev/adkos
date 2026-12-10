@@ -510,7 +510,9 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 ([Drivers in user space](#drivers-in-user-space); `adkos_report::display`), from the lines of the
 process the kernel names as `display` alone. `[tpm]` gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
-kernel kept a TPM, what `selftest` asks it: whether the firmware started it
+kernel kept a TPM, `unreachable` with the step at which `selftest` failed
+to open it or got no answer to any question (such as `locality`, `buffer`,
+`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
 (`started=yes|no`), its `vendor` and `firmware` version, its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
 `lockout-recovery-s`, and the PCR `banks` it allocates
