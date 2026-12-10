@@ -45,6 +45,10 @@ const STRAY_WAIT: u64 = 200;
 /// The most DMA of the controller blocked before the proof that
 /// [`iommu_cleared`] reads away.
 const STALE_FAULTS: usize = 16;
+/// How many times the proof runs the stray fetch before it says `no`: a
+/// unit whose few fault records another device's fault fills drops the
+/// controller's, so one attempt alone can miss it.
+const STRAY_ATTEMPTS: usize = 3;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -543,14 +547,33 @@ impl Controller {
     /// Test mode only: points the reset controller's command ring at
     /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
     /// the fetch: `yes` when it logged it at that address, `elsewhere` at
-    /// another, `no` without a fault, `untested` when the controller did
-    /// not reset or no IOMMU serves it, which leaves the command ring
-    /// unrung. [`Self::start`] resets the controller again after it.
+    /// another, `no` without a fault in [`STRAY_ATTEMPTS`] tries,
+    /// `untested` when the controller did not reset or no IOMMU serves it,
+    /// which leaves the command ring unrung. [`Self::start`] resets the
+    /// controller again after it.
     fn prove_blocked_dma(&mut self) {
-        if self.halt_and_reset().is_err() || !iommu_cleared() {
-            say(format_args!("xhci iommu blocked-dma=untested"));
-            return;
+        let mut blocked = None;
+        for _ in 0..STRAY_ATTEMPTS {
+            if self.halt_and_reset().is_err() || !iommu_cleared() {
+                say(format_args!("xhci iommu blocked-dma=untested"));
+                return;
+            }
+            blocked = self.fetch_stray();
+            if blocked.is_some() {
+                break;
+            }
         }
+        let outcome = match blocked {
+            Some(STRAY) => "yes",
+            Some(_) => "elsewhere",
+            None => "no",
+        };
+        say(format_args!("xhci iommu blocked-dma={outcome}"));
+    }
+
+    /// Rings a command ring at [`STRAY`] and returns the address of the
+    /// controller's DMA the IOMMU blocked within [`STRAY_WAIT`], if any.
+    fn fetch_stray(&mut self) -> Option<u64> {
         self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
         self.operational(COMMAND, RUN);
         self.doorbell(0, 0);
@@ -563,12 +586,7 @@ impl Controller {
             }
         };
         self.operational(COMMAND, 0);
-        let outcome = match blocked {
-            Some(STRAY) => "yes",
-            Some(_) => "elsewhere",
-            None => "no",
-        };
-        say(format_args!("xhci iommu blocked-dma={outcome}"));
+        blocked
     }
 
     /// Halts and resets the controller.

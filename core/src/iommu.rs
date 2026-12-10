@@ -7,6 +7,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 
+use adkos_iommu::faults::Faults;
 use adkos_iommu::{DmaRules, Hardware};
 use adkos_kernel::process::{Error, Pci};
 use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
@@ -73,6 +74,8 @@ struct State {
     shared: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
+    /// Blocked DMA read from a fault log for one device, kept for another.
+    faults: Faults,
 }
 
 static IOMMU: SpinLock<State> = SpinLock::new(State {
@@ -86,6 +89,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     rules: DmaRules::Strict,
     shared: Vec::new(),
     tables: Vec::new(),
+    faults: Faults::new(),
 });
 
 fn config(source: u16, offset: u8) -> u32 {
@@ -406,17 +410,18 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
     owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
 
-/// The address of the next DMA of `pci` its unit blocked, if any, reading
-/// at most [`MAX_FAULTS`] entries of the unit's fault log; those of other
-/// devices are dropped. [`Error::NotFound`] when no unit serves `pci`.
+/// The address of the next DMA of `pci` its unit blocked, if any. Faults
+/// of other devices read from the unit's shared log on the way are kept for
+/// them. [`Error::NotFound`] when no unit serves `pci`.
 pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
-    with_domain(pci, |engine, unit| {
-        (0..MAX_FAULTS)
-            .map_while(|_| engine.fault(unit))
-            .find(|(from, _)| *from == source(pci))
-            .map(|(_, address)| address)
-    })
-    .ok_or(Error::NotFound)
+    let State {
+        units,
+        lost,
+        faults,
+        ..
+    } = &mut *IOMMU.lock();
+    let Remapper { engine, unit, .. } = owner(units, lost, source(pci)).ok_or(Error::NotFound)?;
+    Ok(faults.take(source(pci), || engine.fault(unit)))
 }
 
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
@@ -454,9 +459,6 @@ pub fn clear(pci: &Pci) -> bool {
         .retain(|(owner, _)| *owner != source(pci));
     with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci))).is_none_or(|done| done.is_ok())
 }
-
-/// The most fault log entries one read of [`blocked_dma`] goes through.
-const MAX_FAULTS: usize = 16;
 
 pub type ProbeFailure = (&'static str, u64);
 
