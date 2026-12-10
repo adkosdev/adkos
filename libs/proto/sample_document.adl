@@ -1,0 +1,29 @@
+/// Every feature of a format, for the tests of the generated code: records
+/// that name other records by their SHA-512.
+format sample_document @since(1) {
+    const MAX_NAME = 8;
+    const MAX_PAGES = 3;
+
+    struct Page {
+        name: string<MAX_NAME>;
+        size: u64;
+    }
+
+    struct Seal {
+        key: u32;
+    }
+
+    union Origin {
+        @1 page: ref<Page>;
+        @2 seal: ref<Seal> @since(2);
+    }
+
+    struct Root {
+        level: u32;
+        first: ref<Page>;
+        pages: vec<ref<Page>, MAX_PAGES>;
+        seal: ref<Seal>?;
+        origin: Origin;
+        late: ref<Page> @since(2);
+    }
+}

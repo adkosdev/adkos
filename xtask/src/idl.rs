@@ -20,6 +20,8 @@ use parse::Position;
 const CONTROL: u32 = 0xFFFF_0000;
 /// The largest body (`adkos_wire::MAX_BODY`).
 const MAX_BODY: u64 = 4096 - 16;
+/// Bytes of a `ref<T>` (`adkos_wire::REF_SIZE`).
+const REF_SIZE: u64 = 64;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -44,8 +46,13 @@ impl fmt::Display for Error {
     }
 }
 
-/// A protocol checked and turned into an unformatted Rust module.
-pub fn compile(source: &str, file: &str, testing: bool) -> Result<(String, String, u64), Error> {
+/// A protocol or a format checked and turned into an unformatted Rust
+/// module, with the protocol's identifier.
+pub fn compile(
+    source: &str,
+    file: &str,
+    testing: bool,
+) -> Result<(String, String, Option<u64>), Error> {
     let protocol = parse::parse(source)?;
     let context = check::check(&protocol, testing)?;
     Ok((
@@ -132,7 +139,10 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
             let (name, code, id) =
                 compile(&fs::read_to_string(&path)?, &format!("`{file}`"), testing)
                     .map_err(|error| format!("{file}:{error}"))?;
-            if !testing && !registered.contains(&(id, name.clone())) {
+            if let Some(id) = id
+                && !testing
+                && !registered.contains(&(id, name.clone()))
+            {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
             }
             if path.file_stem().is_none_or(|stem| *stem != *name) {

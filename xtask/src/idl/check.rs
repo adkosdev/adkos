@@ -1,10 +1,11 @@
-//! The rules a protocol must follow before any code is generated.
+//! The rules a protocol or a format must follow before any code is
+//! generated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant};
 use super::rust::camel;
-use super::{Error, MAX_BODY, TEST_IDS};
+use super::{Error, MAX_BODY, REF_SIZE, TEST_IDS};
 
 /// What a declared type is, as the generator needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct Shape {
 pub struct Context {
     pub consts: BTreeMap<String, u64>,
     pub types: BTreeMap<String, Shape>,
+    /// The structs among `types`: what a `ref<T>` may name.
+    pub structs: BTreeSet<String>,
 }
 
 impl Context {
@@ -39,6 +42,10 @@ impl Context {
             Type::Handle => Shape {
                 borrows: false,
                 max: 4,
+            },
+            Type::Ref(_) => Shape {
+                borrows: false,
+                max: REF_SIZE,
             },
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
@@ -120,18 +127,13 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
     }
 }
 
-/// Checks a protocol; `testing` allows only the identifiers kept for tests.
+/// Checks a protocol or a format; `testing` allows only the protocol
+/// identifiers kept for tests.
 pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
     let at = protocol.at;
     name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
-    let id = u32::try_from(protocol.id)
-        .map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
-    if testing != (id >= TEST_IDS) {
-        let range = if testing { "at or above" } else { "below" };
-        return Err(Error::at(
-            at,
-            format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
-        ));
+    if let Some(id) = protocol.id {
+        identifier(protocol, id, testing)?;
     }
     let mut context = Context::default();
     let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
@@ -189,6 +191,7 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
                 self::fields(protocol, &context, fields)?;
                 let shape = context.fields(fields);
                 context.types.insert(n.clone(), shape);
+                context.structs.insert(n.clone());
             }
             Decl::Union {
                 name: n,
@@ -218,7 +221,48 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
             }
         }
     }
+    if protocol.id.is_none() {
+        records(protocol)?;
+    }
     Ok(context)
+}
+
+fn identifier(protocol: &Protocol, id: u64, testing: bool) -> Result<(), Error> {
+    let at = protocol.at;
+    let id = u32::try_from(id).map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
+    if testing != (id >= TEST_IDS) {
+        let range = if testing { "at or above" } else { "below" };
+        return Err(Error::at(
+            at,
+            format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
+        ));
+    }
+    Ok(())
+}
+
+/// A format has no methods, so no lane either, and its records travel
+/// without handles: no field can hold one.
+fn records(protocol: &Protocol) -> Result<(), Error> {
+    for decl in &protocol.decls {
+        let found = match decl {
+            Decl::Method(method) => {
+                return Err(Error::at(method.at, "a format has no methods".into()));
+            }
+            Decl::Struct { fields, .. } => fields
+                .iter()
+                .find(|field| handles(protocol, &field.ty))
+                .map(|field| field.at),
+            Decl::Union { variants, .. } => variants
+                .iter()
+                .find(|variant| handles(protocol, &variant.ty))
+                .map(|variant| variant.at),
+            _ => None,
+        };
+        if let Some(at) = found {
+            return Err(Error::at(at, "a record cannot carry a handle".into()));
+        }
+    }
+    Ok(())
 }
 
 /// Adds `value` to `set`, or fails with `message` if it was there.
@@ -275,7 +319,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
         Type::Handle => true,
-        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
+        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) | Type::Ref(_) => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
             Decl::Struct { name, fields, .. } if name == n => {
@@ -347,6 +391,11 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
             }
             self::ty(context, at, inner)
         }
+        Type::Ref(name) if context.structs.contains(name) => Ok(()),
+        Type::Ref(name) => Err(Error::at(
+            at,
+            format!("{name} is not a struct declared above"),
+        )),
         Type::Named(name) if context.types.contains_key(name) => Ok(()),
         Type::Named(name) => Err(Error::at(
             at,
