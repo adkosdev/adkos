@@ -27,7 +27,16 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    top of its log (`adkos: machine ...`, `adkos: firmware clock ...`), so a
    log says where and when it was taken. It also names the main board, from
    the Baseboard Information structure, and the processor, from its CPUID
-   brand string (`adkos: board ...`, `adkos: cpu ...`), and lists every PCI
+   brand string (`adkos: board ...`, `adkos: cpu ...`). Each architecture's
+   layer then logs the processor's raw registers after the architecture's
+   name, as `<name>=<number>,...` words in hexadecimal
+   (`adkos: processor x86_64 <leaf>=<registers> ... msr=...`): on `x86_64`
+   the CPUID leaves that say who made it, its family, model and stepping
+   and what it offers, and on bare metal with an Intel, AMD or Hygon processor
+   the microcode revision, whether the firmware turned hardware
+   virtualization off and which VMX controls may be set (`msr=none` under a
+   hypervisor, whose values would not be the hardware's). No register that
+   differs between two units of one model is logged. It also lists every PCI
    function it finds with its vendor and device ids and class (`adkos: pci
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
@@ -443,8 +452,17 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 `secure-boot`, taken from the first of the kernel's own lines that give
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
-`time-ms`. `[devices]` gives each PCI function the kernel lists, keyed
-by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
+`time-ms`. `[cpu]` decodes the kernel's `adkos: processor` line
+(`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
+`family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
+(such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
+`protections` (such as `nx`, `smep`, `smap`, `cet-ss`, `rdrand`) and
+`virt` (`vmx`, `ept`, `apicv`, `svm`, `npt`, `avic`, and `firmware-off`
+when the firmware turned it off), each `unknown` when the line does not
+tell it, never from a line a program wrote. Without the line, or for an
+architecture without a decoder, every key is `unknown`, so reports of all
+architectures have the same keys. `[devices]` gives each PCI function the
+kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
 driver and DMA lines. `[usb]` gives each USB
@@ -469,7 +487,7 @@ open standard (a vendor's or the community's capsule), a legacy interface
 the base leaves out, or a class the report does not know. A section takes only the keys it allows (`Section::allows`: a
 fixed list for the header and the totals, a check's name for the checks, a
 PCI address for the devices, the address and a port for the USB devices,
-a fixed list for the screen), and a value only printable ASCII,
+a fixed list for the processor and the screen), and a value only printable ASCII,
 cut at 96 bytes, so the summary carries nothing that was not chosen for it.
 Keys are only ever added; removing one or changing its meaning makes a new
 format. After the report is saved or refused, `selftest` writes the summary

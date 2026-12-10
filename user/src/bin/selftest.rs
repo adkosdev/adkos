@@ -115,7 +115,8 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// devices, the USB devices, the screen and the devices without a driver.
+/// processor, the devices, the USB devices, the screen and the devices
+/// without a driver.
 /// A key a section does not allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
@@ -140,7 +141,12 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let _ = summary.field("checks", &format!("{}", tally.checks));
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
-    devices(&mut summary, &String::from_utf8_lossy(log));
+    let log = String::from_utf8_lossy(log);
+    let _ = summary.section(Section::Cpu);
+    for (key, value) in adkos_report::cpu(&log) {
+        let _ = summary.field(key, &value);
+    }
+    devices(&mut summary, &log);
     String::from(summary.text())
 }
 

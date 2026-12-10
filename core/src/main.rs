@@ -464,8 +464,8 @@ fn boot<'a>(
     }
 }
 
-/// Names the main board and the processor model, so a boot log says what
-/// hardware it ran on.
+/// Names the main board and the processor model, and says what the
+/// processor offers, so a boot log says what hardware it ran on.
 fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
     let board = machine.name(memory, smbios, smbios::BOARD);
     let board = board.as_ref().map_or(&[][..], smbios::Name::as_bytes);
@@ -489,6 +489,7 @@ fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
         }
         let _ = writeln!(machine);
     }
+    let _ = writeln!(machine, "adkos: processor {}", arch::processor());
 }
 
 impl Machine {
