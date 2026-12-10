@@ -200,9 +200,10 @@ the shared check once instead of every scenario.
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
   `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
-  index is written only with the machine's writer key (while a raise keeps
-  failing, or once another system defines or deletes the index, see the
-  release index rows of [Known debt](debt.md#known-debt)):
+  index is written only with the machine's writer key (a raise that keeps
+  failing leaves the index at the held values, and another system can
+  define or delete it, which stops the boot or asks for the recovery code
+  but opens nothing; see [Known debt](debt.md#known-debt)):
   `libs/keys/src/tests.rs::raise_records_only_newer_values_and_fails_when_it_cannot`,
   `libs/tpm/src/tests.rs::the_release_index_is_written_only_with_the_writer_key`,
   `libs/tpm/src/tests.rs::the_release_index_is_read_and_measured_as_the_loader_does`,
@@ -326,8 +327,8 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
   `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
-- Only test mode relaxes the DMA rules (the `no-iommu` install mode drops
-  the IOMMU alone, see [Install modes](#install-modes)), and the report names each device
+- Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
+  only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
   report:
   `kernel/src/lib.rs::test_mode_gives_dma_without_an_iommu_but_not_past_one`,

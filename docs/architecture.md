@@ -260,8 +260,8 @@ Fuchsia). It cannot make all hardware work by itself:
 
 ## Using all available hardware
 
-This section and the two after it are the design for stages 2 to 4, not what
-is built; the roadmap item each step names says when it comes.
+These three sections are mostly design for later stages; what is already
+built is in the roadmap's [Done](roadmap.md#done) list.
 
 The system discovers what the machine has at boot and adapts to it:
 

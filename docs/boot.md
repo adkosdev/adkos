@@ -141,7 +141,7 @@ the real value. When the firmware refuses to raise either variable the loader
 stops with `cannot record the key list version` or `cannot record the
 security floor` rather than boot with the old value in force. A variable store
 that is cleared still reads as a first boot; binding both values to the TPM
-closes that, as [TPM hardening](tpm.md#rollback) designs. The first part is
+closes that, as [TPM hardening](tpm.md#rollback) describes. The first part is
 built: before it reads the key list, the loader reads the TPM's release
 index (`0x0180ad01`, the key list version and floor as two big-endian
 `u64`) through TCG2 with the owner hierarchy's empty password, and enforces
@@ -153,7 +153,8 @@ authenticated; the seal checks the index inside the TPM. The key list
 version and the floor in force go to the kernel in the boot information
 (version 8), which shows them as `/sys/release` (`name=release keys=1
 floor=0`). `users` defines the index when it seals the disk, so only a
-machine without a TPM, or whose disk is not yet sealed, measures `none`. `cargo xtask` writes version 1 with floor 0, and the
+machine without a TPM, whose disk is not yet sealed, or whose index another
+system deleted, measures `none`. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).

@@ -91,8 +91,9 @@ disk was installed in the `no-iommu` mode, which is always shown as not
 secure; without a TPM
 the disk still opens with its password alone, until roadmap item 11 refuses it.
 
-A normal boot keeps every security rule with no exception, even if that leaves
-some hardware unused; the `no-iommu` mode drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
+A normal boot in the default `strict` mode keeps every security rule with no
+exception, even if that leaves some hardware unused; the `no-iommu` install
+mode ([modes](docs/installer.md#modes)) drops the IOMMU alone, and says so. The `selftest` boot option is test mode, for diagnosis
 only: it warns that it is not secure, opens no disk or account, relaxes the DMA
 rules to run on more machines and reports which devices needed it
 ([self-test](docs/boot.md#self-test)).
