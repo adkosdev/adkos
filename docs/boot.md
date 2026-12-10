@@ -482,7 +482,13 @@ architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
-`drivers-ms`), and `[memory]` the `usable-kib`, `above-4g-kib`,
+`drivers-ms`), then what `selftest` measures with the CPU's cycle counter
+(`adkos_user::measure`, x86-64's time stamp counter; left out on an
+architecture without one): the counter's rate against the system clock
+over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
+the same kernel entry every program uses, timed 10,000 times, as
+`syscall-ns=p50:<n>,p99:<n>,p999:<n>`. The figures compare versions on one
+machine; test mode relaxes some rules, so they are never published. `[memory]` gives the `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
 usable memory less the free memory: the frames the kernel took for its
 heap and tables, those the boot checks left in use, the frame map and the

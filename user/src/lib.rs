@@ -12,6 +12,7 @@ pub mod file;
 pub mod input;
 pub mod install;
 pub mod lane;
+pub mod measure;
 pub mod nvme;
 pub mod protocol;
 pub mod report;
