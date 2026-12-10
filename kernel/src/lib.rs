@@ -704,7 +704,12 @@ fn shell_waits(system: &mut process::System) -> process::Object {
     done
 }
 
-/// Whether `id` is one of the `xhci` drivers, [`USB`] and [`MORE_USB`].
+/// The process ids of the `xhci` drivers, one per USB controller.
+fn usb_ids() -> impl Iterator<Item = u32> {
+    core::iter::once(USB).chain(MORE_USB)
+}
+
+/// Whether `id` is one of the [`usb_ids`].
 fn is_usb(id: u32) -> bool {
     id == USB || MORE_USB.contains(&id)
 }
@@ -1203,15 +1208,14 @@ fn hardware(
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
     let controllers = usb_controllers(platform, &hardware, claims);
-    let ids = core::iter::once(USB).chain(MORE_USB);
-    for ((registers, pci), id) in controllers.into_iter().zip(ids) {
+    for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
         hardware.push((id, registers, pci));
     }
     (hardware, blocks, net)
 }
 
 /// The USB controllers to drive, one `xhci` each, as many as there are
-/// ids for them ([`USB`] and [`MORE_USB`]): every one that gets DMA once the devices already `driven`
+/// [`usb_ids`]: every one that gets DMA once the devices already `driven`
 /// are isolated, or else the first whose registers can be claimed, which
 /// then shows why it cannot work. A chipset often shares one group between
 /// its USB and SATA controllers, so only test mode, which relaxes the DMA
@@ -1234,7 +1238,7 @@ fn usb_controllers(
     };
     let mut usable = Vec::new();
     for pci in &controllers {
-        if usable.len() > MORE_USB.len() {
+        if usable.len() == usb_ids().count() {
             break;
         }
         let _ = platform.isolate(pci);
@@ -2827,22 +2831,46 @@ mod tests {
             .iter()
             .map(|&(id, _, pci)| (id, pci.device))
             .collect();
-        let expected: Vec<_> = core::iter::once(USB).chain(MORE_USB).zip(devices).collect();
+        let expected: Vec<_> = usb_ids().zip(devices).collect();
         assert_eq!(driven, expected);
     }
 
     #[test]
-    fn usb_ids_stop_before_the_first_launched_program() {
-        let ids: Vec<_> = core::iter::once(USB).chain(MORE_USB).collect();
-        assert!(
-            ids.iter()
-                .all(|&id| is_usb(id) && id < process::FIRST_LAUNCHED)
-        );
-        assert!(
-            !ids.iter()
-                .any(|id| [USERS, SELFTEST, FILES, NET].contains(id))
-        );
-        assert_eq!(ids.len(), 75);
+    fn usb_ids_take_no_other_fixed_id_or_a_launched_one() {
+        let fixed = PROCESSES.iter().chain(&STRESS).map(|entry| entry.0);
+        let services = [DISPLAY, INPUT, SHELL, FILES, NET, ECHO, USERS, SELFTEST];
+        let mut taken: Vec<u32> = fixed.chain(services).collect();
+        taken.extend((BLOCK..).take(MAX_BLOCKS));
+        assert!(usb_ids().all(|id| id < process::FIRST_LAUNCHED && !taken.contains(&id)));
+        assert_eq!(usb_ids().count(), 75);
+    }
+
+    #[test]
+    fn controllers_past_the_last_usb_id_are_left_undriven() {
+        let mut platform = FakePlatform::new();
+        for device in 1_u32..11 {
+            platform
+                .config
+                .insert(0x8000_000c | device << 11, 0x0080_0000);
+            for function in 0..8 {
+                let address = device << 11 | function << 8;
+                add_xhci(&mut platform, address);
+                platform.config.insert(0x8000_0004 | address, 0x0006);
+                let base = 0xc000_0000 | (device * 8 + function) << 16;
+                platform.config.insert(0x8000_0010 | address, base);
+                platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+            }
+        }
+        platform.iommu = Some((1..11).collect());
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &[], claims);
+        let ids: Vec<_> = driven.iter().map(|entry| entry.0).collect();
+        assert_eq!(ids, usb_ids().collect::<Vec<_>>());
     }
 
     #[test]
