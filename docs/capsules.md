@@ -124,6 +124,55 @@ signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.
 
+## Signed documents
+
+Every signed document the base reads after boot (a package, a profile, the
+roles of a store's index, a key's lineage, an advisory and a script) travels
+in one envelope, `adkos-signed-1`, which `libs/signed` reads. All integers
+are little-endian:
+
+| Bytes | Field |
+|---|---|
+| 0..14 | `adkos-signed-1` |
+| 14..16 | kind, `u16`: 1 package, 2 profile, 4 to 7 the index's root, targets, snapshot and timestamp, 8 lineage, 9 advisory, 10 script; 3 was withdrawn and is never given again |
+| 16..20 | length of the root record, `u32`, at most 4080 |
+| then | the root record |
+| 1 byte | number of signatures, 1 to 8 |
+| per signature | suite `u16`, key identifier (64 bytes), length `u32`, then the signatures of the suite's algorithms in the order Ed25519, ML-DSA-65, SLH-DSA |
+
+- **Domains.** A signature covers `domain ‖ 0x00 ‖ root record`, the domain
+  being the kind's: `adkos-package-1`, `adkos-profile-1`,
+  `adkos-index-root-1`, `adkos-index-targets-1`, `adkos-index-snapshot-1`,
+  `adkos-index-timestamp-1`, `adkos-lineage-1`, `adkos-advisory-1` and
+  `adkos-script-1`. A reader asks for the kind it expects, so a document is
+  never taken for another, and a signature never counts for another kind. The
+  root record names everything else by hash, so a signature covers the whole
+  document. A document's identity is the SHA-512 of its domain and root
+  record, not of the envelope, since signatures differ each time.
+- **Suites.** 1 is Ed25519 and ML-DSA-65 with context `adkos`, as boot and
+  programs; 2 adds SLH-DSA-SHAKE-192s, for root keys. Every algorithm of a
+  suite must verify. A key is named by the SHA-512 of
+  `adkos-key-1 ‖ 0x00 ‖ key record`, the key record being its suite (`u16`)
+  and the public keys of its algorithms, in the same order.
+- **Rules.** The envelope is refused whole when anything is missing or left
+  over, when it is larger than 192 KiB (eight signatures of suite 2 fit),
+  when its signatures are not in ascending byte order of key identifier or
+  repeat one, or when
+  a signature of a known suite has another length. A signature of an unknown
+  suite is skipped and never counts, so a new suite can be added beside the
+  current ones. A signature counts only for the key its identifier names, in
+  that key's own suite, so a root key is never accepted with fewer
+  algorithms, and only for keys the policy names (a role, the owners, the
+  publisher); each counts once towards a threshold. A policy whose keys share
+  the key of any algorithm is refused, since otherwise the hybrid part cut
+  out of a root key's signature would count again for a hybrid key made of
+  that part.
+
+The loader and the kernel verify the boot image, the key list, base slots and
+programs (`adkos-boot-3`, `adkos-keys-2`, `adkos-slot-2`, `adkos-program-1`)
+before any wire decoder runs, so those keep their own fixed layouts, with the
+same suites and the same `domain ‖ 0x00 ‖ …` rule.
+
 ## Session and launcher
 
 - The **session** is part of the base and trusted. `users` starts it at login
