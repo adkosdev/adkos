@@ -189,7 +189,7 @@ its vendor documents it for every guest. A standard found missing is added to th
 
 | Area | Standard | Covers |
 |---|---|---|
-| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, MANA, gVNIC, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Firecracker, Hyper-V, AWS, VMware and most clouds |
+| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, MANA, gVNIC, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Hyper-V, AWS, VMware and most clouds |
 | Storage | NVMe, AHCI (SATA), SD host controller (SDHCI, also eMMC), UFS host controller | Practically every SSD and disk sold in the last 15 years, SD card readers, eMMC and UFS in laptops and ARM boards |
 | USB | xHCI host (also DWC3 and other SoC controllers in host mode) plus USB classes: HID, mass storage (bulk-only and UAS), CDC (ACM, ECM, NCM, MBIM), RNDIS (Microsoft, documented), audio, video (UVC), CCID, Bluetooth HCI | Keyboards, mice, pen drives and USB 3 disks, serial consoles, network adapters and phone tethering, LTE and 5G modems, headsets, webcams, smart cards, Bluetooth adapters (many load vendor firmware) |
 | Security devices | FIDO2 (CTAP over USB HID), CCID smart cards, TPM through TIS (LPC, SPI) and CRB | Security keys, smart cards, discrete and firmware TPMs |
@@ -226,15 +226,22 @@ the [roadmap](roadmap.md#roadmap), from item 15 in stage 3.
 ## Servers and virtual machines
 
 Servers come first, and most of them are virtual. Coverage aims to be as
-complete as possible, with our own drivers under the same rules:
+complete as possible, with our own drivers under the same rules. Every
+platform boots through UEFI with a TPM, real or virtual, as the
+[hardware minimums](FOUNDATIONS.md#hardware-target) require; a platform that
+offers neither, such as Firecracker, is left out rather than given a boot
+path outside the signed and measured chain:
 
 | Platform | Needs |
 |---|---|
-| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
-| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
-| AWS Nitro | ENA for the network; NVMe for storage, already supported |
-| Hyper-V, Azure | VMBus with netvsc and storvsc |
-| VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above |
+| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | OVMF and a virtual TPM; modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
+| Cloud Hypervisor | Its UEFI firmware, so the signed loader starts as on any machine, and its virtual TPM; virtio on PCI as above |
+| AWS Nitro | ENA for the network; NVMe for storage, already supported; NitroTPM |
+| Hyper-V, Azure | VMBus with netvsc and storvsc, MANA on newer machines; the virtual TPM of Trusted Launch |
+| Google Cloud | gVNIC beside virtio; the virtual TPM of Shielded VMs |
+| VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above; its virtual TPM |
+| Confidential VMs | AMD SEV-SNP and Intel TDX guests, so the host cannot read the guest's memory |
+| All | virtio-iommu where the platform offers it, so the strict mode isolates drivers in a VM; the large clouds mostly offer none, so they install in the [no-iommu mode](FOUNDATIONS.md#hardware-target) until they do |
 | All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
 ## Connections the base makes
