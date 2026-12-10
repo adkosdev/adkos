@@ -3,6 +3,9 @@
 
 use core::arch::asm;
 
+/// The architecture's name, as a report gives it.
+pub const NAME: &str = "x86_64";
+
 /// Enters the kernel with system call `number` and its four arguments.
 pub fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;

@@ -1178,7 +1178,8 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 /// starts no disk driver, `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
-/// the stick of the second of two USB controllers.
+/// the stick of the second of two USB controllers, and its summary written to
+/// the console.
 /// Without the `echo` option, nothing listens on port 7 although `net` runs.
 fn shows_every_check_in_selftest(esp: &Path) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
@@ -1219,6 +1220,11 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
     session.expect("adkos: process 19 says report saved")?;
+    session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
+    session.expect("adkos: process 19 says arch=x86_64")?;
+    session.expect("adkos: process 19 says stress=ok")?;
+    session.expect("adkos: process 19 says [totals]")?;
+    session.expect(&format!("adkos: process 19 says {}", adkos_report::END))?;
     session.expect("shell ready, type help")?;
     session.reject("adkos: process 14 says files")?;
     session.reject("adkos: process 18 says users")?;
@@ -1232,10 +1238,36 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     let length = usize::try_from(u64::from_le_bytes(header[16..24].try_into()?))?;
     let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
     let header_ok = header[..16] == *b"adkos-report-1\0\0";
-    if !header_ok || !report.contains("adkos: machine QEMU ") || !report.contains("ok   stress") {
+    if !header_ok || !summarizes_this_boot(&report) {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());
     }
     Ok(())
+}
+
+/// Whether `report` is in the report format, names the build and the
+/// machine, has every check passed and ends with the boot log.
+fn summarizes_this_boot(report: &str) -> bool {
+    let Some(parsed) = adkos_report::parse(report) else {
+        return false;
+    };
+    let field = |section: &str, key: &str| {
+        parsed
+            .sections
+            .iter()
+            .filter(|(name, _)| *name == section)
+            .flat_map(|(_, fields)| fields)
+            .find(|(found, _)| *found == key)
+            .map(|(_, value)| *value)
+    };
+    field("header", "commit").is_some_and(|commit| commit.len() == 12)
+        && field("header", "tree").is_some()
+        && field("header", "arch") == Some("x86_64")
+        && field("header", "mode") == Some("test")
+        && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
+        && field("checks", "stress") == Some("ok")
+        && field("totals", "checks") == Some("6")
+        && field("totals", "failed") == Some("0")
+        && parsed.log.contains("adkos: machine QEMU ")
 }
 
 /// Test mode reaches machines the base does not support: without an IOMMU

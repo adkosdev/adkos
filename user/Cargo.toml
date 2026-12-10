@@ -121,6 +121,7 @@ adkos-gpt.workspace = true
 adkos-heap.workspace = true
 adkos-net.workspace = true
 adkos-proto.workspace = true
+adkos-report.workspace = true
 adkos-ring.workspace = true
 adkos-secure-boot.workspace = true
 adkos-serve.workspace = true

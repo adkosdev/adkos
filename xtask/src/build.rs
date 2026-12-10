@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 26] = [
+pub const HOST_PACKAGES: [&str; 27] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -23,6 +23,7 @@ pub const HOST_PACKAGES: [&str; 26] = [
     "adkos-keys",
     "adkos-net",
     "adkos-proto",
+    "adkos-report",
     "adkos-ring",
     "adkos-secure-boot",
     "adkos-serve",
@@ -379,6 +380,9 @@ fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
     if !matches!(profile, Profile::Debug) {
         command.arg("--release");
     }
+    if let Some((commit, tree)) = commit() {
+        command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
+    }
     run(&mut command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS
@@ -391,6 +395,30 @@ fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
     Ok(adkos_initrd::archive(&files))
+}
+
+/// The commit the workspace is at, in 12 hex digits, and `clean` or
+/// `changed` for its tracked files, for the report of a test mode boot;
+/// `None` outside a git checkout.
+fn commit() -> Option<(String, &'static str)> {
+    let git = |arguments: &[&str]| {
+        Command::new("git")
+            .current_dir(workspace())
+            .args(arguments)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| output.stdout)
+    };
+    let commit = String::from_utf8(git(&["rev-parse", "HEAD"])?).ok()?;
+    let commit = commit.get(..12)?;
+    let changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    let tree = if changes.is_empty() {
+        "clean"
+    } else {
+        "changed"
+    };
+    Some((String::from(commit), tree))
 }
 
 pub fn install(source: &Path, destination: &Path) -> Result {

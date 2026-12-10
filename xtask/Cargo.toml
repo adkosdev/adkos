@@ -12,6 +12,7 @@ adkos-fs.workspace = true
 adkos-gpt.workspace = true
 adkos-initrd.workspace = true
 adkos-keys.workspace = true
+adkos-report.workspace = true
 adkos-sign.workspace = true
 adkos-vault.workspace = true
 
