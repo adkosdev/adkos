@@ -1405,8 +1405,10 @@ fn a_report_asks_only_questions_that_read() {
     for question in probe::questions() {
         assert!(probe::reads_only(&question));
     }
+    assert!(probe::reads_only(&probe::read_boot_pcrs()));
     assert!(!probe::reads_only(&startup()));
     assert!(!probe::reads_only(&random(8)));
+    assert!(!probe::reads_only(&extend(&[Hash::Sha256], b"event")));
     let mut longer = probe::questions()[0].clone();
     longer.push(0);
     assert!(!probe::reads_only(&longer));
@@ -1470,4 +1472,37 @@ fn a_missing_or_malformed_answer_leaves_its_fields_out() {
     let fields = probe::describe(&[skipped, None, None, None]);
     assert_eq!(fields.len(), 1);
     assert_eq!((fields[0].0, fields[0].1.as_str()), ("started", "yes"));
+}
+
+/// An answer to `PCR_Read` in the SHA-256 bank with the `selected` bitmap
+/// and one value of each of `values`' bytes repeated.
+fn boot_pcrs_answer(selected: &[u8], values: &[u8]) -> Vec<u8> {
+    let mut body = 9u32.to_be_bytes().to_vec();
+    body.extend([0, 0, 0, 1, 0x00, 0x0b, 3]);
+    body.extend(selected);
+    body.extend(u32::try_from(values.len()).unwrap().to_be_bytes());
+    for &byte in values {
+        body.extend([0, 32]);
+        body.extend([byte; 32]);
+    }
+    response(0, &body)
+}
+
+#[test]
+fn reads_pcrs_0_to_7_and_takes_their_values_only_when_all_are_there() {
+    assert!(probe::read_boot_pcrs().ends_with(&[0, 0, 0, 1, 0x00, 0x0b, 3, 0xff, 0, 0]));
+    let all = [0, 1, 2, 3, 4, 5, 6, 7];
+    let values = probe::boot_pcr_values(&boot_pcrs_answer(&[0xff, 0, 0], &all)).unwrap();
+    assert_eq!(values.map(|value| value[0]), all);
+    assert_eq!(values[7], [7; 32]);
+
+    assert_eq!(
+        probe::boot_pcr_values(&boot_pcrs_answer(&[0x0f, 0, 0], &all[..4])),
+        None
+    );
+    assert_eq!(
+        probe::boot_pcr_values(&boot_pcrs_answer(&[0xff, 0, 0], &all[..7])),
+        None
+    );
+    assert_eq!(probe::boot_pcr_values(&response(INITIALIZE, &[])), None);
 }

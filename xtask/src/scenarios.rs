@@ -1378,6 +1378,8 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
         "vendor=",
         "lockout=",
         "banks=sha256",
+        "event-log=yes",
+        "replay=matches",
     ] {
         session.expect(&format!("adkos: process 19 says {line}"))?;
     }

@@ -502,12 +502,20 @@ kernel kept a TPM, what `selftest` asks it: whether the firmware started it
 (`started=yes|no`), its `vendor` and `firmware` version, its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
 `lockout-recovery-s`, and the PCR `banks` it allocates
-(`adkos_tpm::probe`). In test mode the kernel hands the TPM to `selftest`
-instead of `users`, and `selftest` sends it only `GetCapability` without
-sessions, the one command that changes nothing in it: any other command
-is refused before it reaches the TPM (`adkos_user::tpm::ReadOnly`), so a
-test boot never seals, unseals, extends nor clears anything, and the
-report never carries a PCR value or a key. `[missing]` gives each function without a driver
+(`adkos_tpm::probe`), then whether the loader handed over a TPM event log
+(`event-log=yes|no|unreadable`), how many of its entries extend a
+register (`events`), and whether replaying their SHA-256 digests gives
+the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
+and the PCRs that do not, or `unchecked` when the TPM did not answer;
+`adkos_secure_boot::replay`). PCR 5 also matches with the two
+`ExitBootServices` actions the firmware measures after the loader copied
+the log. In test mode the kernel hands the TPM and the event log to
+`selftest` instead of `users`, and `selftest` sends it only
+`GetCapability` and `PCR_Read` without sessions, the commands that change
+nothing in it: any other command is refused before it reaches the TPM
+(`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
+extends nor clears anything, and the report never carries a PCR value or
+a key. `[missing]` gives each function without a driver
 that needs one, with what the base offers for its kind: a base driver for
 the standard interface of its class that was not started for it, an open standard whose base driver is planned
 (roadmap item 20), a display shown through the firmware framebuffer, no

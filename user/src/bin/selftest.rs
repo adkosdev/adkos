@@ -5,7 +5,9 @@
 //! number of its reports channels, one per USB controller, in the next 16,
 //! and the TPM's description from the kernel in the high 32, zero without
 //! one. It asks the TPM only questions that read, through
-//! `adkos_user::tpm::ReadOnly`, which refuses any other command.
+//! `adkos_user::tpm::ReadOnly`, which refuses any other command, and
+//! replays the TPM event log against PCRs 0 to 7 without reporting their
+//! values.
 //! Once the log has gone quiet it adds a report, a summary in the format of
 //! `adkos_report` followed by the log without the shell's lines, both with
 //! network addresses scrubbed, to the reports zone of the USB stick on the
@@ -24,6 +26,7 @@ use alloc::vec::Vec;
 
 use adkos_report::{Section, Summary};
 
+use adkos_secure_boot::replay;
 use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
@@ -65,14 +68,15 @@ fn main(argument: u64) -> u64 {
     let shell = argument & FIELD;
     let reports = REPORTS..REPORTS.saturating_add(argument >> REPORTS_SHIFT & FIELD);
     let tpm_argument = argument >> TPM_SHIFT;
-    let screen = reports.end.saturating_add(tpm::handle_count(tpm_argument));
+    let event_log = reports.end.saturating_add(tpm::handle_count(tpm_argument));
+    let screen = event_log.saturating_add(1);
     let mut tally = Tally {
         checks: 0,
         failed: 0,
         screen,
         outcomes: Vec::new(),
     };
-    let log = read_all().unwrap_or_else(|_| {
+    let log = read_all(LOG).unwrap_or_else(|_| {
         tally.add("log", false);
         Vec::new()
     });
@@ -97,7 +101,7 @@ fn main(argument: u64) -> u64 {
         ),
     );
     show(screen, "saving the report");
-    let tpm = read_tpm(tpm_argument, reports.end);
+    let tpm = read_tpm(tpm_argument, reports.end, event_log);
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
     let summary = report::scrub(summary(described, &tally, time, tpm).as_bytes());
@@ -167,9 +171,10 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
 }
 
 /// What the TPM the kernel described in `argument`, with its pages granted
-/// from handle `first`, answers to the report's questions; nothing without
-/// a TPM or when it cannot be reached.
-fn read_tpm(argument: u64, first: u64) -> Vec<(&'static str, String)> {
+/// from handle `first`, answers to the report's questions, and whether the
+/// event log at handle `event_log` replays to its PCRs 0 to 7; nothing
+/// without a TPM or when it cannot be reached.
+fn read_tpm(argument: u64, first: u64, event_log: u64) -> Vec<(&'static str, String)> {
     if tpm::handle_count(argument) == 0 {
         return Vec::new();
     }
@@ -182,7 +187,44 @@ fn read_tpm(argument: u64, first: u64) -> Vec<(&'static str, String)> {
         return Vec::new();
     };
     let answers = probe::questions().map(|question| tpm.read(&question).ok());
-    probe::describe(&answers)
+    let mut fields = probe::describe(&answers);
+    if fields
+        .iter()
+        .any(|field| *field == ("started", String::from("yes")))
+    {
+        let answer = tpm.read(&probe::read_boot_pcrs()).ok();
+        let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
+        let log = read_all(event_log).unwrap_or_default();
+        fields.extend(replay_fields(&log, pcrs.as_ref()));
+    }
+    fields
+}
+
+/// Whether there is an event `log`, how many entries extend a register,
+/// and whether replaying it gives the `read` values of PCRs 0 to 7:
+/// `matches`, `differs:` and the PCRs that do not, or `unchecked` when the
+/// log or the values cannot be read.
+fn replay_fields(log: &[u8], read: Option<&[[u8; 32]; 8]>) -> Vec<(&'static str, String)> {
+    if log.is_empty() {
+        return Vec::from([("event-log", String::from("no"))]);
+    }
+    let Some(replayed) = replay::replay(log) else {
+        return Vec::from([("event-log", String::from("unreadable"))]);
+    };
+    let differing = read.map(|read| replayed.differing(read));
+    let outcome = match differing.as_deref() {
+        None => String::from("unchecked"),
+        Some([]) => String::from("matches"),
+        Some(pcrs) => {
+            let pcrs: Vec<String> = pcrs.iter().map(|pcr| format!("{pcr}")).collect();
+            format!("differs:{}", pcrs.join(","))
+        }
+    };
+    Vec::from([
+        ("event-log", String::from("yes")),
+        ("events", format!("{}", replayed.events)),
+        ("replay", outcome),
+    ])
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
@@ -256,10 +298,10 @@ fn stick(channel: u64) -> Option<Stick> {
 /// `MOST` milliseconds.
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
-    let mut log = read_all()?;
+    let mut log = read_all(LOG)?;
     while clock() < until {
         sleep(QUIET);
-        let now = read_all()?;
+        let now = read_all(LOG)?;
         if now.len() == log.len() {
             return Ok(now);
         }
@@ -296,11 +338,12 @@ impl Disk for Stick {
     }
 }
 
-/// The whole boot log.
-fn read_all() -> Result<Vec<u8>, Error> {
+/// The whole boot record at handle `record`: the boot log, or the TPM event
+/// log, which the kernel keeps no larger than the loader handed it over.
+fn read_all(record: u64) -> Result<Vec<u8>, Error> {
     let (mut log, mut chunk) = (Vec::new(), [0; MAX_MESSAGE]);
     loop {
-        let read = read_record(LOG, log.len() as u64, &mut chunk)?;
+        let read = read_record(record, log.len() as u64, &mut chunk)?;
         if read == 0 {
             return Ok(log);
         }
