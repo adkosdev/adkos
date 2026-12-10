@@ -240,7 +240,9 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
         Err(step) => return (unreachable(step, &log), None),
     };
     let answers = probe::questions().map(|question| tpm.read(&question));
-    if let Some(Err(step)) = answers.iter().find(|_| answers.iter().all(Result::is_err)) {
+    if let [Err(step), ..] = &answers
+        && answers.iter().all(Result::is_err)
+    {
         return (unreachable(step, &log), None);
     }
     let mut fields = probe::describe(&answers.map(Result::ok));

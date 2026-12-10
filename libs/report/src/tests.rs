@@ -657,6 +657,27 @@ fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
 }
 
 #[test]
+fn the_tpm_section_says_at_which_step_an_unreachable_tpm_failed() {
+    let mut summary = Summary::new();
+    summary.section(Section::Tpm).unwrap();
+    summary.field("interface", "crb").unwrap();
+    summary.field("unreachable", "not ready").unwrap();
+    summary.field("replay", "unchecked").unwrap();
+    let parsed = parse(summary.text()).unwrap();
+    assert_eq!(
+        parsed.sections,
+        vec![(
+            "tpm",
+            vec![
+                ("interface", "crb"),
+                ("unreachable", "not ready"),
+                ("replay", "unchecked")
+            ]
+        )]
+    );
+}
+
+#[test]
 fn the_verdict_reads_only_the_kernels_own_lines() {
     let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
         adkos: process 9 says adkos: interrupt remapping=yes\n\
