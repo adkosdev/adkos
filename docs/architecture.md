@@ -184,8 +184,7 @@ for everyone (RNDIS, HID over SPI, the paravirtual devices of each
 hypervisor), and documented for every vendor, free or for a fee. A cloud's
 own paravirtual device (ENA on AWS, MANA on Azure, gVNIC on Google Cloud)
 counts as that hypervisor's device: every guest on that cloud needs it, and
-its interface is public. A
-standard found missing is added to this table and to the
+its vendor documents it for every guest. A standard found missing is added to this table and to the
 [roadmap](roadmap.md#roadmap):
 
 | Area | Standard | Covers |

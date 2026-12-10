@@ -292,3 +292,7 @@ Each step is a small pull request with its own scenario.
    seals, boot records and plain volumes done: `users` refuses the first
    two and `files` skips the last, see
    [Disks made before the installer](#disks-made-before-the-installer)).
+8. Keeping only the drivers the machine needs (planned, roadmap item 15):
+   the installer writes into each base slot the release with the base
+   drivers that match the machine's devices plus the reserve set
+   ([capsules](capsules.md#how-a-machine-gets-its-drivers)).

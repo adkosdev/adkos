@@ -207,6 +207,9 @@ no launcher.
 
 ### How a machine gets its drivers
 
+Planned ([roadmap](roadmap.md#roadmap), item 15); today every base driver is
+inside the one base image.
+
 - Every base driver is a signed package of the base release, built, signed and
   updated with it. The install medium carries all of them.
 - The installer keeps on the disk the base drivers that match a device of the
@@ -214,7 +217,9 @@ no launcher.
   HID, mass storage, framebuffer and network classes of the
   [standards table](architecture.md#drivers-by-standard-not-by-product). So a
   machine still boots, types and reaches the network after a part changes.
-  A base update updates the kept drivers in the same transaction.
+  The kept drivers are written into the base slot beside the release they
+  belong to, so an update writes the new release and the same set of drivers
+  into the inactive slot, and a rollback returns to both at once.
 - When a device appears that no kept driver matches, the device manager looks
   in the driver index of the current base release and then in the sources the
   owner added. The first time, the person is asked on screen whether to look
