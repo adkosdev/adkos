@@ -28,6 +28,16 @@ below, so no volume is converted twice.
 - The superblock keeps the boot counter's epoch, as format 6 does
   ([boot](boot.md#pci-and-disks)), so a whole disk copied back from an
   earlier boot is refused.
+- A disk that confirms a flush and then loses what it wrote looks the same
+  as a copy brought back from an earlier boot. So a volume older than the
+  counter is refused for normal use, but its owner may open it with the
+  recovery code read-only: it is mounted with a warning that the disk lost
+  writes or was replaced, nothing is ever written to it in that state, and
+  the files can be copied out. This rule is part of the review of the format.
+- Before the format is frozen, tests cover a block torn at a 512-byte
+  sector, a disk that lies about flushes, a firmware update that changes the
+  measured boot, a cleared TPM, and a power loss at each step of an A/B
+  update.
 - An older format is refused with a clear message, never read half-way.
   Volumes of format 6 hold no real data when this format ships, so it is
   one of the exceptions of
