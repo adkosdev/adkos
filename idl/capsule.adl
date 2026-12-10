@@ -1,0 +1,201 @@
+/// The capsule manifest: what a capsule is and asks for. It is a record of
+/// its package, signed with it and read at the package's level, so the
+/// publisher's key, not the manifest, says whose capsule it is, and the
+/// package holds its version ([capsules](../docs/capsules.md#capsules)). What
+/// the capsule may finally use is the manifest, narrowed by the profile and
+/// by the person. `libs/capsule` checks the rules the encoding cannot.
+format capsule @since(0) {
+    const MAX_ID = 96;
+    const MAX_PATH = 255;
+    const MAX_PURPOSE = 120;
+    const MAX_OFFERS = 32;
+    const NEEDS_PER_PAGE = 16;
+    const PAGES_PER_INDEX = 63;
+
+    /// What kind of capsule it is.
+    enum Kind : u8 {
+        /// A program with windows or a terminal, started by a person.
+        app = 1,
+        /// Starts other capsules for a person; it never holds their handles.
+        launcher = 2,
+        /// Serves protocols to other capsules.
+        service = 3,
+        /// Drives a device.
+        driver = 4,
+        /// A whole guest system in a virtual machine, for compatibility.
+        vm = 5,
+    }
+
+    /// The scheduling class. `realtime` needs a capability that only a
+    /// profile signed by the machine's owners grants: without it the
+    /// capsule does not start.
+    enum Class : u8 {
+        normal = 1,
+        interactive = 2,
+        background = 3,
+        idle = 4,
+        realtime = 5,
+    }
+
+    /// A native program in Rust, built for the package's architecture:
+    /// `entry` is the path of its blob in the package.
+    struct Native {
+        entry: string<MAX_PATH>;
+    }
+
+    /// A WebAssembly component, compiled ahead of time on the machine:
+    /// `entry` is the path of its blob in the package.
+    struct Wasm {
+        entry: string<MAX_PATH>;
+    }
+
+    /// A micro virtual machine booting the guest image at `image`, the path
+    /// of a blob of the package.
+    struct Guest {
+        image: string<MAX_PATH>;
+    }
+
+    /// What runs the capsule: `vm` for a capsule of that kind and only for
+    /// it, `native` for a driver, and `native` or `wasm` for the rest.
+    union Runtime {
+        @1 native: Native;
+        @2 wasm: Wasm;
+        @3 vm: Guest;
+    }
+
+    /// A protocol: a system one by its identifier in `idl/registry`, or a
+    /// third party's by a reverse domain name of its publisher.
+    union ProtocolRef {
+        @1 system: u32;
+        @2 named: string<MAX_ID>;
+    }
+
+    /// No narrowing.
+    struct Whole {}
+
+    /// Narrows what a handle reaches, per protocol; it grows by levels.
+    union Scope {
+        @1 whole: Whole;
+        /// The port a `socket.listen` handle may listen on.
+        @2 port: u16;
+    }
+
+    /// A handle the capsule asks for.
+    struct Need {
+        protocol: ProtocolRef;
+        /// The lowest level of the protocol it needs.
+        level: u32;
+        /// The rights on the handle, as the protocol's IDL defines them.
+        rights: u64;
+        scope: Scope;
+        /// It works without it, so the profile or the person may refuse it.
+        optional: bool;
+        /// The publisher's own words on why, shown beside the base's fixed
+        /// text and marked as the publisher's: printable text, with no
+        /// control or bidirectional formatting characters.
+        purpose: string<MAX_PURPOSE>?;
+    }
+
+    /// Up to `NEEDS_PER_PAGE` needs. Every page but the last is full and
+    /// none is empty, so one list of needs has one encoding.
+    struct NeedPage {
+        needs: vec<Need, NEEDS_PER_PAGE>;
+    }
+
+    /// The pages of needs. Across the pages the needs are in ascending
+    /// order of their encoded bytes, with no two alike, so a list is written
+    /// one way only; no capsule needs no page.
+    struct NeedIndex {
+        pages: vec<ref<NeedPage>, PAGES_PER_INDEX>;
+    }
+
+    /// The protocols it serves, in ascending order of their encoded bytes,
+    /// none twice. `health` is never listed: `Capsule.health` says whether
+    /// it is served.
+    struct Offers {
+        protocols: vec<ProtocolRef, MAX_OFFERS>;
+    }
+
+    /// What it may use, lent from its parent like the kernel's `Quota`.
+    struct Resources {
+        /// Bytes, rounded up to the machine's page: a page is 4, 16 or
+        /// 64 KiB depending on the architecture.
+        memory: u64;
+        handles: u32;
+        messages: u32;
+        programs: u32;
+        class: Class;
+        /// Bytes of its own storage; 0 for none.
+        storage: u64;
+    }
+
+    enum Start : u8 {
+        /// Started at the first connection to what it offers.
+        on_demand = 1,
+        /// Started with the session or the machine, and kept running.
+        persistent = 2,
+        /// Started by the system on a schedule.
+        task = 3,
+    }
+
+    enum GiveUp : u8 {
+        /// Stopped and left stopped.
+        stop = 1,
+        /// Kept stopped, and what it offers answers that it is out of service.
+        out_of_service = 2,
+        /// Its previous installed generation is started instead.
+        previous_generation = 3,
+    }
+
+    /// How it is restarted after it ends or fails. A profile may make it
+    /// stricter (fewer restarts in a longer window, longer waits), never
+    /// looser.
+    struct Restart {
+        /// Restarts allowed within `window_ms` before giving up; with 0 it is
+        /// never restarted and `window_ms` is 0 too.
+        max: u16;
+        window_ms: u32;
+        /// The wait before the first restart, doubled at each one up to
+        /// `backoff_max_ms`, which is not below it.
+        backoff_ms: u32;
+        backoff_max_ms: u32;
+    }
+
+    struct Lifecycle {
+        start: Start;
+        /// How long it may stay idle before it is stopped: more than 0 for
+        /// `on_demand`, and 0 for the others.
+        idle_stop_ms: u32;
+        restart: Restart;
+        on_give_up: GiveUp;
+    }
+
+    /// How the supervisor watches a capsule that serves `health`. Each
+    /// value is at least 1, and `timeout_ms` is below `check_every_ms`, so
+    /// no setting makes a loop of checks.
+    struct HealthPolicy {
+        start_grace_ms: u32;
+        check_every_ms: u32;
+        timeout_ms: u32;
+        failures_to_restart: u16;
+    }
+
+    /// The manifest, named by its package.
+    struct Capsule {
+        /// A reverse domain name of 3 to 5 parts of lowercase ASCII letters,
+        /// digits and `_` ([naming](../docs/naming.md#capsules)).
+        id: string<MAX_ID>;
+        kind: Kind;
+        runtime: Runtime;
+        /// The lowest API level it runs on, and the level it was built for,
+        /// not below it ([updates](../docs/updates.md#protocol-compatibility)).
+        min_level: u32;
+        target_level: u32;
+        needs: ref<NeedIndex>;
+        offers: ref<Offers>;
+        resources: Resources;
+        lifecycle: Lifecycle;
+        /// Absent when it does not serve `health`.
+        health: HealthPolicy?;
+    }
+}

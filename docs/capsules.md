@@ -19,15 +19,18 @@ A capsule is a running unit; a package is how it is distributed. Every package
 of [updates](updates.md) (a signed manifest listing blobs by hash) carries one
 capsule manifest:
 
-- **Identity**: a reverse domain identifier, the publisher key, a semver
-  version with a `build` number that only goes up, `min_level` and
-  `target_level` ([names and versions](naming.md#capsules)).
+- **Identity**: a reverse domain identifier, `min_level` and `target_level`
+  in the manifest; the publisher key is the key that signs the package and
+  the semver version with a `build` number that only goes up is the
+  package's, so the manifest never repeats what could contradict them
+  ([names and versions](naming.md#capsules)).
 - **Needs**: the IDL protocols it uses, each with a level and the rights it
   wants on the handle, such as `screen.surface` or `socket.connect`. Never a
   category such as "storage" or "network".
 - **Offers**: the protocols it serves.
-- **Resources**: pages, handles, messages and programs (the `Quota` that already
-  exists), a scheduling class (real time, interactive, normal, background or
+- **Resources**: memory in bytes (rounded up to the machine's page, which is
+  4, 16 or 64 KiB by architecture), handles, messages and programs (the
+  `Quota` that already exists), a scheduling class (real time, interactive, normal, background or
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
@@ -118,8 +121,15 @@ fixes the list of sources.
 ## Encoding
 
 Manifests and profiles use the [wire format](wire.md) and are described in
-`idl/`, so the base gains no new parser and their decoders are the generated ones,
-fuzzed and resting on the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
+`idl/` as formats (`idl/capsule.adl` holds the manifest), so the base gains no
+new parser and their decoders are the generated ones, fuzzed and resting on
+the Kani-checked `libs/wire`. `libs/capsule` checks what the encoding cannot:
+the identifier's spelling, which runtime suits which kind (`vm` only for a
+`vm`, native only for a driver), `min_level` not above `target_level`,
+restart and health waits that cannot loop, the publisher's text free of
+control and bidirectional characters, and one encoding for every list, its
+items sorted by their bytes, none twice, and its pages full but the last, so
+one manifest has one hash. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.

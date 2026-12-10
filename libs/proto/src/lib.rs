@@ -6,6 +6,7 @@
 pub mod account;
 pub mod audio;
 pub mod block;
+pub mod capsule;
 pub mod clock;
 pub mod compute;
 pub mod device;

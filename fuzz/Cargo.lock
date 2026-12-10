@@ -11,6 +11,14 @@ name = "adkos-bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-capsule"
+version = "0.1.0"
+dependencies = [
+ "adkos-proto",
+ "adkos-wire",
+]
+
+[[package]]
 name = "adkos-crypto"
 version = "0.1.0"
 dependencies = [
@@ -31,6 +39,7 @@ name = "adkos-fuzz"
 version = "0.0.0"
 dependencies = [
  "adkos-abi",
+ "adkos-capsule",
  "adkos-fs",
  "adkos-hid",
  "adkos-kernel",
