@@ -179,9 +179,9 @@ list that already exists.
   one never breaks another, and a blob two apps share is downloaded once. A
   package may name only a runtime the project ships, with its lowest version:
   the WebAssembly capsule of
-  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines), or the reference
-  monitor and the signed minimal Linux kernel image of
-  [item 28](roadmap.md#on-top-of-the-base), each a package of its own; the runtime stays while any installed package names it.
+  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines) or the reference
+  monitor, each a package of its own, or a guest image of
+  [item 28](roadmap.md#on-top-of-the-base), built and signed outside the base; the runtime stays while any installed package names it.
 - **Permissions never grow silently**: an update that asks for a new
   capability asks the user, through the trusted path.
 - **Going back**: automatic if the new base does not confirm a healthy boot,
