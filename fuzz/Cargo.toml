@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-capsule = { path = "../libs/capsule" }
 adkos-fs = { path = "../libs/fs" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
