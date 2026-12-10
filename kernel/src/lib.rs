@@ -95,9 +95,10 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
-    /// The system calls made since the last call and the cycles they spent
-    /// waiting for and holding the lock on the process table, when this
-    /// boot times them; `None` otherwise.
+    /// How many times system calls took the lock on the process table since
+    /// the last call (a call that blocks takes it again when it wakes) and
+    /// the cycles they spent waiting for and holding it, when this boot
+    /// times them; `None` otherwise.
     fn take_lock_cycles(&mut self) -> Option<LockCycles> {
         None
     }

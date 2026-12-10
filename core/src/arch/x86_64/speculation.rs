@@ -395,7 +395,7 @@ pub fn barrier_costs() -> [(&'static str, Option<u64>); 4] {
     });
     let cr3 = median_cycles(super::reload_root);
     let bhi = median_cycles(|| {
-        // SAFETY: the history clear only runs branches and calls of its own and clobbers rax and rcx alone.
+        // SAFETY: the history clear only runs its own branches and calls, which push return addresses below the stack pointer, and changes rax, rcx and flags alone.
         unsafe {
             asm!("call adkos_clear_branch_history", out("rax") _, out("rcx") _, options(nomem));
         }
