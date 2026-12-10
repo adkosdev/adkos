@@ -1387,3 +1387,87 @@ fn a_mode_mark_moves_pcr_13_as_one_extend_from_its_reset_value() {
         policy(Hash::Sha256, &measured, &[0; 32], RELEASED)
     );
 }
+
+/// A `GetCapability` answer about properties with `pairs`.
+fn properties_answer(pairs: &[(u32, u32)]) -> Vec<u8> {
+    let mut body = vec![0];
+    body.extend(6u32.to_be_bytes());
+    body.extend(u32::try_from(pairs.len()).unwrap().to_be_bytes());
+    for (property, value) in pairs {
+        body.extend(property.to_be_bytes());
+        body.extend(value.to_be_bytes());
+    }
+    response(0, &body)
+}
+
+#[test]
+fn a_report_asks_only_questions_that_read() {
+    for question in probe::questions() {
+        assert!(probe::reads_only(&question));
+    }
+    assert!(!probe::reads_only(&startup()));
+    assert!(!probe::reads_only(&random(8)));
+    let mut longer = probe::questions()[0].clone();
+    longer.push(0);
+    assert!(!probe::reads_only(&longer));
+}
+
+#[test]
+fn describes_the_tpm_from_its_answers() {
+    let mut banks = vec![0];
+    banks.extend(5u32.to_be_bytes());
+    banks.extend(2u32.to_be_bytes());
+    banks.extend([0x00, 0x04, 3, 0, 0, 0]);
+    banks.extend([0x00, 0x0b, 3, 0xff, 0xff, 0xff]);
+    let answers = [
+        Some(properties_answer(&[(0x105, u32::from_be_bytes(*b"AMD\0"))])),
+        Some(properties_answer(&[
+            (0x10b, 0x0003_0057),
+            (0x10c, 0x0000_0005),
+        ])),
+        Some(properties_answer(&[
+            (0x20e, 1),
+            (0x20f, 32),
+            (0x210, 600),
+            (0x211, 86_400),
+        ])),
+        Some(response(0, &banks)),
+    ];
+    let fields = probe::describe(&answers);
+    let expected: [(&str, &str); 7] = [
+        ("started", "yes"),
+        ("vendor", "AMD"),
+        ("firmware", "3.87.0.5"),
+        ("lockout", "1/32"),
+        ("lockout-interval-s", "600"),
+        ("lockout-recovery-s", "86400"),
+        ("banks", "sha256"),
+    ];
+    assert_eq!(fields.len(), expected.len());
+    for ((key, value), (wanted_key, wanted)) in fields.iter().zip(expected) {
+        assert_eq!((*key, value.as_str()), (wanted_key, wanted));
+    }
+}
+
+#[test]
+fn a_tpm_the_firmware_did_not_start_says_only_that() {
+    let not_started = Some(response(INITIALIZE, &[]));
+    let fields = probe::describe(&[not_started.clone(), not_started.clone(), not_started, None]);
+    assert_eq!(fields.len(), 1);
+    assert_eq!((fields[0].0, fields[0].1.as_str()), ("started", "no"));
+}
+
+#[test]
+fn a_missing_or_malformed_answer_leaves_its_fields_out() {
+    let answers = [
+        None,
+        Some(response(0, &[1, 2, 3])),
+        Some(properties_answer(&[(0x20e, 0)])),
+        None,
+    ];
+    assert!(probe::describe(&answers).is_empty());
+    let skipped = Some(properties_answer(&[(0x106, 1)]));
+    let fields = probe::describe(&[skipped, None, None, None]);
+    assert_eq!(fields.len(), 1);
+    assert_eq!((fields[0].0, fields[0].1.as_str()), ("started", "yes"));
+}

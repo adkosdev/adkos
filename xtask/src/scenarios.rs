@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 37] = [
+const SCENARIOS: [(&str, Check); 38] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -198,6 +198,7 @@ const SCENARIOS: [(&str, Check); 37] = [
         "keeps_users_sealed_with_a_crb_tpm",
         keeps_users_sealed_with_a_crb_tpm,
     ),
+    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
     (
         "enrols_its_own_secure_boot_key_with_a_tpm",
         enrols_its_own_secure_boot_key_with_a_tpm,
@@ -1252,7 +1253,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// (the stick's controller isolated, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start and the memory the base
-/// uses, and the display as missing a driver, and ends with the boot
+/// uses, no TPM, and the display as missing a driver, and ends with the boot
 /// log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -1290,6 +1291,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
         && field("memory", "base-used-kib").is_some()
+        && field("tpm", "interface") == Some("none")
         && parsed.log.contains("adkos: machine QEMU ")
 }
 
@@ -1359,6 +1361,27 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
     session.press_keys("get /sys/mem free\n")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
+}
+
+/// Test mode reads the TPM with questions that change nothing in it, and
+/// the report names its interface, maker, lockout counter and banks.
+fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    session.expect("adkos: process 19 says [tpm]")?;
+    for line in [
+        "interface=crb",
+        "started=yes",
+        "vendor=",
+        "lockout=",
+        "banks=sha256",
+    ] {
+        session.expect(&format!("adkos: process 19 says {line}"))?;
+    }
+    Ok(())
 }
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {

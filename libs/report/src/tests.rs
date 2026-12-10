@@ -578,3 +578,12 @@ fn more_memory_used_by_the_base_is_worse() {
         .collect();
     assert_eq!(worse, ["base-used-kib"]);
 }
+
+#[test]
+fn names_the_tpm_interface_the_kernel_kept() {
+    let log = "adkos: tpm interface=crb control=0xfed40040\n\
+        adkos: process 3 says adkos: tpm interface=fifo\n\
+        adkos: tpm interface=none refused=registers\n";
+    assert_eq!(tpm_interface(log).as_deref(), Some("none"));
+    assert_eq!(tpm_interface("adkos: idle\n"), None);
+}

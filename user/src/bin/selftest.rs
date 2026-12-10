@@ -1,8 +1,11 @@
 //! Started by the `selftest` boot option once every check has run: reads the
 //! boot log, shows each check it reports as `ok` or `FAIL`, on the screen and
 //! the console, then each expected check that is missing as a failure, and a
-//! summary. Its argument is the shell's process id in the low 32 bits and
-//! the number of its reports channels, one per USB controller, above them.
+//! summary. Its argument is the shell's process id in the low 16 bits, the
+//! number of its reports channels, one per USB controller, in the next 16,
+//! and the TPM's description from the kernel in the high 32, zero without
+//! one. It asks the TPM only questions that read, through
+//! `adkos_user::tpm::ReadOnly`, which refuses any other command.
 //! Once the log has gone quiet it adds a report, a summary in the format of
 //! `adkos_report` followed by the log without the shell's lines, both with
 //! network addresses scrubbed, to the reports zone of the USB stick on the
@@ -21,9 +24,11 @@ use alloc::vec::Vec;
 
 use adkos_report::{Section, Summary};
 
+use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault};
+use adkos_user::tpm;
 use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, read_record, screen, send, sleep, write};
 
 adkos_user::entry!(main);
@@ -31,8 +36,12 @@ adkos_user::entry!(main);
 const CONSOLE: u64 = 0;
 const LOG: u64 = 1;
 const DONE: u64 = 2;
-/// The first reports channel; the screen's comes after the last.
+/// The first reports channel; the TPM's pages come after the last, then the
+/// screen's channel.
 const REPORTS: u64 = 3;
+const REPORTS_SHIFT: u32 = 16;
+const FIELD: u64 = 0xffff;
+const TPM_SHIFT: u32 = 32;
 /// How long the log must stay unchanged before the report is saved.
 const QUIET: u64 = 3000;
 /// The longest the report waits for the log to go quiet.
@@ -53,9 +62,10 @@ struct Tally {
 }
 
 fn main(argument: u64) -> u64 {
-    let shell = argument & u64::from(u32::MAX);
-    let reports = REPORTS..REPORTS.saturating_add(argument >> 32);
-    let screen = reports.end;
+    let shell = argument & FIELD;
+    let reports = REPORTS..REPORTS.saturating_add(argument >> REPORTS_SHIFT & FIELD);
+    let tpm_argument = argument >> TPM_SHIFT;
+    let screen = reports.end.saturating_add(tpm::handle_count(tpm_argument));
     let mut tally = Tally {
         checks: 0,
         failed: 0,
@@ -87,9 +97,10 @@ fn main(argument: u64) -> u64 {
         ),
     );
     show(screen, "saving the report");
+    let tpm = read_tpm(tpm_argument, reports.end);
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
-    let summary = report::scrub(summary(described, &tally, time).as_bytes());
+    let summary = report::scrub(summary(described, &tally, time, tpm).as_bytes());
     let saved = quiet
         .map_err(|_| Saving::Log)
         .and_then(|quiet| save(&summary, &quiet, shell, reports));
@@ -115,10 +126,10 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// processor, the boot's timing and memory, the devices, the USB devices,
+/// processor, the boot's timing and memory, the TPM, the devices, the USB devices,
 /// the screen and the devices without a driver. A key a section does not
 /// allow is left out.
-fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
+fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)>) -> String {
     let mut summary = Summary::new();
     let _ = summary.section(Section::Header);
     let build = [
@@ -145,8 +156,33 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     add(&mut summary, Section::Timing, adkos_report::timing(&log));
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
+    let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
+    add(
+        &mut summary,
+        Section::Tpm,
+        interface.into_iter().chain(tpm).collect(),
+    );
     devices(&mut summary, &log);
     String::from(summary.text())
+}
+
+/// What the TPM the kernel described in `argument`, with its pages granted
+/// from handle `first`, answers to the report's questions; nothing without
+/// a TPM or when it cannot be reached.
+fn read_tpm(argument: u64, first: u64) -> Vec<(&'static str, String)> {
+    if tpm::handle_count(argument) == 0 {
+        return Vec::new();
+    }
+    let handles = tpm::Handles {
+        registers: first,
+        command: first.saturating_add(1),
+        response: first.saturating_add(2),
+    };
+    let Ok(mut tpm) = tpm::ReadOnly::open(argument, handles) else {
+        return Vec::new();
+    };
+    let answers = probe::questions().map(|question| tpm.read(&question).ok());
+    probe::describe(&answers)
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
