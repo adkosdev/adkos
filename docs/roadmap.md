@@ -112,8 +112,8 @@ text (started: [guarantees](guarantees.md) lists them with their tests and
 **Test mode on as many machines as possible**, also in this stage: the
 `selftest` boot option reaches the keyboard, the screen and a USB stick for its
 report on as many physical and virtual machines as it can (every xHCI
-controller, USB 3 hubs, a PS/2 keyboard found through ACPI, framebuffers in any
-pixel format), and every rule relaxed to reach more hardware is relaxed only
+controller, USB 3 hubs, a PS/2 keyboard found through ACPI; framebuffers in
+any pixel format move to stage 2, see Known debt), and every rule relaxed to reach more hardware is relaxed only
 in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
