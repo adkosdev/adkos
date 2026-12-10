@@ -95,7 +95,9 @@ list that already exists.
   at a few machines is visible to everyone.
 - **Staged rollout with a stop button**: every release goes out in waves and
   can be halted. Nothing skips the waves, including configuration and data
-  files.
+  files. Each machine draws its own wave at random and keeps it; the release
+  index says which waves may install, so no server assigns or learns a
+  machine's wave.
 
 ## The update client
 

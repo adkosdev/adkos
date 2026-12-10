@@ -40,7 +40,10 @@ closes it.
    make no connection that nobody asked for beyond joining the local network
    (DHCP and ARP, once a program uses the network) and fetching signed
    updates from mirrors anyone can run, and
-   depend on no company's service, with nothing to configure. Every secret
+   depend on no company's service, with nothing to configure. Every
+   connection the base can make is listed, with what starts it, in
+   [connections the base makes](architecture.md#connections-the-base-makes);
+   logs and metrics stay on the machine. Every secret
    should be protected by post-quantum cryptography; where hardware such as a
    TPM 2.0 cannot do that yet, the gap is recorded as known debt.
 3. **Stability.** We aim for a base that keeps running whatever runs on it: a

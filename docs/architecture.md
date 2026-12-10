@@ -232,6 +232,28 @@ complete as possible, with our own drivers under the same rules:
 | VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above |
 | All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
+## Connections the base makes
+
+The base talks to the network only in the cases below, and each one is started
+by the person using the machine or by a setting they chose. Anything not in
+this table is a defect. Nothing here sends an identifier of the machine, the
+user or what is installed: every download is a file that is the same for
+everyone who asks for it. Logs and metrics are kept on the machine and leave
+it only when its owner exports them by hand.
+
+| Connection | Started by | What it reveals | State |
+|---|---|---|---|
+| DHCP and ARP on the local network | The first program that uses the network | The network card's address, to the local network only | Built |
+| Name and time lookups | A program that asks for them; none at boot | The name or server asked for | Planned (item 9) |
+| Signed base and package updates | The update setting, on by default, as a background task | That the machine fetches the current release; the release index, proofs of the transparency log and blobs are the same files for everyone | Planned (item 11) |
+| Store catalog | Opening the store or installing a capsule | That the catalog is read; the catalog is fetched whole, page by page, never by name, and a capsule's screenshots and long text only when someone opens its page | Planned (item 27) |
+| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That the driver index is read; the whole index is fetched and the device is matched on the machine, never sent | Planned (item 15) |
+| Network unlock of a disk | Only on a machine whose owner added a network slot, to the owner's own server | That this machine boots, to that server | Planned (item 10) |
+
+Staged rollout ([updates](updates.md#supply-chain)) is
+decided on the machine: each one draws its own wave at random and keeps it,
+so no server assigns or learns it.
+
 ## Honest limits
 
 The approach is sound and is the same idea every serious OS uses (NT,

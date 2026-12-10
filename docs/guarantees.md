@@ -242,6 +242,10 @@ the shared check once instead of every scenario.
   `scenario keeps_users_encrypted_with_a_tpm`.
 - A server's generated secret opens its disk but does not prove the owner:
   `libs/vault/src/volume/tests.rs::a_servers_disk_secret_does_not_prove_the_owner`.
+- Planned: a disk slot held for an organization opens the volume and never
+  an account, since no account key can be derived from the volume key or from
+  any slot, and every user sees at login that such a slot exists
+  ([roadmap](roadmap.md#stage-2-the-base-complete-in-qemu), item 10).
 - Planned: removing a user or resetting the machine destroys a key held in
   the TPM, so their data becomes unreadable, the erasure row of
   [Known debt](debt.md#known-debt).
