@@ -226,14 +226,21 @@ the [roadmap](roadmap.md#roadmap), from item 15 in stage 3.
 ## Servers and virtual machines
 
 Servers come first, and most of them are virtual. Coverage aims to be as
-complete as possible, with our own drivers under the same rules:
+complete as possible, with our own drivers under the same rules. Every
+platform boots through UEFI with a TPM, real or virtual, as the
+[hardware minimums](FOUNDATIONS.md#hardware-target) require; a platform that
+offers neither, such as Firecracker, is left out rather than given a boot
+path outside the signed and measured chain:
 
 | Platform | Needs |
 |---|---|
 | KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
-| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
-| AWS Nitro | ENA for the network; NVMe for storage, already supported |
-| Hyper-V, Azure | VMBus with netvsc and storvsc |
+| Cloud Hypervisor | Its UEFI firmware, so the signed loader starts as on any machine; virtio on PCI as above |
+| AWS Nitro | ENA for the network; NVMe for storage, already supported; NitroTPM |
+| Hyper-V, Azure | VMBus with netvsc and storvsc, MANA on newer machines; the virtual TPM of Trusted Launch |
+| Google Cloud | gVNIC beside virtio; the virtual TPM of Shielded VMs |
+| Confidential VMs | AMD SEV-SNP and Intel TDX guests, so the host cannot read the guest's memory |
+| All | virtio-iommu where the platform offers it, so the strict mode isolates drivers in a VM; elsewhere the [no-iommu mode](FOUNDATIONS.md#hardware-target) |
 | VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above |
 | All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
