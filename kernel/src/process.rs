@@ -874,8 +874,8 @@ fn fill(user: &mut impl UserAccess, frames: &[u64], at: u64, bytes: &[u8]) -> Re
         return Ok(());
     }
     let room = crate::FRAME_SIZE.saturating_sub(at % crate::FRAME_SIZE);
-    let (first, whole_frames) = bytes.split_at(bytes.len().min(room));
-    for piece in core::iter::once(first).chain(whole_frames.chunks(crate::FRAME_SIZE)) {
+    let (first, rest) = bytes.split_at(bytes.len().min(room));
+    for piece in core::iter::once(first).chain(rest.chunks(crate::FRAME_SIZE)) {
         #[expect(
             clippy::indexing_slicing,
             reason = "`at` stays below `end`, checked above"
