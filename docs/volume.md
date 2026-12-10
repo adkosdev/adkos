@@ -124,6 +124,16 @@ new blocks need no writes, since a tag of zeros reads as a block never
 written, as in format 6. The inode file grows as files are created, not
 with the volume. A volume never shrinks.
 
+### Compression
+
+Not built; it comes under a feature flag, in the extent fields above. Data
+is compressed before it is encrypted, per extent, and its physical length
+is rounded up to whole 4 KiB blocks. By default only the system and the
+installed apps are compressed, since they are public and signed. Each
+user's data stays uncompressed, because the compressed size of a block hints
+at what it holds, unless an app asks for it on one file of its own, such as
+a log.
+
 ### Freed blocks
 
 When a block is freed, its tag is set back to zeros in the same
