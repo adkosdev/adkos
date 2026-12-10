@@ -1715,7 +1715,8 @@ session is such a layer, against probes on the bus, and not what keeps the
 disk safe. That guarantee comes from the disk key's slots, below: none opens
 with the TPM alone, so the disk needs a secret typed at boot as well.
 
-Volume key slots (`libs/vault`, `volume`): a header
+Volume key slots (`libs/vault`, `volume`; the format that replaces them is
+designed in [the final volume](volume.md)): a header
 lists up to eight slots, each wrapping the same 512-bit volume key under one
 factor, so factors can be added or removed without encrypting the volume
 again. A slot is a kind, a version, a length and its payload; the kinds are a
