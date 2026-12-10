@@ -15,12 +15,14 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod cpu;
 mod devices;
 mod display;
 #[cfg(test)]
 mod tests;
 mod usb;
 
+pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use usb::usb;
@@ -74,6 +76,9 @@ pub enum Section {
     /// The keys of `TOTALS_KEYS`: how many checks ran, how many failed and
     /// the milliseconds since the timer started.
     Totals,
+    /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
+    /// what it offers.
+    Cpu,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,
     /// Each USB controller, by its PCI address, and each device on its
@@ -95,6 +100,7 @@ impl Section {
             Self::Header => "header",
             Self::Checks => "checks",
             Self::Totals => "totals",
+            Self::Cpu => "cpu",
             Self::Devices => "devices",
             Self::Usb => "usb",
             Self::Display => "display",
@@ -110,6 +116,7 @@ impl Section {
         match self {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
+            Self::Cpu => CPU_KEYS.contains(&key),
             Self::Devices | Self::Missing => devices::is_address(key),
             Self::Usb => usb::is_usb_key(key),
             Self::Display => DISPLAY_KEYS.contains(&key),

@@ -1,5 +1,5 @@
 use alloc::string::String;
-use alloc::vec;
+use alloc::{format, vec};
 
 use super::*;
 
@@ -407,4 +407,74 @@ fn describes_the_screen_from_the_display_services_lines_alone() {
     assert!(display("adkos: process 7 says display ok 1x1 rgb\n").is_empty());
     assert!(fields.iter().all(|(key, _)| Section::Display.allows(key)));
     assert!(!Section::Display.allows("margin"));
+}
+
+/// The kernel's line for an AMD Ryzen 5 3500U on bare metal, with SVM
+/// locked off by the firmware.
+const ZEN_PLUS: &str = "adkos: processor x86_64 0=0x68747541,0x69746e65,0x444d4163 \
+    1=0x810f81,0x42200000,0x0 7=0x20140ba1,0x4,0x0 80000001=0x4,0x100000,0x0 \
+    80000007=0x100,0x0,0x0 8000000a=0x1,0x0,0x0 msr=0x8108109,0x1,0x0";
+
+#[test]
+fn decodes_an_amd_processor_from_the_kernels_line() {
+    let log = format!("adkos: process 4 says {ZEN_PLUS}\nadkos: cpu AMD Ryzen\n{ZEN_PLUS}\n");
+    assert_eq!(
+        cpu(&log),
+        vec![
+            ("vendor", String::from("amd")),
+            ("family", String::from("0x17")),
+            ("model", String::from("0x18")),
+            ("stepping", String::from("0x1")),
+            ("microcode", String::from("0x8108109")),
+            (
+                "features",
+                String::from("x2apic,invariant-tsc,aes-ni,sha,avx2")
+            ),
+            (
+                "protections",
+                String::from("nx,smep,smap,umip,rdrand,rdseed")
+            ),
+            ("virt", String::from("svm,npt,firmware-off")),
+        ]
+    );
+}
+
+#[test]
+fn an_intel_processor_shows_ept_and_apic_virtualization() {
+    let log = "adkos: processor x86_64 0=0x756e6547,0x49656e69,0x6c65746e \
+        1=0xa06a4,0x20,0x0 msr=0x24,0x0,0x302";
+    let fields = cpu(log);
+    let value = |key| {
+        fields
+            .iter()
+            .find(|(known, _)| *known == key)
+            .unwrap()
+            .1
+            .as_str()
+    };
+    assert_eq!(
+        [
+            value("vendor"),
+            value("family"),
+            value("model"),
+            value("virt")
+        ],
+        ["intel", "0x6", "0xaa", "vmx,ept,apicv"]
+    );
+}
+
+#[test]
+fn under_a_hypervisor_the_microcode_is_unknown() {
+    let log = ZEN_PLUS.replace("msr=0x8108109,0x1,0x0", "msr=none");
+    let fields = cpu(&log);
+    assert!(fields.contains(&("microcode", String::from("unknown"))));
+    assert!(fields.contains(&("virt", String::from("svm,npt"))));
+}
+
+#[test]
+fn an_architecture_without_a_decoder_gives_every_key_as_unknown() {
+    let fields = cpu("adkos: processor riscv64 misa=0x1\n");
+    assert_eq!(fields.len(), CPU_KEYS.len());
+    assert!(fields.iter().all(|(_, value)| value == "unknown"));
+    assert!(cpu("adkos: process 3 says adkos: processor x86_64\n").is_empty());
 }
