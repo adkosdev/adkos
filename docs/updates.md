@@ -118,9 +118,9 @@ list that already exists.
 ## Protocol compatibility
 
 - API levels from the IDL ([wire format](wire.md#levels)) are the contract.
-  A base keeps every released level; a level is retired only after a
-  published notice spanning at least two releases, so an app built today
-  keeps running.
+  A base keeps every released level for at least five years after the
+  level that replaces it, and retires one only after a published notice, so
+  an app built today keeps running.
 - A package declares `min_level` and `target_level`; a base that does not offer
   `min_level` refuses to install it, with a clear message.
 - CI replays recorded messages of every supported level against the new
