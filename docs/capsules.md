@@ -138,7 +138,7 @@ are little-endian:
 | 16..20 | length of the root record, `u32`, at most 4080 |
 | then | the root record |
 | 1 byte | number of signatures, 1 to 8 |
-| per signature | suite `u16`, key identifier (64 bytes), length `u32`, then the signature |
+| per signature | suite `u16`, key identifier (64 bytes), length `u32`, then the signatures of the suite's algorithms in the order Ed25519, ML-DSA-65, SLH-DSA |
 
 - **Domains.** A signature covers `domain ‖ 0x00 ‖ root record`, the domain
   being the kind's: `adkos-package-1`, `adkos-profile-1`,
@@ -153,17 +153,20 @@ are little-endian:
   programs; 2 adds SLH-DSA-SHAKE-192s, for root keys. Every algorithm of a
   suite must verify. A key is named by the SHA-512 of
   `adkos-key-1 ‖ 0x00 ‖ key record`, the key record being its suite (`u16`)
-  and the public keys of its algorithms.
+  and the public keys of its algorithms, in the same order.
 - **Rules.** The envelope is refused whole when anything is missing or left
   over, when it is larger than 192 KiB (eight signatures of suite 2 fit),
-  when its signatures are not sorted by key identifier or repeat one, or when
+  when its signatures are not in ascending byte order of key identifier or
+  repeat one, or when
   a signature of a known suite has another length. A signature of an unknown
   suite is skipped and never counts, so a new suite can be added beside the
   current ones. A signature counts only for the key its identifier names, in
   that key's own suite, so a root key is never accepted with fewer
   algorithms, and only for keys the policy names (a role, the owners, the
-  publisher); each counts once towards a threshold. A role refuses two keys
-  that share the key of any algorithm.
+  publisher); each counts once towards a threshold. A policy whose keys share
+  the key of any algorithm is refused, since otherwise the hybrid part cut
+  out of a root key's signature would count again for a hybrid key made of
+  that part.
 
 The loader and the kernel verify the boot image, the key list, base slots and
 programs (`adkos-boot-3`, `adkos-keys-2`, `adkos-slot-2`, `adkos-program-1`)

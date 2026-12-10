@@ -5,10 +5,13 @@ use std::vec::Vec;
 
 use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SEED, ROOT_SIGNATURE, SEED, SIGNATURE};
 
-use super::key::MAX_DOMAIN;
 use super::*;
 
 const ROOT: &[u8] = b"a root record";
+
+fn count(envelope: &Envelope<'_>, keys: &[PublicKey<'_>]) -> usize {
+    envelope.signed_by(&Signers::new(keys).unwrap())
+}
 
 fn hybrid_record(seed: u8) -> Vec<u8> {
     let mut record = (Suite::Hybrid as u16).to_le_bytes().to_vec();
@@ -78,10 +81,11 @@ fn a_threshold_counts_each_key_once_and_only_keys_that_signed() {
     assert_eq!(opened.root, ROOT);
     let (one, two, three) = (hybrid_record(1), hybrid_record(2), hybrid_record(3));
     let [one, two, three] = [&one, &two, &three].map(|record| PublicKey::read(record).unwrap());
-    assert_eq!(opened.signed_by(&[one, two]), 2);
-    assert_eq!(opened.signed_by(&[one, one, one]), 1);
-    assert_eq!(opened.signed_by(&[three]), 0);
-    assert_eq!(opened.signed_by(&[]), 0);
+    assert_eq!(count(&opened, &[one, two]), 2);
+    assert_eq!(count(&opened, &[three, two]), 1);
+    assert_eq!(count(&opened, &[three]), 0);
+    assert_eq!(count(&opened, &[]), 0);
+    assert_eq!(Signers::new(&[one, one]).err(), Some(Error::SharedKey));
 }
 
 #[test]
@@ -92,7 +96,7 @@ fn a_signature_of_one_kind_never_counts_for_another() {
     assert_eq!(open(&envelope, Kind::Profile), Err(Error::WrongKind));
     let moved = open(&moved, Kind::Profile).unwrap();
     let record = hybrid_record(1);
-    assert_eq!(moved.signed_by(&[PublicKey::read(&record).unwrap()]), 0);
+    assert_eq!(count(&moved, &[PublicKey::read(&record).unwrap()]), 0);
 }
 
 #[test]
@@ -169,7 +173,7 @@ fn a_signature_of_an_unknown_suite_is_skipped_and_never_counts() {
     let len = seal(Kind::Package, ROOT, &mut signatures, &mut out).unwrap();
     let opened = open(&out[..len], Kind::Package).unwrap();
     assert_eq!(opened.signatures().count(), 1);
-    assert_eq!(opened.signed_by(&[key]), 0);
+    assert_eq!(count(&opened, &[key]), 0);
 }
 
 #[test]
@@ -195,13 +199,19 @@ fn a_root_key_counts_only_with_a_signature_of_its_own_suite() {
         out
     };
     let whole = envelope(Suite::Root, &full);
-    assert_eq!(open(&whole, Kind::IndexRoot).unwrap().signed_by(&[key]), 1);
+    assert_eq!(count(&open(&whole, Kind::IndexRoot).unwrap(), &[key]), 1);
     let downgraded = envelope(Suite::Hybrid, &full[..SIGNATURE]);
     assert_eq!(
-        open(&downgraded, Kind::IndexRoot)
-            .unwrap()
-            .signed_by(&[key]),
+        count(&open(&downgraded, Kind::IndexRoot).unwrap(), &[key]),
         0
+    );
+    let mut twin = (Suite::Hybrid as u16).to_le_bytes().to_vec();
+    twin.extend_from_slice(&record[2..2 + PUBLIC_KEY]);
+    let twin = PublicKey::read(&twin).unwrap();
+    assert_eq!(
+        Signers::new(&[key, twin]).err(),
+        Some(Error::SharedKey),
+        "the hybrid part cut from a root signature would count a second time"
     );
 }
 
@@ -237,6 +247,11 @@ fn keys_that_share_an_algorithm_s_key_are_one_key() {
     assert!(one.shares_part_with(&root));
     assert!(one.shares_part_with(&mixed));
     assert_ne!(one.id(), root.id());
+}
+
+#[test]
+fn a_root_record_is_one_wire_body() {
+    assert_eq!(MAX_ROOT, adkos_wire::MAX_BODY);
 }
 
 #[test]

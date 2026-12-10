@@ -3,14 +3,12 @@
 
 use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SIGNATURE, SIGNATURE};
 
-use super::{Error, Kind, MAX_ROOT, message};
+use super::{Error, Kind, MAX_DOMAIN, MAX_ROOT, message};
 
 /// Bytes in a key identifier: a SHA-512.
 pub const KEY_ID: usize = 64;
 const KEY_DOMAIN: &[u8] = b"adkos-key-1\0";
 const CLASSIC_KEY: usize = 32;
-/// The longest domain of a [`Kind`], with its 0.
-pub(super) const MAX_DOMAIN: usize = 24;
 
 /// The algorithms a signature uses, all of which must verify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +26,7 @@ impl Suite {
             .find(|suite| *suite as u16 == value)
     }
 
+    /// Bytes of a signature of this suite.
     #[must_use]
     pub const fn signature_len(self) -> usize {
         match self {
@@ -36,6 +35,7 @@ impl Suite {
         }
     }
 
+    /// Bytes of a public key of this suite, after the suite in its record.
     #[must_use]
     pub const fn public_key_len(self) -> usize {
         match self {
@@ -46,7 +46,8 @@ impl Suite {
 }
 
 /// A public key read from its key record: the suite as a little-endian
-/// `u16`, then the public keys of its algorithms in the suite's order.
+/// `u16`, then the public keys of its algorithms in the order Ed25519,
+/// ML-DSA-65, SLH-DSA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublicKey<'a> {
     record: &'a [u8],
@@ -84,8 +85,8 @@ impl<'a> PublicKey<'a> {
         hash.finish()
     }
 
-    /// Whether the two keys share the key of any algorithm, so that a role
-    /// can refuse one key listed twice under two identifiers.
+    /// Whether the two keys share the key of any algorithm, as one key
+    /// listed under two identifiers, or a root key and its hybrid part do.
     #[must_use]
     pub fn shares_part_with(&self, other: &Self) -> bool {
         let parts = |key: &Self| {
@@ -118,5 +119,31 @@ impl<'a> PublicKey<'a> {
                 _ => false,
             },
         }
+    }
+}
+
+/// The keys a policy names as signers (a role, the owners, a publisher), no
+/// two of which share an algorithm's key. Otherwise one signer could count
+/// twice: a mirror can cut the hybrid part out of a root signature and offer
+/// it for a hybrid key made of the root key's hybrid part.
+#[derive(Debug, Clone, Copy)]
+pub struct Signers<'k, 'a> {
+    keys: &'k [PublicKey<'a>],
+}
+
+impl<'k, 'a> Signers<'k, 'a> {
+    pub fn new(keys: &'k [PublicKey<'a>]) -> Result<Self, Error> {
+        for (index, key) in keys.iter().enumerate() {
+            let later = keys.get(index.saturating_add(1)..).unwrap_or_default();
+            if later.iter().any(|other| key.shares_part_with(other)) {
+                return Err(Error::SharedKey);
+            }
+        }
+        Ok(Self { keys })
+    }
+
+    #[must_use]
+    pub const fn keys(&self) -> &'k [PublicKey<'a>] {
+        self.keys
     }
 }

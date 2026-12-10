@@ -7,20 +7,23 @@
 //! eight signatures, sorted by key identifier. Each signature covers
 //! `domain ‖ 0x00 ‖ root`, where the domain is the document's [`Kind`], so a
 //! signature never counts for another kind. [`open`] checks only the layout;
-//! [`Envelope::signed_by`] says which of the keys a policy names signed it.
+//! [`Envelope::signed_by`] says how many of the [`Signers`] a policy names
+//! signed it.
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod key;
 
-pub use key::{KEY_ID, PublicKey, Suite};
+pub use key::{KEY_ID, PublicKey, Signers, Suite};
 
 /// The first bytes of every envelope.
 pub const MAGIC: &[u8; 14] = b"adkos-signed-1";
 /// The largest envelope: eight signatures of the largest suite fit.
 pub const MAX_ENVELOPE: usize = 192 * 1024;
-/// The largest root record, one wire body.
-pub const MAX_ROOT: usize = adkos_wire::MAX_BODY;
+/// The largest root record, one wire body (`adkos_wire::MAX_BODY`).
+pub const MAX_ROOT: usize = 4080;
+/// The longest domain of a [`Kind`], with its 0.
+const MAX_DOMAIN: usize = 24;
 /// The most signatures an envelope carries.
 pub const MAX_SIGNATURES: usize = 8;
 
@@ -51,25 +54,37 @@ pub enum Error {
     UnknownSuite,
     /// A key record whose length is not its suite's.
     KeyLength,
+    /// Two keys of one policy that share the key of an algorithm, which
+    /// would let one signer count twice.
+    SharedKey,
 }
 
-/// What a signed document is; it chooses the signature's domain.
+/// What a signed document is; it chooses the signature's domain. Kind 3,
+/// a store file of its own, was withdrawn (the store file is the bundle of
+/// the index root) and is never given again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// A capsule package's manifest.
     Package = 1,
+    /// A profile, signed by the machine's owners or a fleet.
     Profile = 2,
+    /// The root role of a store's index, which names the other roles' keys.
     IndexRoot = 4,
+    /// The targets role: the catalog of packages.
     IndexTargets = 5,
+    /// The snapshot role: the current version of every targets document.
     IndexSnapshot = 6,
+    /// The timestamp role: the current snapshot, renewed often.
     IndexTimestamp = 7,
+    /// An old key signing its successor.
     Lineage = 8,
+    /// A security advisory.
     Advisory = 9,
+    /// A shell script.
     Script = 10,
 }
 
 impl Kind {
-    /// Kind 3, a store file of its own, was withdrawn: the store file is
-    /// the bundle of the index root, and 3 is never given again.
     const ALL: [Self; 9] = [
         Self::Package,
         Self::Profile,
@@ -108,7 +123,10 @@ impl Kind {
 pub struct Signature<'a> {
     /// A suite this base may not know; such a signature never counts.
     pub suite: u16,
+    /// The [`PublicKey::id`] of the key that signed.
     pub key_id: &'a [u8; KEY_ID],
+    /// The signatures of the suite's algorithms, one after another in the
+    /// order Ed25519, ML-DSA-65, SLH-DSA.
     pub bytes: &'a [u8],
 }
 
@@ -188,6 +206,7 @@ fn signature<'a>(reader: &mut Reader<'a>) -> Result<Signature<'a>, Error> {
 }
 
 impl<'a> Envelope<'a> {
+    /// The signatures, sorted by key identifier.
     pub fn signatures(&self) -> impl Iterator<Item = Signature<'a>> + '_ {
         self.signatures.iter().flatten().copied()
     }
@@ -202,26 +221,32 @@ impl<'a> Envelope<'a> {
         hash.finish()
     }
 
-    /// How many of `keys` signed the envelope. Each signature counts once,
-    /// however often its key is listed, since no two signatures share a key
-    /// identifier, and only for the key its identifier names, in that key's
-    /// own suite.
+    /// How many of `signers` signed the envelope. A signature counts only
+    /// for the key its identifier names, in that key's own suite, and since
+    /// no two signers share an algorithm's key, one signer counts once.
     #[must_use]
-    pub fn signed_by(&self, keys: &[PublicKey<'_>]) -> usize {
-        self.signatures()
-            .filter(|signature| keys.iter().any(|key| self.verifies(key, signature)))
+    pub fn signed_by(&self, signers: &Signers<'_, '_>) -> usize {
+        signers
+            .keys()
+            .iter()
+            .filter(|key| self.verifies(key))
             .count()
     }
 
-    fn verifies(&self, key: &PublicKey<'_>, signature: &Signature<'_>) -> bool {
-        signature.suite == key.suite() as u16
-            && *signature.key_id == key.id()
-            && key.verify(self.kind, self.root, signature.bytes)
+    fn verifies(&self, key: &PublicKey<'_>) -> bool {
+        let id = key.id();
+        self.signatures()
+            .find(|signature| *signature.key_id == id)
+            .is_some_and(|signature| {
+                signature.suite == key.suite() as u16
+                    && key.verify(self.kind, self.root, signature.bytes)
+            })
     }
 }
 
-/// Writes the envelope of `root` with `signatures`, which it sorts by key
-/// identifier; returns the bytes written.
+/// Writes the envelope of `root` with `signatures`, sorting the slice
+/// itself by key identifier as the envelope lists them; returns the bytes
+/// written.
 pub fn seal(
     kind: Kind,
     root: &[u8],

@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use adkos_signed::{Kind, MAX_ENVELOPE, PublicKey, Signature, Suite, open, seal};
+use adkos_signed::{Kind, MAX_ENVELOPE, PublicKey, Signature, Signers, Suite, open, seal};
 use libfuzzer_sys::fuzz_target;
 
 const ROOT: &[u8] = b"a root record of a package";
@@ -73,9 +73,9 @@ fn changes_are_never_signed(data: &[u8]) {
     if !touched {
         return;
     }
-    let key = PublicKey::read(&KEY).unwrap();
+    let key = [PublicKey::read(&KEY).unwrap()];
     if let Ok(envelope) = open(&changed, Kind::Package) {
-        assert_eq!(envelope.signed_by(&[key]), 0);
+        assert_eq!(envelope.signed_by(&Signers::new(&key).unwrap()), 0);
     }
 }
 
