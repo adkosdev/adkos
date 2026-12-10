@@ -326,9 +326,8 @@ fn write_msr(msr: u32, value: u64) {
 /// Loads CR3 again with the root it holds, which empties the TLB but for
 /// global pages.
 pub(super) fn reload_root() {
-    let root = root_table();
-    // SAFETY: the same root keeps every mapping, so the running code stays mapped.
-    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+    // SAFETY: writing back the value CR3 holds keeps every mapping, so the running code stays mapped.
+    unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack, preserves_flags)) };
 }
 
 fn root_table() -> u64 {
