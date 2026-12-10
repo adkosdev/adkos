@@ -116,21 +116,24 @@ pub fn marks(
     disk: &mut impl Disk,
     machine: impl Fn([u8; MARK]) -> [u8; MARK],
 ) -> Result<Option<Found>, Fault> {
-    let mut found: Option<Found> = None;
+    let mut found: Option<(Found, [u8; MARK])> = None;
     let mut at = 0;
-    while let Some(length) = record(disk, at)? {
-        if let Some(kept) = Marks::from_header(&header(disk, at)?) {
-            let salt = found.map_or(kept.salt, |found| found.salt);
-            let newest = found.and_then(|found| found.newest);
-            let mine = kept.salt == salt && kept.machine == machine(salt);
-            found = Some(Found {
-                salt,
-                newest: if mine { Some(kept) } else { newest },
+    while let Some((length, header)) = read_record(disk, at)? {
+        if let Some(kept) = Marks::from_header(&header) {
+            let (zone, tag) = found.get_or_insert_with(|| {
+                let zone = Found {
+                    salt: kept.salt,
+                    newest: None,
+                };
+                (zone, machine(kept.salt))
             });
+            if kept.salt == zone.salt && kept.machine == *tag {
+                zone.newest = Some(kept);
+            }
         }
         at = at.saturating_add(1).saturating_add(sectors_for(length));
     }
-    Ok(found)
+    Ok(found.map(|(zone, _)| zone))
 }
 
 /// Why a report was not saved.
@@ -268,10 +271,18 @@ pub fn end(disk: &mut impl Disk) -> Result<u64, Fault> {
 /// The text length of the record that starts at `sector`, if one does and
 /// it fits in the zone.
 pub fn record(disk: &mut impl Disk, sector: u64) -> Result<Option<usize>, Fault> {
+    Ok(read_record(disk, sector)?.map(|(length, _)| length))
+}
+
+/// The text length and the header of the record that starts at `sector`,
+/// as `record` finds it.
+fn read_record(disk: &mut impl Disk, sector: u64) -> Result<Option<(usize, [u8; SECTOR])>, Fault> {
     if sector >= disk.sectors() {
         return Ok(None);
     }
-    let header = header(disk, sector)?;
+    let mut header = [0; SECTOR];
+    disk.transfer(false, sector, &mut header)
+        .map_err(|_| Fault::Disk)?;
     let (magic, length) = header.split_at(MAGIC.len());
     let length = length
         .first_chunk()
@@ -284,14 +295,8 @@ pub fn record(disk: &mut impl Disk, sector: u64) -> Result<Option<usize>, Fault>
             .and_then(|start| start.checked_add(sectors_for(length)))
             .is_some_and(|next| next <= disk.sectors())
     };
-    Ok(length.filter(|&length| magic == MAGIC && fits(length)))
-}
-
-fn header(disk: &mut impl Disk, sector: u64) -> Result<[u8; SECTOR], Fault> {
-    let mut header = [0; SECTOR];
-    disk.transfer(false, sector, &mut header)
-        .map_err(|_| Fault::Disk)?;
-    Ok(header)
+    let length = length.filter(|&length| magic == MAGIC && fits(length));
+    Ok(length.map(|length| (length, header)))
 }
 
 fn write_text(disk: &mut impl Disk, first: u64, text: &[u8]) -> Result<(), Fault> {

@@ -525,9 +525,9 @@ the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
 the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
 this machine's previous report on that stick, `changed`, or `first`,
 compared by keyed tags the record's header keeps and never by their
-values (`adkos_user::report::Marks`, below). In test mode the kernel hands the TPM and the event log to
-`selftest` instead of `users`, and `selftest` sends it only
-`GetCapability` and `PCR_Read` without sessions, the commands that change
+values (`adkos_user::report::Marks`, below). In test mode the kernel
+hands the TPM and the event log to `selftest` instead of `users`, and
+`selftest` sends it only `GetCapability` and `PCR_Read` without sessions, the commands that change
 nothing in it: any other command is refused before it reaches the TPM
 (`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or
@@ -588,7 +588,9 @@ the salt: of the machine (its `machine`, `board` and `cpu` lines), of PCR
 4 and of PCR 7. `selftest` compares this boot's tags with the newest
 record of the same machine to say `same`, `changed` or `first`. The tags
 are never shown and stay on the stick: without its salt they say nothing
-about the values, and tags from two sticks never match. Headers without
+about the values, and tags from two sticks never match. Whoever holds the
+stick holds the salt too, and can test a guess of a value, such as the
+hash of a known loader, against a tag. Headers without
 marks keep zeros there, as every header did before, so older reports read
 as before.
 

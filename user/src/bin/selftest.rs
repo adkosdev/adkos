@@ -356,7 +356,7 @@ fn mark(stick: &mut Stick, log: &[u8], values: &BootPcrs) -> Option<(Marks, [&'s
     } else {
         let mut salt = [0; report::MARK];
         entropy(&mut salt).ok()?;
-        (salt, None)
+        (salt != [0; report::MARK]).then_some((salt, None))?
     };
     let now = Marks::new(salt, machine.as_bytes(), pcr4, pcr7);
     Some((now, report::compared(before.as_ref(), &now)))
