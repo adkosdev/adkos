@@ -72,8 +72,17 @@ little-endian.
   nanoseconds since 1970 in UTC, the unit of the `clock` protocol
   (`idl/clock.adl`, good until 2554): created, content changed and
   inode changed, its generation, its extents, and reserved bytes that are
-  zero. Extents also keep reserved bytes at zero. A reserved byte is used
-  only under a feature flag.
+  zero. A reserved byte is used only under a feature flag.
+- An extent takes 32 bytes, little-endian: the first logical block (`u64`),
+  the first physical block (`u64`), the physical and the logical length in
+  blocks (`u32` each, equal while nothing is compressed), flags (`u8`:
+  reserved but never written, shared, compressed), the compression algorithm
+  (`u8`, 0 for none), two reserved bytes, and a key id (`u32`, 0 for the
+  file's own key). A reserved extent reads as zeros, so space can be set
+  aside before it is written. The shared and compressed flags, the algorithm
+  and the key id stay 0 until their feature flags are set; the key id lets a
+  shared block keep the key it was written with, as APFS does, so a clone
+  never needs its source's key.
 - There is no owner field: a file under `/user/<name>` belongs to the
   account whose key holds it ([escrow](#escrow-for-an-organization)), and
   every other file to the system.
@@ -114,6 +123,16 @@ superblock. A power loss before that transaction leaves the old size. The
 new blocks need no writes, since a tag of zeros reads as a block never
 written, as in format 6. The inode file grows as files are created, not
 with the volume. A volume never shrinks.
+
+### Freed blocks
+
+When a block is freed, its tag is set back to zeros in the same
+transaction, so the block reads as never written whatever the disk returns
+for it afterwards. The blocks freed are then discarded (TRIM) in batches,
+never at each delete, so the disk can erase them; this shows which blocks
+are free, as on Android, iOS and APFS, and nothing of what they held, since
+the encryption tweak is the block number and a block moved elsewhere is
+encrypted again there.
 
 ### Snapshots
 
