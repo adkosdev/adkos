@@ -28,7 +28,12 @@ capsule manifest:
 - **Offers**: the protocols it serves.
 - **Resources**: pages, handles, messages and programs (the `Quota` that already
   exists), a scheduling class (real time, interactive, normal, background or
-  idle) and its own storage.
+  idle) and its own storage. The real-time class needs a capability that only
+  a profile its owners sign grants, as a driver needs its device: a capsule
+  that asks for it without one does not start, so a loop in one capsule can
+  never leave the classes below it without the CPU. Time on the CPU is later
+  lent like memory, a budget per period lent by the parent
+  ([roadmap](roadmap.md) items 12 and 17).
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
   to restart it and what to do when it keeps failing. A capsule may offer
