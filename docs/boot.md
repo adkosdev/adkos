@@ -943,7 +943,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) and, only where the serial port is a full console (see
+  (read and write) when the ACPI FADT says the machine has one: its 8042
+  flag is set, or the FADT predates ACPI 2.0, which has no such flag, or
+  there is none; a hardware-reduced FADT has no legacy devices. Without
+  one, the kernel logs `adkos: no ps/2 controller`, `input` gets an empty
+  range of ports and no interrupt line, and polls the serial port; and, only where the serial port is a full console (see
   [Serial console](#serial-console)), the serial port (read only, the
   kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
   shift) and sends each key to the shell as `key` events of
