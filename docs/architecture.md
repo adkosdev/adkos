@@ -181,19 +181,21 @@ one driver then covers every compliant device from every vendor. A standard
 here is an interface published for any vendor to implement, by a standards
 body (USB-IF, NVM Express, JEDEC, the UEFI Forum, PCI-SIG) or by one company
 for everyone (RNDIS, HID over SPI, the paravirtual devices of each
-hypervisor), and documented for every vendor, free or for a fee. A
-standard found missing is added to this table and to the
+hypervisor), and documented for every vendor, free or for a fee. A cloud's
+own paravirtual device (ENA on AWS, MANA on Azure, gVNIC on Google Cloud)
+counts as that hypervisor's device: every guest on that cloud needs it, and
+its vendor documents it for every guest. A standard found missing is added to this table and to the
 [roadmap](roadmap.md#roadmap):
 
 | Area | Standard | Covers |
 |---|---|---|
-| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Firecracker, Hyper-V, AWS, VMware and most clouds |
+| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, MANA, gVNIC, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Firecracker, Hyper-V, AWS, VMware and most clouds |
 | Storage | NVMe, AHCI (SATA), SD host controller (SDHCI, also eMMC), UFS host controller | Practically every SSD and disk sold in the last 15 years, SD card readers, eMMC and UFS in laptops and ARM boards |
 | USB | xHCI host (also DWC3 and other SoC controllers in host mode) plus USB classes: HID, mass storage (bulk-only and UAS), CDC (ACM, ECM, NCM, MBIM), RNDIS (Microsoft, documented), audio, video (UVC), CCID, Bluetooth HCI | Keyboards, mice, pen drives and USB 3 disks, serial consoles, network adapters and phone tethering, LTE and 5G modems, headsets, webcams, smart cards, Bluetooth adapters (many load vendor firmware) |
 | Security devices | FIDO2 (CTAP over USB HID), CCID smart cards, TPM through TIS (LPC, SPI) and CRB | Security keys, smart cards, discrete and firmware TPMs |
 | Input and sensors | USB HID, I2C-HID on the platform I2C controllers, HID over SPI, HID sensor usages | Keyboards, mice, laptop touchpads and touchscreens, accelerometers and light sensors |
 | Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree; EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
-| Network | virtio-net, ENA, netvsc, vmxnet3, USB CDC-ECM/NCM/MBIM and RNDIS | Servers, VMs, USB network adapters and phone tethering |
+| Network | virtio-net, ENA, MANA, gVNIC, netvsc, vmxnet3, USB CDC-ECM/NCM/MBIM and RNDIS | Servers, VMs, USB network adapters and phone tethering |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter and the embedded controller interface (power off, sleep, lid, buttons, fans, thermal, battery), ACPI CPPC and idle states, UEFI runtime services (reset, variables, clock, signed firmware updates through capsules), PSCI on ARM | Shutdown, reboot, firmware settings and updates, time, CPU frequency and power management on laptops and desktops |
 | Docks | USB4 host interface, only behind the IOMMU | USB4 and Thunderbolt docks |
@@ -251,6 +253,7 @@ it only when its owner exports them by hand.
 | Name lookups (DNS) | A program that asks for a name; none at boot | The name asked for, to the server the DHCP lease names or the one set in `/net/dns` | Built |
 | Signed base and package updates | The update setting, on by default, as a background task | That the machine fetches the current release; the release index, proofs of the transparency log and blobs are the same files for everyone | Planned (item 11) |
 | Store catalog | Opening the store or installing a capsule | That the catalog is read; the catalog is fetched whole, page by page, never by name, and a capsule's screenshots and long text only when someone opens its page | Planned (item 27) |
+| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That the driver index is read; the whole index is fetched and the device is matched on the machine | Planned (item 15) |
 | Network unlock of a disk | Only on a machine whose owner added a network slot, to the owner's own server | That this machine boots, to that server | Planned (item 10) |
 
 Staged rollout ([updates](updates.md#supply-chain)) is
@@ -265,8 +268,8 @@ Fuchsia). It cannot make all hardware work by itself:
 - **GPUs**: there is no common standard for acceleration. Every vendor
   (AMD, Intel, NVIDIA, Apple, ARM Mali, Qualcomm) needs its own large driver.
   Without one, we get a GOP framebuffer: a working screen without 3D or video
-  decoding. Accelerated graphics will start with virtio-gpu in VMs, then one
-  documented vendor (AMD or Intel).
+  decoding. Accelerated graphics start with virtio-gpu in VMs; each vendor's
+  GPU then needs a driver capsule outside the base.
 - **Wi-Fi and Bluetooth**: chip-specific, often closed, and many need binary
   firmware blobs. The base defines `wireless` and one shared capsule brings
   802.11 and WPA for every Wi-Fi driver, but each chip still needs its own

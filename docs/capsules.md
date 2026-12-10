@@ -197,12 +197,37 @@ no launcher.
   - signed, in the transparency log and rolled out in waves, like any package
     (a development profile may run an unpublished build on its own machine,
     as [developing](developers.md#development-profile) describes);
-  - installed explicitly by the device owner, through the profile.
+  - installed only from a source the owner added, with the owner's consent,
+    through the profile.
 - "Foreign drivers are never run" still means no code from other systems in
   any form: no driver VM, compatibility layer or binary module
   ([policy](architecture.md#drivers-by-standard-not-by-product));
   a native adkos driver from a third party is one more isolated capsule, and a
   bad one loses only its device.
+
+### How a machine gets its drivers
+
+Planned ([roadmap](roadmap.md#roadmap), item 15); today every base driver is
+inside the one base image.
+
+- Every base driver is a signed package of the base release, built, signed and
+  updated with it. The install medium carries all of them.
+- The installer keeps on the disk the base drivers that match a device of the
+  machine, plus a reserve set that every machine keeps: the storage, USB host,
+  HID, mass storage, framebuffer and network classes of the
+  [standards table](architecture.md#drivers-by-standard-not-by-product). So a
+  machine still boots, types and reaches the network after a part changes.
+  The kept drivers are written into the base slot beside the release they
+  belong to, so an update writes the new release and the same set of drivers
+  into the inactive slot, and a rollback returns to both at once.
+- When a device appears that no kept driver matches, the device manager looks
+  in the driver index of the current base release and then in the sources the
+  owner added. The first time, the person is asked on screen whether to look
+  online, and the answer becomes a setting of the profile. The whole index is
+  downloaded and matched on the machine, so no source learns which devices it
+  has ([connections](architecture.md#connections-the-base-makes)).
+- A machine whose only network card has no kept driver gets one from the
+  install medium or from a source on a USB stick, the same signed package.
 
 ## Updates and stability
 
