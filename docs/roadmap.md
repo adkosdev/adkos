@@ -119,8 +119,8 @@ in test mode, as the [security model](FOUNDATIONS.md#security-model) says.
 **Exit**: items 1 to 4, the critical debt from later items, test mode and the audited code done; the findings of the outside reviews of `main` fixed; every entry in Known debt carries its class,
 reason and stage; no critical entry is open, except the parts of the release index gaps
 and the TPM bus rows that only the installer can close, which become the
-first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass and the nightly run is
-clean seven nights in a row.
+first work of stage 2 and part of its exit; `ci-fast` and `ci-full` pass and seven complete
+nightly runs in a row pass, the last two on `main` as it then stands.
 
 ## Stage 2: the base complete in QEMU
 
