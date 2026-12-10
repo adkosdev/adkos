@@ -405,3 +405,12 @@ fn commands_the_loader_left_unread_are_never_overwritten() {
     assert_eq!(kernel.start_remapping(&mut fake, 0), Err(Error::Timeout));
     assert!(!kernel.remapping());
 }
+
+#[test]
+fn an_event_tail_off_the_entry_size_ends_the_read() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    fake.registers.insert(EVENT_TAIL, u64::MAX);
+    assert_eq!(iommu.fault(&mut fake), None);
+}

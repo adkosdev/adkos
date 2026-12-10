@@ -23,7 +23,9 @@ const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
 const ENTRIES_256: u64 = 8 << 56;
 const SIZE: u64 = 0xf << 56;
-const RING: u64 = 256 * 16;
+/// The size of a command or event; the unit's ring pointers are multiples of it.
+const ENTRY: u64 = 16;
+const RING: u64 = 256 * ENTRY;
 /// Device table entries invalidated in one submission, which leaves room in the ring for its wait.
 const INVALIDATIONS: usize = 128;
 const DEVICE_PAGES: u32 = 512;
@@ -102,7 +104,7 @@ impl AmdIommu {
             events,
             status: hardware.allocate()?,
             command_tail: hardware.read(COMMAND_TAIL, true) % RING,
-            event_head: hardware.read(EVENT_HEAD, true) % RING,
+            event_head: (hardware.read(EVENT_HEAD, true) % RING) & !(ENTRY - 1),
             waits: 0,
             domains: Vec::new(),
             interrupts: None,
@@ -357,7 +359,7 @@ impl AmdIommu {
     }
 
     pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {
-        let tail = hardware.read(EVENT_TAIL, true) % RING;
+        let tail = (hardware.read(EVENT_TAIL, true) % RING) & !(ENTRY - 1);
         let mut found = None;
         while self.event_head != tail {
             let index = (self.event_head / 8) as usize;

@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::random::{Pool, Sources};
 use adkos_kernel::{UserOutcome, UserRun};
 
@@ -218,6 +218,10 @@ impl UserAccess for Access<'_> {
 
     fn entropy(&mut self, pool: &mut Pool) {
         pool.harvest(&mut Cpu);
+    }
+
+    fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
+        crate::iommu::blocked_dma(&device)
     }
 }
 

@@ -20,7 +20,7 @@ use adkos_hid::{
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
 use adkos_user::{
-    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, clock, close,
+    Dma, Error, FOREVER, MAX_MESSAGE, Registers, Text, barrier, blocked_dma, clock, close,
     driver::{self, Failure, Step},
     input, receive, sleep, wait_any, write,
 };
@@ -36,6 +36,15 @@ const INTERRUPT: u64 = 4;
 /// handle after the interrupt is a channel to serve the stick's reports
 /// zone on.
 const TEST_MODE: u64 = 1 << 8;
+/// A bus address the controller's IOMMU domain never maps: the kernel never
+/// hands out the first MiB, so no DMA buffer lies there.
+const STRAY: u64 = 0x8_0000;
+/// How long the controller has to fetch from [`STRAY`] and the IOMMU to log
+/// it, in milliseconds.
+const STRAY_WAIT: u64 = 200;
+/// The most DMA of the controller blocked before the proof that
+/// [`iommu_cleared`] reads away.
+const STALE_FAULTS: usize = 16;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -405,7 +414,7 @@ fn deadline(milliseconds: u64) -> u64 {
 }
 
 impl Controller {
-    fn open(interrupts: bool) -> Result<Self, Failure> {
+    fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let operational = (registers.read(0) & 0xff) as usize;
         let structure = registers.read(STRUCTURE);
@@ -442,6 +451,9 @@ impl Controller {
             scratchpads: scratch,
             failed_code: 0,
         };
+        if test_mode {
+            controller.prove_blocked_dma();
+        }
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
             .step("controller start")?;
@@ -494,13 +506,7 @@ impl Controller {
     }
 
     fn start(&mut self, slots: u32, scratch: &[Dma]) -> Result<(), Error> {
-        self.operational(COMMAND, 0);
-        wait(None, LIMIT, || self.status() & HALTED != 0)?;
-        self.operational(COMMAND, RESET);
-        wait(None, LIMIT, || {
-            self.registers.read(self.operational_at(COMMAND)) & RESET == 0
-                && self.status() & NOT_READY == 0
-        })?;
+        self.halt_and_reset()?;
         if !scratch.is_empty() {
             let pages = scratch.iter().flat_map(|buffer| {
                 (0..buffer.len)
@@ -532,6 +538,48 @@ impl Controller {
             .write(self.interrupter_at(0), PENDING | ENABLED);
         self.operational(COMMAND, RUN | INTERRUPTS_ON);
         wait(None, LIMIT, || self.status() & HALTED == 0)
+    }
+
+    /// Test mode only: points the reset controller's command ring at
+    /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
+    /// the fetch: `yes` when it logged it at that address, `elsewhere` at
+    /// another, `no` without a fault, `untested` when the controller did
+    /// not reset or no IOMMU serves it, which leaves the command ring
+    /// unrung. [`Self::start`] resets the controller again after it.
+    fn prove_blocked_dma(&mut self) {
+        if self.halt_and_reset().is_err() || !iommu_cleared() {
+            say(format_args!("xhci iommu blocked-dma=untested"));
+            return;
+        }
+        self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
+        self.operational(COMMAND, RUN);
+        self.doorbell(0, 0);
+        let limit = deadline(STRAY_WAIT);
+        let blocked = loop {
+            match blocked_dma(MEMORY) {
+                Ok(Some(address)) => break Some(address),
+                _ if clock() >= limit => break None,
+                _ => sleep(1),
+            }
+        };
+        self.operational(COMMAND, 0);
+        let outcome = match blocked {
+            Some(STRAY) => "yes",
+            Some(_) => "elsewhere",
+            None => "no",
+        };
+        say(format_args!("xhci iommu blocked-dma={outcome}"));
+    }
+
+    /// Halts and resets the controller.
+    fn halt_and_reset(&mut self) -> Result<(), Error> {
+        self.operational(COMMAND, 0);
+        wait(None, LIMIT, || self.status() & HALTED != 0)?;
+        self.operational(COMMAND, RESET);
+        wait(None, LIMIT, || {
+            self.registers.read(self.operational_at(COMMAND)) & RESET == 0
+                && self.status() & NOT_READY == 0
+        })
     }
 
     fn doorbell(&mut self, slot: u32, target: u32) {
@@ -1474,6 +1522,14 @@ fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     say_text(&line);
 }
 
+/// Whether an IOMMU serves the controller, once the DMA of it that the
+/// IOMMU blocked before, at most [`STALE_FAULTS`], is read away.
+fn iommu_cleared() -> bool {
+    (0..STALE_FAULTS)
+        .map_while(|_| blocked_dma(MEMORY).ok())
+        .any(|blocked| blocked.is_none())
+}
+
 fn say(line: core::fmt::Arguments<'_>) {
     let mut text = Text::<96>::new();
     if text.write_fmt(line).is_ok() {
@@ -1483,7 +1539,7 @@ fn say(line: core::fmt::Arguments<'_>) {
 
 fn main(argument: u64) -> u64 {
     let interrupts = argument & !TEST_MODE;
-    let mut controller = match Controller::open(interrupts == 1) {
+    let mut controller = match Controller::open(interrupts == 1, argument & TEST_MODE != 0) {
         Ok(controller) => controller,
         Err(failure) => {
             driver::report(CONSOLE, "xhci", failure);

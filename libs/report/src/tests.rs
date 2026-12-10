@@ -305,6 +305,7 @@ const USB_LOG: &str = "adkos: driver xhci for 03:00.3 process=17 isolated=yes\n\
     adkos: process 17 says xhci unused port=5.2\n\
     adkos: process 17 says xhci port=5.3 skipped at descriptors: TimedOut code=0\n\
     adkos: process 17 says xhci reports zone sectors=32768\n\
+    adkos: process 26 says xhci iommu blocked-dma=yes evil=1\n\
     adkos: process 26 says xhci ok ports=2 version=1.10 scratchpad=0 interrupts=no\n\
     adkos: process 26 says xhci port=1 skipped at address: BadAddress code=4\n\
     adkos: process 26 says xhci found no reports zone\n\
@@ -344,7 +345,7 @@ fn describes_each_usb_controller_and_device_from_its_drivers_lines_alone() {
             ("03:00.3/5.3", "skipped at descriptors: TimedOut code=0"),
             (
                 "03:00.4",
-                "ports=2 version=1.10 scratchpad=0 interrupts=no reports-zone=no"
+                "blocked-dma=yes ports=2 version=1.10 scratchpad=0 interrupts=no reports-zone=no"
             ),
             ("03:00.4/1", "skipped at address: BadAddress code=4"),
         ]
