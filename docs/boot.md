@@ -494,7 +494,8 @@ kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wir
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
 driver and DMA lines. `[usb]` gives each USB
-controller, keyed by its address, with its ports, interface version,
+controller, keyed by its address, with whether its IOMMU blocked a stray
+DMA (`blocked-dma=`, below), its ports, interface version,
 scratchpad pages, whether it has an interrupt and whether its stick has a
 reports zone (`reports-zone=yes|no`), and each device on its ports, keyed
 by the address, `/` and the port (`00:14.0/5.2`), with its speed, ids,
@@ -541,6 +542,20 @@ format. After the report is saved or refused, `selftest` writes the summary
 to the console one line at a time between `--- adkos report begin ---` and
 `--- adkos report end ---`, so a machine without a stick, such as a virtual
 machine, gives it on its serial port.
+
+In test mode each `xhci`, before it starts its controller, proves that
+the IOMMU blocks DMA its driver did not map: it points the reset
+controller's command ring at an address in the first MiB, which the kernel
+never hands out, so no DMA buffer lies there, rings it, and reads through
+its DMA handle, which the kernel gives the read right in test mode alone,
+the next DMA of its device that the IOMMU logged as blocked
+(`adkos_user::blocked_dma`; the kernel reads the unit's fault log, VT-d or
+AMD-Vi, for the caller's device). It says `xhci iommu blocked-dma=yes` when
+the fault names that address, `elsewhere` when it names another, `no`
+without a fault within 200 ms (as without an IOMMU, where the fetch reads
+the first MiB, which holds nothing of the system), or `untested` when the
+controller did not reset, then resets the controller and starts it as in a
+normal boot.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`

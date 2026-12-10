@@ -228,6 +228,10 @@ pub trait UserAccess {
     /// the IOMMU tables of its device.
     fn held(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
+    /// The address of the next DMA of `device` that its IOMMU blocked,
+    /// from its unit's fault log; faults of other devices read on the way
+    /// are dropped.
+    fn blocked_dma(&mut self, device: Pci) -> Option<u64>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

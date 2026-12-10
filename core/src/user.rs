@@ -219,6 +219,10 @@ impl UserAccess for Access<'_> {
     fn entropy(&mut self, pool: &mut Pool) {
         pool.harvest(&mut Cpu);
     }
+
+    fn blocked_dma(&mut self, device: Pci) -> Option<u64> {
+        crate::iommu::blocked_dma(&device)
+    }
 }
 
 impl Access<'_> {

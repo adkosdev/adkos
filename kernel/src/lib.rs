@@ -853,7 +853,7 @@ fn start_drivers(
         if echo {
             system.grant(ECHO, Object::Console, Rights::WRITE);
         }
-        grant_hardware(system, &hardware, keys, sockets);
+        grant_hardware(system, &hardware, keys, sockets, mode == Mode::SelfTest);
         let _ = files_ends.map(|ends| ends.map(|end| system.grant(FILES, end, both)));
         for &(id, interrupt) in &interrupts {
             system.grant(id, Object::Interrupt { number: interrupt }, Rights::READ);
@@ -895,12 +895,15 @@ fn start_drivers(
 
 /// Grants each driver its device, DMA and the console, and a channel to the
 /// service it serves: `xhci` sends keys, `net` serves `echo` and the
-/// sockets, and the disk drivers serve `files`.
+/// sockets, and the disk drivers serve `files`. In test mode a driver may
+/// also read through its DMA handle the DMA of its device that the IOMMU
+/// blocked, to show that the IOMMU does block it.
 fn grant_hardware(
     system: &mut process::System,
     hardware: &[Driven],
     keys: process::Object,
     sockets: process::Object,
+    selftest: bool,
 ) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
@@ -911,7 +914,12 @@ fn grant_hardware(
             both
         };
         system.grant(id, object, rights);
-        system.grant(id, Object::Dma, Rights::MAP);
+        let dma = if selftest {
+            Rights::MAP.with(Rights::READ)
+        } else {
+            Rights::MAP
+        };
+        system.grant(id, Object::Dma, dma);
         system.grant(id, Object::Console, Rights::WRITE);
         if is_usb(id) {
             system.grant(id, keys, Rights::WRITE);

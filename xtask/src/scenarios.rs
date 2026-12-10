@@ -1221,6 +1221,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         REPORTS_ZONE.end - REPORTS_ZONE.start
     ))?;
     session.sees("adkos: process 17 says xhci found no reports zone")?;
+    session.sees("adkos: process 26 says xhci iommu blocked-dma=yes")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect(&format!("adkos: process 19 says {}", adkos_report::BEGIN))?;
     session.expect("adkos: process 19 says arch=x86_64")?;
@@ -1251,7 +1252,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
-/// (the stick's controller isolated, the disk off), the USB hub and stick,
+/// (the stick's controller isolated and its stray DMA blocked, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start and the memory the base
 /// uses, no TPM and so a verdict that misses only it, and the display as
@@ -1282,7 +1283,9 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("devices", "00:05.0").is_some_and(|disk| disk.ends_with("driver=block off"))
         && field("missing", "00:01.0").is_some_and(|display| display.starts_with("display: "))
         && field("missing", "00:03.0").is_none()
-        && field("usb", "00:04.0").is_some_and(|usb| usb.ends_with("reports-zone=yes"))
+        && field("usb", "00:04.0").is_some_and(|usb| {
+            usb.starts_with("blocked-dma=yes ") && usb.ends_with("reports-zone=yes")
+        })
         && field("usb", "00:04.0/5").is_some_and(|hub| hub.ends_with("use=hub ports=8"))
         && field("usb", "00:04.0/5.2")
             .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage"))

@@ -99,6 +99,9 @@ impl UserAccess for Machine {
     fn held(&mut self) -> u64 {
         0
     }
+    fn blocked_dma(&mut self, _: Pci) -> Option<u64> {
+        None
+    }
     fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)

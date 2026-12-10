@@ -27,6 +27,7 @@ struct User {
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
     stray: u64,
+    blocked: Vec<(Pci, u64)>,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -154,6 +155,11 @@ impl UserAccess for User {
 
     fn held(&mut self) -> u64 {
         self.held
+    }
+
+    fn blocked_dma(&mut self, device: Pci) -> Option<u64> {
+        let at = self.blocked.iter().position(|(from, _)| *from == device)?;
+        Some(self.blocked.remove(at).1)
     }
 
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
@@ -3491,4 +3497,39 @@ fn tables_for_counts_one_table_per_range_at_each_level() {
     ] {
         assert_eq!(tables_for(pages), tables, "{pages} pages");
     }
+}
+
+#[test]
+fn a_dma_handle_with_the_read_right_reads_its_own_devices_blocked_dma() {
+    let (mut system, mut user) = system();
+    let pci = Pci {
+        bus: 0,
+        device: 4,
+        function: 0,
+        vendor: 0x1b36,
+        id: 0x000d,
+        class: 0x0c03,
+    };
+    let other = Pci { device: 5, ..pci };
+    user.blocked = vec![(other, 0x5000), (pci, 0xdead_0000)];
+    let dma = system
+        .grant(A, Object::Dma, Rights::MAP.with(Rights::READ))
+        .unwrap();
+    let map_only = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    let mut read = |system: &mut System, handle: u64| {
+        user.memory.remove(&0x3000);
+        let result = call(system, &mut user, A, call::READ, [handle, 0, 0x3000, 8]);
+        (
+            result,
+            user.memory.get(&0x3000).cloned().unwrap_or_default(),
+        )
+    };
+    assert_eq!(read(&mut system, dma).0, Error::WrongObject.code());
+    system.supervise(A, Some(pci), 2);
+    assert_eq!(read(&mut system, map_only).0, Error::AccessDenied.code());
+    assert_eq!(
+        read(&mut system, dma),
+        (8, 0xdead_0000u64.to_le_bytes().to_vec())
+    );
+    assert_eq!(read(&mut system, dma), (0, Vec::new()));
 }

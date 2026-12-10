@@ -406,6 +406,19 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
     owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
 
+/// The address of the next DMA of `pci` its unit blocked, reading at most
+/// [`MAX_FAULTS`] entries of the unit's fault log; those of other devices
+/// are dropped.
+pub fn blocked_dma(pci: &Pci) -> Option<u64> {
+    with_domain(pci, |engine, unit| {
+        (0..MAX_FAULTS)
+            .map_while(|_| engine.fault(unit))
+            .find(|(from, _)| *from == source(pci))
+            .map(|(_, address)| address)
+    })
+    .flatten()
+}
+
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
     let State {
         units,
@@ -441,6 +454,9 @@ pub fn clear(pci: &Pci) -> bool {
         .retain(|(owner, _)| *owner != source(pci));
     with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci))).is_none_or(|done| done.is_ok())
 }
+
+/// The most fault log entries one read of [`blocked_dma`] goes through.
+const MAX_FAULTS: usize = 16;
 
 pub type ProbeFailure = (&'static str, u64);
 
