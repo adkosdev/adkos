@@ -521,7 +521,11 @@ the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
 and the PCRs that do not, or `unchecked` when the TPM did not answer;
 `adkos_secure_boot::replay`). PCR 5 also matches with the two
 `ExitBootServices` actions the firmware measures after the loader copied
-the log. In test mode the kernel hands the TPM and the event log to
+the log. With a stick, `pcr4` and `pcr7` say whether PCR 4 (the loader
+the firmware ran) and PCR 7 (the Secure Boot state) are the `same` as on
+this machine's previous report on that stick, `changed`, or `first`,
+compared by keyed tags the record's header keeps and never by their
+values (`adkos_user::report::Marks`, below). In test mode the kernel hands the TPM and the event log to
 `selftest` instead of `users`, and `selftest` sends it only
 `GetCapability` and `PCR_Read` without sessions, the commands that change
 nothing in it: any other command is refused before it reaches the TPM
@@ -576,6 +580,17 @@ user was shown, such as a recovery key, and with every MAC address and IPv4
 address replaced by `<mac>` and `<ip>` (`adkos_user::report::scrub`), so a
 report can be shared without naming the machine's network, and shows
 `report saved` or `report not saved:` and why. Nothing else of the stick or of the machine's disks is written.
+
+After its length, a record's header may keep marks: the zone's salt, 32
+random bytes the first record to keep one draws and every later record
+repeats, then three tags, each the first 32 bytes of HMAC-SHA-512 under
+the salt: of the machine (its `machine`, `board` and `cpu` lines), of PCR
+4 and of PCR 7. `selftest` compares this boot's tags with the newest
+record of the same machine to say `same`, `changed` or `first`. The tags
+are never shown and stay on the stick: without its salt they say nothing
+about the values, and tags from two sticks never match. Headers without
+marks keep zeros there, as every header did before, so older reports read
+as before.
 
 The zone's format, `adkos-report-1` (`adkos_user::report`), is a run of
 records from the zone's first sector. A record is a header sector, the magic
