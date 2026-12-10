@@ -1622,10 +1622,13 @@ count towards the TPM's lockout. The value is stored nowhere: `users` holds
 the volume key at setup, at a reseal and when it opens the disk, and keeps
 only the derived value. With it, `users` defines the TPM's release index
 again, written only with this key, writes the key list version and floor the
-loader enforced (read from `/sys/release`), and then seals. Once the volume
-is mounted it keeps the key's blob, pinned to that primary as a sealed blob
-is, in `/users/.secure-boot` (no account name has a dot), and on every boot
-checks that the TPM loads it. A reseal with the recovery code keeps that key
+loader enforced (read from `/sys/release`), and then seals. The volume
+header keeps the key's blob, pinned to that primary as a sealed blob is,
+beside the name of the writer it records and under the same MAC, so the key
+cannot be lost apart from the seal that needs it; on every boot `users`
+checks that the TPM loads it. A header that records a writer but not its
+blob is of an older format and is refused (`users unavailable
+reason=older disk format: install again`). A reseal with the recovery code keeps that key
 when the TPM's storage primary is still the one the old seal pins and the
 TPM holds the release index written with the key the header records: it
 reads the index through an HMAC session salted to that primary, seals the
