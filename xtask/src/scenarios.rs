@@ -1304,6 +1304,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
+        && field("proofs", "memory").is_some_and(|memory| memory.starts_with("attack:"))
+        && field("proofs", "interrupts").is_some_and(|read| read.starts_with("read:"))
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")

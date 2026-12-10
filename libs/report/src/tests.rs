@@ -750,6 +750,27 @@ fn devices_without_dma_are_not_named_when_the_iommu_misses_a_minimum() {
 }
 
 #[test]
+fn the_tpm_section_says_at_which_step_an_unreachable_tpm_failed() {
+    let mut summary = Summary::new();
+    summary.section(Section::Tpm).unwrap();
+    summary.field("interface", "crb").unwrap();
+    summary.field("unreachable", "not ready").unwrap();
+    summary.field("replay", "unchecked").unwrap();
+    let parsed = parse(summary.text()).unwrap();
+    assert_eq!(
+        parsed.sections,
+        vec![(
+            "tpm",
+            vec![
+                ("interface", "crb"),
+                ("unreachable", "not ready"),
+                ("replay", "unchecked")
+            ]
+        )]
+    );
+}
+
+#[test]
 fn the_verdict_reads_only_the_kernels_own_lines() {
     let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
         adkos: process 9 says adkos: interrupt remapping=yes\n\
@@ -763,6 +784,49 @@ fn the_verdict_reads_only_the_kernels_own_lines() {
 fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
     let report = |strict: &str| format!("{FIRST_LINE}\n[verdict]\nstrict={strict}\n");
     let (before, after) = (report("yes"), report("no"));
+    let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+    assert!(changes.iter().all(Change::is_worse));
+    let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
+    assert!(!changes.iter().any(Change::is_worse));
+}
+
+#[test]
+fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
+    let log = format!(
+        "adkos: check page-tables ok\nadkos: check user-mode ok processes=6 aslr=yes\n{USB_LOG}"
+    );
+    let tpm = [("replay", String::from("matches"))];
+    let fields = proofs(&log, &tpm);
+    assert_eq!(keys(&fields), PROOF_KEYS);
+    assert!(fields[0].1.starts_with("attack: "));
+    assert_eq!(
+        fields[1].1,
+        "attack: blocked on 1 of 2 USB controllers, other drivers untested"
+    );
+    assert!(fields[2].1.starts_with("computed: "));
+    assert!(fields[3].1.starts_with("read: "));
+    assert!(fields[4].1.starts_with("read: "));
+    assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
+}
+
+#[test]
+fn proofs_never_claim_what_did_not_happen() {
+    let forged = "adkos: process 9 says adkos: check page-tables ok\n\
+        adkos: check user-mode ok\n\
+        adkos: process 9 says xhci iommu blocked-dma=yes\n";
+    let fields = proofs(forged, &[("replay", String::from("differs"))]);
+    assert!(fields[0].1.starts_with("untested: "));
+    assert!(fields[1].1.starts_with("untested: "));
+    assert_eq!(fields[2].1, "untested: replay=differs");
+    assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
+    let no_log = [("event-log", String::from("no"))];
+    assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
+}
+
+#[test]
+fn a_proof_that_became_untested_is_worse() {
+    let report = |dma: &str| format!("{FIRST_LINE}\n[proofs]\ndma={dma}\n");
+    let (before, after) = (report("attack: blocked"), report("untested: none"));
     let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
     assert!(changes.iter().all(Change::is_worse));
     let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
