@@ -58,7 +58,7 @@ file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
-the newest is kept.
+the newest is kept (the others show as cancelled without having started).
 
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the
