@@ -100,8 +100,8 @@ rules to run on more machines and reports which devices needed it
 
 It is early work. It has booted in QEMU and on three physical machines (a
 laptop, a tower and a mini PC), with screen and keyboard; on all three test
-mode passes its six checks and saves the report to a USB stick. It still carries the limits listed under
-[Known debt](docs/debt.md#known-debt). See the
+mode passes its six checks and saves the report to a USB stick. It still carries the
+limits listed under [Known debt](docs/debt.md#known-debt). See the
 [roadmap](docs/roadmap.md#roadmap) for what is done and what comes next.
 
 ## Why adkos
