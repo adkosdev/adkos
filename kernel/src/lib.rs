@@ -803,8 +803,9 @@ fn start_drivers(
         base_slot,
         ..
     } = *boot;
+    let present = pci::enumerate(platform, true);
+    log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
-    log_functions(platform, &functions);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
@@ -934,8 +935,10 @@ fn grant_hardware(
     }
 }
 
-/// One line per PCI function: its address, vendor and device ids and class,
-/// so a boot log says which devices the machine has.
+/// One line per PCI function, including a multi-function device's functions
+/// after a missing one, which no disk or network driver is offered yet: its
+/// address, vendor and device ids and class, so a boot log says which
+/// devices the machine has.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
         let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
@@ -3018,6 +3021,36 @@ mod tests {
                 .console
                 .contains("adkos: driver display process=7\n")
         );
+    }
+
+    #[test]
+    fn the_boot_log_lists_functions_past_a_gap() {
+        let mut platform = FakePlatform::new();
+        platform.config.insert(0x8000_0000 | 3 << 11, 0x1485_1022);
+        platform.config.insert(0x8000_000c | 3 << 11, 0x0080_0000);
+        platform
+            .config
+            .insert(0x8000_0000 | 3 << 11 | 3 << 8, 0x15e0_1022);
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&[])),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        };
+        let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
+        assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
+        assert!(platform.console.contains("adkos: pci 00:03.3 1022:15e0"));
     }
 
     #[test]
