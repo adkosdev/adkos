@@ -87,6 +87,7 @@ impl Writer<'_> {
                 format!("wire::List<{}, {}>", self.ty(item), Self::size(size))
             }
             Type::Handle => "wire::Handle".to_owned(),
+            Type::Blob => "wire::Blob".to_owned(),
             Type::Ref(name) => {
                 let lifetime = if self.context.shape(&Type::Named(name.clone())).borrows {
                     "<'static>"

@@ -1150,6 +1150,1301 @@ impl wire::arbitrary::Arbitrary<'_> for HealthPolicy {
     }
 }
 
+pub const MATCHES_PER_PAGE: usize = 32;
+
+pub const MATCH_PAGES: usize = 4;
+
+pub const MAX_RESOURCES: usize = 16;
+
+pub const MAX_DRIVER_PROTOCOLS: usize = 8;
+
+pub const MAX_FIRMWARE: usize = 8;
+
+pub const MAX_NAME: usize = 32;
+
+pub const MAX_FIRMWARE_NAME: usize = 64;
+
+pub const MAX_HID: usize = 16;
+
+/// A PCI subsystem: the board maker's own identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct PciSubsystem {
+    pub vendor: u16,
+    pub device: u16,
+}
+
+impl PciSubsystem {
+    /// Sets `vendor`.
+    #[must_use]
+    pub const fn with_vendor(mut self, vendor: u16) -> Self {
+        self.vendor = vendor;
+        self
+    }
+
+    /// Sets `device`.
+    #[must_use]
+    pub const fn with_device(mut self, device: u16) -> Self {
+        self.device = device;
+        self
+    }
+}
+
+impl wire::Wire<'_> for PciSubsystem {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.vendor, encoder)?;
+        wire::Wire::encode(&self.device, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            vendor: wire::Wire::decode(decoder)?,
+            device: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for PciSubsystem {
+    type Value<'a> = PciSubsystem;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PciSubsystem {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            device: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A PCI function by its identifiers, in a range of revisions.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct PciId {
+    pub vendor: u16,
+    pub device: u16,
+    pub subsystem: Option<PciSubsystem>,
+    pub revision_min: u8,
+    pub revision_max: u8,
+}
+
+impl PciId {
+    /// Sets `vendor`.
+    #[must_use]
+    pub const fn with_vendor(mut self, vendor: u16) -> Self {
+        self.vendor = vendor;
+        self
+    }
+
+    /// Sets `device`.
+    #[must_use]
+    pub const fn with_device(mut self, device: u16) -> Self {
+        self.device = device;
+        self
+    }
+
+    /// Sets `subsystem`.
+    #[must_use]
+    pub const fn with_subsystem(mut self, subsystem: Option<PciSubsystem>) -> Self {
+        self.subsystem = subsystem;
+        self
+    }
+
+    /// Sets `revision_min`.
+    #[must_use]
+    pub const fn with_revision_min(mut self, revision_min: u8) -> Self {
+        self.revision_min = revision_min;
+        self
+    }
+
+    /// Sets `revision_max`.
+    #[must_use]
+    pub const fn with_revision_max(mut self, revision_max: u8) -> Self {
+        self.revision_max = revision_max;
+        self
+    }
+}
+
+impl wire::Wire<'_> for PciId {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.vendor, encoder)?;
+        wire::Wire::encode(&self.device, encoder)?;
+        wire::Wire::encode(&self.subsystem, encoder)?;
+        wire::Wire::encode(&self.revision_min, encoder)?;
+        wire::Wire::encode(&self.revision_max, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            vendor: wire::Wire::decode(decoder)?,
+            device: wire::Wire::decode(decoder)?,
+            subsystem: wire::Wire::decode(decoder)?,
+            revision_min: wire::Wire::decode(decoder)?,
+            revision_max: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for PciId {
+    type Value<'a> = PciId;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PciId {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            device: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            subsystem: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            revision_min: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            revision_max: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A PCI function by its class code; `mask` says which of the three
+/// bytes count, bit 0 the programming interface, bit 1 the subclass and
+/// bit 2 the class.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct PciClass {
+    pub class: u8,
+    pub subclass: u8,
+    pub interface: u8,
+    pub mask: u8,
+}
+
+impl PciClass {
+    /// Sets `class`.
+    #[must_use]
+    pub const fn with_class(mut self, class: u8) -> Self {
+        self.class = class;
+        self
+    }
+
+    /// Sets `subclass`.
+    #[must_use]
+    pub const fn with_subclass(mut self, subclass: u8) -> Self {
+        self.subclass = subclass;
+        self
+    }
+
+    /// Sets `interface`.
+    #[must_use]
+    pub const fn with_interface(mut self, interface: u8) -> Self {
+        self.interface = interface;
+        self
+    }
+
+    /// Sets `mask`.
+    #[must_use]
+    pub const fn with_mask(mut self, mask: u8) -> Self {
+        self.mask = mask;
+        self
+    }
+}
+
+impl wire::Wire<'_> for PciClass {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.class, encoder)?;
+        wire::Wire::encode(&self.subclass, encoder)?;
+        wire::Wire::encode(&self.interface, encoder)?;
+        wire::Wire::encode(&self.mask, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            class: wire::Wire::decode(decoder)?,
+            subclass: wire::Wire::decode(decoder)?,
+            interface: wire::Wire::decode(decoder)?,
+            mask: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for PciClass {
+    type Value<'a> = PciClass;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PciClass {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            subclass: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            interface: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            mask: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A USB device by its identifiers, in a range of device releases.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct UsbId {
+    pub vendor: u16,
+    pub product: u16,
+    pub release_min: u16,
+    pub release_max: u16,
+}
+
+impl UsbId {
+    /// Sets `vendor`.
+    #[must_use]
+    pub const fn with_vendor(mut self, vendor: u16) -> Self {
+        self.vendor = vendor;
+        self
+    }
+
+    /// Sets `product`.
+    #[must_use]
+    pub const fn with_product(mut self, product: u16) -> Self {
+        self.product = product;
+        self
+    }
+
+    /// Sets `release_min`.
+    #[must_use]
+    pub const fn with_release_min(mut self, release_min: u16) -> Self {
+        self.release_min = release_min;
+        self
+    }
+
+    /// Sets `release_max`.
+    #[must_use]
+    pub const fn with_release_max(mut self, release_max: u16) -> Self {
+        self.release_max = release_max;
+        self
+    }
+}
+
+impl wire::Wire<'_> for UsbId {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.vendor, encoder)?;
+        wire::Wire::encode(&self.product, encoder)?;
+        wire::Wire::encode(&self.release_min, encoder)?;
+        wire::Wire::encode(&self.release_max, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            vendor: wire::Wire::decode(decoder)?,
+            product: wire::Wire::decode(decoder)?,
+            release_min: wire::Wire::decode(decoder)?,
+            release_max: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for UsbId {
+    type Value<'a> = UsbId;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for UsbId {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            product: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            release_min: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            release_max: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Whether a USB class is the device's or one of its interfaces'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum UsbLevel {
+    #[default]
+    Device,
+    Interface,
+}
+
+impl UsbLevel {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Device => 1,
+            Self::Interface => 2,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Device),
+            2 => Some(Self::Interface),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for UsbLevel {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for UsbLevel {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Interface,
+            _ => Self::Device,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct UsbClass {
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    pub level: UsbLevel,
+}
+
+impl UsbClass {
+    /// Sets `class`.
+    #[must_use]
+    pub const fn with_class(mut self, class: u8) -> Self {
+        self.class = class;
+        self
+    }
+
+    /// Sets `subclass`.
+    #[must_use]
+    pub const fn with_subclass(mut self, subclass: u8) -> Self {
+        self.subclass = subclass;
+        self
+    }
+
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: u8) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets `level`.
+    #[must_use]
+    pub const fn with_level(mut self, level: UsbLevel) -> Self {
+        self.level = level;
+        self
+    }
+}
+
+impl wire::Wire<'_> for UsbClass {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.class, encoder)?;
+        wire::Wire::encode(&self.subclass, encoder)?;
+        wire::Wire::encode(&self.protocol, encoder)?;
+        wire::Wire::encode(&self.level, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            class: wire::Wire::decode(decoder)?,
+            subclass: wire::Wire::decode(decoder)?,
+            protocol: wire::Wire::decode(decoder)?,
+            level: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for UsbClass {
+    type Value<'a> = UsbClass;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for UsbClass {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            subclass: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            level: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// An ACPI device by its hardware identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AcpiId<'a> {
+    pub hid: wire::Text<'a, MAX_HID>,
+}
+
+impl<'a> AcpiId<'a> {
+    /// Sets `hid`.
+    #[must_use]
+    pub const fn with_hid(mut self, hid: wire::Text<'a, MAX_HID>) -> Self {
+        self.hid = hid;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for AcpiId<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.hid, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            hid: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for AcpiId<'static> {
+    type Value<'a> = AcpiId<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for AcpiId<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            hid: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A Devicetree node by its `compatible` string.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Compatible<'a> {
+    pub name: wire::Text<'a, MAX_ID>,
+}
+
+impl<'a> Compatible<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_ID>) -> Self {
+        self.name = name;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Compatible<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Compatible<'static> {
+    type Value<'a> = Compatible<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Compatible<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A virtio device of any transport.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Virtio {
+    pub device: u16,
+}
+
+impl Virtio {
+    /// Sets `device`.
+    #[must_use]
+    pub const fn with_device(mut self, device: u16) -> Self {
+        self.device = device;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Virtio {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.device, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            device: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Virtio {
+    type Value<'a> = Virtio;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Virtio {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            device: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// One device a driver takes. Which match wins when several drivers
+/// match is fixed by the base (identifiers with subsystem, then
+/// identifiers, then class), never declared by the publisher.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Match<'a> {
+    PciId(PciId),
+    PciClass(PciClass),
+    UsbId(UsbId),
+    UsbClass(UsbClass),
+    Acpi(AcpiId<'a>),
+    Devicetree(Compatible<'a>),
+    Virtio(Virtio),
+}
+
+impl Default for Match<'_> {
+    fn default() -> Self {
+        Self::PciId(<PciId>::default())
+    }
+}
+
+impl<'a> wire::Wire<'a> for Match<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::PciId(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::PciClass(value) => {
+                encoder.u32(2)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::UsbId(value) => {
+                encoder.u32(3)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::UsbClass(value) => {
+                encoder.u32(4)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Acpi(value) => {
+                encoder.u32(5)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Devicetree(value) => {
+                encoder.u32(6)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Virtio(value) => {
+                encoder.u32(7)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::PciId),
+            2 => wire::Wire::decode(decoder).map(Self::PciClass),
+            3 => wire::Wire::decode(decoder).map(Self::UsbId),
+            4 => wire::Wire::decode(decoder).map(Self::UsbClass),
+            5 => wire::Wire::decode(decoder).map(Self::Acpi),
+            6 => wire::Wire::decode(decoder).map(Self::Devicetree),
+            7 => wire::Wire::decode(decoder).map(Self::Virtio),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Match<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true]) {
+            1 => Self::PciClass(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::UsbId(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::UsbClass(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Acpi(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Devicetree(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Virtio(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::PciId(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+/// Up to `MATCHES_PER_PAGE` matches; every page but the last is full,
+/// and across the pages the matches are in ascending order of their
+/// encoded bytes, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct MatchPage<'a> {
+    pub matches: wire::List<Match<'a>, MATCHES_PER_PAGE>,
+}
+
+impl<'a> MatchPage<'a> {
+    /// Sets `matches`.
+    #[must_use]
+    pub const fn with_matches(mut self, matches: wire::List<Match<'a>, MATCHES_PER_PAGE>) -> Self {
+        self.matches = matches;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for MatchPage<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.matches, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            matches: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for MatchPage<'static> {
+    type Value<'a> = MatchPage<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for MatchPage<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            matches: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ResourceKind {
+    #[default]
+    Mmio,
+    Ioport,
+    Interrupt,
+    Dma,
+    Clock,
+    Reset,
+    Gpio,
+    Regulator,
+}
+
+impl ResourceKind {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Mmio => 1,
+            Self::Ioport => 2,
+            Self::Interrupt => 3,
+            Self::Dma => 4,
+            Self::Clock => 5,
+            Self::Reset => 6,
+            Self::Gpio => 7,
+            Self::Regulator => 8,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Mmio),
+            2 => Some(Self::Ioport),
+            3 => Some(Self::Interrupt),
+            4 => Some(Self::Dma),
+            5 => Some(Self::Clock),
+            6 => Some(Self::Reset),
+            7 => Some(Self::Gpio),
+            8 => Some(Self::Regulator),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for ResourceKind {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ResourceKind {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
+            1 => Self::Ioport,
+            2 => Self::Interrupt,
+            3 => Self::Dma,
+            4 => Self::Clock,
+            5 => Self::Reset,
+            6 => Self::Gpio,
+            7 => Self::Regulator,
+            _ => Self::Mmio,
+        }
+    }
+}
+
+/// The index of a PCI base address register.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Bar {
+    pub index: u8,
+}
+
+impl Bar {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u8) -> Self {
+        self.index = index;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Bar {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.index, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            index: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Bar {
+    type Value<'a> = Bar;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Bar {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A name the firmware's description gives the resource.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct FirmwareName<'a> {
+    pub name: wire::Text<'a, MAX_FIRMWARE_NAME>,
+}
+
+impl<'a> FirmwareName<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_FIRMWARE_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for FirmwareName<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for FirmwareName<'static> {
+    type Value<'a> = FirmwareName<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for FirmwareName<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// Where the resource is found on the device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Selector<'a> {
+    Bar(Bar),
+    Firmware(FirmwareName<'a>),
+}
+
+impl Default for Selector<'_> {
+    fn default() -> Self {
+        Self::Bar(<Bar>::default())
+    }
+}
+
+impl<'a> wire::Wire<'a> for Selector<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        match self {
+            Self::Bar(value) => {
+                encoder.u32(1)?;
+                wire::Wire::encode(value, encoder)
+            }
+            Self::Firmware(value) => {
+                encoder.u32(2)?;
+                wire::Wire::encode(value, encoder)
+            }
+        }
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        match decoder.u32()? {
+            1 => wire::Wire::decode(decoder).map(Self::Bar),
+            2 => wire::Wire::decode(decoder).map(Self::Firmware),
+            _ => Err(wire::Error::Tag),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Selector<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Firmware(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Bar(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+/// A resource of the device the driver asks for, under a name of its
+/// own, unique in the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct NamedResource<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+    pub kind: ResourceKind,
+    pub selector: Selector<'a>,
+    /// Without it the driver does not start.
+    pub required: bool,
+}
+
+impl<'a> NamedResource<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: ResourceKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `selector`.
+    #[must_use]
+    pub const fn with_selector(mut self, selector: Selector<'a>) -> Self {
+        self.selector = selector;
+        self
+    }
+
+    /// Sets `required`.
+    #[must_use]
+    pub const fn with_required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for NamedResource<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.kind, encoder)?;
+        wire::Wire::encode(&self.selector, encoder)?;
+        wire::Wire::encode(&self.required, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            kind: wire::Wire::decode(decoder)?,
+            selector: wire::Wire::decode(decoder)?,
+            required: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for NamedResource<'static> {
+    type Value<'a> = NamedResource<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NamedResource<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            selector: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            required: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// A firmware file the device needs, given to the driver as read-only
+/// memory and again after each reset, never by a path.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Firmware<'a> {
+    pub name: wire::Text<'a, MAX_FIRMWARE_NAME>,
+    pub blob: wire::Blob,
+    pub size: u64,
+    pub optional: bool,
+}
+
+impl<'a> Firmware<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_FIRMWARE_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `blob`.
+    #[must_use]
+    pub const fn with_blob(mut self, blob: wire::Blob) -> Self {
+        self.blob = blob;
+        self
+    }
+
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets `optional`.
+    #[must_use]
+    pub const fn with_optional(mut self, optional: bool) -> Self {
+        self.optional = optional;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Firmware<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.blob, encoder)?;
+        wire::Wire::encode(&self.size, encoder)?;
+        wire::Wire::encode(&self.optional, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            blob: wire::Wire::decode(decoder)?,
+            size: wire::Wire::decode(decoder)?,
+            optional: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Firmware<'static> {
+    type Value<'a> = Firmware<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Firmware<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            blob: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            optional: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The firmware files of a driver, sorted by name, none twice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct FirmwareList<'a> {
+    pub files: wire::List<Firmware<'a>, MAX_FIRMWARE>,
+}
+
+impl<'a> FirmwareList<'a> {
+    /// Sets `files`.
+    #[must_use]
+    pub const fn with_files(mut self, files: wire::List<Firmware<'a>, MAX_FIRMWARE>) -> Self {
+        self.files = files;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for FirmwareList<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.files, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            files: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for FirmwareList<'static> {
+    type Value<'a> = FirmwareList<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for FirmwareList<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            files: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// What the device can do with DMA.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Dma {
+    /// Bits of address the device can reach, 32 to 64.
+    pub address_bits: u8,
+    /// A power of two, in bytes.
+    pub alignment: u32,
+    /// A transfer never crosses a multiple of this, a power of two, or
+    /// 0 for no boundary.
+    pub boundary: u64,
+    /// The longest segment, in bytes, at least `alignment`.
+    pub max_segment: u32,
+    /// It tags its transfers with a process address space identifier.
+    pub pasid: bool,
+}
+
+impl Dma {
+    /// Sets `address_bits`.
+    #[must_use]
+    pub const fn with_address_bits(mut self, address_bits: u8) -> Self {
+        self.address_bits = address_bits;
+        self
+    }
+
+    /// Sets `alignment`.
+    #[must_use]
+    pub const fn with_alignment(mut self, alignment: u32) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    /// Sets `boundary`.
+    #[must_use]
+    pub const fn with_boundary(mut self, boundary: u64) -> Self {
+        self.boundary = boundary;
+        self
+    }
+
+    /// Sets `max_segment`.
+    #[must_use]
+    pub const fn with_max_segment(mut self, max_segment: u32) -> Self {
+        self.max_segment = max_segment;
+        self
+    }
+
+    /// Sets `pasid`.
+    #[must_use]
+    pub const fn with_pasid(mut self, pasid: bool) -> Self {
+        self.pasid = pasid;
+        self
+    }
+}
+
+impl wire::Wire<'_> for Dma {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.address_bits, encoder)?;
+        wire::Wire::encode(&self.alignment, encoder)?;
+        wire::Wire::encode(&self.boundary, encoder)?;
+        wire::Wire::encode(&self.max_segment, encoder)?;
+        wire::Wire::encode(&self.pasid, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            address_bits: wire::Wire::decode(decoder)?,
+            alignment: wire::Wire::decode(decoder)?,
+            boundary: wire::Wire::decode(decoder)?,
+            max_segment: wire::Wire::decode(decoder)?,
+            pasid: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Dma {
+    type Value<'a> = Dma;
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Dma {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            address_bits: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            alignment: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            boundary: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            max_segment: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            pasid: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// What only a driver declares: the devices it takes, their resources,
+/// the classes it serves and consumes, its firmware and its DMA.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Driver<'a> {
+    pub matches: wire::List<wire::Ref<MatchPage<'static>>, MATCH_PAGES>,
+    pub resources: wire::List<NamedResource<'a>, MAX_RESOURCES>,
+    /// Class protocols it serves, sorted, none twice.
+    pub serves: wire::List<ProtocolRef<'a>, MAX_DRIVER_PROTOCOLS>,
+    /// Protocols of other drivers it uses, such as a bus, sorted, none
+    /// twice.
+    pub consumes: wire::List<ProtocolRef<'a>, MAX_DRIVER_PROTOCOLS>,
+    /// Absent when the device needs no firmware file.
+    pub firmware: Option<wire::Ref<FirmwareList<'static>>>,
+    pub dma: Dma,
+}
+
+impl<'a> Driver<'a> {
+    /// Sets `matches`.
+    #[must_use]
+    pub const fn with_matches(
+        mut self,
+        matches: wire::List<wire::Ref<MatchPage<'static>>, MATCH_PAGES>,
+    ) -> Self {
+        self.matches = matches;
+        self
+    }
+
+    /// Sets `resources`.
+    #[must_use]
+    pub const fn with_resources(
+        mut self,
+        resources: wire::List<NamedResource<'a>, MAX_RESOURCES>,
+    ) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Sets `serves`.
+    #[must_use]
+    pub const fn with_serves(
+        mut self,
+        serves: wire::List<ProtocolRef<'a>, MAX_DRIVER_PROTOCOLS>,
+    ) -> Self {
+        self.serves = serves;
+        self
+    }
+
+    /// Sets `consumes`.
+    #[must_use]
+    pub const fn with_consumes(
+        mut self,
+        consumes: wire::List<ProtocolRef<'a>, MAX_DRIVER_PROTOCOLS>,
+    ) -> Self {
+        self.consumes = consumes;
+        self
+    }
+
+    /// Sets `firmware`.
+    #[must_use]
+    pub const fn with_firmware(
+        mut self,
+        firmware: Option<wire::Ref<FirmwareList<'static>>>,
+    ) -> Self {
+        self.firmware = firmware;
+        self
+    }
+
+    /// Sets `dma`.
+    #[must_use]
+    pub const fn with_dma(mut self, dma: Dma) -> Self {
+        self.dma = dma;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for Driver<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.matches, encoder)?;
+        wire::Wire::encode(&self.resources, encoder)?;
+        wire::Wire::encode(&self.serves, encoder)?;
+        wire::Wire::encode(&self.consumes, encoder)?;
+        wire::Wire::encode(&self.firmware, encoder)?;
+        wire::Wire::encode(&self.dma, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            matches: wire::Wire::decode(decoder)?,
+            resources: wire::Wire::decode(decoder)?,
+            serves: wire::Wire::decode(decoder)?,
+            consumes: wire::Wire::decode(decoder)?,
+            firmware: wire::Wire::decode(decoder)?,
+            dma: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+impl wire::Record for Driver<'static> {
+    type Value<'a> = Driver<'a>;
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Driver<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            matches: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            resources: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            serves: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            consumes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            firmware: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            dma: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The manifest, named by its package.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -1169,6 +2464,8 @@ pub struct Capsule<'a> {
     pub lifecycle: Lifecycle,
     /// Absent when it does not serve `health`.
     pub health: Option<HealthPolicy>,
+    /// Present for a `driver`, and only for one.
+    pub driver: Option<wire::Ref<Driver<'static>>>,
 }
 
 impl<'a> Capsule<'a> {
@@ -1241,6 +2538,13 @@ impl<'a> Capsule<'a> {
         self.health = health;
         self
     }
+
+    /// Sets `driver`.
+    #[must_use]
+    pub const fn with_driver(mut self, driver: Option<wire::Ref<Driver<'static>>>) -> Self {
+        self.driver = driver;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Capsule<'a> {
@@ -1255,6 +2559,7 @@ impl<'a> wire::Wire<'a> for Capsule<'a> {
         wire::Wire::encode(&self.resources, encoder)?;
         wire::Wire::encode(&self.lifecycle, encoder)?;
         wire::Wire::encode(&self.health, encoder)?;
+        wire::Wire::encode(&self.driver, encoder)?;
         Ok(())
     }
 
@@ -1270,6 +2575,7 @@ impl<'a> wire::Wire<'a> for Capsule<'a> {
             resources: wire::Wire::decode(decoder)?,
             lifecycle: wire::Wire::decode(decoder)?,
             health: wire::Wire::decode(decoder)?,
+            driver: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1292,6 +2598,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Capsule<'a> {
             resources: wire::arbitrary::Arbitrary::arbitrary(source, level),
             lifecycle: wire::arbitrary::Arbitrary::arbitrary(source, level),
             health: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            driver: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1356,6 +2663,41 @@ mod tests {
             round_trip!(Restart::default(), level);
             round_trip!(Lifecycle::default(), level);
             round_trip!(HealthPolicy::default(), level);
+            round_trip!(PciSubsystem::default(), level);
+            round_trip!(PciId::default(), level);
+            round_trip!(PciClass::default(), level);
+            round_trip!(UsbId::default(), level);
+            round_trip!(UsbLevel::Device, level);
+            round_trip!(UsbLevel::Interface, level);
+            round_trip!(UsbClass::default(), level);
+            round_trip!(AcpiId::default(), level);
+            round_trip!(Compatible::default(), level);
+            round_trip!(Virtio::default(), level);
+            round_trip!(Match::PciId(<PciId>::default()), level);
+            round_trip!(Match::PciClass(<PciClass>::default()), level);
+            round_trip!(Match::UsbId(<UsbId>::default()), level);
+            round_trip!(Match::UsbClass(<UsbClass>::default()), level);
+            round_trip!(Match::Acpi(<AcpiId<'_>>::default()), level);
+            round_trip!(Match::Devicetree(<Compatible<'_>>::default()), level);
+            round_trip!(Match::Virtio(<Virtio>::default()), level);
+            round_trip!(MatchPage::default(), level);
+            round_trip!(ResourceKind::Mmio, level);
+            round_trip!(ResourceKind::Ioport, level);
+            round_trip!(ResourceKind::Interrupt, level);
+            round_trip!(ResourceKind::Dma, level);
+            round_trip!(ResourceKind::Clock, level);
+            round_trip!(ResourceKind::Reset, level);
+            round_trip!(ResourceKind::Gpio, level);
+            round_trip!(ResourceKind::Regulator, level);
+            round_trip!(Bar::default(), level);
+            round_trip!(FirmwareName::default(), level);
+            round_trip!(Selector::Bar(<Bar>::default()), level);
+            round_trip!(Selector::Firmware(<FirmwareName<'_>>::default()), level);
+            round_trip!(NamedResource::default(), level);
+            round_trip!(Firmware::default(), level);
+            round_trip!(FirmwareList::default(), level);
+            round_trip!(Dma::default(), level);
+            round_trip!(Driver::default(), level);
             round_trip!(Capsule::default(), level);
         }
     }
@@ -1393,6 +2735,24 @@ mod tests {
         assert_eq!(
             wire::decode::<GiveUp>(&0_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
+        );
+        assert_eq!(UsbLevel::from_value(0), None);
+        assert_eq!(
+            wire::decode::<UsbLevel>(&0_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(
+            wire::decode::<Match>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(ResourceKind::from_value(0), None);
+        assert_eq!(
+            wire::decode::<ResourceKind>(&0_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(
+            wire::decode::<Selector>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
         );
     }
 
@@ -1472,6 +2832,113 @@ mod tests {
             HealthPolicy::default()
         );
         assert_eq!(
+            PciSubsystem::default()
+                .with_vendor(<u16>::default())
+                .with_device(<u16>::default()),
+            PciSubsystem::default()
+        );
+        assert_eq!(
+            PciId::default()
+                .with_vendor(<u16>::default())
+                .with_device(<u16>::default())
+                .with_subsystem(<Option<PciSubsystem>>::default())
+                .with_revision_min(<u8>::default())
+                .with_revision_max(<u8>::default()),
+            PciId::default()
+        );
+        assert_eq!(
+            PciClass::default()
+                .with_class(<u8>::default())
+                .with_subclass(<u8>::default())
+                .with_interface(<u8>::default())
+                .with_mask(<u8>::default()),
+            PciClass::default()
+        );
+        assert_eq!(
+            UsbId::default()
+                .with_vendor(<u16>::default())
+                .with_product(<u16>::default())
+                .with_release_min(<u16>::default())
+                .with_release_max(<u16>::default()),
+            UsbId::default()
+        );
+        assert_eq!(
+            UsbClass::default()
+                .with_class(<u8>::default())
+                .with_subclass(<u8>::default())
+                .with_protocol(<u8>::default())
+                .with_level(<UsbLevel>::default()),
+            UsbClass::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            AcpiId::default().with_hid(<wire::Text<'_, MAX_HID>>::default()),
+            AcpiId::default()
+        );
+        assert_eq!(
+            Compatible::default().with_name(<wire::Text<'_, MAX_ID>>::default()),
+            Compatible::default()
+        );
+        assert_eq!(
+            Virtio::default().with_device(<u16>::default()),
+            Virtio::default()
+        );
+        assert_eq!(
+            MatchPage::default().with_matches(<wire::List<Match<'_>, MATCHES_PER_PAGE>>::default()),
+            MatchPage::default()
+        );
+        assert_eq!(Bar::default().with_index(<u8>::default()), Bar::default());
+        assert_eq!(
+            FirmwareName::default().with_name(<wire::Text<'_, MAX_FIRMWARE_NAME>>::default()),
+            FirmwareName::default()
+        );
+        assert_eq!(
+            NamedResource::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_kind(<ResourceKind>::default())
+                .with_selector(<Selector<'_>>::default())
+                .with_required(<bool>::default()),
+            NamedResource::default()
+        );
+        assert_eq!(
+            Firmware::default()
+                .with_name(<wire::Text<'_, MAX_FIRMWARE_NAME>>::default())
+                .with_blob(<wire::Blob>::default())
+                .with_size(<u64>::default())
+                .with_optional(<bool>::default()),
+            Firmware::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_3() {
+        assert_eq!(
+            FirmwareList::default().with_files(<wire::List<Firmware<'_>, MAX_FIRMWARE>>::default()),
+            FirmwareList::default()
+        );
+        assert_eq!(
+            Dma::default()
+                .with_address_bits(<u8>::default())
+                .with_alignment(<u32>::default())
+                .with_boundary(<u64>::default())
+                .with_max_segment(<u32>::default())
+                .with_pasid(<bool>::default()),
+            Dma::default()
+        );
+        assert_eq!(
+            Driver::default()
+                .with_matches(<wire::List<wire::Ref<MatchPage<'static>>, MATCH_PAGES>>::default())
+                .with_resources(<wire::List<NamedResource<'_>, MAX_RESOURCES>>::default())
+                .with_serves(<wire::List<ProtocolRef<'_>, MAX_DRIVER_PROTOCOLS>>::default())
+                .with_consumes(<wire::List<ProtocolRef<'_>, MAX_DRIVER_PROTOCOLS>>::default())
+                .with_firmware(<Option<wire::Ref<FirmwareList<'static>>>>::default())
+                .with_dma(<Dma>::default()),
+            Driver::default()
+        );
+        assert_eq!(
             Capsule::default()
                 .with_id(<wire::Text<'_, MAX_ID>>::default())
                 .with_kind(<Kind>::default())
@@ -1482,7 +2949,8 @@ mod tests {
                 .with_offers(<wire::Ref<Offers<'static>>>::default())
                 .with_resources(<Resources>::default())
                 .with_lifecycle(<Lifecycle>::default())
-                .with_health(<Option<HealthPolicy>>::default()),
+                .with_health(<Option<HealthPolicy>>::default())
+                .with_driver(<Option<wire::Ref<Driver<'static>>>>::default()),
             Capsule::default()
         );
     }

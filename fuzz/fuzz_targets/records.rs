@@ -5,7 +5,7 @@
 //! the type, and the checks of `adkos-capsule` run on what decodes.
 #![no_main]
 
-use adkos_capsule::{check, check_index, check_needs, check_offers};
+use adkos_capsule::{check, check_index, check_needs, check_offers, driver};
 use adkos_proto::capsule;
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{MAX_BODY, Wire, decode, encode};
@@ -14,7 +14,7 @@ use libfuzzer_sys::fuzz_target;
 /// The only level the formats have until the first release.
 const LEVEL: u32 = 0;
 /// How many record types [`records!`] lists.
-const RECORDS: usize = 4;
+const RECORDS: usize = 7;
 
 fn reads_back<'a, T: Wire<'a>>(bytes: &'a [u8], checks: impl FnOnce(&T)) {
     let Ok(record) = decode::<T>(bytes, &[], LEVEL) else {
@@ -60,7 +60,10 @@ fuzz_target!(|data: &[u8]| {
         capsule::Capsule => |record| { let _ = check(record); },
         capsule::NeedIndex => |record| { let _ = check_index(record); },
         capsule::NeedPage => |record| { let _ = check_needs(core::slice::from_ref(record), LEVEL); },
-        capsule::Offers => |record| { let _ = check_offers(record, LEVEL); }
+        capsule::Offers => |record| { let _ = check_offers(record, LEVEL); },
+        capsule::Driver => |record| { let _ = driver::check(record, LEVEL); },
+        capsule::MatchPage => |record| { let _ = driver::check_matches(core::slice::from_ref(record), LEVEL); },
+        capsule::FirmwareList => |record| { let _ = driver::check_firmware(record); }
     );
     assert_eq!(listed, RECORDS);
 });

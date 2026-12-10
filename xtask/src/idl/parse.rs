@@ -88,6 +88,8 @@ pub enum Type {
     Handle,
     /// `ref<T>`: the SHA-512 of a record of the struct `T`.
     Ref(String),
+    /// `blob`: the SHA-512 of bytes that are no record, such as a file.
+    Blob,
     Named(String),
     Optional(Box<Type>),
 }
@@ -624,6 +626,7 @@ impl Parser {
                 Type::List(Box::new(item), size)
             }
             "handle" => Type::Handle,
+            "blob" => Type::Blob,
             "ref" => {
                 self.expect("<")?;
                 let target = self.word()?;

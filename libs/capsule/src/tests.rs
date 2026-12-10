@@ -88,7 +88,13 @@ fn each_kind_takes_only_its_runtimes() {
         (Kind::Vm, Runtime::Vm(Guest::default()), false),
     ];
     for (kind, runtime, holds) in cases {
-        let result = check(&capsule().with_kind(kind).with_runtime(runtime));
+        let driver = (kind == Kind::Driver).then_some(Ref::new([1; 64]));
+        let result = check(
+            &capsule()
+                .with_kind(kind)
+                .with_runtime(runtime)
+                .with_driver(driver),
+        );
         assert_eq!(result.is_ok(), holds, "{kind:?} {runtime:?}");
     }
 }
@@ -196,4 +202,13 @@ fn offers_are_sorted_and_unique() {
     assert_eq!(check_offers(&offers(&[]), 0), Ok(()));
     assert_eq!(check_offers(&offers(&[two, one]), 0), Err(Error::Order));
     assert_eq!(check_offers(&offers(&[one, one]), 0), Err(Error::Order));
+}
+
+#[test]
+fn only_a_driver_carries_a_driver_record() {
+    let record = Some(Ref::new([1; 64]));
+    assert_eq!(check(&capsule().with_driver(record)), Err(Error::Driver));
+    let driver = capsule().with_kind(Kind::Driver);
+    assert_eq!(check(&driver), Err(Error::Driver));
+    assert_eq!(check(&driver.with_driver(record)), Ok(()));
 }
