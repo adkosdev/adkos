@@ -61,7 +61,7 @@ closes it.
 **Easy to build on, in service of the pillars.** Building on adkos should be
 easy for any developer, from someone who writes their own system by hand in
 Rust to a team that makes a desktop or a system for phones or devices. That
-is why the base offers stable interfaces (the IDL and the ABI), the `adk`
+is why the base offers stable interfaces (the IDL and the ABI), the `cargo adkos`
 tool, a clear API, documentation and examples. This serves the four pillars
 and never ranks above them.
 
@@ -84,7 +84,7 @@ What we work towards; the [vision](#vision) says why.
 2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
 3. **Stability**: a solid base before new features; faults stay contained; no known fragility is carried forward.
 4. **Performance**: no unnecessary copies or context switches on hot paths, per-core queues, every core, memory node, CPU extension, queue and accelerator present used and nothing wasted when idle; measurable performance budgets.
-5. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, in service of the four pillars above.
+5. **Ease of building on top**: stable IDL and ABI, the `cargo adkos` tool, a clear API, documentation and examples, in service of the four pillars above.
 6. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
 7. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
 
@@ -233,7 +233,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **Surfaces and input, not a toolkit.** The base defines the protocols for surfaces, input, touch, accessibility and localization, and the compositor isolates windows: no app sees another's screen contents or input. UI toolkits are built on top of those protocols by others, as capsules or libraries an app links; the base ships none.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
-- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
+- **One minimal tool, `cargo adkos`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
 - **Left out on purpose**: a POSIX layer, a C ABI or emulation of another system, none of which the project ships, in the base or as a capsule (programs come as Rust built with adkos's own `std` or as WebAssembly for WASI, stage 3 of the [roadmap](roadmap.md#roadmap), and software built for another system runs unchanged on that system's own kernel in a virtual machine, [item 28](roadmap.md#on-top-of-the-base); anything others build on top stays a capsule confined to what it is granted), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
 ## Quality and verification
