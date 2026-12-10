@@ -1435,12 +1435,13 @@ standard CRB's buffers must stay in its register page, which `users` checks
 after taking its locality. Such a TPM is not started with the ACPI `_DSM` method, which
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
-requests. `users` drives the TIS FIFO with byte accesses and burst counts, or
-the CRB command buffer (the `keeps_users_sealed_with_a_crb_tpm` scenario boots
-with a CRB TPM that has only the SHA-256 bank, expects a seal with
-`bank=sha256 aes=256`, and checks both protection classes and recovery), and builds
-TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
-and, during development, against swtpm). The machine secret is 32 random
+requests. `users` drives the TIS FIFO with byte accesses and burst counts,
+or the CRB command buffer, through the transport in `adkos_user::tpm` (the
+`keeps_users_sealed_with_a_crb_tpm` scenario boots with a CRB TPM that has
+only the SHA-256 bank, expects a seal with `bank=sha256 aes=256`, and checks
+both protection classes and recovery), and builds TPM 2.0 commands with
+`libs/tpm` (tested against the specification encoding and, during
+development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
 `PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
