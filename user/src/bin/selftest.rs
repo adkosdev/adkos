@@ -389,7 +389,10 @@ fn quiet_log() -> Result<Vec<u8>, Error> {
 /// Whether `log` has the display driver's own line, or no display driver.
 fn display_said(log: &[u8]) -> bool {
     let log = String::from_utf8_lossy(log);
-    !log.contains("adkos: driver display process=") || !adkos_report::display(&log).is_empty()
+    let started = log
+        .lines()
+        .any(|line| line.starts_with("adkos: driver display process="));
+    !started || !adkos_report::display(&log).is_empty()
 }
 
 /// The reports zone, served by the USB driver.

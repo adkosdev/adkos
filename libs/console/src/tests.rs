@@ -93,6 +93,30 @@ fn scrolling_draws_only_the_cells_that_change() {
 }
 
 #[test]
+fn scrolling_moves_colors_and_blanks_the_last_row() {
+    let mut grid = Grid::new(2, 3);
+    let mut cells = Cells::new(2, 3);
+    grid.write(b"a\nb\n\x1b[31;44mc\n", &mut cells);
+    let c = Cell {
+        glyph: glyph('c'),
+        ink: 1,
+        paper: Some(4),
+    };
+    assert_eq!(cells.text(), ["b ", "c ", "  "]);
+    assert_eq!(cells.rows[1][0], c);
+    assert_eq!(
+        cells.rows[2],
+        [Cell::blank(); 2],
+        "blank, not in the paper in use"
+    );
+    let mut line = Grid::new(3, 1);
+    let mut one = Cells::new(3, 1);
+    line.write(b"\x1b[41mabc\n", &mut one);
+    assert_eq!(one.rows[0], [Cell::blank(); 3]);
+    assert_eq!(one.cursor, Some((0, 0)));
+}
+
+#[test]
 fn colors_follow_the_codes_and_reset() {
     let mut grid = Grid::new(8, 1);
     let mut cells = Cells::new(8, 1);
