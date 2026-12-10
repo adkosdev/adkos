@@ -133,20 +133,7 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
 /// Checks a protocol or a format; `testing` allows only the protocol
 /// identifiers kept for tests.
 pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
-    let at = protocol.at;
-    let kind = if protocol.id.is_some() {
-        "protocol"
-    } else {
-        "format"
-    };
-    name(at, &protocol.name, is_snake(&protocol.name), kind)?;
-    if let Some(id) = protocol.id {
-        identifier(protocol, id, testing)?;
-    }
-    let mut context = Context {
-        format: protocol.id.is_none(),
-        ..Context::default()
-    };
+    let mut context = start(protocol, testing)?;
     let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
@@ -236,6 +223,23 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
         records(protocol)?;
     }
     Ok(context)
+}
+
+/// Checks the name and identifier, and gives the context to fill.
+fn start(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
+    let kind = if protocol.id.is_some() {
+        "protocol"
+    } else {
+        "format"
+    };
+    name(protocol.at, &protocol.name, is_snake(&protocol.name), kind)?;
+    if let Some(id) = protocol.id {
+        identifier(protocol, id, testing)?;
+    }
+    Ok(Context {
+        format: protocol.id.is_none(),
+        ..Context::default()
+    })
 }
 
 fn identifier(protocol: &Protocol, id: u64, testing: bool) -> Result<(), Error> {
