@@ -31,12 +31,14 @@ fn format(body: &str) -> String {
 
 #[test]
 fn a_format_has_records_that_name_each_other_and_no_identifier() {
-    let source = format("struct Page { size: u64; }\nstruct Root { pages: vec<ref<Page>, 2>; }");
+    let source =
+        format("struct Page { size: u64; }\nstruct Root { pages: vec<ref<Page>, 2>; icon: blob; }");
     let (name, code, id) = compile(&source, "test", false).unwrap();
     assert_eq!((name.as_str(), id), ("demo", None));
     assert!(!code.contains("PROTOCOL"));
     assert!(code.contains("pub pages: wire::List<wire::Ref<Page>, 2>,"));
     assert!(code.contains("impl wire::Record for Page {"));
+    assert!(code.contains("pub icon: wire::Blob,"));
 }
 
 #[test]
@@ -81,7 +83,7 @@ fn a_format_refuses_what_a_record_cannot_carry() {
     assert!(error("format Demo @since(1) {}").ends_with("Demo is not a valid format name"));
     assert!(
         error(&wrap("struct P {}\nstruct S { r: ref<P>; }"))
-            .ends_with("only the records of a format hold a ref")
+            .ends_with("only the records of a format hold a ref or a blob")
     );
 }
 

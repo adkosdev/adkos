@@ -129,7 +129,11 @@ the identifier's spelling, which runtime suits which kind (`vm` only for a
 restart and health waits that cannot loop, the publisher's text free of
 control and bidirectional characters, and one encoding for every list, its
 items sorted by their bytes, none twice, and its pages full but the last, so
-one manifest has one hash. Every record fits one 4080-byte body; a profile is a
+one manifest has one hash. For a driver it also checks that every match can
+be met and has one encoding (a class match leaves out only bytes that are 0,
+ACPI and Devicetree identifiers are spelled as their standards spell them),
+that resources are sorted by name and their selectors suit their kind, and
+that the DMA limits agree. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.
@@ -192,6 +196,17 @@ no launcher.
   device's registers, interrupts and an IOMMU DMA domain, and only when the
   profile routes the device to it. A failed driver is restarted with its DMA
   stopped, as drivers already are.
+- Its manifest carries one more record, `Driver` in `idl/capsule.adl`, which
+  only a `driver` has: the devices it takes (PCI and USB identifiers or
+  classes, ACPI identifiers, Devicetree `compatible` strings and virtio
+  devices, in pages of 32 and at most 128), the resources it asks for under
+  names of its own (a PCI base address register, or a name from the
+  firmware's description), the class protocols it serves and consumes, its
+  firmware files, named by hash and handed over as read-only memory, never by
+  a path, and what its device can do with DMA (address bits, alignment,
+  boundary, longest segment). The publisher never ranks its matches: when
+  several drivers match, the base prefers identifiers with a subsystem, then
+  identifiers, then classes.
 - It serves only device classes defined in `idl/`, such as those of the
   [standards table](architecture.md#drivers-by-standard-not-by-product); a new
   kind of device, such as a card reader, first gets its class there. The

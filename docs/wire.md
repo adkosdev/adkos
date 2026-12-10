@@ -57,6 +57,7 @@ no padding and no alignment.
 | `struct`       | its fields in order                                             |
 | `handle`       | index `u32` in the message's handles                            |
 | `ref<T>`       | 64 bytes, no length: the SHA-512 of a record of the struct `T`  |
+| `blob`         | 64 bytes, no length: the SHA-512 of bytes that are no record, such as a file |
 
 Handle indices count up from 0 in the order the handles appear in the body,
 and every handle sent must appear exactly once. So each value has exactly one
@@ -172,7 +173,8 @@ format sample_document @since(1) {
 
 It holds constants, enums, bits, structs and unions, never methods, events or
 a lane, and no field may hold a handle. A `ref<T>` names a struct declared
-above it in the same file, and only a format's records hold one. A record's
+above it in the same file, and only a format's records hold one or a `blob`,
+which names bytes that are never decoded as a record. A record's
 hash is that of its bytes at its document's level.
 
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.

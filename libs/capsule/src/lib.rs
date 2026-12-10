@@ -1,7 +1,8 @@
 //! The rules of a capsule manifest (`idl/capsule.adl`) that its encoding
 //! cannot express: the identifier's spelling, which runtime goes with which
 //! kind, the order of levels and waits, the publisher's text, and one
-//! encoding for each list of needs and offers, so one manifest has one hash.
+//! encoding for each list of needs and offers, so one manifest has one hash,
+//! and the same for what a driver declares ([`driver`]).
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,8 @@ use adkos_proto::capsule::{
     Runtime, Start,
 };
 use adkos_wire::{MAX_BODY, Wire, encode};
+
+pub mod driver;
 
 /// The first rule a manifest breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +31,20 @@ pub enum Error {
     Text,
     /// A page of needs is empty, or a page before the last is not full.
     Pages,
-    /// Needs or offers out of order or repeated.
+    /// Items of a list out of order or repeated.
     Order,
+    /// A driver record on a capsule that is no driver, or none on a driver.
+    Driver,
+    /// A match that no device can meet.
+    Match,
+    /// A resource whose name is not visible ASCII, or a selector that does
+    /// not suit its kind.
+    Resource,
+    /// A firmware list that is empty, or a file with no bytes or a name that
+    /// is not visible ASCII.
+    Firmware,
+    /// DMA limits that contradict each other.
+    Dma,
 }
 
 const MIN_PARTS: usize = 3;
@@ -52,36 +67,56 @@ pub fn check(capsule: &Capsule<'_>) -> Result<(), Error> {
     if capsule.health.is_some_and(|health| !health_holds(&health)) {
         return Err(Error::Health);
     }
+    if (capsule.kind == Kind::Driver) != capsule.driver.is_some() {
+        return Err(Error::Driver);
+    }
     Ok(())
 }
 
 /// Checks the index of needs: no page named twice.
 pub fn check_index(index: &NeedIndex) -> Result<(), Error> {
-    let pages = index.pages.as_slice();
-    for (at, page) in pages.iter().enumerate() {
-        if pages.get(..at).unwrap_or_default().contains(page) {
-            return Err(Error::Order);
-        }
-    }
-    Ok(())
+    distinct(index.pages.as_slice())
 }
 
 /// Checks the pages an index names, in its order, encoded at `level`: every
 /// page but the last full, none empty, and the needs across them in
 /// ascending order of their encoded bytes with no two alike.
 pub fn check_needs(pages: &[NeedPage<'_>], level: u32) -> Result<(), Error> {
+    let needs = pages.iter().map(|page| page.needs.as_slice());
+    check_pages(needs, NEEDS_PER_PAGE, level, |need| {
+        need_text_holds(need).then_some(()).ok_or(Error::Text)
+    })
+}
+
+/// Checks pages of one list: every page but the last holds `per_page`
+/// items, none is empty, and each item passes `item` and comes strictly
+/// after the one before in the order of their encoded bytes at `level`.
+fn check_pages<'p, 'a: 'p, T: Wire<'a> + 'p>(
+    pages: impl ExactSizeIterator<Item = &'p [T]>,
+    per_page: usize,
+    level: u32,
+    item: impl Fn(&T) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let count = pages.len();
     let mut order = Ascending::new();
-    for (at, page) in pages.iter().enumerate() {
-        let needs = page.needs.as_slice();
-        let last = at.saturating_add(1) == pages.len();
-        if needs.is_empty() || (!last && needs.len() != NEEDS_PER_PAGE) {
+    for (at, page) in pages.enumerate() {
+        let last = at.saturating_add(1) == count;
+        if page.is_empty() || (!last && page.len() != per_page) {
             return Err(Error::Pages);
         }
-        for need in needs {
-            if !need_text_holds(need) {
-                return Err(Error::Text);
-            }
-            order.push(need, level)?;
+        for each in page {
+            item(each)?;
+            order.push(each, level)?;
+        }
+    }
+    Ok(())
+}
+
+/// No item twice.
+fn distinct<T: PartialEq>(items: &[T]) -> Result<(), Error> {
+    for (at, each) in items.iter().enumerate() {
+        if items.get(..at).unwrap_or_default().contains(each) {
+            return Err(Error::Order);
         }
     }
     Ok(())
@@ -90,9 +125,14 @@ pub fn check_needs(pages: &[NeedPage<'_>], level: u32) -> Result<(), Error> {
 /// Checks the offers, encoded at `level`: in ascending order of their
 /// encoded bytes, with no two alike.
 pub fn check_offers(offers: &Offers<'_>, level: u32) -> Result<(), Error> {
+    ascending(offers.protocols.as_slice(), level)
+}
+
+/// Items in ascending order of their encoded bytes at `level`, none twice.
+fn ascending<'a, T: Wire<'a>>(items: &[T], level: u32) -> Result<(), Error> {
     let mut order = Ascending::new();
-    for protocol in offers.protocols.as_slice() {
-        order.push(protocol, level)?;
+    for each in items {
+        order.push(each, level)?;
     }
     Ok(())
 }
@@ -150,31 +190,39 @@ fn is_plain(c: char) -> bool {
 }
 
 /// Items of one list, each strictly after the one before in the order of
-/// their encoded bytes.
+/// their encoded bytes. The two buffers take turns holding the item before
+/// and the current one, so nothing else of a body's size sits on the stack.
 struct Ascending {
-    previous: [u8; MAX_BODY],
-    len: Option<usize>,
+    buffers: [[u8; MAX_BODY]; 2],
+    previous_len: Option<usize>,
+    current_first: bool,
 }
 
 impl Ascending {
     const fn new() -> Self {
         Self {
-            previous: [0; MAX_BODY],
-            len: None,
+            buffers: [[0; MAX_BODY]; 2],
+            previous_len: None,
+            current_first: true,
         }
     }
 
     fn push<'a, T: Wire<'a>>(&mut self, item: &T, level: u32) -> Result<(), Error> {
-        let mut bytes = [0; MAX_BODY];
-        let (len, _) = encode(item, level, &mut bytes, &mut []).map_err(|_| Error::Order)?;
-        let current = bytes.get(..len).ok_or(Error::Order)?;
-        if let Some(previous) = self.len
-            && self.previous.get(..previous) >= Some(current)
+        let [first, second] = &mut self.buffers;
+        let (current, previous) = if self.current_first {
+            (first, &*second)
+        } else {
+            (second, &*first)
+        };
+        let (len, _) = encode(item, level, current, &mut []).map_err(|_| Error::Order)?;
+        let current = current.get(..len).ok_or(Error::Order)?;
+        if let Some(previous_len) = self.previous_len
+            && previous.get(..previous_len) >= Some(current)
         {
             return Err(Error::Order);
         }
-        self.previous = bytes;
-        self.len = Some(len);
+        self.previous_len = Some(len);
+        self.current_first = !self.current_first;
         Ok(())
     }
 }

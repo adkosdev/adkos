@@ -46,7 +46,7 @@ impl Context {
                 borrows: false,
                 max: 4,
             },
-            Type::Ref(_) => Shape {
+            Type::Ref(_) | Type::Blob => Shape {
                 borrows: false,
                 max: REF_SIZE,
             },
@@ -334,7 +334,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
         Type::Handle => true,
-        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) | Type::Ref(_) => false,
+        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) | Type::Ref(_) | Type::Blob => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
             Decl::Struct { name, fields, .. } if name == n => {
@@ -394,7 +394,11 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         )),
     };
     match ty {
-        Type::Scalar(_) | Type::Handle => Ok(()),
+        Type::Ref(_) | Type::Blob if !context.format => Err(Error::at(
+            at,
+            "only the records of a format hold a ref or a blob".into(),
+        )),
+        Type::Scalar(_) | Type::Handle | Type::Blob => Ok(()),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {
             size(max)?;
@@ -406,10 +410,6 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
             }
             self::ty(context, at, inner)
         }
-        Type::Ref(_) if !context.format => Err(Error::at(
-            at,
-            "only the records of a format hold a ref".into(),
-        )),
         Type::Ref(name) if context.structs.contains(name) => Ok(()),
         Type::Ref(name) => Err(Error::at(
             at,

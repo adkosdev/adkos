@@ -681,12 +681,15 @@ impl<T> Default for Ref<T> {
 
 impl<T> fmt::Debug for Ref<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Ref(")?;
-        self.digest
-            .iter()
-            .try_for_each(|byte| write!(f, "{byte:02x}"))?;
-        f.write_str(")")
+        hex(f, "Ref", &self.digest)
     }
+}
+
+/// `name(digest)`, with the digest in hexadecimal.
+fn hex(f: &mut fmt::Formatter<'_>, name: &str, digest: &[u8; REF_SIZE]) -> fmt::Result {
+    write!(f, "{name}(")?;
+    digest.iter().try_for_each(|byte| write!(f, "{byte:02x}"))?;
+    f.write_str(")")
 }
 
 impl<T> Wire<'_> for Ref<T> {
@@ -696,6 +699,33 @@ impl<T> Wire<'_> for Ref<T> {
 
     fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
         decoder.fixed().map(Self::new)
+    }
+}
+
+/// Bytes that are no record, such as a file of a package, named by their
+/// SHA-512. A reader hashes what it fetches and compares it with the digest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Blob(pub [u8; REF_SIZE]);
+
+impl Default for Blob {
+    fn default() -> Self {
+        Self([0; REF_SIZE])
+    }
+}
+
+impl fmt::Debug for Blob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        hex(f, "Blob", &self.0)
+    }
+}
+
+impl Wire<'_> for Blob {
+    fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
+        encoder.fixed(&self.0)
+    }
+
+    fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
+        decoder.fixed().map(Self)
     }
 }
 
