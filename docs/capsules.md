@@ -26,8 +26,9 @@ capsule manifest:
   wants on the handle, such as `screen.surface` or `socket.connect`. Never a
   category such as "storage" or "network".
 - **Offers**: the protocols it serves.
-- **Resources**: pages, handles, messages and programs (the `Quota` that already
-  exists), a scheduling class (real time, interactive, normal, background or
+- **Resources**: memory in bytes (rounded up to the machine's page, which is
+  4, 16 or 64 KiB by architecture), handles, messages and programs (the
+  `Quota` that already exists), a scheduling class (real time, interactive, normal, background or
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
@@ -118,8 +119,9 @@ fixes the list of sources.
 ## Encoding
 
 Manifests and profiles use the [wire format](wire.md) and are described in
-`idl/`, so the base gains no new parser and their decoders are the generated ones,
-fuzzed and resting on the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
+`idl/` as formats (`idl/capsule.adl` holds the manifest), so the base gains no
+new parser and their decoders are the generated ones, fuzzed and resting on
+the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.

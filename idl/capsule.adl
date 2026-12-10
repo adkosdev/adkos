@@ -1,0 +1,183 @@
+/// The capsule manifest: what a capsule is and asks for. It is a record of
+/// its package, signed with it, so the publisher's key, not the manifest,
+/// says whose capsule it is, and the package holds its version
+/// ([capsules](../docs/capsules.md#capsules)). What the capsule may finally
+/// use is the manifest, narrowed by the profile and by the person.
+format capsule @since(0) {
+    const MAX_ID = 96;
+    const MAX_PATH = 255;
+    const MAX_PURPOSE = 120;
+    const MAX_OFFERS = 32;
+    const NEEDS_PER_PAGE = 16;
+    const PAGES_PER_INDEX = 63;
+
+    /// What kind of capsule it is.
+    enum Kind : u8 {
+        /// A program with windows or a terminal, started by a person.
+        app = 1,
+        /// Starts other capsules for a person; it never holds their handles.
+        launcher = 2,
+        /// Serves protocols to other capsules.
+        service = 3,
+        /// Drives a device; its manifest also names what it matches.
+        driver = 4,
+        /// A whole guest system in a virtual machine, for compatibility.
+        vm = 5,
+    }
+
+    /// The scheduling class. `realtime` needs a capability that only a
+    /// profile signed by the machine's owners grants: without it the
+    /// capsule does not start.
+    enum Class : u8 {
+        realtime = 1,
+        interactive = 2,
+        normal = 3,
+        background = 4,
+        idle = 5,
+    }
+
+    /// A native program in Rust, built for the package's architecture.
+    struct Native {}
+
+    /// A WebAssembly component, compiled ahead of time on the machine.
+    struct Wasm {}
+
+    /// A micro virtual machine booting the guest image at `path`, a blob of
+    /// the package.
+    struct Guest {
+        path: string<MAX_PATH>;
+    }
+
+    /// What runs the capsule.
+    union Runtime {
+        @1 native: Native;
+        @2 wasm: Wasm;
+        @3 vm: Guest;
+    }
+
+    /// A protocol: a system one by its identifier in `idl/registry`, or a
+    /// third party's by a reverse domain name of its publisher.
+    union ProtocolRef {
+        @1 system: u32;
+        @2 named: string<MAX_ID>;
+    }
+
+    /// No narrowing.
+    struct Whole {}
+
+    /// Narrows what a handle reaches, per protocol; it grows by levels.
+    union Scope {
+        @1 whole: Whole;
+        /// The port a `socket.listen` handle may listen on.
+        @2 port: u16;
+    }
+
+    /// A handle the capsule asks for.
+    struct Need {
+        protocol: ProtocolRef;
+        /// The lowest level of the protocol it needs.
+        level: u32;
+        /// The rights on the handle, as the protocol's IDL defines them.
+        rights: u64;
+        scope: Scope;
+        /// It works without it, so the profile or the person may refuse it.
+        optional: bool;
+        /// The publisher's own words on why, shown beside the base's fixed
+        /// text and marked as the publisher's.
+        purpose: string<MAX_PURPOSE>?;
+    }
+
+    /// Up to `NEEDS_PER_PAGE` needs.
+    struct NeedPage {
+        needs: vec<Need, NEEDS_PER_PAGE>;
+    }
+
+    /// The pages of needs, in order.
+    struct NeedIndex {
+        pages: vec<ref<NeedPage>, PAGES_PER_INDEX>;
+    }
+
+    /// The protocols it serves.
+    struct Offers {
+        protocols: vec<ProtocolRef, MAX_OFFERS>;
+    }
+
+    /// What it may use, lent from its parent like the kernel's `Quota`.
+    struct Resources {
+        /// Bytes, rounded up to the machine's page: a page is 4, 16 or
+        /// 64 KiB depending on the architecture.
+        memory: u64;
+        handles: u32;
+        messages: u32;
+        programs: u32;
+        class: Class;
+        /// Bytes of its own storage; 0 for none.
+        storage: u64;
+    }
+
+    enum Start : u8 {
+        /// Started at the first connection to what it offers.
+        on_demand = 1,
+        /// Started with the session or the machine, and kept running.
+        persistent = 2,
+        /// Started by the system on a schedule.
+        task = 3,
+    }
+
+    enum GiveUp : u8 {
+        /// Stopped and left stopped.
+        stop = 1,
+        /// Kept stopped, and what it offers answers that it is out of service.
+        out_of_service = 2,
+        /// Its previous installed generation is started instead.
+        previous_generation = 3,
+    }
+
+    /// How it is restarted after it ends or fails; a profile may make this
+    /// stricter, never looser.
+    struct Restart {
+        /// Restarts allowed within `window_ms` before giving up.
+        max: u16;
+        window_ms: u32;
+        backoff_ms: u32;
+        backoff_max_ms: u32;
+    }
+
+    struct Lifecycle {
+        start: Start;
+        /// How long it may stay idle before `on_demand` stops it.
+        idle_stop_ms: u32;
+        restart: Restart;
+        on_give_up: GiveUp;
+    }
+
+    /// How the supervisor watches a capsule that serves `health`.
+    struct HealthPolicy {
+        start_grace_ms: u32;
+        check_every_ms: u32;
+        timeout_ms: u32;
+        failures_to_restart: u16;
+    }
+
+    /// The root record of the manifest.
+    struct Capsule {
+        /// The API level the manifest is written at.
+        level: u32;
+        /// A reverse domain name of 3 to 5 parts ([naming](../docs/naming.md)).
+        id: string<MAX_ID>;
+        kind: Kind;
+        runtime: Runtime;
+        /// The program, the component, or empty for a `vm`: the path of a
+        /// blob of the package.
+        entry: string<MAX_PATH>;
+        /// The lowest API level it runs on, and the level it was built for.
+        min_level: u32;
+        target_level: u32;
+        needs: ref<NeedIndex>;
+        offers: ref<Offers>;
+        resources: Resources;
+        lifecycle: Lifecycle;
+        /// Absent when it does not serve `health`.
+        health: HealthPolicy?;
+    }
+}
