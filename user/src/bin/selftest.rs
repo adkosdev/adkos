@@ -115,9 +115,9 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// processor, the devices, the USB devices, the screen and the devices
-/// without a driver.
-/// A key a section does not allow is left out.
+/// processor, the boot's timing and memory, the devices, the USB devices,
+/// the screen and the devices without a driver. A key a section does not
+/// allow is left out.
 fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let mut summary = Summary::new();
     let _ = summary.section(Section::Header);
@@ -142,10 +142,9 @@ fn summary(log: &[u8], tally: &Tally, time: u64) -> String {
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
     let log = String::from_utf8_lossy(log);
-    let _ = summary.section(Section::Cpu);
-    for (key, value) in adkos_report::cpu(&log) {
-        let _ = summary.field(key, &value);
-    }
+    add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
+    add(&mut summary, Section::Timing, adkos_report::timing(&log));
+    add(&mut summary, Section::Memory, adkos_report::memory(&log));
     devices(&mut summary, &log);
     String::from(summary.text())
 }
@@ -159,19 +158,21 @@ fn devices(summary: &mut Summary, log: &str) {
     for device in &devices {
         let _ = summary.field(device.address, &device.describe());
     }
-    let _ = summary.section(Section::Usb);
-    for (key, value) in adkos_report::usb(log) {
-        let _ = summary.field(&key, &value);
-    }
-    let _ = summary.section(Section::Display);
-    for (key, value) in adkos_report::display(log) {
-        let _ = summary.field(key, &value);
-    }
+    add(summary, Section::Usb, adkos_report::usb(log));
+    add(summary, Section::Display, adkos_report::display(log));
     let _ = summary.section(Section::Missing);
     for device in &devices {
         if let Some(missing) = device.missing() {
             let _ = summary.field(device.address, &missing);
         }
+    }
+}
+
+/// Opens `section` in `summary` and adds `fields` to it.
+fn add<K: AsRef<str>>(summary: &mut Summary, section: Section, fields: Vec<(K, String)>) {
+    let _ = summary.section(section);
+    for (key, value) in fields {
+        let _ = summary.field(key.as_ref(), &value);
     }
 }
 

@@ -20,11 +20,13 @@ mod devices;
 mod display;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod usb;
 
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
+pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, timing};
 pub use usb::usb;
 
 /// The first line of every report.
@@ -79,6 +81,11 @@ pub enum Section {
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate and how long
+    /// each boot stage took.
+    Timing,
+    /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
+    Memory,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,
     /// Each USB controller, by its PCI address, and each device on its
@@ -101,6 +108,8 @@ impl Section {
             Self::Checks => "checks",
             Self::Totals => "totals",
             Self::Cpu => "cpu",
+            Self::Timing => "timing",
+            Self::Memory => "memory",
             Self::Devices => "devices",
             Self::Usb => "usb",
             Self::Display => "display",
@@ -117,6 +126,8 @@ impl Section {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
             Self::Cpu => CPU_KEYS.contains(&key),
+            Self::Timing => TIMING_KEYS.contains(&key),
+            Self::Memory => MEMORY_KEYS.contains(&key),
             Self::Devices | Self::Missing => devices::is_address(key),
             Self::Usb => usb::is_usb_key(key),
             Self::Display => DISPLAY_KEYS.contains(&key),
@@ -331,14 +342,17 @@ pub const SLOWER_PERCENT: u64 = 25;
 impl Change<'_> {
     /// Whether the change is a regression: a check that was `ok` and no
     /// longer is, more failed checks, or a time in milliseconds (a key
-    /// ending in `-ms`) more than `SLOWER_PERCENT` longer.
+    /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
+    /// than `SLOWER_PERCENT` larger.
     #[must_use]
     pub fn is_worse(&self) -> bool {
         let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
         match (self.section, number(self.before), number(self.after)) {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
-            (_, Some(before), Some(after)) if self.key.ends_with("-ms") => {
+            (_, Some(before), Some(after))
+                if self.key.ends_with("-ms") || self.key == "base-used-kib" =>
+            {
                 // In `u128`, which neither product can overflow.
                 u128::from(after).saturating_mul(100)
                     > u128::from(before).saturating_mul(u128::from(100 + SLOWER_PERCENT))

@@ -9,6 +9,7 @@ const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
 /// Never handed out: firmware and the processor start code live here, and
 /// every page table entry that maps nothing points at frame 0 (L1TF).
 const LOW_MEMORY: u64 = 1 << 20;
+const FOUR_GIB: u64 = 1 << 32;
 const BITS: u64 = u64::BITS as u64;
 const WORD_BYTES: u64 = size_of::<u64>() as u64;
 const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
@@ -16,6 +17,8 @@ const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemorySummary {
     pub usable: u64,
+    /// The usable bytes at or above 4 GiB.
+    pub above_4g: u64,
     pub reclaimable: u64,
     pub regions: usize,
 }
@@ -29,8 +32,14 @@ impl MemorySummary {
                 MemoryKind::Bootloader | MemoryKind::AcpiReclaimable => (0, region.bytes()),
                 _ => (0, 0),
             };
+            let above_4g = if usable == 0 {
+                0
+            } else {
+                region.end().saturating_sub(region.start.max(FOUR_GIB))
+            };
             Self {
                 usable: summary.usable.saturating_add(usable),
+                above_4g: summary.above_4g.saturating_add(above_4g),
                 reclaimable: summary.reclaimable.saturating_add(reclaimable),
                 regions: summary.regions.saturating_add(1),
             }
@@ -436,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_counts_usable_and_reclaimable_memory_separately() {
+    fn summary_counts_usable_memory_above_4_gib_and_reclaimable_memory_separately() {
         let memory = [
             region(0, 16 * PAGE_SIZE, MemoryKind::Usable),
             region(0x10_000, 4 * PAGE_SIZE, MemoryKind::Kernel),
@@ -444,13 +453,16 @@ mod tests {
             region(0x16_000, PAGE_SIZE, MemoryKind::AcpiReclaimable),
             region(0x17_000, 8 * PAGE_SIZE, MemoryKind::Reserved),
             region(0x1f_000, 32 * PAGE_SIZE, MemoryKind::Usable),
+            region(FOUR_GIB - PAGE_SIZE, 3 * PAGE_SIZE, MemoryKind::Usable),
+            region(FOUR_GIB + 0x10_000, PAGE_SIZE, MemoryKind::Reserved),
         ];
         assert_eq!(
             MemorySummary::of(&memory),
             MemorySummary {
-                usable: 48 * 4096,
+                usable: 51 * 4096,
+                above_4g: 2 * 4096,
                 reclaimable: 3 * 4096,
-                regions: 6
+                regions: 8
             }
         );
     }
