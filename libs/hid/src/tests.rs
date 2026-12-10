@@ -155,16 +155,27 @@ fn control_packet_sizes_are_only_those_full_speed_allows() {
 
 #[test]
 fn hub_descriptors_and_port_speeds_are_read() {
+    let usb2 = |descriptor: &[u8]| hub_ports(descriptor, false);
+    let usb3 = |descriptor: &[u8]| hub_ports(descriptor, true);
     assert_eq!(
-        hub_ports(&[9, 0x29, 4, 0x40, 0, 50, 0, 0, 0xff]),
+        usb2(&[9, 0x29, 4, 0x40, 0, 50, 0, 0, 0xff]),
         Some((4, 50, 2))
     );
     assert_eq!(
-        hub_ports(&[9, 0x29, 200, 0, 0, 1, 0, 0, 0]),
+        usb2(&[9, 0x29, 200, 0, 0, 1, 0, 0, 0]),
         Some((MAX_HUB_PORTS, 1, 0))
     );
-    assert_eq!(hub_ports(&[9, 0x21, 4, 0, 0, 1, 0]), None);
-    assert_eq!(hub_ports(&[3, 0x29, 4]), None);
+    assert_eq!(usb2(&[9, 0x21, 4, 0, 0, 1, 0]), None);
+    assert_eq!(usb2(&[3, 0x29, 4]), None);
+    let superspeed = [12, 0x2a, 4, 0x60, 0, 50, 0, 0, 0, 0, 0, 0];
+    assert_eq!(usb3(&superspeed), Some((4, 50, 0)));
+    assert_eq!(
+        usb3(&[12, 0x2a, 200, 0, 0, 1, 0, 0, 0, 0, 0, 0]).map(|hub| hub.0),
+        Some(MAX_HUB_PORTS)
+    );
+    assert_eq!(usb3(&[11, 0x2a, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0]), None);
+    assert_eq!(usb2(&superspeed), None);
+    assert_eq!(usb3(&[9, 0x29, 4, 0x40, 0, 50, 0, 0, 0xff]), None);
     assert_eq!(
         (port_speed(0x0303), port_speed(0x0503), port_speed(0x0103)),
         (2, 3, 1)
