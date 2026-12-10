@@ -487,7 +487,11 @@ architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
-`drivers-ms`), then what `selftest` measures with the CPU's cycle counter
+`drivers-ms`), how many time stamp counter cycles each barrier against
+speculation takes, as the median of 1,001 tries the kernel times at boot
+in a `selftest` boot alone (`ibpb-cycles`, `none` on a CPU without IBPB;
+`verw-cycles`; `cr3-cycles`, reloading the current root, which empties
+the TLB but for global pages, without the misses that follow), then what `selftest` measures with the CPU's cycle counter
 (`adkos_user::measure`, x86-64's time stamp counter; left out on an
 architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through

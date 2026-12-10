@@ -1296,6 +1296,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("p50:"))
         && field("timing", "ipc-rtt-ns").is_some_and(|round_trip| round_trip.starts_with("p50:"))
+        && field("timing", "verw-cycles").is_some()
+        && field("timing", "cr3-cycles").is_some()
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")

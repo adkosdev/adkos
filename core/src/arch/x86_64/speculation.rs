@@ -374,3 +374,34 @@ pub fn report_line() -> [(&'static str, &'static str); 7] {
         ("returns", returns),
     ]
 }
+
+/// How many times [`barrier_costs`] times each barrier.
+const TIMED: usize = 1001;
+
+/// The median cycles of the time stamp counter that each barrier the kernel
+/// may run on entry, exit or a switch takes, timed [`TIMED`] times: IBPB
+/// (`None` on a CPU without it), VERW, and reloading CR3 with the current
+/// root, which empties the TLB but for global pages. For test mode's report.
+pub fn barrier_costs() -> [(&'static str, Option<u64>); 3] {
+    let ibpb = PREDICTOR_BARRIER
+        .load(Ordering::Relaxed)
+        .then(|| median_cycles(|| write_msr(PRED_CMD, PRED_CMD_IBPB)));
+    let verw = median_cycles(|| {
+        // SAFETY: VERW only reads the descriptor of a valid selector and, on CPUs that need it, clears CPU buffers.
+        unsafe {
+            asm!("verw word ptr [rip + {selector}]", selector = sym DATA_SELECTOR, options(nostack, readonly));
+        }
+    });
+    let cr3 = median_cycles(super::reload_root);
+    [("ibpb", ibpb), ("verw", Some(verw)), ("cr3", Some(cr3))]
+}
+
+fn median_cycles(mut operation: impl FnMut()) -> u64 {
+    let mut samples = [0; TIMED];
+    for sample in &mut samples {
+        let start = super::timestamp();
+        operation();
+        *sample = super::timestamp().wrapping_sub(start);
+    }
+    adkos_kernel::speculation::median(&mut samples).unwrap_or(0)
+}
