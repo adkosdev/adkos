@@ -10,6 +10,7 @@ use super::{
 struct Cells {
     rows: Vec<Vec<Cell>>,
     cursor: Option<(usize, usize)>,
+    draws: usize,
 }
 
 impl Cells {
@@ -17,6 +18,7 @@ impl Cells {
         Self {
             rows: std::vec![std::vec![Cell::blank(); columns]; rows],
             cursor: None,
+            draws: 0,
         }
     }
 
@@ -35,17 +37,12 @@ impl Cells {
 impl Screen for Cells {
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
         self.rows[row][column] = cell;
+        self.draws = self.draws.saturating_add(1);
         if cursor {
             self.cursor = Some((column, row));
         } else if self.cursor == Some((column, row)) {
             self.cursor = None;
         }
-    }
-
-    fn scroll(&mut self) {
-        let blank = std::vec![Cell::blank(); self.rows[0].len()];
-        self.rows.remove(0);
-        self.rows.push(blank);
     }
 }
 
@@ -78,6 +75,21 @@ fn text_wraps_and_scrolls() {
     assert_eq!(cells.text(), ["gh  ", "ij  "]);
     assert_eq!(cells.cursor, Some((2, 1)));
     assert_eq!(Grid::new(0, 1000).size(), (1, super::MAX_ROWS));
+}
+
+#[test]
+fn scrolling_draws_only_the_cells_that_change() {
+    let mut grid = Grid::new(4, 3);
+    let mut cells = Cells::new(4, 3);
+    grid.write(b"\n\n", &mut cells);
+    cells.draws = 0;
+    grid.write(b"\n", &mut cells);
+    assert_eq!(cells.draws, 2, "the cursor alone, hidden and shown");
+    grid.write(b"ab\n", &mut cells);
+    cells.draws = 0;
+    grid.write(b"\n", &mut cells);
+    assert_eq!(cells.text(), ["ab  ", "    ", "    "]);
+    assert_eq!(cells.draws, 2 + 4);
 }
 
 #[test]

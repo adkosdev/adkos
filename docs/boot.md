@@ -984,9 +984,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   starts it. In test mode, where its argument carries the test flag, it
   then times drawing in milliseconds of the system clock, which counts
   10 ms timer ticks, so a time reads as a multiple of 10: the paint
-  above, every cell of the empty grid drawn once, and the grid scrolled 16
-  times, all in the background color so nothing shows, and logs `display
-  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  above, every cell of the empty grid drawn once in the background color,
+  and 16 full lines written to a full grid, each scrolling it, with lines
+  that alternate two letters so every cell changes; it then clears the
+  grid and logs `display timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  A scroll draws only the cells that change and never reads the
+  framebuffer back, since reads of its write-combining memory are slow.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller

@@ -369,20 +369,27 @@ fn stick(channel: u64) -> Option<Stick> {
     Some(Stick { client, sectors })
 }
 
-/// The boot log once it has not changed for `QUIET` milliseconds, or after
-/// `MOST` milliseconds.
+/// The boot log once it has not changed for `QUIET` milliseconds and the
+/// display driver, if the kernel started one, has said what it drives, or
+/// after `MOST` milliseconds.
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
     while clock() < until {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() {
+        if now.len() == log.len() && display_said(&now) {
             return Ok(now);
         }
         log = now;
     }
     Ok(log)
+}
+
+/// Whether `log` has the display driver's own line, or no display driver.
+fn display_said(log: &[u8]) -> bool {
+    let log = String::from_utf8_lossy(log);
+    !log.contains("adkos: driver display process=") || !adkos_report::display(&log).is_empty()
 }
 
 /// The reports zone, served by the USB driver.
