@@ -38,6 +38,8 @@ dependencies = [
  "adkos-proto",
  "adkos-ring",
  "adkos-serve",
+ "adkos-sign",
+ "adkos-signed",
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
@@ -108,6 +110,14 @@ dependencies = [
  "libcrux-sha2",
  "libcrux-sha3",
  "sha2",
+]
+
+[[package]]
+name = "adkos-signed"
+version = "0.1.0"
+dependencies = [
+ "adkos-sign",
+ "adkos-wire",
 ]
 
 [[package]]

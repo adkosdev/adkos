@@ -21,6 +21,8 @@ adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
+adkos-sign = { path = "../libs/sign" }
+adkos-signed = { path = "../libs/signed" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
@@ -116,6 +118,13 @@ bench = false
 [[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_envelope"
+path = "fuzz_targets/signed_envelope.rs"
 test = false
 doc = false
 bench = false
