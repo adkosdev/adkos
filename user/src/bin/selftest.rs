@@ -185,6 +185,11 @@ fn summary(
         let _ = summary.field(key, value);
     }
     let log = String::from_utf8_lossy(log);
+    add(
+        &mut summary,
+        Section::Proofs,
+        adkos_report::proofs(&log, &tpm),
+    );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
     let timing = adkos_report::timing(&log)
         .into_iter()
@@ -227,7 +232,8 @@ fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
 /// values of those PCRs, kept only to mark the report; nothing without a
-/// TPM or when it cannot be reached.
+/// TPM. When the TPM cannot be opened or answers no question,
+/// `unreachable` says at which step it failed.
 fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {
     if tpm::handle_count(argument) == 0 {
         return (Vec::new(), None);
@@ -237,16 +243,30 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
         command: first.saturating_add(1),
         response: first.saturating_add(2),
     };
-    let Ok(mut tpm) = tpm::ReadOnly::open(argument, handles) else {
-        return (Vec::new(), None);
+    let log = read_all(event_log).unwrap_or_default();
+    let mut tpm = match tpm::ReadOnly::open(argument, handles) {
+        Ok(tpm) => tpm,
+        Err(step) => return (unreachable(step, &log), None),
     };
-    let answers = probe::questions().map(|question| tpm.read(&question).ok());
-    let mut fields = probe::describe(&answers);
+    let answers = probe::questions().map(|question| tpm.read(&question));
+    if let [Err(step), ..] = &answers
+        && answers.iter().all(Result::is_err)
+    {
+        return (unreachable(step, &log), None);
+    }
+    let mut fields = probe::describe(&answers.map(Result::ok));
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
-    let log = read_all(event_log).unwrap_or_default();
     fields.extend(replay_fields(&log, pcrs.as_ref()));
     (fields, pcrs)
+}
+
+/// The fields of a TPM that failed at `step`, with what the event `log`
+/// says without the TPM's PCRs to check it against.
+fn unreachable(step: &str, log: &[u8]) -> Fields {
+    let mut fields = Vec::from([("unreachable", String::from(step))]);
+    fields.extend(replay_fields(log, None));
+    fields
 }
 
 /// Whether there is an event `log`, how many entries extend a register,
