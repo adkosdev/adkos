@@ -587,3 +587,90 @@ fn names_the_tpm_interface_the_kernel_kept() {
     assert_eq!(tpm_interface(log).as_deref(), Some("none"));
     assert_eq!(tpm_interface("adkos: idle\n"), None);
 }
+
+const FIT: &str = "adkos: protections nx=on smep=on\n\
+    adkos: tpm interface=crb control=0xfed40040\n\
+    adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1\n\
+    adkos: interrupt remapping=yes\n";
+
+/// The verdict's keys and values for `log`, each value checked to fit.
+fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started);
+    assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
+    fields
+}
+
+fn keys(fields: &[(&'static str, String)]) -> Vec<&'static str> {
+    fields.iter().map(|field| field.0).collect()
+}
+
+#[test]
+fn a_machine_with_every_minimum_fits_strict_and_not_no_iommu() {
+    let fields = verdict_of(FIT, Some(true));
+    assert_eq!(
+        fields,
+        [
+            ("strict", String::from("yes")),
+            ("no-iommu", String::from("no"))
+        ]
+    );
+}
+
+#[test]
+fn a_machine_without_an_iommu_fits_only_no_iommu_and_is_told_how_to_fix_it() {
+    let log = FIT
+        .replace("units=1 active=yes", "units=0 active=no")
+        .replace("remapping=yes", "remapping=no");
+    let fields = verdict_of(&log, Some(true));
+    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu"]);
+    assert_eq!(fields[0].1, "no");
+    assert_eq!(fields[1].1, "yes");
+    assert!(fields[2].1.contains("no-iommu mode"));
+}
+
+#[test]
+fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
+    let stopped = FIT.replace("active=yes", "active=no");
+    let unremapped = FIT.replace("remapping=yes", "remapping=no");
+    for (log, key) in [(stopped, "iommu"), (unremapped, "interrupt-remapping")] {
+        let fields = verdict_of(&log, Some(true));
+        assert_eq!(keys(&fields), ["strict", "no-iommu", key]);
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+        assert!(!fields[2].1.contains("no-iommu"));
+    }
+}
+
+#[test]
+fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
+    let no_tpm = FIT.replace("interface=crb", "interface=none");
+    for (log, started, fix) in [
+        (no_tpm.as_str(), Some(true), "turn on the TPM 2.0"),
+        (FIT, Some(false), "did not start"),
+        (FIT, None, "did not answer"),
+    ] {
+        let fields = verdict_of(log, started);
+        assert_eq!(keys(&fields), ["strict", "no-iommu", "tpm"]);
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+        assert!(fields[2].1.contains(fix));
+    }
+}
+
+#[test]
+fn the_verdict_reads_only_the_kernels_own_lines() {
+    let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
+        adkos: process 9 says adkos: interrupt remapping=yes\n\
+        adkos: process 9 says adkos: tpm interface=crb\n";
+    let fields = verdict_of(forged, Some(true));
+    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu", "tpm"]);
+    assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+}
+
+#[test]
+fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
+    let report = |strict: &str| format!("{FIRST_LINE}\n[verdict]\nstrict={strict}\n");
+    let (before, after) = (report("yes"), report("no"));
+    let changes = compare(&parse(&before).unwrap(), &parse(&after).unwrap());
+    assert!(changes.iter().all(Change::is_worse));
+    let changes = compare(&parse(&after).unwrap(), &parse(&before).unwrap());
+    assert!(!changes.iter().any(Change::is_worse));
+}

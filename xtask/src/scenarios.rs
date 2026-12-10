@@ -1215,6 +1215,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
+    session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
         REPORTS_ZONE.end - REPORTS_ZONE.start
@@ -1253,8 +1254,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// (the stick's controller isolated, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start and the memory the base
-/// uses, no TPM, and the display as missing a driver, and ends with the boot
-/// log.
+/// uses, no TPM and so a verdict that misses only it, and the display as
+/// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
         return false;
@@ -1292,6 +1293,9 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "drivers-ms").is_some()
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
+        && field("verdict", "strict") == Some("no")
+        && field("verdict", "tpm").is_some()
+        && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
 }
 
@@ -1363,14 +1367,17 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Test mode reads the TPM with questions that change nothing in it, and
-/// the report names its interface, maker, lockout counter and banks.
+/// Test mode reads the TPM with questions that change nothing in it, the
+/// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
+/// and the report names the TPM's interface, maker, lockout counter and
+/// banks, and replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
