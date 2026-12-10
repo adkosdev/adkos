@@ -3,19 +3,21 @@
 How the TPM seal is closed against two attacks that remain in
 [Known debt](debt.md#known-debt): rolling the machine back to an older
 release or key list, and reading the machine secret from a discrete TPM's
-bus. This is a design: [boot](boot.md#encrypted-users-and-the-tpm) describes
-what is built today.
+bus. Both are built for disks sealed from now on, as the order of work
+below marks; what stays open is in the rows of
+[Known debt](debt.md#known-debt), and
+[boot](boot.md#encrypted-users-and-the-tpm) describes the code.
 
 ## Rollback
 
-Today the loader keeps the highest key list version and security floor it
-has seen in UEFI variables, one pair per root key
+Before the release index, the loader kept the highest key list version and security floor it
+had seen only in UEFI variables, one pair per root key
 ([boot](boot.md)). Clearing the variable store, from the firmware
-setup or the flash chip, reads as a first boot: the loader then accepts a
+setup or the flash chip, read as a first boot: the loader then accepted a
 key list that still trusts revoked keys, or a release below the floor, and
-that release unseals the machine secret like any other.
+that release unsealed the machine secret like any other.
 
-**Design.** Both values move to a TPM NV index, `0x0180ad01`, of 16 bytes:
+**Built.** Both values are also kept in a TPM NV index, `0x0180ad01`, of 16 bytes:
 the key list version, then the floor, each a big-endian `u64`.
 
 - **Only a genuine boot raises them.** The index is written only through a

@@ -6,8 +6,8 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-`echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block`,
-`lane` and `process` (the kernel's notices of a child's arguments and end)
+`echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`,
+`block`, `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format, and every protocol served today runs on it. The
 others (`device` and the unserved device classes) are defined in the IDL and
 are served on it when their drivers come.

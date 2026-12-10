@@ -1,7 +1,7 @@
 # Installer
 
 How a machine gets adkos on its disk, and the disk layout every machine then
-shares. This is a design, built in the steps of the order of work below. It
+shares. It was built in the steps of the order of work below, all done. It
 is the first part of item 10 of the [roadmap](roadmap.md), done ahead of the
 rest because the
 rows of [Known debt](debt.md#known-debt) on the boot chain, the release
