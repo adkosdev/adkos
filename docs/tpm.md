@@ -78,13 +78,31 @@ the key list version, then the floor, each a big-endian `u64`.
   ([naming](naming.md#on-disk-and-signed-formats)). The writer's blob
   lives in the volume header beside its name, under the header's MAC, so a
   power loss or a failed write cannot lose the key that raises the index.
-  A compromised `files`, which holds the volume key and so can store a
-  header whose blob keeps the name but does not load, or a device on the
-  TPM bus can still make every raise fail, which leaves the index at the
-  held values while the seal keeps opening under them, with `users release
-  kept reason=...` on the console; keeping the key where `files` cannot
-  reach it, such as a persistent TPM object, closes the first (the release
-  index row of [Known debt](debt.md#known-debt)). Someone who deletes
+  The TPM also keeps the writer as a persistent object at `0x8102ad01`, in
+  the owner's range above the storage primaries and endorsement keys the
+  TCG reserves (`0x81000000` to `0x8101ffff`). Before every use `users`
+  reads that object's public area and computes its name from it; when the
+  name is the writer's, which the header's MAC covers, it raises the
+  index, signs and certifies with the persistent object, salting its
+  sessions to the primary the seal pins, and never parses the header's
+  blob, so a compromised `files`, which holds the volume key and so can
+  store a header whose blob keeps the name but does not load, no longer
+  stops a raise. A planted object with another name is never used, so it
+  costs no lockout try, and the HMAC sessions cover the key's name, so the
+  TPM refuses one swapped in between. Without the object, as on the first
+  boot after this change or after another system evicted it, `users` loads
+  the header's blob and makes it persistent, evicting any other object at
+  the handle; it does so only on a boot whose seal released its secret or
+  that makes a new writer, and only once the release index's public area
+  shows it is written with that key, so a header naming another key cannot
+  evict the writer (`reason=not the release writer`). A TPM that refuses, such as one with no room
+  left (`users secure boot key not persistent reason=...`), is used with
+  the blob as before and the seal is not affected; while it holds no
+  persistent copy the attack on the blob works again (the release index
+  row of [Known debt](debt.md#known-debt) about another system). A device
+  on the TPM bus can still make every raise fail, which leaves the index at
+  the held values while the seal keeps opening under them, with `users
+  release kept reason=...` on the console (the TPM bus row). Someone who deletes
   the index with the owner hierarchy (whose auth is empty) can define it
   again, but never write it: an index that was never written fails
   `PolicyNV`, so the TPM refuses the secret, as it does when the index is
@@ -175,7 +193,8 @@ first seal.
    holds (an update raised them), `users` seals the same machine secret to
    them as the disk opens, `files` stores that header, and once the volume
    is mounted `users` writes the index with the key whose name the header's
-   MAC covers, whose blob the header holds beside its name
+   MAC covers, held by the TPM as a persistent object, or else loaded from
+   the blob the header holds beside its name and made persistent
    (`users release raised keys=K floor=F`). Done for encrypted disks sealed
-   from now on; the rest is the release index row of
+   from now on; what is left is the TPM bus row of
    [Known debt](debt.md#known-debt).

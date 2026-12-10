@@ -1625,8 +1625,13 @@ again, written only with this key, writes the key list version and floor the
 loader enforced (read from `/sys/release`), and then seals. The volume
 header keeps the key's blob, pinned to that primary as a sealed blob is,
 beside the name of the writer it records and under the same MAC, so the key
-cannot be lost apart from the seal that needs it; on every boot `users`
-checks that the TPM loads it. A header that records a writer but not its
+cannot be lost apart from the seal that needs it. The TPM also keeps the key
+as a persistent object at `0x8102ad01`: on every boot `users` reads its
+public area, and when the name it hashes to is the writer's it raises the
+release index, signs and certifies with that object without the blob;
+otherwise it loads the blob and makes it persistent again, and a TPM that
+refuses (`users secure boot key not persistent reason=...`) is used with
+the blob alone ([rollback](tpm.md#rollback)). A header that records a writer but not its
 blob is of an older format and is refused (`users unavailable
 reason=older disk format: install again`). A reseal with the recovery code keeps that key
 when the TPM's storage primary is still the one the old seal pins and the

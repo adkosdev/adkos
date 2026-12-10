@@ -508,6 +508,57 @@ fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
     Ok(child)
 }
 
+/// Sends `command` to the TPM a machine booting `esp` kept, as another
+/// system on that machine could: through a swtpm of its own that starts the
+/// TPM, then shuts it down in order. Answers the TPM's response.
+pub fn tpm_command(esp: &Path, command: &[u8]) -> Result<Vec<u8>> {
+    const SHUTDOWN: [u8; 12] = [0x80, 1, 0, 0, 0, 12, 0, 0, 1, 0x45, 0, 0];
+    let socket = socket(esp, "tpm-host.sock")?;
+    let _ = fs::remove_file(&socket);
+    let mut child = Command::new("swtpm")
+        .args(["socket", "--tpm2", "--flags", "not-need-init,startup-clear"])
+        .arg("--tpmstate")
+        .arg(format!("dir={}", sibling(esp, "tpm").display()))
+        .arg("--server")
+        .arg(format!("type=unixio,path={}", socket.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let answered = connect(&socket).and_then(|mut stream| {
+        let answer = exchange(&mut stream, command)?;
+        exchange(&mut stream, &SHUTDOWN)?;
+        Ok(answer)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(&socket);
+    answered
+}
+
+/// A connection to the UNIX socket at `path` once it opens.
+fn connect(path: &Path) -> Result<UnixStream> {
+    let deadline = Instant::now() + TPM_TIMEOUT;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(stream) => return Ok(stream),
+            Err(_) if Instant::now() < deadline => thread::sleep(SCREEN_POLL),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Sends one TPM command on `stream` and reads the whole response its
+/// header sizes.
+fn exchange(stream: &mut UnixStream, command: &[u8]) -> Result<Vec<u8>> {
+    stream.write_all(command)?;
+    let mut answer = vec![0; 10];
+    stream.read_exact(&mut answer)?;
+    let len = u32::from_be_bytes([answer[2], answer[3], answer[4], answer[5]]);
+    answer.resize(usize::try_from(len)?.max(10), 0);
+    stream.read_exact(&mut answer[10..])?;
+    Ok(answer)
+}
+
 fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let start = 20_000 + u16::try_from(std::process::id() % 400).unwrap_or(0) * 100;

@@ -100,10 +100,16 @@ const TPM_HANDLES: tpm::Handles = tpm::Handles {
     response: RESPONSE_BUFFER,
 };
 
-struct Tpm(tpm::Tpm);
+/// The TPM, and whether this boot tried to make the release index's writer
+/// persistent already, which it tries once.
+struct Tpm {
+    device: tpm::Tpm,
+    persist_tried: bool,
+}
 
 /// The storage primary that this boot's seal pins: the profile to create it
 /// with and the name it must have.
+#[derive(Clone)]
 struct Pinned {
     profile: Profile,
     name: Vec<u8>,
@@ -118,6 +124,41 @@ impl Pinned {
     }
 }
 
+/// The release index's writer, the machine's Secure Boot key, as `users`
+/// finds it: its name, which the volume header's MAC covers; the storage
+/// primary that salts sessions with it, as the seal pins it; and its blob
+/// from the header, when it is that key's, to load when the TPM holds no
+/// persistent copy (see [`Tpm::ready_writer`]).
+struct WriterKey {
+    name: Vec<u8>,
+    salt: Pinned,
+    blob: Option<Vec<u8>>,
+}
+
+impl WriterKey {
+    /// The writer named `name`, with `blob` when it is that key's, salted
+    /// with `pinned`, or else with the primary the blob pins.
+    fn new(name: &[u8], blob: Option<&[u8]>, pinned: Option<&Pinned>) -> Option<Self> {
+        let blob = blob.filter(|blob| adkos_tpm::unpin(blob).is_some_and(|key| key.name == name));
+        let salt = pinned.cloned().or_else(|| blob.and_then(Pinned::of))?;
+        Some(Self {
+            name: Vec::from(name),
+            salt,
+            blob: blob.map(Vec::from),
+        })
+    }
+}
+
+/// The release index's writer in the TPM: its handle and modulus, the
+/// primary that salts sessions with it, and whether it was loaded from the
+/// blob, and so is flushed after use.
+struct ReadyKey {
+    handle: u32,
+    modulus: [u8; MODULUS],
+    primary: adkos_tpm::Primary,
+    transient: bool,
+}
+
 /// The kind of a salted session: a policy session releases a sealed object,
 /// an HMAC session authorizes creating one.
 #[derive(Clone, Copy)]
@@ -128,15 +169,18 @@ enum SessionKind {
 
 impl Tpm {
     fn open(argument: u64) -> Result<Self, Failure> {
-        tpm::Tpm::open(argument, TPM_HANDLES).map(Self)
+        tpm::Tpm::open(argument, TPM_HANDLES).map(|device| Self {
+            device,
+            persist_tried: false,
+        })
     }
 
     fn call(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
-        self.0.call(command)
+        self.device.call(command)
     }
 
     fn call_within(&mut self, command: &[u8], patience: u64) -> Result<Vec<u8>, Failure> {
-        self.0.call_within(command, patience)
+        self.device.call_within(command, patience)
     }
 
     fn handle(&mut self, command: &[u8]) -> Result<u32, Failure> {
@@ -304,55 +348,136 @@ impl Tpm {
         ))
     }
 
-    /// The modulus of the Secure Boot key `blob`, once this TPM has loaded
-    /// it under the primary it is pinned to.
-    fn load_signing_key(&mut self, blob: &[u8]) -> Result<[u8; MODULUS], Failure> {
-        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
-        let modulus = adkos_tpm::signing_modulus(key.object, key.profile.hash)
-            .ok_or("corrupt signing key")?;
-        let primary = self.primary(key.profile)?;
-        let loaded = if key.pinned == primary.name {
-            let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key");
-            load.and_then(|load| self.handle(&load))
-        } else {
-            Err("tpm key changed")
-        };
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
-        let _ = self.call(&adkos_tpm::flush(loaded?));
-        Ok(modulus)
+    /// Runs `use_key` with the release index's writer `key`, ready as
+    /// [`Self::ready_writer`] makes it, then flushes what it loaded.
+    fn with_writer<T>(
+        &mut self,
+        key: &WriterKey,
+        use_key: impl FnOnce(&mut Self, &ReadyKey) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let ready = self.ready_writer(key)?;
+        let used = use_key(self, &ready);
+        if ready.transient {
+            let _ = self.call(&adkos_tpm::flush(ready.handle));
+        }
+        let _ = self.call(&adkos_tpm::flush(ready.primary.handle));
+        used
     }
 
-    /// The Secure Boot key `blob`, used with `key_auth`, signs the SHA-256
-    /// `digest` through a salted HMAC session, so the auth value never
-    /// crosses the bus.
+    /// The writer `key` in the TPM: the persistent object at
+    /// [`adkos_tpm::WRITER_HANDLE`] when its public area, read before any
+    /// use so a planted object never costs a lockout try, has the writer's
+    /// name; otherwise the header's blob, loaded under the primary it pins
+    /// and made persistent for the next boots once the release index is
+    /// written only with it. The writer is used only on a boot whose seal
+    /// released its secret or that makes a new writer, so that may evict
+    /// another object at the handle. A TPM that keeps no
+    /// persistent copy is told once on the console, and the blob serves.
+    fn ready_writer(&mut self, key: &WriterKey) -> Result<ReadyKey, Failure> {
+        if let Some(modulus) = self.persistent_writer(&key.name) {
+            let primary = self.pinned_primary(&key.salt)?;
+            return Ok(ReadyKey {
+                handle: adkos_tpm::WRITER_HANDLE,
+                modulus,
+                primary,
+                transient: false,
+            });
+        }
+        let ready = self.load_writer(key)?;
+        if !self.persist_tried {
+            self.persist_tried = true;
+            if let Err(failure) = self.persist(&key.name, ready.handle) {
+                let mut line = Text::<96>::new();
+                let _ = write!(
+                    line,
+                    "users secure boot key not persistent reason={failure}"
+                );
+                report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+            }
+        }
+        Ok(ready)
+    }
+
+    /// The modulus of the persistent object at
+    /// [`adkos_tpm::WRITER_HANDLE`], when it is the Secure Boot key `name`.
+    fn persistent_writer(&mut self, name: &[u8]) -> Option<[u8; MODULUS]> {
+        let answer = self
+            .call(&adkos_tpm::read_public(adkos_tpm::WRITER_HANDLE))
+            .ok()?;
+        adkos_tpm::public_signing_key(&answer, name)
+    }
+
+    /// The primary of `pinned`'s profile, once its name is the pinned one.
+    fn pinned_primary(&mut self, pinned: &Pinned) -> Result<adkos_tpm::Primary, Failure> {
+        let primary = self.primary(pinned.profile)?;
+        if primary.name == pinned.name {
+            Ok(primary)
+        } else {
+            let _ = self.call(&adkos_tpm::flush(primary.handle));
+            Err("tpm key changed")
+        }
+    }
+
+    /// The writer `key` loaded from the header's blob under the primary the
+    /// blob pins.
+    fn load_writer(&mut self, key: &WriterKey) -> Result<ReadyKey, Failure> {
+        let blob = key.blob.as_deref().and_then(adkos_tpm::unpin);
+        let blob = blob.ok_or("not the release writer")?;
+        let modulus = adkos_tpm::signing_modulus(blob.object, blob.profile.hash)
+            .ok_or("corrupt signing key")?;
+        let primary = self.pinned_primary(&Pinned {
+            profile: blob.profile,
+            name: Vec::from(blob.pinned),
+        })?;
+        let load = adkos_tpm::load(primary.handle, blob.object).ok_or("corrupt signing key");
+        match load.and_then(|load| self.handle(&load)) {
+            Ok(handle) => Ok(ReadyKey {
+                handle,
+                modulus,
+                primary,
+                transient: true,
+            }),
+            Err(failure) => {
+                let _ = self.call(&adkos_tpm::flush(primary.handle));
+                Err(failure)
+            }
+        }
+    }
+
+    /// Makes the loaded writer `name` at `handle` persistent, once the
+    /// release index is written only with it, evicting the object at its
+    /// handle: one another system left or this disk's earlier writer. The
+    /// check keeps a header naming some other key from evicting the writer.
+    fn persist(&mut self, name: &[u8], handle: u32) -> Result<(), Failure> {
+        let public = self.call(&adkos_tpm::read_release_public())?;
+        if adkos_tpm::release_written_by(&public, name) != Ok(true) {
+            return Err("not the release writer");
+        }
+        let mut persisted = adkos_tpm::done(&self.call(&adkos_tpm::persist(handle))?);
+        if persisted == Err(adkos_tpm::DEFINED) {
+            adkos_tpm::done(&self.call(&adkos_tpm::evict())?).map_err(persist_refusal)?;
+            persisted = adkos_tpm::done(&self.call(&adkos_tpm::persist(handle))?);
+        }
+        persisted.map_err(persist_refusal)
+    }
+
+    /// The modulus of the writer `key`, once this TPM holds or loads it.
+    fn writer_modulus(&mut self, key: &WriterKey) -> Result<[u8; MODULUS], Failure> {
+        self.with_writer(key, |_, ready| Ok(ready.modulus))
+    }
+
+    /// The writer `key`, used with `key_auth`, signs the SHA-256 `digest`
+    /// through a salted HMAC session, so the auth value never crosses the
+    /// bus.
     fn sign(
         &mut self,
-        blob: &[u8],
+        key: &WriterKey,
         key_auth: &[u8],
         digest: &[u8; 32],
     ) -> Result<[u8; MODULUS], Failure> {
-        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
-        let primary = self.primary(key.profile)?;
-        let signed = self.sign_under(&primary, &key, key_auth, digest);
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
-        signed
-    }
-
-    fn sign_under(
-        &mut self,
-        primary: &adkos_tpm::Primary,
-        key: &adkos_tpm::Sealed<'_>,
-        key_auth: &[u8],
-        digest: &[u8; 32],
-    ) -> Result<[u8; MODULUS], Failure> {
-        if key.pinned != primary.name {
-            return Err("tpm key changed");
-        }
-        let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key")?;
-        let loaded = self.handle(&load)?;
-        let signed = self.sign_loaded(primary, (loaded, &key.name), key_auth, digest);
-        let _ = self.call(&adkos_tpm::flush(loaded));
-        signed
+        self.with_writer(key, |tpm, ready| {
+            tpm.sign_loaded(&ready.primary, (ready.handle, &key.name), key_auth, digest)
+        })
     }
 
     /// Has the loaded `key` sign `digest`, proving `key_auth` through a
@@ -437,65 +562,52 @@ impl Tpm {
         read
     }
 
-    /// Defines the release index again, written only with the Secure Boot
-    /// key `blob` used with `key_auth`, and writes `values` to it; answers
-    /// the key's name, which a seal to the index requires.
+    /// Defines the release index again, written only with the writer `key`
+    /// used with `key_auth`, and writes `values` to it.
     fn define_release(
         &mut self,
-        blob: &[u8],
+        key: &WriterKey,
         key_auth: &[u8],
         values: (u64, u64),
-    ) -> Result<Vec<u8>, Failure> {
-        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
+    ) -> Result<(), Failure> {
         let _ = self.call(&adkos_tpm::undefine_release());
         let defined = self.call(&adkos_tpm::define_release(&key.name))?;
         adkos_tpm::done(&defined).map_err(|_| "release index")?;
-        self.raise_release(blob, key_auth, values, false)?;
-        Ok(key.name)
+        self.raise_release(key, key_auth, values, false)
     }
 
-    /// Writes `values` to the release index with the Secure Boot key `blob`
-    /// used with `key_auth`; `written` tells whether the index was written
-    /// before, which changes its name.
+    /// Writes `values` to the release index with the writer `key` used with
+    /// `key_auth`; `written` tells whether the index was written before,
+    /// which changes its name. The writer's name and the seal's primary are
+    /// enough while the TPM holds the key persistent, whatever the header's
+    /// blob holds.
     fn raise_release(
         &mut self,
-        blob: &[u8],
+        key: &WriterKey,
         key_auth: &[u8],
         values: (u64, u64),
         written: bool,
     ) -> Result<(), Failure> {
-        let key = adkos_tpm::unpin(blob).ok_or("corrupt signing key")?;
         let index = adkos_tpm::release_name(&key.name, written);
-        let primary = self.primary(key.profile)?;
-        let written = self.write_release(&primary, &key, key_auth, (&index, values));
-        let _ = self.call(&adkos_tpm::flush(primary.handle));
-        written
+        self.with_writer(key, |tpm, ready| {
+            tpm.write_release(ready, (&key.name, key_auth), (&index, values))
+        })
     }
 
     fn write_release(
         &mut self,
-        primary: &adkos_tpm::Primary,
-        key: &adkos_tpm::Sealed<'_>,
-        key_auth: &[u8],
+        ready: &ReadyKey,
+        (name, key_auth): (&[u8], &[u8]),
         (index, values): (&[u8], (u64, u64)),
     ) -> Result<(), Failure> {
-        if key.pinned != primary.name {
-            return Err("tpm key changed");
-        }
-        let load = adkos_tpm::load(primary.handle, key.object).ok_or("corrupt signing key")?;
-        let loaded = self.handle(&load)?;
+        let primary = &ready.primary;
+        let policy = self.start_session(primary, adkos_tpm::RELEASE_HASH, SessionKind::Policy)?;
         let written = self
-            .start_session(primary, adkos_tpm::RELEASE_HASH, SessionKind::Policy)
-            .and_then(|policy| {
-                let written = self
-                    .prove_key(primary, (loaded, &key.name), key_auth, &policy)
-                    .and_then(|()| self.write_values(&policy, index, values));
-                if written.is_err() {
-                    let _ = self.call(&adkos_tpm::flush(policy.handle));
-                }
-                written
-            });
-        let _ = self.call(&adkos_tpm::flush(loaded));
+            .prove_key(primary, (ready.handle, name), key_auth, &policy)
+            .and_then(|()| self.write_values(&policy, index, values));
+        if written.is_err() {
+            let _ = self.call(&adkos_tpm::flush(policy.handle));
+        }
         written
     }
 
@@ -1162,55 +1274,51 @@ impl Service {
         }
     }
 
-    /// The blob of the Secure Boot key the open volume's header holds,
-    /// when its name is the writer the header records. The header was
-    /// authenticated when the volume opened, and the TPM checks the blob
-    /// when it loads it.
-    fn writer_key(&self) -> Result<Vec<u8>, Failure> {
+    /// The release index's writer the open volume's header records, with
+    /// the key's blob the header holds when it is that key's. The header
+    /// was authenticated when the volume opened, and the TPM checks the
+    /// blob when it loads it.
+    fn writer_key(&self) -> Result<WriterKey, Failure> {
         let Disk::Open(header) = &self.disk else {
             return Err("disk closed");
         };
         let (_, _, slot_header) = slots::unpack(header).ok_or("tampered")?;
-        let blob = slots::recorded_writer_key(slot_header).ok_or("no writer key")?;
         let writer = slots::recorded_writer(slot_header).ok_or("no writer")?;
-        match adkos_tpm::unpin(blob) {
-            Some(key) if key.name == writer => Ok(Vec::from(blob)),
-            _ => Err("not the release writer"),
-        }
+        let blob = slots::recorded_writer_key(slot_header);
+        WriterKey::new(writer, blob, self.pinned.as_ref()).ok_or("not the release writer")
     }
 
-    /// Takes the Secure Boot key from the volume header, checks that this
-    /// TPM loads it, makes its certificate when it has none yet, and tells
-    /// the console a fingerprint of the key. Its auth value is derived from
-    /// the volume key, which a reseal keeps, so the key outlives the
-    /// machine secret on an encrypted volume. Answers the key's blob and
-    /// modulus once it is ready.
+    /// Takes the Secure Boot key the volume header names, raises the
+    /// release index with it when an update asks, checks that this TPM
+    /// holds or loads it, makes its certificate when it has none yet, and
+    /// tells the console a fingerprint of the key. Its auth value is
+    /// derived from the volume key, which a reseal keeps, so the key
+    /// outlives the machine secret on an encrypted volume. Answers the key
+    /// and its modulus once it is ready.
     ///
     /// The key is used only on a boot the TPM released the machine secret
     /// to, the measured boot the seal requires: whoever opens the volume
     /// can derive the auth value, so this gate is what keeps a boot opened
     /// with the recovery code alone, which the seal did not match, from
     /// certifying with the key or staging an enrolment.
-    fn prepare_signing_key(&mut self) -> Option<(Vec<u8>, [u8; MODULUS])> {
-        let blob = self.writer_key();
+    fn prepare_signing_key(&mut self) -> Option<(WriterKey, [u8; MODULUS])> {
+        let key = self.writer_key();
         let (Ok(_), Some(tpm), Some(auth)) = (&self.machine, &mut self.tpm, self.signing_auth)
         else {
             return None;
         };
         if let Some(Raise { writer, values }) = self.raise.take() {
-            let raised = match &blob {
-                Ok(blob) => match adkos_tpm::unpin(blob) {
-                    Some(key) if key.name == writer => tpm.raise_release(blob, &auth, values, true),
-                    _ => Err("not the release writer"),
-                },
+            let raised = match &key {
+                Ok(key) if key.name == writer => tpm.raise_release(key, &auth, values, true),
+                Ok(_) => Err("not the release writer"),
                 Err(failure) => Err(*failure),
             };
             report_raise(raised, values);
         }
-        let prepared = blob.and_then(|blob| {
-            let modulus = tpm.load_signing_key(&blob)?;
-            certify(&self.files, tpm, (&blob, &auth), modulus)?;
-            Ok((blob, modulus))
+        let prepared = key.and_then(|key| {
+            let modulus = tpm.writer_modulus(&key)?;
+            certify(&self.files, tpm, (&key, &auth), modulus)?;
+            Ok((key, modulus))
         });
         let mut line = Text::<96>::new();
         let _ = match &prepared {
@@ -1227,7 +1335,7 @@ impl Service {
 
     /// Stages what enrols the Secure Boot key whose blob and modulus are
     /// `key`, while Secure Boot is off, and tells the console how it went.
-    fn stage_enrolment(&mut self, key: &(Vec<u8>, [u8; MODULUS])) {
+    fn stage_enrolment(&mut self, key: &(WriterKey, [u8; MODULUS])) {
         let staging_key = self.staging_key.ok_or("no staging key");
         let staged = self
             .enrolment(key)
@@ -1249,7 +1357,7 @@ impl Service {
     /// from the volume key, which the recovery code opens on any boot.
     fn enrolment(
         &mut self,
-        (blob, modulus): &(Vec<u8>, [u8; MODULUS]),
+        (writer, modulus): &(WriterKey, [u8; MODULUS]),
     ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
         let (Ok(_), Some(tpm), Some(auth)) = (&self.machine, &mut self.tpm, self.signing_auth)
         else {
@@ -1264,7 +1372,7 @@ impl Service {
         let certified = key
             .certificate_signature(&certificate)
             .ok_or("no certificate")?;
-        let sign = |digest: &[u8; 32]| tpm.sign(blob, &auth, digest);
+        let sign = |digest: &[u8; 32]| tpm.sign(writer, &auth, digest);
         enrol::payloads(&key, &certified, (&loader, &log), sign).map_err(|refusal| match refusal {
             enrol::Refusal::Sign(failure) => failure,
             enrol::Refusal::Unsignable => "loader unsignable",
@@ -1989,7 +2097,8 @@ impl Service {
 
     /// A new Secure Boot key, whose auth value is derived from the volume
     /// key, which the volume header keeps; it defines the release index
-    /// again and writes it the values the loader enforced.
+    /// again, writes it the values the loader enforced and is made
+    /// persistent in place of any object at its handle.
     fn new_writer(&mut self) -> Result<Writer, Failure> {
         let values = loader_release().ok_or("release unknown")?;
         let auth = self.signing_auth.ok_or("no signing auth")?;
@@ -1998,7 +2107,9 @@ impl Service {
         if blob.len() > slots::MAX_WRITER_KEY {
             return Err("too large");
         }
-        let name = tpm.define_release(&blob, &auth, values)?;
+        let name = adkos_tpm::unpin(&blob).ok_or("corrupt signing key")?.name;
+        let key = WriterKey::new(&name, Some(&blob), None).ok_or("corrupt signing key")?;
+        tpm.define_release(&key, &auth, values)?;
         Ok(Writer { name, blob, values })
     }
 
@@ -2711,13 +2822,13 @@ fn staging_key(secret: &[u8]) -> [u8; 64] {
     adkos_crypto::derive(secret, STAGING_KEY, b"")
 }
 
-/// Makes the self-signed certificate of the Secure Boot key `blob`, used
+/// Makes the self-signed certificate of the Secure Boot key `writer`, used
 /// with `key_auth`, unless the kept one is already this key's: a seal with
 /// no release writer it can keep makes a new key.
 fn certify(
     files: &Files,
     tpm: &mut Tpm,
-    (blob, key_auth): (&[u8], &[u8]),
+    (writer, key_auth): (&WriterKey, &[u8]),
     modulus: [u8; MODULUS],
 ) -> Result<(), Failure> {
     let key = adkos_secure_boot::SecureBootKey::new(modulus);
@@ -2725,7 +2836,7 @@ fn certify(
     if key.certificate_signature(&kept).is_some() {
         return Ok(());
     }
-    let signature = tpm.sign(blob, key_auth, &key.certificate_digest())?;
+    let signature = tpm.sign(writer, key_auth, &key.certificate_digest())?;
     files.write(SIGNING_CERTIFICATE, &key.certificate(&signature))
 }
 
@@ -2879,6 +2990,19 @@ fn report_raise(raised: Result<(), Failure>, (keys, floor): (u64, u64)) {
         return report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
     };
     report_kept(failure);
+}
+
+/// Why the TPM did not make the writer persistent: no room for another
+/// persistent object, an owner hierarchy with an auth value, as another
+/// system may set, or another refusal.
+fn persist_refusal(code: u32) -> Failure {
+    if code == adkos_tpm::NV_SPACE {
+        "tpm full"
+    } else if adkos_tpm::refused_auth(code) {
+        "owner auth set"
+    } else {
+        "refused"
+    }
 }
 
 /// Tells the console that the release index stays at the values it holds,
