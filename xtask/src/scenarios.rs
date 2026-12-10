@@ -1368,15 +1368,16 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 }
 
 /// Test mode reads the TPM with questions that change nothing in it, the
-/// machine meets every minimum, and the report names the TPM's interface,
-/// maker, lockout counter and banks, and replays its event log.
+/// machine fits `strict` (and so not `no-iommu`, since it has an IOMMU),
+/// and the report names the TPM's interface, maker, lockout counter and
+/// banks, and replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
-    session.expect("adkos: process 19 says verdict strict=yes no-iommu=yes")?;
+    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",

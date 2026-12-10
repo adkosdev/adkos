@@ -593,14 +593,25 @@ const FIT: &str = "adkos: protections nx=on smep=on\n\
     adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1\n\
     adkos: interrupt remapping=yes\n";
 
+/// The verdict's keys and values for `log`, each value checked to fit.
+fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started);
+    assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
+    fields
+}
+
+fn keys(fields: &[(&'static str, String)]) -> Vec<&'static str> {
+    fields.iter().map(|field| field.0).collect()
+}
+
 #[test]
-fn a_machine_with_every_minimum_fits_both_install_modes() {
-    let fields = verdict(FIT, Some(true));
+fn a_machine_with_every_minimum_fits_strict_and_not_no_iommu() {
+    let fields = verdict_of(FIT, Some(true));
     assert_eq!(
         fields,
         [
             ("strict", String::from("yes")),
-            ("no-iommu", String::from("yes"))
+            ("no-iommu", String::from("no"))
         ]
     );
 }
@@ -608,14 +619,25 @@ fn a_machine_with_every_minimum_fits_both_install_modes() {
 #[test]
 fn a_machine_without_an_iommu_fits_only_no_iommu_and_is_told_how_to_fix_it() {
     let log = FIT
-        .replace("active=yes", "active=no")
+        .replace("units=1 active=yes", "units=0 active=no")
         .replace("remapping=yes", "remapping=no");
-    let fields = verdict(&log, Some(true));
-    let keys: Vec<&str> = fields.iter().map(|field| field.0).collect();
-    assert_eq!(keys, ["strict", "no-iommu", "iommu", "interrupt-remapping"]);
+    let fields = verdict_of(&log, Some(true));
+    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu"]);
     assert_eq!(fields[0].1, "no");
     assert_eq!(fields[1].1, "yes");
-    assert!(fields[2].1.contains("VT-d or AMD-Vi"));
+    assert!(fields[2].1.contains("no-iommu mode"));
+}
+
+#[test]
+fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
+    let stopped = FIT.replace("active=yes", "active=no");
+    let unremapped = FIT.replace("remapping=yes", "remapping=no");
+    for (log, key) in [(stopped, "iommu"), (unremapped, "interrupt-remapping")] {
+        let fields = verdict_of(&log, Some(true));
+        assert_eq!(keys(&fields), ["strict", "no-iommu", key]);
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+        assert!(!fields[2].1.contains("no-iommu"));
+    }
 }
 
 #[test]
@@ -626,29 +648,21 @@ fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
         (FIT, Some(false), "did not start"),
         (FIT, None, "did not answer"),
     ] {
-        let fields = verdict(log, started);
-        assert_eq!(
-            fields[..2],
-            [
-                ("strict", String::from("no")),
-                ("no-iommu", String::from("no"))
-            ]
-        );
-        assert_eq!(fields[2].0, "tpm");
+        let fields = verdict_of(log, started);
+        assert_eq!(keys(&fields), ["strict", "no-iommu", "tpm"]);
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
         assert!(fields[2].1.contains(fix));
     }
 }
 
 #[test]
-fn the_verdict_reads_only_the_kernels_own_lines_and_every_fix_fits_a_value() {
-    let forged = "adkos: process 9 says adkos: protections nx=on\n\
-        adkos: process 9 says adkos: iommu units=1 active=yes\n\
+fn the_verdict_reads_only_the_kernels_own_lines() {
+    let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
         adkos: process 9 says adkos: interrupt remapping=yes\n\
         adkos: process 9 says adkos: tpm interface=crb\n";
-    let fields = verdict(forged, Some(true));
-    let keys: Vec<&str> = fields.iter().map(|field| field.0).collect();
-    assert_eq!(keys, VERDICT_KEYS);
-    assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
+    let fields = verdict_of(forged, Some(true));
+    assert_eq!(keys(&fields), ["strict", "no-iommu", "iommu", "tpm"]);
+    assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
 }
 
 #[test]

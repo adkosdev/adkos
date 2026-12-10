@@ -461,14 +461,15 @@ them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
 `time-ms`. `[verdict]` says whether the machine meets the
 [minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
-(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed `nx`,
+(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
-the kernel's own `adkos: protections`, `adkos: iommu`, `adkos: interrupt
-remapping` and `adkos: tpm` lines, and whether the TPM answered that the
-firmware started it. `no-iommu` allows a missing IOMMU and interrupt
-remapping alone. A CPU whose microcode leaves the kernel open never gets
-a verdict: the kernel stops before any program runs. `selftest` also shows
+the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
+`adkos: tpm` lines, and whether the TPM answered that the firmware started
+it. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
+installer refuses that mode on one that does, so a machine fits one mode
+at most. A CPU without no-execute pages or whose microcode leaves the
+kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
 the verdict and the fixes on the screen. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
 `family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
