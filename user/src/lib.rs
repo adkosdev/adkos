@@ -17,6 +17,7 @@ pub mod protocol;
 pub mod report;
 pub mod screen;
 pub mod socket;
+pub mod tpm;
 pub mod virtio;
 
 use alloc::vec::Vec;

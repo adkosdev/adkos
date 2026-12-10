@@ -1436,7 +1436,7 @@ after taking its locality. Such a TPM is not started with the ACPI `_DSM` method
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
 requests. `users` drives the TIS FIFO with byte accesses and burst counts, or
-the CRB command buffer (the `keeps_users_sealed_with_a_crb_tpm` scenario boots
+the CRB command buffer, through the transport of `adkos_user::tpm` (the `keeps_users_sealed_with_a_crb_tpm` scenario boots
 with a CRB TPM that has only the SHA-256 bank, expects a seal with
 `bank=sha256 aes=256`, and checks both protection classes and recovery), and builds
 TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
