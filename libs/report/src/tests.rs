@@ -562,7 +562,7 @@ fn reads_round_trip_times_only_from_pings_process() {
         Some(("ipc-rtt-ns", String::from("p50:900,p99:1500,p999:4000")))
     );
     assert_eq!(
-        round_trips("adkos: process 9 says ping rtt-ns=p50:1\n"),
+        round_trips("adkos: process 9 says adkos: process 5 says ping rtt-ns=p50:1\n"),
         None
     );
 }

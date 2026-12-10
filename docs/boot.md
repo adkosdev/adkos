@@ -496,8 +496,8 @@ the same kernel entry every program uses, timed 10,000 times, as
 same form: in a `selftest` boot the kernel asks `ping`, after its three
 checked pings to `pong` in the user-mode check, to time 1,000 more round
 trips through their channel, each an encoded `echo` request and its decoded
-answer, and `ping` says them as `ping rtt-ns=...`, the one program line the
-report reads, by `ping`'s process id. The figures compare versions on one
+answer, and `ping` says them as `ping rtt-ns=...`, the one program line
+`[timing]` reads, by `ping`'s fixed process id. The figures compare versions on one
 machine, and are rough on a CPU without `invariant-tsc`; test mode
 relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
@@ -507,7 +507,7 @@ heap and tables, those the boot checks left in use, the frame map and the
 first MiB, which is never handed out, but not the kernel's image nor the
 loader's memory, which are not usable memory, nor the drivers and services
 (`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
-lines alone, but for `ping`'s round trips). `[devices]` gives each PCI function the
+lines alone, except `ping`'s round trips). `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's

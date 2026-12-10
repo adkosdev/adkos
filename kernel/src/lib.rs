@@ -2244,6 +2244,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_selftest_boot_asks_ping_to_time_round_trips() {
+        let ping = |command_line| {
+            let mut platform = FakePlatform::new();
+            boot(&mut platform, command_line).unwrap();
+            platform.launched.into_iter().find(|entry| entry.0 == PING)
+        };
+        assert_eq!(ping("selftest"), Some((PING, TIMED_ROUND_TRIPS)));
+        assert_eq!(ping(""), Some((PING, 0)));
+    }
+
+    #[test]
     fn the_keyboard_and_serial_lines_go_to_input_through_the_io_apic() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();

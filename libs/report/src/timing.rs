@@ -1,7 +1,7 @@
 //! How long the boot stages took and how memory is spent, from the
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
 //! start with `adkos: process <id> says`, only `ping`'s round trip times are
-//! read, by the process id the kernel gives `ping` and writes before them.
+//! read, by the fixed process id the kernel's user-mode check gives `ping`.
 
 use alloc::format;
 use alloc::string::String;
@@ -22,7 +22,9 @@ pub const TIMING_KEYS: [&str; 9] = [
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
-/// gives the percentiles of its timed round trips to `pong`.
+/// gives the percentiles of its timed round trips to `pong`; 5 is the
+/// kernel's `PING`, and the kernel's prefix keeps any other program from
+/// starting a line with it.
 const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
 
 /// The keys of the memory section.

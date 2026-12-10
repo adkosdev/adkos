@@ -129,8 +129,11 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
         answered &= round_trip(round, level, buffer);
         round = round.saturating_add(1);
     });
-    let Some(timed) = timed.filter(|_| answered) else {
-        return answered;
+    if !answered {
+        return false;
+    }
+    let Some(timed) = timed else {
+        return true;
     };
     let line = format!("ping rtt-ns={}", timed.nanoseconds(rate));
     write(CONSOLE, line.as_bytes()).is_ok()
