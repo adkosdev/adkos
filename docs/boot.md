@@ -467,7 +467,9 @@ them, never from a line a program wrote. `[checks]` gives each check as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
 the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
 `adkos: tpm` lines, and whether the TPM answered that the firmware started
-it. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
+it. These are settings the kernel reports, not proof that they protect:
+`strict=yes` says the machine meets the minimums, and `[proofs]` says what
+this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
 at most. When the IOMMU misses nothing, `dma-refused` then names the
 devices that only test mode gave DMA, as they share an IOMMU group with
@@ -476,7 +478,17 @@ DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
 mode for` lines, the first ones within 23 bytes, then a count of the rest;
 a comparison counts it as worse when it appears). A CPU without no-execute
 pages or whose microcode leaves the kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
-the verdict and the fixes on the screen. `[cpu]` decodes the kernel's `adkos: processor` line
+the verdict and the fixes on the screen. `[proofs]` says how this boot checked each guarantee, as
+`attack:`, `computed:`, `read:` or `untested:` followed by what it covers
+(`adkos_report::proofs`): `memory` is an attack when the kernel's own
+`page-tables` and `user-mode` checks passed, as their programs try to read
+the kernel, run privileged instructions and write their own code; `dma`
+counts the USB controllers whose driver saw the IOMMU block the DMA it was
+told to make outside its memory, the only driver that tries one yet;
+`boot-log` is computed when the TPM event log replays to the PCRs;
+`interrupts` and `cpu` are only read, since no forged interrupt is sent and
+no speculative leak is tried. A comparison counts a guarantee a boot proved
+and a later one left untested as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
 `family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
 (such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
