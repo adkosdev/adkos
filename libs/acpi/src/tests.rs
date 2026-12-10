@@ -258,6 +258,10 @@ fn the_fadt_says_whether_there_is_a_keyboard_controller() {
         keyboard_controller(&machine(2, standard_madt()), RSDP),
         Ok(true)
     );
+    let mut short = sdt(*b"FACP", &[0; BOOT_FLAGS - HEADER]);
+    short[FADT_REVISION] = 6;
+    checksum(&mut short, 9);
+    assert_eq!(keyboard_controller(&with_fadt(short), RSDP), Ok(true));
 }
 
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {

@@ -145,10 +145,16 @@ fn serial() -> Option<u8> {
 fn main(argument: u64) -> u64 {
     let wanted = usize::try_from(argument).unwrap_or(0);
     let lines = LINES.get(..wanted).unwrap_or(&LINES);
-    let count = lines.len();
-    if count > 0 && enable_keyboard_interrupt().is_none() {
+    let has_keyboard = port_in(KEYBOARD, STATUS).is_ok();
+    let has_serial = port_in(SERIAL, LINE_STATUS).is_ok();
+    if has_keyboard && !lines.is_empty() && enable_keyboard_interrupt().is_none() {
         return 2;
     }
+    let every_source_interrupts = lines.len()
+        == [has_keyboard, has_serial]
+            .into_iter()
+            .filter(|&has| has)
+            .count();
     let mut state = Keyboard::default();
     loop {
         let typed = keyboard(&mut state).unwrap_or_default();
@@ -162,11 +168,12 @@ fn main(argument: u64) -> u64 {
             }
         }
         if idle && waiting() {
-            let _ = match count {
-                0 => wait_any(&[], deadline(PAUSE)),
-                2 => wait_any(lines, FOREVER),
-                _ => wait_any(lines, deadline(PAUSE)),
+            let until = if every_source_interrupts {
+                FOREVER
+            } else {
+                deadline(PAUSE)
             };
+            let _ = wait_any(lines, until);
         }
     }
 }

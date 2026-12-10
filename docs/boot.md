@@ -942,16 +942,19 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
-  access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) when the ACPI FADT says the machine has one: its 8042
-  flag is set, or the FADT predates ACPI 2.0, which has no such flag, or
-  there is none; a hardware-reduced FADT has no legacy devices. Without
-  one, the kernel logs `adkos: no ps/2 controller`, `input` gets an empty
-  range of ports and no interrupt line, and polls the serial port; and, only where the serial port is a full console (see
-  [Serial console](#serial-console)), the serial port (read only, the
-  kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key to the shell as `key` events of
-  the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  access, so no process gets I/O privilege. `input` gets the PS/2
+  controller (read and write) and its interrupt line when the ACPI FADT
+  says the machine has one: its 8042 flag is set, or the FADT predates
+  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
+  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
+  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
+  its place. Only where the serial port is a full console (see
+  [Serial console](#serial-console)) does `input` also get the serial port
+  (read only, the kernel still writes logs there) and its line. `input`
+  sleeps until one of them interrupts, polling every 10 ms only for a port
+  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  with shift) and sends each key to the shell as `key` events of the
+  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 

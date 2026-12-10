@@ -122,7 +122,8 @@ pub trait Platform: Write + pci::Config {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
-    /// Whether the firmware says the machine has a PS/2 keyboard controller.
+    /// Whether the firmware says the machine has a PS/2 keyboard controller;
+    /// never on an architecture without one.
     fn keyboard_controller(&mut self) -> bool;
 }
 
@@ -815,17 +816,17 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let (isolated, interrupts) =
-        protect(platform, &mut claims, &hardware, &functions, testing(mode));
+    let keyboard = platform.keyboard_controller();
+    if !keyboard {
+        let _ = writeln!(platform, "adkos: no ps/2 controller");
+    }
+    let legacy = [keyboard, testing(mode)];
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, &functions, legacy);
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
         .filter(|&id| is_usb(id))
         .collect();
-    let keyboard = platform.keyboard_controller();
-    if !keyboard {
-        let _ = writeln!(platform, "adkos: no ps/2 controller");
-    }
     let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
@@ -1336,7 +1337,7 @@ fn protect(
     claims: &mut pci::Claims,
     hardware: &[Driven],
     functions: &[process::Pci],
-    console: bool,
+    [keyboard, console]: [bool; 2],
 ) -> (usize, Vec<(u32, u32)>) {
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
@@ -1361,9 +1362,11 @@ fn protect(
         .iter()
         .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
         .collect();
-    let lines = [Some(KEYBOARD_LINE), console.then_some(SERIAL_LINE)];
-    let keyboard = platform.keyboard_controller();
-    for line in lines.into_iter().flatten().take_while(|_| keyboard) {
+    let lines = [
+        keyboard.then_some(KEYBOARD_LINE),
+        console.then_some(SERIAL_LINE),
+    ];
+    for line in lines.into_iter().flatten() {
         match platform.legacy_interrupt(line, INPUT) {
             Some(interrupt) => interrupts.push((INPUT, interrupt)),
             None => break,
@@ -2265,14 +2268,14 @@ mod tests {
     }
 
     #[test]
-    fn without_a_ps2_controller_input_gets_no_keyboard_ports_or_lines() {
+    fn without_a_ps2_controller_input_gets_no_keyboard_ports_or_line() {
         let mut platform = FakePlatform {
             lines: Lines::NoKeyboard,
             user_flaw: Some(UserFlaw::Running),
             ..FakePlatform::new()
         };
         boot(&mut platform, "selftest").unwrap();
-        assert_eq!(platform.legacy, []);
+        assert_eq!(platform.legacy, [(4, INPUT)]);
         assert!(platform.console.contains("adkos: no ps/2 controller\n"));
         let keyboard = process::Object::Ports {
             base: KEYBOARD_PORTS.0,
@@ -3135,7 +3138,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 &[],
-                false,
+                [true, false],
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
@@ -3195,7 +3198,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 &[],
-                false,
+                [true, false],
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
@@ -3229,7 +3232,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 &[],
-                false,
+                [true, false],
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);

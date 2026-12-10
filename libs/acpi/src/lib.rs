@@ -581,8 +581,8 @@ pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTime
 
 /// Whether the machine has a PS/2 (8042) keyboard controller: no when the
 /// FADT is hardware-reduced, which has no legacy devices, or clears its
-/// 8042 flag; yes without a FADT, or with one older than ACPI 2.0, which
-/// does not say.
+/// 8042 flag; yes without a FADT, or with one older than ACPI 2.0 or too
+/// short to hold the flag, which does not say.
 pub fn keyboard_controller(memory: &impl PhysicalMemory, rsdp: u64) -> Result<bool, Error> {
     Ok(find(memory, rsdp, *b"FACP")?.is_none_or(|(fadt, _)| has_keyboard_controller(fadt)))
 }
@@ -592,8 +592,8 @@ fn has_keyboard_controller(fadt: &[u8]) -> bool {
         return false;
     }
     let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
-    let flags = u16_at(fadt, BOOT_FLAGS).unwrap_or(0);
-    revision < BOOT_FLAGS_REVISION || flags & KEYBOARD_CONTROLLER != 0
+    let flags = u16_at(fadt, BOOT_FLAGS);
+    revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
 }
 
 /// The I/O ports of the chipset's power management, timer and general purpose event blocks the
