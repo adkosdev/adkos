@@ -1237,6 +1237,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     let (header, text) = zone.split_at(adkos_gpt::BLOCK);
     let length = usize::try_from(u64::from_le_bytes(header[16..24].try_into()?))?;
     let report = String::from_utf8_lossy(text.get(..length).ok_or("report runs past the zone")?);
+    let kept = build::target_directory().join("reports");
+    fs::create_dir_all(&kept)?;
+    fs::write(kept.join("selftest.txt"), report.as_bytes())?;
     let header_ok = header[..16] == *b"adkos-report-1\0\0";
     if !header_ok || !summarizes_this_boot(&report) {
         return Err(format!("the stick holds no report of this boot:\n{report}").into());

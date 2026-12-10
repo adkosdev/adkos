@@ -243,3 +243,138 @@ fn split_at_log(rest: &str) -> (&str, &str) {
         None => (rest.strip_suffix("\n[log]").unwrap_or(rest), ""),
     }
 }
+
+/// The summary after the last `BEGIN` mark in a serial console log, up to
+/// the `END` mark that follows it, as report text, or `None` without both.
+/// Only the lines with the prefix of the `BEGIN` line, such as
+/// `adkos: process 19 says `, the one the kernel gives a program's line, are
+/// read, and each without it, so other programs' and the kernel's lines in
+/// between are left out. A program that prints both marks after `selftest`
+/// is still read instead of it.
+#[must_use]
+pub fn from_console(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let begin = lines.iter().rposition(|line| line.ends_with(BEGIN))?;
+    let prefix = lines.get(begin)?.strip_suffix(BEGIN)?;
+    let mut text = String::new();
+    for body in lines
+        .get(begin..)?
+        .iter()
+        .skip(1)
+        .filter_map(|line| line.strip_prefix(prefix))
+    {
+        if body == END {
+            return Some(text);
+        }
+        text.push_str(body);
+        text.push('\n');
+    }
+    None
+}
+
+/// A difference between two summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change<'a> {
+    pub section: &'a str,
+    pub key: &'a str,
+    /// The value in the first summary, `None` if it lacks the key.
+    pub before: Option<&'a str>,
+    /// The value in the second summary, `None` if it lacks the key.
+    pub after: Option<&'a str>,
+}
+
+/// How much longer a time may get before a change counts as worse, in
+/// percent of the time before.
+pub const SLOWER_PERCENT: u64 = 25;
+
+impl Change<'_> {
+    /// Whether the change is a regression: a check that was `ok` and no
+    /// longer is, more failed checks, or a time in milliseconds (a key
+    /// ending in `-ms`) more than `SLOWER_PERCENT` longer.
+    #[must_use]
+    pub fn is_worse(&self) -> bool {
+        let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
+        match (self.section, number(self.before), number(self.after)) {
+            ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
+            ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
+            (_, Some(before), Some(after)) if self.key.ends_with("-ms") => {
+                // In `u128`, which neither product can overflow.
+                u128::from(after).saturating_mul(100)
+                    > u128::from(before).saturating_mul(u128::from(100 + SLOWER_PERCENT))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Every key whose value differs between the summaries `before` and
+/// `after`, or that only one has: those of `before` in its order, then
+/// those only `after` has. A key that appears more than once in a section
+/// is paired by its repetition: the second with the second.
+#[must_use]
+pub fn compare<'a>(before: &Parsed<'a>, after: &Parsed<'a>) -> Vec<Change<'a>> {
+    let (first, second) = (fields(before), fields(after));
+    let mut changes: Vec<Change<'a>> = first
+        .iter()
+        .map(|field| Change {
+            section: field.section,
+            key: field.key,
+            before: Some(field.value),
+            after: field.value_in(&second),
+        })
+        .filter(|change| change.before != change.after)
+        .collect();
+    changes.extend(
+        second
+            .iter()
+            .filter(|field| field.value_in(&first).is_none())
+            .map(|field| Change {
+                section: field.section,
+                key: field.key,
+                before: None,
+                after: Some(field.value),
+            }),
+    );
+    changes
+}
+
+/// A field of a summary.
+struct Field<'a> {
+    section: &'a str,
+    key: &'a str,
+    /// How many times the key came before it in the section.
+    repetition: usize,
+    value: &'a str,
+}
+
+impl<'a> Field<'a> {
+    /// The value of the same key and repetition in `list`, if it has one.
+    fn value_in(&self, list: &[Field<'a>]) -> Option<&'a str> {
+        list.iter()
+            .find(|other| {
+                (other.section, other.key, other.repetition)
+                    == (self.section, self.key, self.repetition)
+            })
+            .map(|other| other.value)
+    }
+}
+
+/// Every field of `parsed`, in order.
+fn fields<'a>(parsed: &Parsed<'a>) -> Vec<Field<'a>> {
+    let mut list: Vec<Field<'a>> = Vec::new();
+    for (section, fields) in &parsed.sections {
+        for &(key, value) in fields {
+            let repetition = list
+                .iter()
+                .filter(|field| field.section == *section && field.key == key)
+                .count();
+            list.push(Field {
+                section,
+                key,
+                repetition,
+                value,
+            });
+        }
+    }
+    list
+}
