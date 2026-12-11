@@ -1,8 +1,7 @@
 //! Short measurements for test mode's report: how long an operation takes,
 //! as the fastest, mean, 99th percentile and slowest of many tries and how
-//! often a try was slow, timed
-//! with the CPU's cycle counter and converted to nanoseconds with its rate
-//! against the system clock. The figures compare versions on one machine;
+//! often a try was slow, timed with the CPU's cycle counter and converted to
+//! nanoseconds with its rate against the system clock. The figures compare versions on one machine;
 //! test mode relaxes some rules, so they are never published.
 
 use alloc::vec::Vec;

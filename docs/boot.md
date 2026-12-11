@@ -511,8 +511,8 @@ the same kernel entry every program uses, timed 10,000 times, as
 try, the mean, the 99th percentile and the slowest, then the share of tries
 that took more than twice the median, so the report shows whether the
 slowest is rare or common (each time at most 999999999999). The figures
-compare versions on one machine, and are rough on a CPU without `invariant-tsc`; test mode
-relaxes some rules, so they are never published. `[memory]` gives the
+compare versions on one machine, and are rough on a CPU without
+`invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
 usable memory less the free memory: the frames the kernel took for its
