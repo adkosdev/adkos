@@ -221,9 +221,12 @@ closes in item 11 in two steps:
    is no anchor. So an unknown verdict must never count as genuine, and
    this gap closes only once unknown stops the TPM from being used on
    discrete TPMs (firmware TPMs, which have no bus, can be told apart).
-   That decision is pending with the owner, and P-521 chains, unknown
-   today, must be supported first, or real TPMs certified on P-521 would
-   be refused ([Known debt](debt.md#known-debt), the EK certificate row).
+   On a discrete TPM whose verdict is not genuine, `users` will not use
+   the TPM: the disk is protected by its password alone and says so,
+   unless the owner types a confirmation to use the TPM unverified, which
+   marks the machine as such and is checked again once an update knows
+   the chip. P-521 chains, unknown today, are supported first, or real
+   TPMs certified on P-521 would lose the TPM ([Known debt](debt.md#known-debt), the EK certificate row).
    The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index; it comes with remote attestation, which also needs it. A
