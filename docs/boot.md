@@ -1170,7 +1170,12 @@ without ACPI tables has segment 0 alone.
    framebuffer is shown, display controllers, which may scan it out of
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
-   the isolation probe turns it on only for its own check.
+   the isolation probe turns it on only for its own check. The probe runs
+   when QEMU's `edu` device (1234:11e8) is present, before any driver gets
+   DMA: it copies a page through a mapping, then sends a stray DMA, and
+   prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
+   device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
    own tables, which hold no device yet, so every device faults until it is

@@ -729,11 +729,10 @@ pub fn has_secure_boot_firmware() -> bool {
     Firmware::locate().is_ok_and(|firmware| firmware.secure_code().is_some())
 }
 
-/// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, are
-/// installed.
+/// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, can be
+/// run. Their exit code says nothing: `swtpm_setup --version` exits with 1
+/// in its 0.7 releases.
 #[must_use]
-/// Whether swtpm and `swtpm_setup` can be run. Their exit code says
-/// nothing: `swtpm_setup --version` exits with 1 in its 0.7 releases.
 pub fn has_tpm() -> bool {
     ["swtpm", "swtpm_setup"].iter().all(|program| {
         Command::new(program)

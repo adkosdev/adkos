@@ -127,9 +127,8 @@ pub trait Platform: Write + pci::Config {
     /// interrupts.
     fn iommu(&mut self) -> (bool, bool);
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
-    /// A probe saw the IOMMU let a stray DMA through: from now on it counts
-    /// as absent, so a device gets DMA only in the modes that give it
-    /// without an IOMMU.
+    /// A probe saw the IOMMU let a stray DMA through: from now on a device
+    /// gets DMA only in test mode, as on a machine without an IOMMU.
     fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
@@ -1366,8 +1365,7 @@ fn protect(
     functions: &[process::Pci],
     console: bool,
 ) -> (usize, Vec<(u32, u32)>) {
-    probe_isolation(platform, functions);
-    let trusted = platform.iommu().0;
+    let trusted = probe_isolation(platform, functions);
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
         let own_domain = platform.isolate(pci) && trusted;
@@ -1402,17 +1400,19 @@ fn protect(
     (isolated, interrupts)
 }
 
-/// Runs the DMA probe, if there is one, before any driver gets DMA.
-fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
+/// Runs the DMA probe, if there is one, before any driver gets DMA, and
+/// says whether the IOMMU may be trusted: not once a stray DMA was not seen
+/// blocked.
+fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) -> bool {
     let Some(probe) = functions
         .iter()
         .find(|pci| (pci.vendor, pci.id) == DMA_PROBE)
     else {
-        return;
+        return true;
     };
     let Some((allowed, blocked)) = platform.probe_isolation(probe) else {
         let _ = writeln!(platform, "adkos: iommu probe unavailable");
-        return;
+        return true;
     };
     if !blocked {
         platform.distrust_iommu();
@@ -1423,6 +1423,7 @@ fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
         yes(allowed),
         yes(blocked)
     );
+    blocked
 }
 
 fn launch(
@@ -1778,6 +1779,8 @@ mod tests {
         Strict,
         Relaxed,
         WithoutIommu,
+        /// A probe saw a stray DMA go through outside test mode.
+        Distrusted,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1977,6 +1980,9 @@ mod tests {
         }
 
         fn allows_dma(&mut self, pci: &process::Pci) -> bool {
+            if self.dma == DmaRules::Distrusted {
+                return false;
+            }
             self.isolate(pci) || (self.dma != DmaRules::Strict && self.iommu.is_none())
         }
 
@@ -2003,7 +2009,9 @@ mod tests {
         }
 
         fn distrust_iommu(&mut self) {
-            self.iommu = None;
+            if self.dma != DmaRules::Relaxed {
+                self.dma = DmaRules::Distrusted;
+            }
         }
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
@@ -3258,7 +3266,7 @@ mod tests {
     }
 
     #[test]
-    fn no_device_gets_dma_once_a_probe_sees_a_stray_dma_go_through_unless_test_mode() {
+    fn only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through() {
         let pci = |device, id, class| process::Pci {
             bus: 0,
             device,
@@ -3275,22 +3283,21 @@ mod tests {
         };
         let command = 0x8000_2004;
         let hardware = [(1, process::Object::Console, disk)];
-        for (probed, relaxed, allowed) in [
-            (None, false, true),
-            (Some((true, true)), false, true),
-            (Some((true, false)), false, false),
-            (Some((false, false)), false, false),
-            (Some((true, false)), true, true),
+        for (probed, rules, allowed) in [
+            (None, DmaRules::Strict, true),
+            (Some((true, true)), DmaRules::Strict, true),
+            (Some((true, false)), DmaRules::Strict, false),
+            (Some((false, false)), DmaRules::Strict, false),
+            (Some((true, false)), DmaRules::WithoutIommu, false),
+            (Some((true, false)), DmaRules::Relaxed, true),
         ] {
             let mut platform = FakePlatform {
                 iommu: Some(vec![4]),
                 probe: probed,
+                dma: rules,
                 ..FakePlatform::new()
             };
             platform.config.insert(command, 0x0010_0002);
-            if relaxed {
-                platform.relax_dma();
-            }
             let (isolated, _) = protect(
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
