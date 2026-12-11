@@ -12,9 +12,11 @@ adkos keeps the kernel small and runs drivers and services as isolated user
 programs. A process can only touch what it was explicitly handed, and a crash
 in a driver takes down that driver, not the system.
 
-adkos is a base to build on. It provides the kernel, stable versioned
+adkos is a base to build on. It aims to provide the kernel, stable versioned
 interfaces for every class of device and service, and a driver for every open,
-documented hardware standard. Apps, services, a desktop and the drivers for one
+documented hardware standard; today it has the kernel, the system protocols at
+the unstable API level 0 and the drivers needed to boot, store, connect and
+test it ([roadmap](docs/roadmap.md#roadmap)). Apps, services, a desktop and the drivers for one
 vendor's chips are built on top as ordinary isolated programs, without changing
 the kernel.
 

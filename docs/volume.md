@@ -4,8 +4,8 @@ Part of the [foundations](FOUNDATIONS.md). The design of the one on-disk
 format that item 8 of the [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)
 freezes in part A of stage 2, before any volume holds real data: the
 encrypted volume's header and key slots, and the `adkfs` blocks inside it.
-Nothing here is built yet; today's format 6 and its header are described in
-[boot](boot.md#pci-and-disks) and their limits in
+Nothing here is built yet; today's format 6 is described in
+[boot](boot.md#file-system), its header in [boot](boot.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
 below, so no volume is converted twice.
 

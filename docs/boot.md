@@ -92,8 +92,8 @@ ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd, the loader or the signature stops the boot with `release
 signature is invalid`. Booting from the ESP files, the loader hashes its own
-file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`, or `BOOTAA64.EFI`
-on AArch64), so a loader started from another path, or changed, does not
+file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; the AArch64
+loader, `BOOTAA64.EFI`, is not built yet), so a loader started from another path, or changed, does not
 boot them; from a slot, the
 copy of the loader the slot holds, which `users` will sign for Secure Boot
 ([installer](installer.md#a-loader-in-every-base-slot)).
@@ -180,8 +180,8 @@ Once its Secure Boot key is ready, `users` checks that the loader's
 Authenticode hash is the last application the firmware measured into PCR 4
 before it signs it, so it signs only the loader that is running
 ([secure-boot.md](secure-boot.md)).
-All of it is plain UEFI, so it works
-the same on x86-64 and AArch64 firmware.
+All of it is plain UEFI, meant to work the same on AArch64 firmware once that
+loader exists (roadmap item 26); only x86-64 is built and tested.
 
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
@@ -211,12 +211,17 @@ The base can live in two or more slots: GPT partitions of type
 `adkos-base-slot` (the 16 bytes of that name) on one disk, read through the
 firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
 with Kani). The loader checks the header and entry checksums of both copies of
-the table, uses the primary and falls back to the backup, and writes every
-change to every valid copy. A copy counts only where the standard puts it (the
+the table, uses the primary and falls back to the backup. A change goes to
+one copy at a time, only the block of entries it touches and then the header,
+with a flush after each copy, so a power cut leaves at least one copy whole;
+a copy found invalid is first rebuilt from the valid one, with the change,
+its entries before its header, and flushed. The host tests cut power at every write and flush of a whole
+A/B update under a disk whose unflushed writes land in any subset
+(`libs/gpt/src/power_cuts.rs`). A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
 pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
-backup whose layout differs from the primary is ignored, so a write never lands
-outside the table. The usable blocks must also leave room for the protective
+backup whose layout or entries differ from the primary's is treated as
+invalid, so a write never lands outside the table. The usable blocks must also leave room for the protective
 MBR and both copies' tables, so a partition never covers a table even when
 only one copy was read. A slot holds `adkos-slot-2` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the loader length (byte
@@ -273,8 +278,7 @@ confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
 a newer valid release at a higher priority, and expects it to be ignored.
 
-Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; a table copy found invalid is not rewritten
-from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
@@ -2064,7 +2068,7 @@ and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<
 file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
-that can be changed, TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery
+that can be changed, a recovery
 key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
