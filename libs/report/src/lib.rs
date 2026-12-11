@@ -94,8 +94,9 @@ pub enum Section {
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
-    /// The keys of `TIMING_KEYS`: the clock, the timer's rate and how long
-    /// each boot stage took.
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, how long
+    /// each boot stage took and what `selftest` measures with the cycle
+    /// counter.
     Timing,
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,

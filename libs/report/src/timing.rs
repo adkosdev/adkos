@@ -6,14 +6,17 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// The keys of the timing section.
-pub const TIMING_KEYS: [&str; 6] = [
+/// The keys of the timing section: the kernel's clock and stages, then
+/// what `selftest` measures with the CPU's cycle counter.
+pub const TIMING_KEYS: [&str; 8] = [
     "clock",
     "timer-hz",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
     "drivers-ms",
+    "cycles-per-us",
+    "syscall-ns",
 ];
 
 /// The keys of the memory section.

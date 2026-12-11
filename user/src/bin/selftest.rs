@@ -31,10 +31,10 @@ use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault, Marks};
-use adkos_user::tpm;
 use adkos_user::{
     ARCH, Error, MAX_MESSAGE, clock, entropy, read_record, screen, send, sleep, write,
 };
+use adkos_user::{measure, tpm};
 
 adkos_user::entry!(main);
 
@@ -191,7 +191,8 @@ fn summary(
         adkos_report::proofs(&log, &tpm),
     );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
-    add(&mut summary, Section::Timing, adkos_report::timing(&log));
+    let timing = adkos_report::timing(&log).into_iter().chain(measure());
+    add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
     add(
@@ -293,6 +294,24 @@ fn replay_fields(
         ("events", format!("{}", replayed.events)),
         ("replay", outcome),
     ])
+}
+
+/// How many times each measurement runs its operation.
+const TRIES: usize = 10_000;
+
+/// The cycle counter's rate and how long an empty system call takes, in
+/// nanoseconds; nothing on an architecture without a counter.
+fn measure() -> Fields {
+    let Some(rate) = measure::cycles_per_microsecond() else {
+        return Vec::new();
+    };
+    let mut fields = Vec::from([("cycles-per-us", format!("{rate}"))]);
+    if let Some(syscall) = measure::cycles_of(TRIES, || {
+        core::hint::black_box(adkos_user::version());
+    }) {
+        fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
+    }
+    fields
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
