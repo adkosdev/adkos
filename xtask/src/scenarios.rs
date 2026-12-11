@@ -282,6 +282,7 @@ const ECHO_ATTEMPTS: usize = 20;
 const SILENT_ATTEMPTS: usize = 4;
 const STREAM_BYTES: usize = 100_000;
 const MIN_IDLE_PERCENT: u64 = 90;
+const IDLE_WINDOWS: usize = 4;
 /// Programs that use the network one after another: twice the 64 mappings a
 /// process may hold at once, so that `net` must let go of each one's lane.
 const NETWORK_PROGRAMS: u32 = 128;
@@ -853,6 +854,9 @@ fn no_echo(session: &Session) -> Result {
     Ok(())
 }
 
+/// The CPUs settle: within a few windows of 2 seconds, one is at least
+/// `MIN_IDLE_PERCENT` idle. Several windows, because the display may still be
+/// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
     session.type_serial("get /sys/release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
@@ -870,15 +874,22 @@ fn stays_idle(session: &mut Session) -> Result {
             _ => Err(format!("unreadable cpu line {line:?}").into()),
         }
     };
-    let (busy, idle) = usage()?;
-    std::thread::sleep(Duration::from_secs(2));
-    let (later_busy, later_idle) = usage()?;
-    let (busy, idle) = (later_busy - busy, later_idle - idle);
-    if idle * 100 >= (busy + idle) * MIN_IDLE_PERCENT {
-        Ok(())
-    } else {
-        Err(format!("cpus stayed busy: busy={busy} idle={idle} ticks").into())
+    let (mut busy, mut idle) = usage()?;
+    let mut windows = Vec::new();
+    for _ in 0..IDLE_WINDOWS {
+        std::thread::sleep(Duration::from_secs(2));
+        let (later_busy, later_idle) = usage()?;
+        let window = (later_busy - busy, later_idle - idle);
+        if window.1 * 100 >= (window.0 + window.1) * MIN_IDLE_PERCENT {
+            if !windows.is_empty() {
+                println!("cpus idle after busy windows {windows:?}");
+            }
+            return Ok(());
+        }
+        windows.push(window);
+        (busy, idle) = (later_busy, later_idle);
     }
+    Err(format!("cpus stayed busy: (busy, idle) ticks per window {windows:?}").into())
 }
 
 fn streams(session: &mut Session) -> Result {
