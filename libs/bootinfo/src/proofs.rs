@@ -1,4 +1,4 @@
-use super::{PHYSICAL_WINDOW_AREA, covers, slide};
+use super::{PHYSICAL_WINDOW_AREA, covers, slide, slot_start};
 
 #[kani::proof]
 #[kani::unwind(5)]
@@ -23,4 +23,14 @@ fn slides_are_aligned_and_stay_inside_the_room() {
     let moved = slide(random, room, align);
     assert!(moved <= room);
     assert!(moved % align == 0);
+}
+
+#[kani::proof]
+fn a_slot_starts_at_or_below_its_address_and_holds_it() {
+    let (first, slot, address): (u64, u64, u64) = kani::any();
+    if let Some(start) = slot_start(first, slot, address) {
+        assert!(first <= start && start <= address);
+        assert!(address - start < slot);
+        assert!((start - first) % slot == 0);
+    }
 }

@@ -38,13 +38,17 @@ impl Drop for Thread {
     }
 }
 
+/// Thread stacks: each slot is a guard page and `STACK_PAGES` of stack,
+/// laid out from `first`, where `place_stacks` slid them, up to `next`.
 struct Stacks {
     free: Vec<u64>,
+    first: u64,
     next: u64,
 }
 
 static STACKS: SpinLock<Stacks> = SpinLock::new(Stacks {
     free: Vec::new(),
+    first: STACKS_START,
     next: STACKS_START,
 });
 
@@ -134,8 +138,9 @@ pub fn spawn(work: Work) -> bool {
 pub fn place_stacks(random: Option<u64>) {
     let mut stacks = STACKS.lock();
     debug_assert_eq!(stacks.next, STACKS_START);
-    stacks.next =
+    stacks.first =
         STACKS_START.saturating_add(adkos_bootinfo::slide(random, STACKS_SLIDE, arch::LARGE));
+    stacks.next = stacks.first;
 }
 
 fn allocate_stack() -> Option<u64> {
@@ -168,16 +173,17 @@ fn allocate_stack() -> Option<u64> {
 pub fn stack_bottom(address: u64) -> Option<u64> {
     let slot = (STACK_PAGES + 1) * PAGE;
     let stacks = STACKS.lock();
-    (STACKS_START..stacks.next)
-        .contains(&address)
-        .then(|| STACKS_START + (address - STACKS_START) / slot * slot + PAGE)
+    if address >= stacks.next {
+        return None;
+    }
+    adkos_bootinfo::slot_start(stacks.first, slot, address)?.checked_add(PAGE)
 }
 
 /// Under KASAN, a stack's shadow is cleared before reuse: frames of a thread
 /// that ended without returning leave their redzones behind.
 fn fresh(top: u64) -> u64 {
     #[cfg(kasan)]
-    crate::kasan::unpoison(top - STACK_PAGES * PAGE, STACK_PAGES * PAGE);
+    crate::kasan::unpoison(top.saturating_sub(STACK_PAGES * PAGE), STACK_PAGES * PAGE);
     top
 }
 

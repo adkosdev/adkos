@@ -307,7 +307,7 @@ fn lint() -> Result {
             .args(["--", "-D", "warnings"]))?;
         run(documentation().args(package_and_target))?;
     }
-    Ok(())
+    run(&mut build::kasan_lint())
 }
 
 /// `cargo doc` that fails on a broken link or malformed doc comment, private

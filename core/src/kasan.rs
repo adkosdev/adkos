@@ -17,7 +17,9 @@
 #![expect(
     clippy::inline_always,
     clippy::cast_lossless,
-    reason = "the checks must not call into `core`, which is instrumented and would call back here"
+    clippy::arithmetic_side_effects,
+    reason = "the checks must not call into `core`, which is instrumented and would call back here; \
+              plain operators call nothing"
 )]
 
 use core::fmt::Write;
@@ -103,7 +105,7 @@ pub fn map_shadow(start: u64, end: u64) -> bool {
                     core::ptr::with_exposed_provenance_mut::<u8>(window as usize),
                     0,
                     PAGE as usize,
-                )
+                );
             };
             SHADOW_PAGES.fetch_add(1, Ordering::Relaxed);
             Some(frame)
@@ -123,7 +125,7 @@ fn map_window_shadow(physical_offset: u64, end: u64, memory: &[MemoryRegion]) ->
             (physical_offset + zero) as usize as *mut u8,
             0,
             PAGE as usize,
-        )
+        );
     };
     let span = PAGE * GRANULE;
     (physical_offset..end).step_by(span as usize).all(|window| {
@@ -210,8 +212,9 @@ pub fn frame_freed(address: u64) {
 /// are dead, and those skipped by a jump up the stack left their redzones.
 pub fn forget_dead_frames() {
     let rsp = arch::stack_pointer();
+    let live = rsp & !(GRANULE - 1);
     if let Some(bottom) = crate::scheduler::stack_bottom(rsp) {
-        unpoison(bottom, (rsp & !(GRANULE - 1)) - bottom);
+        unpoison(bottom, live.saturating_sub(bottom));
     }
 }
 
@@ -284,7 +287,7 @@ fn report(address: u64, size: u64, write: bool, bad: u64, value: u8) {
     let mut callers = [0_u64; 8];
     let mut frame = arch::frame_pointer();
     for caller in &mut callers {
-        if frame < KERNEL_HALF || frame % 8 != 0 {
+        if frame < KERNEL_HALF || !frame.is_multiple_of(8) {
             break;
         }
         // SAFETY: KASAN builds keep frame pointers, so each frame starts with the caller's frame and return address.
