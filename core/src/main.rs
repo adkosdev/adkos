@@ -172,6 +172,10 @@ impl Platform for Machine {
         arch::ticks()
     }
 
+    fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
+        user::take_lock_cycles()
+    }
+
     fn wait_for_interrupt(&mut self) {
         arch::wait_for_interrupt();
     }
@@ -589,6 +593,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let _ = writeln!(machine);
     if adkos_kernel::selftest(command_line) {
         log_barrier_costs(&mut machine);
+        user::TIME_LOCK.store(true, Ordering::Relaxed);
     }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 12] = [
+pub const TIMING_KEYS: [&str; 18] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -20,6 +20,12 @@ pub const TIMING_KEYS: [&str; 12] = [
     "ibpb-cycles",
     "verw-cycles",
     "cr3-cycles",
+    "bhi-cycles",
+    "user-mode-calls",
+    "user-mode-lock-wait",
+    "user-mode-lock-hold",
+    "stress-lock-wait",
+    "stress-lock-hold",
     "cycles-per-us",
     "syscall-ns",
     "ipc-rtt-ns",
@@ -49,9 +55,12 @@ const STAGES: [(&str, &str); 4] = [
 ];
 
 /// The clock the kernel counts time with and its timer's rate, how many
-/// milliseconds each stage after the timer started took, and how many
-/// cycles each barrier against speculation takes in a `selftest` boot, from
-/// the first of the kernel's lines that give them.
+/// milliseconds each stage after the timer started took, then, in a
+/// `selftest` boot, how many cycles each barrier against speculation takes
+/// and how many system calls the user-mode check made and the cycles each
+/// waited for and held the process table's lock on average, in that check
+/// and in the stress check, from the first of the kernel's lines that give
+/// them.
 #[must_use]
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
@@ -68,7 +77,22 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("ibpb=", "ibpb-cycles"),
             ("verw=", "verw-cycles"),
             ("cr3=", "cr3-cycles"),
+            ("bhi=", "bhi-cycles"),
         ],
+    ));
+    let user_mode = line_after(log, "adkos: lock cycles user-mode ").unwrap_or_default();
+    fields.extend(words(
+        user_mode,
+        &[
+            ("calls=", "user-mode-calls"),
+            ("wait=", "user-mode-lock-wait"),
+            ("hold=", "user-mode-lock-hold"),
+        ],
+    ));
+    let stress = line_after(log, "adkos: lock cycles stress ").unwrap_or_default();
+    fields.extend(words(
+        stress,
+        &[("wait=", "stress-lock-wait"), ("hold=", "stress-lock-hold")],
     ));
     fields
 }

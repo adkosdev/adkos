@@ -95,6 +95,7 @@ dependencies = [
  "adkos-initrd",
  "adkos-keys",
  "adkos-proto",
+ "adkos-report",
  "adkos-sign",
  "adkos-wire",
  "chacha20",
