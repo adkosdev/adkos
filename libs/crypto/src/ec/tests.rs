@@ -225,31 +225,46 @@ fn check_vectors(vectors: &[Vector], verify: fn(&Vector) -> bool) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "thirty signature checks take many minutes under Miri")]
 fn p256_matches_the_nist_vectors() {
     check_vectors(CAVP_P256, p256_vector);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "thirty signature checks take many minutes under Miri")]
 fn p384_matches_the_nist_vectors() {
     check_vectors(CAVP_P384, p384_vector);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "thirty signature checks take many minutes under Miri")]
 fn p521_matches_the_nist_vectors() {
     check_vectors(CAVP_P521, p521_vector);
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dozens of signature checks take many minutes under Miri"
+)]
 fn p521_matches_the_wycheproof_edge_cases() {
     check_vectors(WYCHEPROOF_P521, p521_vector);
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dozens of signature checks take many minutes under Miri"
+)]
 fn p256_matches_the_wycheproof_edge_cases() {
     check_vectors(WYCHEPROOF_P256, p256_vector);
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "dozens of signature checks take many minutes under Miri"
+)]
 fn p384_matches_the_wycheproof_edge_cases() {
     check_vectors(WYCHEPROOF_P384, p384_vector);
 }
@@ -287,18 +302,21 @@ fn first_valid(vectors: &[Vector]) -> &Vector {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a thousand signature checks take hours under Miri")]
 fn p256_rejects_every_changed_bit() {
     let vector = first_valid(CAVP_P256);
     rejects_every_flipped_bit(vector, sha256(&bytes(vector.message)), p256_verify);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "two thousand signature checks take hours under Miri")]
 fn p384_rejects_every_changed_bit() {
     let vector = first_valid(CAVP_P384);
     rejects_every_flipped_bit(vector, sha384(&bytes(vector.message)), p384_verify);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "thousands of signature checks take hours under Miri")]
 fn p521_rejects_every_changed_bit() {
     let vector = first_valid(CAVP_P521);
     rejects_every_flipped_bit(vector, sha512(&bytes(vector.message)), p521_verify);

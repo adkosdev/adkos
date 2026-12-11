@@ -558,6 +558,10 @@ fn damaged(blob: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "thousands of checks with signatures take hours under Miri"
+)]
 fn a_truncated_or_flipped_leaf_never_panics_and_is_never_genuine() {
     for leaf in [LEAF_256, LEAF_384_UNSORTED, LEAF_SHA512_BY_521] {
         for blob in damaged(&hex(leaf)) {
@@ -567,6 +571,7 @@ fn a_truncated_or_flipped_leaf_never_panics_and_is_never_genuine() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "every anchor cut and flipped takes hours under Miri")]
 fn truncated_or_flipped_vendor_certificates_never_panic() {
     for anchor in ANCHORS {
         for blob in damaged(anchor.der) {
@@ -679,6 +684,7 @@ fn pinned(anchor: &Anchor) -> bool {
 /// [`ROOTS`], each pinned above, and verifies under it, P-521 roots
 /// included. No anchor passes on a name alone.
 #[test]
+#[cfg_attr(miri, ignore = "sixty signature checks take many minutes under Miri")]
 fn every_anchor_is_tied_to_a_pinned_root() {
     let roots: Vec<_> = ROOTS.iter().map(|(der, _)| parse(der).unwrap()).collect();
     let mut self_signed = 0;
