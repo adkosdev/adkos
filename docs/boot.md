@@ -1997,8 +1997,7 @@ password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in
-CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
-fails the run) attaches a
+CI, where every skipped scenario fails the run) attaches a
 `tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
 `swtpm_setup` when the TPM is new) and boots one installed disk
 ([installer](installer.md)) in place of the ESP drive and scratch disk: the

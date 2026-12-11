@@ -576,12 +576,24 @@ fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
 /// and the kernel, which trusts its hypervisor, runs it as it runs TCG. A
 /// model that removes the controls or the hypervisor bit is left as it is.
 fn cpu_for_kvm(model: &str, host_has_controls: bool) -> String {
+    let model = &without_svm(model);
     if model.contains("-spec-ctrl") || model.contains("-hypervisor") {
         model.to_owned()
     } else if !host_has_controls {
         format!("{model},hv-relaxed,hv-vendor-id=TCGTCGTCGTCG")
     } else if model.starts_with("qemu64") {
         format!("{model},+spec-ctrl,+md-clear")
+    } else {
+        model.to_owned()
+    }
+}
+
+/// `qemu64` asks for AMD's SVM, which KVM gives only on an AMD host with
+/// nested virtualization; elsewhere QEMU warns and the scenarios that look
+/// for warnings cannot run. The kernel does not use SVM.
+fn without_svm(model: &str) -> String {
+    if model.starts_with("qemu64") {
+        format!("{model},-svm")
     } else {
         model.to_owned()
     }
@@ -720,6 +732,8 @@ pub fn has_secure_boot_firmware() -> bool {
 /// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, are
 /// installed.
 #[must_use]
+/// Whether swtpm and `swtpm_setup` can be run. Their exit code says
+/// nothing: `swtpm_setup --version` exits with 1 in its 0.7 releases.
 pub fn has_tpm() -> bool {
     ["swtpm", "swtpm_setup"].iter().all(|program| {
         Command::new(program)
@@ -727,7 +741,7 @@ pub fn has_tpm() -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|status| status.success())
+            .is_ok()
     })
 }
 
@@ -1123,6 +1137,16 @@ mod tests {
             Some((10, 1))
         );
         assert_eq!(parse_version("qemu: not found"), None);
+    }
+
+    #[test]
+    fn under_kvm_every_qemu64_model_drops_svm() {
+        for controls in [true, false] {
+            for model in ["qemu64", "qemu64,-hypervisor", "qemu64,vendor=GenuineIntel"] {
+                assert!(cpu_for_kvm(model, controls).starts_with(&format!("{model},-svm")));
+            }
+            assert!(!cpu_for_kvm("max", controls).contains("svm"));
+        }
     }
 
     #[test]

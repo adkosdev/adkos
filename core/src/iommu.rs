@@ -374,8 +374,8 @@ pub fn mark_present(parsed: bool) {
     }
 }
 
-/// Whether the firmware lists an IOMMU, and whether every unit remaps
-/// interrupts.
+/// Whether the firmware lists an IOMMU that no probe saw fail, and whether
+/// every unit remaps interrupts.
 pub fn found() -> (bool, bool) {
     let state = IOMMU.lock();
     (state.present, state.remapping)
@@ -395,6 +395,12 @@ pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
     let isolated = state.isolated.contains(&source(pci));
     state.rules.allow(state.present, state.remapping, isolated)
+}
+
+/// A probe saw the units let a stray DMA through: from now on they count as
+/// absent, so only test mode and the `no-iommu` mode give DMA.
+pub fn distrust() {
+    IOMMU.lock().present = false;
 }
 
 /// Test mode only, for diagnosing machines the base does not support: lets

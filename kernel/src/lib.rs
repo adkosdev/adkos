@@ -127,6 +127,10 @@ pub trait Platform: Write + pci::Config {
     /// interrupts.
     fn iommu(&mut self) -> (bool, bool);
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
+    /// A probe saw the IOMMU let a stray DMA through: from now on it counts
+    /// as absent, so a device gets DMA only in the modes that give it
+    /// without an IOMMU.
+    fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
@@ -1362,9 +1366,11 @@ fn protect(
     functions: &[process::Pci],
     console: bool,
 ) -> (usize, Vec<(u32, u32)>) {
+    probe_isolation(platform, functions);
+    let trusted = platform.iommu().0;
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
-        let own_domain = platform.isolate(pci);
+        let own_domain = platform.isolate(pci) && trusted;
         isolated = isolated.saturating_add(usize::from(own_domain));
         let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
         let _ = writeln!(
@@ -1380,7 +1386,6 @@ fn protect(
             let _ = writeln!(platform, "adkos: dma refused for {address}");
         }
     }
-    probe_isolation(platform, functions);
     let mut interrupts: Vec<_> = hardware
         .iter()
         .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
@@ -1397,6 +1402,7 @@ fn protect(
     (isolated, interrupts)
 }
 
+/// Runs the DMA probe, if there is one, before any driver gets DMA.
 fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
     let Some(probe) = functions
         .iter()
@@ -1404,15 +1410,19 @@ fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
     else {
         return;
     };
-    let _ = match platform.probe_isolation(probe) {
-        Some((allowed, blocked)) => writeln!(
-            platform,
-            "adkos: iommu mapped dma={} stray dma blocked={}",
-            yes(allowed),
-            yes(blocked)
-        ),
-        None => writeln!(platform, "adkos: iommu probe unavailable"),
+    let Some((allowed, blocked)) = platform.probe_isolation(probe) else {
+        let _ = writeln!(platform, "adkos: iommu probe unavailable");
+        return;
     };
+    if !blocked {
+        platform.distrust_iommu();
+    }
+    let _ = writeln!(
+        platform,
+        "adkos: iommu mapped dma={} stray dma blocked={}",
+        yes(allowed),
+        yes(blocked)
+    );
 }
 
 fn launch(
@@ -1757,6 +1767,7 @@ mod tests {
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
         dma: DmaRules,
+        probe: Option<(bool, bool)>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
     }
@@ -1988,7 +1999,11 @@ mod tests {
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
-            None
+            self.probe
+        }
+
+        fn distrust_iommu(&mut self) {
+            self.iommu = None;
         }
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
@@ -3239,6 +3254,58 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
+        }
+    }
+
+    #[test]
+    fn no_device_gets_dma_once_a_probe_sees_a_stray_dma_go_through_unless_test_mode() {
+        let pci = |device, id, class| process::Pci {
+            bus: 0,
+            device,
+            function: 0,
+            vendor: 0x1b36,
+            id,
+            class,
+        };
+        let disk = pci(4, 0x0010, NVME_CLASS);
+        let probe = process::Pci {
+            vendor: DMA_PROBE.0,
+            id: DMA_PROBE.1,
+            ..pci(5, 0, 0)
+        };
+        let command = 0x8000_2004;
+        let hardware = [(1, process::Object::Console, disk)];
+        for (probed, relaxed, allowed) in [
+            (None, false, true),
+            (Some((true, true)), false, true),
+            (Some((true, false)), false, false),
+            (Some((false, false)), false, false),
+            (Some((true, false)), true, true),
+        ] {
+            let mut platform = FakePlatform {
+                iommu: Some(vec![4]),
+                probe: probed,
+                ..FakePlatform::new()
+            };
+            platform.config.insert(command, 0x0010_0002);
+            if relaxed {
+                platform.relax_dma();
+            }
+            let (isolated, _) = protect(
+                &mut platform,
+                &mut pci::Claims::new(&[], Vec::new()),
+                &hardware,
+                &[disk, probe],
+                false,
+            );
+            let distrusted = probed.is_some_and(|(_, blocked)| !blocked);
+            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(isolated, usize::from(!distrusted));
+            assert_eq!(
+                platform.console.contains("dma refused for 00:04.0"),
+                !allowed
+            );
+            assert_eq!(platform.console.contains("blocked=no"), distrusted);
         }
     }
 

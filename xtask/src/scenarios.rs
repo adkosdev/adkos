@@ -128,10 +128,9 @@ const SCENARIOS: [(&str, Check); 39] = [
         )
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
-        if qemu::version().is_some_and(|version| version < (7, 1)) {
+        if qemu::version().is_some_and(|version| version < (10, 1)) {
             return skip(
-                "QEMU before 7.1 logs AMD-Vi page faults without their type",
-                true,
+                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
             );
         }
         boots(
@@ -256,11 +255,10 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
-/// (`tool` is true) is missing or too old.
+/// is missing or too old. It fails the run in CI ([`skips_fail`]).
 #[derive(Debug)]
 struct Skipped {
     reason: String,
-    tool: bool,
 }
 
 impl fmt::Display for Skipped {
@@ -271,9 +269,16 @@ impl fmt::Display for Skipped {
 
 impl std::error::Error for Skipped {}
 
-fn skip(reason: &str, tool: bool) -> Result {
+fn skip(reason: &str) -> Result {
     let reason = reason.to_owned();
-    Err(Box::new(Skipped { reason, tool }))
+    Err(Box::new(Skipped { reason }))
+}
+
+/// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
+/// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
+/// there would pass unseen.
+fn skips_fail() -> bool {
+    env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
 const FIRMWARE_MEMORY_MIB: u64 = 24;
@@ -290,8 +295,8 @@ const NETWORK_PROGRAMS: u32 = 128;
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
-/// Runs every scenario. With `ADKOS_REQUIRE_TOOLS` set, as CI sets it, a
-/// missing tool fails its scenario instead of skipping it.
+/// Runs every scenario. In CI a scenario that cannot run fails instead of
+/// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
     let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
     let quiet = keeps_the_serial_port_quiet(&shipped);
@@ -329,16 +334,13 @@ pub fn run_all(profile: Profile) -> Result {
         })
         .chain(shipped_result)
         .collect();
-    let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
-    let mut failed = 0;
+    let skips_fail = skips_fail();
+    let (mut failed, mut not_run) = (0, 0);
     for (name, result) in &results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error)
-                if error
-                    .downcast_ref::<Skipped>()
-                    .is_some_and(|skipped| !(strict && skipped.tool)) =>
-            {
+            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+                not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
             Err(error) => {
@@ -347,7 +349,10 @@ pub fn run_all(profile: Profile) -> Result {
             }
         }
     }
-    println!("{} scenarios, {failed} failed", results.len());
+    println!(
+        "{} scenarios, {failed} failed, {not_run} skipped",
+        results.len()
+    );
     if failed == 0 {
         Ok(())
     } else {
@@ -537,7 +542,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
-        return skip(warning, false);
+        return skip(warning);
     }
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
@@ -1426,7 +1431,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// banks, and replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
@@ -1448,7 +1453,7 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (code, _) = sets_up_the_disk(&mut session)?;
@@ -1513,7 +1518,7 @@ fn raises_the_release_index(esp: &Path) -> Result {
 /// and the index stays.
 fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (_, code) = sets_up_the_disk(&mut session)?;
@@ -1724,7 +1729,7 @@ fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String>
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
@@ -1983,10 +1988,10 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 /// refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     if !qemu::has_secure_boot_firmware() {
-        return skip("OVMF's Secure Boot build is not installed", true);
+        return skip("OVMF's Secure Boot build is not installed");
     }
     let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
     let mut first = machine().boot()?;
@@ -2208,7 +2213,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     session.expect("adkos: process 9 says to create eve, the disk password or recovery code:")?;
     session.expect("adkos: process 9 says error: wrong password")?;
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     drop(session);
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
