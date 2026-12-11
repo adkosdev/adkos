@@ -1,0 +1,182 @@
+use core::cell::RefCell;
+
+use alloc::collections::BTreeMap;
+use alloc::vec;
+
+use super::*;
+use crate::account::NOT_FOUND;
+use crate::keyring::{LOCKED, NO_CLASS};
+use crate::{AFTER_FIRST_UNLOCK, KEY, UNLOCKED, seal_file};
+
+const RANDOM: [u8; FILE_RANDOM] = [5; FILE_RANDOM];
+const ANA: (&str, &str) = ("ana", "note");
+
+#[derive(Default)]
+struct Memory(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl Store for Memory {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        self.0.borrow().get(path).cloned().ok_or(NOT_FOUND)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        self.0
+            .borrow_mut()
+            .insert(String::from(path), Vec::from(data));
+        Ok(())
+    }
+}
+
+impl Memory {
+    fn raw(&self, (name, item): (&str, &str)) -> Vec<u8> {
+        self.read(&path(name, item).unwrap()).unwrap()
+    }
+
+    fn put(&self, (name, item): (&str, &str), data: &[u8]) {
+        self.write(&path(name, item).unwrap(), data).unwrap();
+    }
+}
+
+fn unlocked(names: &[&str]) -> Keyring {
+    let mut keys = Keyring::default();
+    for (at, name) in (1..).zip(names) {
+        keys.unlock(name, [at; KEY]).unwrap();
+    }
+    keys
+}
+
+#[test]
+fn an_item_opens_to_what_was_stored() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    let size = store(&files, &keys, ANA, (b"hello", UNLOCKED), &RANDOM).unwrap();
+    assert_eq!(files.raw(ANA).len(), size);
+    assert_eq!(load(&files, &keys, ANA), Ok((UNLOCKED, b"hello".to_vec())));
+}
+
+#[test]
+fn a_locked_account_opens_only_kept_items() {
+    let (files, mut keys) = (Memory::default(), unlocked(&["ana"]));
+    store(&files, &keys, ANA, (b"open", UNLOCKED), &RANDOM).unwrap();
+    store(
+        &files,
+        &keys,
+        ("ana", "kept"),
+        (b"kept", AFTER_FIRST_UNLOCK),
+        &RANDOM,
+    )
+    .unwrap();
+    keys.lock("ana");
+    assert_eq!(load(&files, &keys, ANA), Err(LOCKED));
+    assert_eq!(
+        store(&files, &keys, ANA, (b"new", UNLOCKED), &RANDOM),
+        Err(LOCKED)
+    );
+    assert_eq!(
+        load(&files, &keys, ("ana", "kept")),
+        Ok((AFTER_FIRST_UNLOCK, b"kept".to_vec()))
+    );
+    keys.forget("ana");
+    assert_eq!(load(&files, &keys, ("ana", "kept")), Err(LOCKED));
+}
+
+#[test]
+fn a_text_past_the_limit_is_not_stored() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    let long = vec![1; MAX_ITEM + 1];
+    assert_eq!(
+        store(&files, &keys, ANA, (&long, UNLOCKED), &RANDOM),
+        Err(TOO_LARGE)
+    );
+    assert_eq!(files.read(&path("ana", "note").unwrap()), Err(NOT_FOUND));
+    store(&files, &keys, ANA, (&long[1..], UNLOCKED), &RANDOM).unwrap();
+}
+
+#[test]
+fn a_name_that_could_leave_the_directory_is_refused() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    for pair in [
+        ("ana", "../key"),
+        ("ana", ""),
+        ("../ana", "note"),
+        ("ana", "a/b"),
+    ] {
+        assert_eq!(
+            store(&files, &keys, pair, (b"x", UNLOCKED), &RANDOM),
+            Err(BAD_NAME)
+        );
+        assert_eq!(load(&files, &keys, pair), Err(BAD_NAME));
+    }
+    assert!(files.0.borrow().is_empty());
+}
+
+#[test]
+fn a_changed_class_byte_opens_nothing() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    store(&files, &keys, ANA, (b"secret", UNLOCKED), &RANDOM).unwrap();
+    let mut raw = files.raw(ANA);
+    raw[0] = AFTER_FIRST_UNLOCK;
+    files.put(ANA, &raw);
+    assert_eq!(load(&files, &keys, ANA), Err(TAMPERED));
+    raw[0] = 9;
+    files.put(ANA, &raw);
+    assert_eq!(load(&files, &keys, ANA), Err(NO_CLASS));
+    files.put(ANA, &[]);
+    assert_eq!(load(&files, &keys, ANA), Err(TAMPERED));
+}
+
+#[test]
+fn an_item_moved_to_another_name_or_account_opens_nothing() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana", "bo"]));
+    store(&files, &keys, ANA, (b"secret", AFTER_FIRST_UNLOCK), &RANDOM).unwrap();
+    let raw = files.raw(ANA);
+    files.put(("ana", "other"), &raw);
+    files.put(("bo", "note"), &raw);
+    assert_eq!(load(&files, &keys, ("ana", "other")), Err(TAMPERED));
+    assert_eq!(load(&files, &keys, ("bo", "note")), Err(TAMPERED));
+}
+
+#[test]
+fn a_write_grows_the_item_and_keeps_its_class() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    store(&files, &keys, ANA, (b"abc", AFTER_FIRST_UNLOCK), &RANDOM).unwrap();
+    write_at(&files, &keys, ANA, (1, b"XYZ"), &RANDOM).unwrap();
+    assert_eq!(
+        load(&files, &keys, ANA),
+        Ok((AFTER_FIRST_UNLOCK, b"aXYZ".to_vec()))
+    );
+    write_at(&files, &keys, ANA, (4, b"!"), &RANDOM).unwrap();
+    assert_eq!(load(&files, &keys, ANA).unwrap().1, b"aXYZ!");
+}
+
+#[test]
+fn a_write_past_the_end_or_the_limit_changes_nothing() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    store(&files, &keys, ANA, (b"abc", UNLOCKED), &RANDOM).unwrap();
+    let before = files.raw(ANA);
+    assert_eq!(
+        write_at(&files, &keys, ANA, (4, b"x"), &RANDOM),
+        Err(PAST_THE_END)
+    );
+    assert_eq!(
+        write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM]), &RANDOM),
+        Err(TOO_LARGE)
+    );
+    assert_eq!(
+        write_at(&files, &keys, ANA, (usize::MAX, b"x"), &RANDOM),
+        Err(PAST_THE_END)
+    );
+    assert_eq!(files.raw(ANA), before);
+    write_at(&files, &keys, ANA, (3, &[0; MAX_ITEM - 3]), &RANDOM).unwrap();
+}
+
+#[test]
+fn a_stored_text_past_the_limit_is_tampering() {
+    let (files, keys) = (Memory::default(), unlocked(&["ana"]));
+    let key = keys.class_key("ana", UNLOCKED).unwrap();
+    for (size, answer) in [(MAX_ITEM, true), (MAX_ITEM + 1, false)] {
+        let sealed = seal_file(&key, "note", &RANDOM, &vec![1; size]);
+        files.put(ANA, &[&[UNLOCKED][..], &sealed].concat());
+        assert_eq!(load(&files, &keys, ANA).is_ok(), answer);
+    }
+    assert_eq!(load(&files, &keys, ANA), Err(TAMPERED));
+}

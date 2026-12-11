@@ -21,10 +21,10 @@ use adkos_vault::account::{
     self as records, Attempt, DiskAttempts, Record, Store, machine_tag, path, recovery_tie, valid,
 };
 use adkos_vault::attempts::Attempts;
+use adkos_vault::items;
+use adkos_vault::keyring::Keyring;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
-use adkos_vault::{
-    AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
-};
+use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM};
 use adkos_wire::{self as wire, Kind, status};
 
 adkos_user::entry!(main);
@@ -103,10 +103,7 @@ const MAX_TRIES: u32 = 32;
 const FORGIVE_AFTER: u32 = 600;
 /// Seconds the lockout hierarchy waits after a wrong auth value of its own.
 const LOCKOUT_RECOVERY: u32 = 86_400;
-const MAX_UNLOCKED: usize = 8;
 const LARGEST: usize = 1 << 16;
-/// The largest item in clear, so that GET can always answer it.
-const ITEM: usize = 256;
 
 type Failure = &'static str;
 
@@ -1285,8 +1282,7 @@ struct Service {
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: DiskAttempts,
-    unlocked: Vec<(String, Key)>,
-    kept: Vec<(String, Key)>,
+    keys: Keyring,
     attempts: Attempts,
     sessions: Vec<UserSession>,
 }
@@ -2373,97 +2369,9 @@ impl Service {
         records::rewrap(&self.files, attempt, key, &random, COST)
     }
 
-    fn class_key(&self, name: &str, class: u8) -> Result<Key, Failure> {
-        match class {
-            UNLOCKED => Ok(adkos_vault::class_key(self.key(name)?, UNLOCKED)),
-            AFTER_FIRST_UNLOCK => find_key(&self.kept, name).copied().ok_or("locked"),
-            _ => Err("tampered"),
-        }
-    }
-
-    fn store(&mut self, name: &str, item: &str, plain: &[u8], class: u8) -> Result<usize, Failure> {
-        if plain.len() > ITEM {
-            return Err("too large");
-        }
-        let key = self.class_key(name, class)?;
-        let random = self.random::<FILE_RANDOM>()?;
-        let sealed = [
-            &[class][..],
-            &adkos_vault::seal_file(&key, item, &random, plain),
-        ]
-        .concat();
-        self.files
-            .write(&alloc::format!("{ROOT}/{name}/files/{item}"), &sealed)?;
-        Ok(sealed.len())
-    }
-
-    /// Opens an item and returns its class with the text in clear.
-    fn load(&mut self, name: &str, item: &str) -> Result<(u8, Vec<u8>), Failure> {
-        let sealed = self
-            .files
-            .read(&alloc::format!("{ROOT}/{name}/files/{item}"))?;
-        let (&class, sealed) = sealed.split_first().ok_or("tampered")?;
-        let key = self.class_key(name, class)?;
-        let plain = adkos_vault::open_file(&key, item, sealed).ok_or("tampered")?;
-        Ok((class, plain))
-    }
-
-    /// Writes at `offset`, at most the item's size, keeping its class.
-    fn write_at(
-        &mut self,
-        name: &str,
-        item: &str,
-        offset: usize,
-        bytes: &[u8],
-    ) -> Result<usize, Failure> {
-        let (class, mut plain) = self.load(name, item)?;
-        if offset > plain.len() {
-            return Err("past the end");
-        }
-        let end = offset.checked_add(bytes.len()).ok_or("too large")?;
-        plain.resize(plain.len().max(end), 0);
-        plain
-            .get_mut(offset..end)
-            .ok_or("too large")?
-            .copy_from_slice(bytes);
-        self.store(name, item, &plain, class)
-    }
-
-    fn key(&self, name: &str) -> Result<&Key, Failure> {
-        find_key(&self.unlocked, name).ok_or("locked")
-    }
-
-    fn lock(&mut self, name: &str) {
-        wipe(&mut self.unlocked, name);
-    }
-
     fn forget(&mut self, name: &str) {
         self.end_sessions(name);
-        wipe(&mut self.kept, name);
-    }
-
-    /// Fails when account `name` could not be unlocked now, so a step that
-    /// unlocks it fails before it changes anything.
-    fn room_to_unlock(&self, name: &str) -> Result<(), Failure> {
-        let unlocked = self
-            .unlocked
-            .len()
-            .saturating_sub(usize::from(find_key(&self.unlocked, name).is_some()));
-        let known = find_key(&self.kept, name).is_some();
-        if unlocked >= MAX_UNLOCKED || (!known && self.kept.len() >= MAX_UNLOCKED) {
-            return Err("too many unlocked");
-        }
-        Ok(())
-    }
-
-    fn remember(&mut self, name: &str, key: Key) -> Result<(), Failure> {
-        self.room_to_unlock(name)?;
-        self.lock(name);
-        wipe(&mut self.kept, name);
-        let kept = adkos_vault::class_key(&key, AFTER_FIRST_UNLOCK);
-        self.kept.push((String::from(name), kept));
-        self.unlocked.push((String::from(name), key));
-        Ok(())
+        self.keys.forget(name);
     }
 
     /// Creates account `name`, locked; answers its recovery code and its key.
@@ -2509,7 +2417,7 @@ impl Service {
             });
         }
         self.check(name, code, machine, Record::Pending)?;
-        self.room_to_unlock(name)?;
+        self.keys.room_for(name)?;
         let claimed = self.new_key(name, password, machine)?;
         self.files.remove(&path(name, Record::Pending.file()))?;
         Ok(claimed)
@@ -2654,7 +2562,7 @@ impl Service {
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
                 let key = self.check(name, recover.code.0, &machine, Record::Recovery)?;
-                self.room_to_unlock(name)?;
+                self.keys.room_for(name)?;
                 self.bind(name, recover.new.0, recover.code.0, &machine, &key)?;
                 self.open_session(name, key).map(Answer::Session)
             }
@@ -2693,44 +2601,48 @@ impl Service {
             Request::Write(write) => write.item.0,
             _ => return Err("bad request"),
         };
-        if !valid(item) {
-            return Err("bad name");
-        }
+        let at = (name, item);
         match request {
             Request::Erase(_) => {
-                self.key(name)?;
-                let path = alloc::format!("{ROOT}/{name}/files/{item}");
+                let path = items::path(name, item)?;
+                self.keys.key(name)?;
                 Files::check(file::remove(self.files.0, &path))?;
                 Ok(Answer::Done)
             }
             Request::Set(set) => self
-                .store(name, item, set.text.0.as_bytes(), UNLOCKED)
+                .store(at, (set.text.0.as_bytes(), UNLOCKED))
                 .map(Answer::Sealed),
             Request::Keep(keep) => self
-                .store(name, item, keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK)
+                .store(at, (keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK))
                 .map(Answer::Sealed),
             Request::Write(write) => {
-                let offset = usize::try_from(write.offset).map_err(|_| "past the end")?;
-                self.write_at(name, item, offset, write.text.0.as_bytes())
-                    .map(Answer::Sealed)
+                let offset = usize::try_from(write.offset).map_err(|_| items::PAST_THE_END)?;
+                let random = self.random()?;
+                items::write_at(
+                    &self.files,
+                    &self.keys,
+                    at,
+                    (offset, write.text.0.as_bytes()),
+                    &random,
+                )
+                .map(Answer::Sealed)
             }
-            _ => {
-                let (_, plain) = self.load(name, item)?;
-                if plain.len() > ITEM {
-                    return Err("too large");
-                }
-                Ok(Answer::Data(plain))
-            }
+            _ => items::load(&self.files, &self.keys, at).map(|(_, text)| Answer::Data(text)),
         }
+    }
+
+    fn store(&mut self, at: (&str, &str), text: (&[u8], u8)) -> Result<usize, Failure> {
+        let random = self.random()?;
+        items::store(&self.files, &self.keys, at, text, &random)
     }
 
     /// Unlocks account `name` with `key` and answers the far end of a new
     /// session channel for it. A session the account already had ends.
     fn open_session(&mut self, name: &str, key: Key) -> Result<u64, Failure> {
         self.end_sessions(name);
-        self.remember(name, key)?;
+        self.keys.unlock(name, key)?;
         let Ok((near, far)) = channel() else {
-            self.lock(name);
+            self.keys.lock(name);
             return Err("no memory");
         };
         self.sessions.push(UserSession {
@@ -2754,7 +2666,7 @@ impl Service {
         let session = self.sessions.remove(at);
         let _ = close(session.channel);
         if !self.sessions.iter().any(|other| other.name == session.name) {
-            self.lock(&session.name);
+            self.keys.lock(&session.name);
         }
     }
 
@@ -2767,7 +2679,7 @@ impl Service {
             }
             !ended
         });
-        self.lock(name);
+        self.keys.lock(name);
     }
 }
 
@@ -2928,20 +2840,6 @@ fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> 
     } else {
         Err("tampered")
     }
-}
-
-fn find_key<'a>(keys: &'a [(String, Key)], name: &str) -> Option<&'a Key> {
-    keys.iter()
-        .find(|entry| entry.0 == name)
-        .map(|entry| &entry.1)
-}
-
-fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
-    for entry in keys.iter_mut().filter(|entry| entry.0 == name) {
-        entry.1.fill(0);
-        core::hint::black_box(&entry.1);
-    }
-    keys.retain(|entry| entry.0 != name);
 }
 
 /// The Secure Boot key's auth value, derived from the volume key.
@@ -3225,8 +3123,7 @@ fn main(tpm: u64) -> u64 {
         release_lags: false,
         disk: Disk::Failed,
         disk_attempts: DiskAttempts::default(),
-        unlocked: Vec::new(),
-        kept: Vec::new(),
+        keys: Keyring::default(),
         attempts: Attempts::new(clock()),
         sessions: Vec::new(),
     };
