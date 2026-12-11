@@ -752,17 +752,62 @@ fn messages_over_one_page_are_refused() {
     assert_eq!(system.processes[&A].messages, QUOTA.messages);
 }
 
+/// Connects `A` to `B` on one more channel and returns `A`'s handle.
+fn connect_again(system: &mut System) -> u64 {
+    let [a, b] = system.channel();
+    let both = Rights::READ.with(Rights::WRITE);
+    system.grant(B, b, both).unwrap();
+    system.grant(A, a, both).unwrap()
+}
+
+fn send_byte(system: &mut System, user: &mut User, handle: u64) -> u64 {
+    call(system, user, A, call::SEND, [handle, 0x2000, 1, NO_HANDLE])
+}
+
 #[test]
-fn full_queues_push_back() {
+fn a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels() {
     let (mut system, mut user) = connected();
-    for _ in 0..QUOTA.messages {
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+    }
+    assert_eq!(
+        send_byte(&mut system, &mut user, 1),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(
+        system.processes[&A].messages,
+        QUOTA.messages - CHANNEL_DEPTH as u64
+    );
+    let other = connect_again(&mut system);
+    assert_eq!(send_byte(&mut system, &mut user, other), 1);
+    let received = call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x3000, 16, 0x4000],
+    );
+    assert_eq!(received, 1);
+    assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+}
+
+#[test]
+fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
+    const C: u32 = 9;
+    let (mut system, mut user) = connected();
+    assert!(system.create(C, QUOTA));
+    let Some((object, _)) = system.processes[&A].handles.get(1) else {
+        panic!("A holds its end");
+    };
+    let flooder = system.grant(C, object, Rights::WRITE).unwrap();
+    for _ in 0..CHANNEL_DEPTH {
         assert_eq!(
             call(
                 &mut system,
                 &mut user,
-                A,
+                C,
                 call::SEND,
-                [1, 0x2000, 1, NO_HANDLE]
+                [flooder, 0x2000, 1, NO_HANDLE]
             ),
             1
         );
@@ -771,10 +816,31 @@ fn full_queues_push_back() {
         call(
             &mut system,
             &mut user,
-            A,
+            C,
             call::SEND,
-            [1, 0x2000, 1, NO_HANDLE]
+            [flooder, 0x2000, 1, NO_HANDLE]
         ),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+}
+
+#[test]
+fn a_sender_out_of_quota_is_pushed_back_on_every_channel() {
+    let (mut system, mut user) = connected();
+    let mut handles = vec![1];
+    let mut sent = 0;
+    while sent < QUOTA.messages {
+        let handle = *handles.last().unwrap();
+        if send_byte(&mut system, &mut user, handle) == 1 {
+            sent += 1;
+        } else {
+            handles.push(connect_again(&mut system));
+        }
+    }
+    let fresh = connect_again(&mut system);
+    assert_eq!(
+        send_byte(&mut system, &mut user, fresh),
         Error::WouldBlock.code()
     );
 }
