@@ -16,6 +16,8 @@
 
 extern crate alloc;
 
+use libcrux_secrets::Zeroize;
+
 mod aes;
 mod argon2;
 mod blake2b;
@@ -37,7 +39,9 @@ pub const TAG: usize = 32;
 #[must_use]
 pub fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
     let mut tag = [0; 64];
-    libcrux_hmac::hmac_sha2_512(&mut tag, key, &parts.concat());
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_512(&mut tag, key, data);
+    });
     tag
 }
 
@@ -45,7 +49,9 @@ pub fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
 #[must_use]
 pub fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; 48] {
     let mut tag = [0; 48];
-    libcrux_hmac::hmac_sha2_384(&mut tag, key, &parts.concat());
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_384(&mut tag, key, data);
+    });
     tag
 }
 
@@ -53,8 +59,18 @@ pub fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; 48] {
 #[must_use]
 pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut tag = [0; 32];
-    libcrux_hmac::hmac_sha2_256(&mut tag, key, &parts.concat());
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_256(&mut tag, key, data);
+    });
     tag
+}
+
+/// Runs `use_data` on `parts` joined, then wipes the copy, which may hold a
+/// secret.
+fn with_joined(parts: &[&[u8]], use_data: impl FnOnce(&[u8])) {
+    let mut joined = parts.concat();
+    use_data(&joined);
+    joined.as_mut_slice().zeroize();
 }
 
 /// HKDF-SHA512 (RFC 5869) of `secret` under `salt` and `info`, 64 bytes

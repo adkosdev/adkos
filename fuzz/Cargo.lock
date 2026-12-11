@@ -17,6 +17,7 @@ dependencies = [
  "adkos-sign",
  "libcrux-blake2",
  "libcrux-hmac",
+ "libcrux-secrets",
  "libcrux-sha2",
 ]
 

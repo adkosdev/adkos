@@ -1541,7 +1541,7 @@ lane), P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
 BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
-built on them ([audited code](dependencies.md)). Its tests check the published
+from `libcrux-hmac` ([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its
