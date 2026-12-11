@@ -22,6 +22,22 @@ const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
+/// Whether system calls count the cycles they wait for and hold
+/// [`SYSTEM`], which a `selftest` boot turns on for its report.
+pub static TIME_LOCK: AtomicBool = AtomicBool::new(false);
+static LOCK_TIMES: adkos_kernel::LockTimes = adkos_kernel::LockTimes::new();
+
+/// The calls counted since the last call, and how their cycles spread;
+/// `None` unless [`TIME_LOCK`] is on.
+pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
+    TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
+}
+
+/// Adds a call that asked for the lock at `asked`, got it at `got` and let
+/// it go at `released`, in cycles.
+fn count_lock(asked: u64, got: u64, released: u64) {
+    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
+}
 
 struct Access<'a> {
     space: &'a mut AddressSpace,
@@ -509,16 +525,22 @@ pub extern "sysv64" fn dispatch(
         output: String::new(),
     };
     loop {
-        let (outcome, wakes) = {
+        let timed = TIME_LOCK.load(Ordering::Relaxed);
+        let asked = if timed { arch::timestamp() } else { 0 };
+        let (outcome, wakes, got) = {
             let mut system = SYSTEM.lock();
+            let got = if timed { arch::timestamp() } else { 0 };
             let outcome = system.syscall(
                 session.id,
                 &mut access,
                 number,
                 [first, second, third, fourth],
             );
-            (outcome, Events::take(&mut system))
+            (outcome, Events::take(&mut system), got)
         };
+        if timed {
+            count_lock(asked, got, arch::timestamp());
+        }
         wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();

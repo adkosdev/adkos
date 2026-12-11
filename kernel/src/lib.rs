@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod cores;
+mod lock_times;
 mod memory;
 pub mod pci;
 pub mod process;
@@ -23,6 +24,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -95,6 +97,13 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
+    /// How many times system calls took the lock on the process table since
+    /// the last call (a call that blocks takes it again when it wakes) and
+    /// how the cycles they spent waiting for and holding it spread, when
+    /// this boot times them; `None` otherwise.
+    fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+        None
+    }
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
@@ -223,16 +232,19 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
             report(platform, "threads", threads)?;
             stage.done(platform, "threads")?;
-            let user = check_user(platform, boot.initrd, deadline)
+            let timed = if selftest { TIMED_ROUND_TRIPS } else { 0 };
+            let user = check_user(platform, boot.initrd, deadline, timed)
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
+            log_lock_cycles(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
+                log_lock_cycles(platform, "stress")?;
             }
             match start_drivers(platform, &boot, mode) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
@@ -509,6 +521,15 @@ enum UserCheckError {
     SameLayout,
 }
 
+/// Logs the lock cycles of the calls made during `stage`, when the platform
+/// times them.
+fn log_lock_cycles(platform: &mut impl Platform, stage: &str) -> fmt::Result {
+    match platform.take_lock_cycles() {
+        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Expected {
     Exit,
@@ -572,6 +593,9 @@ const SERVICE: process::Quota = process::Quota {
     programs: 64,
 };
 const PING: u32 = 5;
+/// How many round trips `ping` times after its checked ones in a `selftest`
+/// boot, for the report's `ipc-rtt-ns`.
+const TIMED_ROUND_TRIPS: u64 = 1_000;
 const PONG: u32 = 6;
 
 impl Expected {
@@ -803,8 +827,9 @@ fn start_drivers(
         base_slot,
         ..
     } = *boot;
+    let present = pci::enumerate(platform, true);
+    log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
-    log_functions(platform, &functions);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
@@ -934,8 +959,10 @@ fn grant_hardware(
     }
 }
 
-/// One line per PCI function: its address, vendor and device ids and class,
-/// so a boot log says which devices the machine has.
+/// One line per PCI function, with its address, vendor and device ids and
+/// class, so a boot log says which devices the machine has: those past a gap
+/// in a device's functions too, though no disk or network driver is offered
+/// them yet.
 fn log_functions(platform: &mut impl Platform, functions: &[process::Pci]) {
     for pci in functions {
         let (address, vendor, id, class) = (Address(pci), pci.vendor, pci.id, pci.class);
@@ -1478,6 +1505,7 @@ fn check_user(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     timeout: u64,
+    timed: u64,
 ) -> Result<usize, UserCheckError> {
     let files = adkos_initrd::files(initrd)
         .collect::<Result<Vec<_>, _>>()
@@ -1505,7 +1533,11 @@ fn check_user(
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
         system.set_testing(true);
     });
-    let runs = run_user(platform, &PROCESSES, images, timeout)?;
+    let processes = PROCESSES.map(|(id, name, argument, expected)| {
+        let argument = if id == PING { timed } else { argument };
+        (id, name, argument, expected)
+    });
+    let runs = run_user(platform, &processes, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
             .skip(index.saturating_add(1))
@@ -2235,6 +2267,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_selftest_boot_asks_ping_to_time_round_trips() {
+        let ping = |command_line| {
+            let mut platform = FakePlatform::new();
+            boot(&mut platform, command_line).unwrap();
+            platform.launched.into_iter().find(|entry| entry.0 == PING)
+        };
+        assert_eq!(ping("selftest"), Some((PING, TIMED_ROUND_TRIPS)));
+        assert_eq!(ping(""), Some((PING, 0)));
+    }
+
+    #[test]
     fn the_keyboard_and_serial_lines_go_to_input_through_the_io_apic() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();
@@ -2355,7 +2398,7 @@ mod tests {
         let check = |flaw| {
             let mut platform = FakePlatform::new();
             platform.user_flaw = flaw;
-            check_user(&mut platform, initrd(), 10)
+            check_user(&mut platform, initrd(), 10, 0)
         };
         assert_eq!(check(None).unwrap(), 6);
         assert!(matches!(
@@ -2381,7 +2424,7 @@ mod tests {
         let mut platform = FakePlatform::new();
         let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
         assert!(matches!(
-            check_user(&mut platform, missing, 10),
+            check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
         ));
     }
@@ -3018,6 +3061,36 @@ mod tests {
                 .console
                 .contains("adkos: driver display process=7\n")
         );
+    }
+
+    #[test]
+    fn the_boot_log_lists_functions_past_a_gap() {
+        let mut platform = FakePlatform::new();
+        platform.config.insert(0x8000_0000 | 3 << 11, 0x1485_1022);
+        platform.config.insert(0x8000_000c | 3 << 11, 0x0080_0000);
+        platform
+            .config
+            .insert(0x8000_0000 | 3 << 11 | 3 << 8, 0x15e0_1022);
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&[])),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        };
+        let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
+        assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
+        assert!(platform.console.contains("adkos: pci 00:03.3 1022:15e0"));
     }
 
     #[test]

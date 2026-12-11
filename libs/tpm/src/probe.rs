@@ -118,7 +118,7 @@ pub fn describe(answers: &[Option<Vec<u8>>; 4]) -> Vec<(&'static str, String)> {
     {
         let version = [first >> 16, first & 0xffff, second >> 16, second & 0xffff];
         let [major, minor, build, patch] = version;
-        fields.push(("firmware", format!("{major}.{minor}.{build}.{patch}")));
+        fields.push(("firmware", format!("{major}.{minor} build {build}.{patch}")));
     }
     if let Some(&[counter, max, interval, recovery]) = lockout
         .and_then(|answer| property_values(answer, LOCKOUT_COUNTER))

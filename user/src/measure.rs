@@ -1,0 +1,53 @@
+//! Short measurements for test mode's report: how long an operation takes,
+//! as the fastest, mean, 99th percentile and slowest of many tries and how
+//! often a try was slow ([`Spread`]), timed with the CPU's cycle counter and
+//! converted to nanoseconds with its rate against the system clock. The
+//! figures compare versions on one machine; test mode relaxes some rules,
+//! so they are never published.
+
+use alloc::vec::Vec;
+
+pub use adkos_report::{MOST_SHOWN, SLOW_TIMES, Spread};
+
+use crate::{arch, clock, yield_now};
+
+/// How long, in milliseconds of the system clock, the counter's rate is
+/// measured over.
+pub const CALIBRATION_MS: u64 = 100;
+
+/// How many cycles the CPU's counter counts a microsecond, measured over
+/// [`CALIBRATION_MS`] of the system clock from one of its ticks to another;
+/// `None` without a counter or with one slower than a cycle a microsecond.
+#[must_use]
+pub fn cycles_per_microsecond() -> Option<u64> {
+    let first = next_tick(clock());
+    let start = arch::cycles()?;
+    let last = next_tick(first.saturating_add(CALIBRATION_MS).saturating_sub(1));
+    let counted = arch::cycles()?.saturating_sub(start);
+    let microseconds = last.saturating_sub(first).saturating_mul(1000);
+    counted.checked_div(microseconds).filter(|&rate| rate > 0)
+}
+
+/// The first system clock reading after `after`.
+fn next_tick(after: u64) -> u64 {
+    loop {
+        let now = clock();
+        if now > after {
+            return now;
+        }
+        yield_now();
+    }
+}
+
+/// Runs `operation` `tries` times and gives the spread of how many
+/// counter cycles each took, keeping `tries` samples on the heap; `None`
+/// without a counter or with no tries.
+pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
+    let mut samples = Vec::with_capacity(tries);
+    for _ in 0..tries {
+        let start = arch::cycles()?;
+        operation();
+        samples.push(arch::cycles()?.saturating_sub(start));
+    }
+    Spread::of(&mut samples)
+}

@@ -152,6 +152,28 @@ pub fn set_mode(path: &Path, mode: installed::Mode) -> Result {
     Ok(())
 }
 
+/// Replaces the volume header of the installed disk at `path` with what
+/// `change` makes of it, as someone with the disk in hand could: the
+/// header area's older copy takes it at the next generation.
+pub fn change_volume_header(path: &Path, change: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result {
+    use adkos_vault::area;
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
+    let mut start = vec![0; area::SECTORS * area::SECTOR];
+    if !disk.read(data.first, &mut start) {
+        return Err("cannot read the volume header".into());
+    }
+    let newest = area::newest(&start).ok_or("no volume header")?;
+    let (sector, copy) = area::replace(&newest, &change(newest.header)?).ok_or("bad header")?;
+    let block = data.first + u64::try_from(sector * area::SECTOR / BLOCK)?;
+    if !disk.write(block, &copy) {
+        return Err("cannot write the volume header".into());
+    }
+    Ok(())
+}
+
 /// Writes the ESP image of `esp` again into the installed disk at `path`,
 /// keeping everything else, so that a kept disk boots the loader and options
 /// `esp` holds now, as a machine with the ESP drive did.

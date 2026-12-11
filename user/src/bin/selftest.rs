@@ -31,10 +31,10 @@ use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault, Marks};
-use adkos_user::tpm;
 use adkos_user::{
     ARCH, Error, MAX_MESSAGE, clock, entropy, read_record, screen, send, sleep, write,
 };
+use adkos_user::{measure, tpm};
 
 adkos_user::entry!(main);
 
@@ -185,8 +185,17 @@ fn summary(
         let _ = summary.field(key, value);
     }
     let log = String::from_utf8_lossy(log);
+    add(
+        &mut summary,
+        Section::Proofs,
+        adkos_report::proofs(&log, &tpm),
+    );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
-    add(&mut summary, Section::Timing, adkos_report::timing(&log));
+    let timing = adkos_report::timing(&log)
+        .into_iter()
+        .chain(adkos_report::round_trips(&log))
+        .chain(measure());
+    add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
     add(
@@ -223,7 +232,8 @@ fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
 /// from handle `first`, answers to the report's questions, and whether the
 /// event log at handle `event_log` replays to its PCRs 0 to 7, with the
 /// values of those PCRs, kept only to mark the report; nothing without a
-/// TPM or when it cannot be reached.
+/// TPM. When the TPM cannot be opened or answers no question,
+/// `unreachable` says at which step it failed.
 fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {
     if tpm::handle_count(argument) == 0 {
         return (Vec::new(), None);
@@ -233,16 +243,30 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
         command: first.saturating_add(1),
         response: first.saturating_add(2),
     };
-    let Ok(mut tpm) = tpm::ReadOnly::open(argument, handles) else {
-        return (Vec::new(), None);
+    let log = read_all(event_log).unwrap_or_default();
+    let mut tpm = match tpm::ReadOnly::open(argument, handles) {
+        Ok(tpm) => tpm,
+        Err(step) => return (unreachable(step, &log), None),
     };
-    let answers = probe::questions().map(|question| tpm.read(&question).ok());
-    let mut fields = probe::describe(&answers);
+    let answers = probe::questions().map(|question| tpm.read(&question));
+    if let [Err(step), ..] = &answers
+        && answers.iter().all(Result::is_err)
+    {
+        return (unreachable(step, &log), None);
+    }
+    let mut fields = probe::describe(&answers.map(Result::ok));
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
-    let log = read_all(event_log).unwrap_or_default();
     fields.extend(replay_fields(&log, pcrs.as_ref()));
     (fields, pcrs)
+}
+
+/// The fields of a TPM that failed at `step`, with what the event `log`
+/// says without the TPM's PCRs to check it against.
+fn unreachable(step: &str, log: &[u8]) -> Fields {
+    let mut fields = Vec::from([("unreachable", String::from(step))]);
+    fields.extend(replay_fields(log, None));
+    fields
 }
 
 /// Whether there is an event `log`, how many entries extend a register,
@@ -273,6 +297,24 @@ fn replay_fields(
         ("events", format!("{}", replayed.events)),
         ("replay", outcome),
     ])
+}
+
+/// How many times each measurement runs its operation.
+const TRIES: usize = 10_000;
+
+/// The cycle counter's rate and how long an empty system call takes, in
+/// nanoseconds; nothing on an architecture without a counter.
+fn measure() -> Fields {
+    let Some(rate) = measure::cycles_per_microsecond() else {
+        return Vec::new();
+    };
+    let mut fields = Vec::from([("cycles-per-us", format!("{rate}"))]);
+    if let Some(syscall) = measure::cycles_of(TRIES, || {
+        core::hint::black_box(adkos_user::version());
+    }) {
+        fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
+    }
+    fields
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the

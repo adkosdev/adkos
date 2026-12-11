@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 mod cpu;
 mod devices;
 mod display;
+mod proofs;
+mod spread;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -28,7 +30,9 @@ mod verdict;
 pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
-pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, timing};
+pub use proofs::{PROOF_KEYS, proofs};
+pub use spread::{MOST_SHOWN, SLOW_TIMES, Spread};
+pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
 pub use usb::usb;
 pub use verdict::{VERDICT_KEYS, verdict};
@@ -86,11 +90,15 @@ pub enum Section {
     /// of the `strict` and `no-iommu` install modes, and how to fix each one
     /// it misses.
     Verdict,
+    /// The keys of `PROOF_KEYS`: how each guarantee was checked on this
+    /// boot, by an attack, a computation, only a reading, or not at all.
+    Proofs,
     /// The keys of `CPU_KEYS`: the processor's vendor, model, microcode and
     /// what it offers.
     Cpu,
-    /// The keys of `TIMING_KEYS`: the clock, the timer's rate and how long
-    /// each boot stage took.
+    /// The keys of `TIMING_KEYS`: the clock, the timer's rate, how long
+    /// each boot stage took and what `selftest` measures with the cycle
+    /// counter.
     Timing,
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
@@ -119,6 +127,7 @@ impl Section {
             Self::Checks => "checks",
             Self::Totals => "totals",
             Self::Verdict => "verdict",
+            Self::Proofs => "proofs",
             Self::Cpu => "cpu",
             Self::Timing => "timing",
             Self::Memory => "memory",
@@ -139,6 +148,7 @@ impl Section {
             Self::Header => HEADER_KEYS.contains(&key),
             Self::Totals => TOTALS_KEYS.contains(&key),
             Self::Verdict => VERDICT_KEYS.contains(&key),
+            Self::Proofs => PROOF_KEYS.contains(&key),
             Self::Cpu => CPU_KEYS.contains(&key),
             Self::Timing => TIMING_KEYS.contains(&key),
             Self::Memory => MEMORY_KEYS.contains(&key),
@@ -356,7 +366,8 @@ pub const SLOWER_PERCENT: u64 = 25;
 
 impl Change<'_> {
     /// Whether the change is a regression: a check that was `ok` and no
-    /// longer is, an install mode the verdict no longer allows, more failed
+    /// longer is, an install mode the verdict no longer allows, a guarantee
+    /// a boot proved that a later one left untested, more failed
     /// checks, or a time in milliseconds (a key
     /// ending in `-ms`) or the memory the base uses (`base-used-kib`) more
     /// than `SLOWER_PERCENT` larger.
@@ -365,7 +376,15 @@ impl Change<'_> {
         let number = |value: Option<&str>| value.and_then(|value| value.parse::<u64>().ok());
         match (self.section, number(self.before), number(self.after)) {
             ("checks", _, _) => self.before == Some("ok") && self.after != Some("ok"),
+            ("verdict", _, _) if self.key == "dma-refused" => self.before.is_none(),
             ("verdict", _, _) => self.before == Some("yes") && self.after == Some("no"),
+            ("proofs", _, _) => {
+                self.after
+                    .is_some_and(|after| after.starts_with("untested"))
+                    && self
+                        .before
+                        .is_some_and(|before| !before.starts_with("untested"))
+            }
             ("totals", Some(before), Some(after)) if self.key == "failed" => after > before,
             (_, Some(before), Some(after))
                 if self.key.ends_with("-ms") || self.key == "base-used-kib" =>

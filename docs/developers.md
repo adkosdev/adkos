@@ -13,7 +13,7 @@ on a production or kiosk profile.
 
 ## The flow
 
-1. **Create**: `adk new calculator --template app` writes a cargo project that
+1. **Create**: `cargo adkos new calculator --template app` writes a cargo project that
    depends on `adkos-user` and `adkos-proto`, with a manifest that needs only
    what the template uses (`screen` and `input`) and `min_level` set to the
    newest released level.
@@ -24,21 +24,21 @@ on a production or kiosk profile.
    ([item 28](roadmap.md#on-top-of-the-base)). The SDK generated from
    the IDL exposes only what exists at `min_level`, because every item carries
    its `@since`, so a call that is too new does not compile.
-3. **Test**: `adk test` runs the unit tests on the host (under Miri too when a
+3. **Test**: `cargo adkos test` runs the unit tests on the host (under Miri too when a
    crate has `unsafe`), then the capsule in the host simulator, then in QEMU on
    the real base at every level between `min_level` and `target_level`.
-4. **Run**: `adk run` starts it in the simulator or, with `--qemu`, in QEMU
+4. **Run**: `cargo adkos run` starts it in the simulator or, with `--qemu`, in QEMU
    with the real base, and reloads it on every save.
-5. **Publish**: `adk sign` builds the package (blobs by hash, the manifest and
+5. **Publish**: `cargo adkos sign` builds the package (blobs by hash, the manifest and
    its levels) and signs it with the developer's key; the source adds its
    signature, publishes it in the transparency log and rolls it out in waves.
-   Anyone can run a source of their own: `adk` publishes its signed index and
+   Anyone can run a source of their own: `cargo adkos` publishes its signed index and
    packages to any OCI registry and writes the source file that people open
    to add it ([sources](capsules.md#profiles)).
 6. **The user** installs it; an update that needs more than the installed
    version asks through the trusted path.
 
-`adk` stays one minimal tool on cargo, as FOUNDATIONS says: every command is a
+`cargo adkos` stays one minimal tool on cargo, as FOUNDATIONS says: every command is a
 thin layer over `cargo` and the tools below, with no build system of its own.
 
 ## Priorities
@@ -62,16 +62,16 @@ ordinary host process and serves its routed protocols in the same process.
   refusals. A screen surface is a host window; input comes from it only while
   it has focus.
 - **What it does not cover**: drivers, timing, memory pressure and anything
-  that needs the kernel. `adk test` always ends in QEMU, and a package is
+  that needs the kernel. `cargo adkos test` always ends in QEMU, and a package is
   never signed from a result of the simulator alone.
 
 ### 2. Errors that say what to do
 
-- **At build time**: `adk build` compares the protocols the code links from
+- **At build time**: `cargo adkos build` compares the protocols the code links from
   `adkos-proto` with the manifest's needs and names the exact line to add or
   remove, as Tauri does with its capability files. A need the code never uses
   is a warning, because least privilege also means asking for less.
-- **Against a profile**: `adk check --profile <file>` resolves the routes as
+- **Against a profile**: `cargo adkos check --profile <file>` resolves the routes as
   the session would and names any need the profile leaves unrouted, as
   Fuchsia's `scrutiny` checks routes before a build ships.
 - **At run time**: opening a protocol the profile did not route fails because
@@ -82,11 +82,11 @@ ordinary host process and serves its routed protocols in the same process.
 
 ### 3. Templates
 
-`adk new --template` with `app` (graphical), `cli` (a program for the shell),
+`cargo adkos new --template` with `app` (graphical), `cli` (a program for the shell),
 `service`, `driver` and `kiosk`
 (one capsule and its profile). Each comes with the smallest manifest that
 works, unit tests, a simulator test, a QEMU scenario, a CI workflow that runs
-`adk test` on every supported level, and a `.gitignore` that keeps keys out.
+`cargo adkos test` on every supported level, and a `.gitignore` that keeps keys out.
 Roadmap item 14 ships only the `service` template at first, without the
 simulator test, and says when the others come.
 The driver template targets a device class from `idl/` and runs against a
@@ -94,14 +94,14 @@ virtio device in QEMU, since the simulator has no hardware.
 
 ## Later
 
-4. **Reload on save**: `adk run` rebuilds on save and replaces the running
+4. **Reload on save**: `cargo adkos run` rebuilds on save and replaces the running
    capsule. Before stopping it, the capsule is asked to save its state, as the
    mobile lifecycle already requires, and the new build restores it, which
    Flutter's hot restart does not; every reload therefore exercises the restore
    path the app needs anyway. A reload that changes the manifest stops and asks
    again.
-5. **Debugging**: `adk debug` attaches gdb to QEMU's stub with the capsule's
-   symbols. `adk log` reads the capsule's own logs. `adk trace` shows the IDL
+5. **Debugging**: `cargo adkos debug` attaches gdb to QEMU's stub with the capsule's
+   symbols. `cargo adkos log` reads the capsule's own logs. `cargo adkos trace` shows the IDL
    messages on the capsule's own channels, decoded by level, as `ffx` and
    Android Studio show their traces. Tracing is a capability of the
    development profile and covers only the developer's capsule, never another
@@ -109,17 +109,17 @@ virtio device in QEMU, since the simulator has no hardware.
 6. **Documentation from the IDL**: every protocol, method and field rendered
    with its `@since` level and its examples, which compile as tests, so an
    example never goes stale.
-7. **Developer key in one command**: `adk key new` creates the hybrid key
+7. **Developer key in one command**: `cargo adkos key new` creates the hybrid key
    (ML-DSA-65 + Ed25519) and stores it in the host's key store, or in a hardware
    key where it supports both algorithms, never in the project;
-   `adk key rotate` signs the new key with the old one, the lineage of
+   `cargo adkos key rotate` signs the new key with the old one, the lineage of
    [updates](updates.md#for-developers).
 
 ## Development profile
 
 Reloading, tracing, detailed errors and installing unpublished builds on a
 machine need it, and it changes nothing for other profiles. The QEMU tests of
-`adk test` need none of it: they boot the profile under test, a kiosk profile
+`cargo adkos test` need none of it: they boot the profile under test, a kiosk profile
 included, unchanged and without development features, on a throwaway image
 with its own test owner key and a test source that signs the build like a real
 one. Those test keys exist only in that image.

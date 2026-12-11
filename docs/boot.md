@@ -37,7 +37,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    virtualization off and which VMX controls may be set (`msr=none` under a
    hypervisor, whose values would not be the hardware's). No register that
    differs between two units of one model is logged. It also lists every PCI
-   function it finds with its vendor and device ids and class (`adkos: pci
+   function it finds, those past a gap in a device's functions included,
+   with its vendor and device ids and class (`adkos: pci
    <bus>:<device>.<function> <vendor>:<device> class=<class>`). It also says
    whether the firmware enforced Secure Boot (`adkos: secure-boot
    on|off|unknown`, from the state the loader hands over),
@@ -466,11 +467,30 @@ them, never from a line a program wrote. `[checks]` gives each check as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
 the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
 `adkos: tpm` lines, and whether the TPM answered that the firmware started
-it. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
+it. These are settings the kernel reports, not proof that they protect:
+`strict=yes` says the machine meets the minimums, and `[proofs]` says what
+this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
-at most. A CPU without no-execute pages or whose microcode leaves the
-kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
-the verdict and the fixes on the screen. `[cpu]` decodes the kernel's `adkos: processor` line
+at most. When the IOMMU misses nothing, `dma-refused` then names the
+devices that only test mode gave DMA, as they share an IOMMU group with
+other devices: `strict` keeps the machine safe by leaving them without
+DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
+mode for` lines, the first ones within 23 bytes, then a count of the rest;
+a comparison counts it as worse when it appears). A CPU without no-execute
+pages or whose microcode leaves the kernel open never gets a verdict: the loader or the kernel stops first. `selftest` also shows
+the verdict and the fixes on the screen. `[proofs]` says how this boot checked each guarantee, as
+`attack:`, `computed:`, `read:` or `untested:` followed by what it covers
+(`adkos_report::proofs`): `memory` is an attack when the kernel's own
+`user-mode` check passed, as its `fault` programs try to read the kernel,
+run a privileged instruction and write their own code, and its
+`page-tables` check passed too; `dma`
+counts the USB controllers whose driver saw the IOMMU block the DMA it was
+told to make outside its memory, the only driver that tries one yet;
+`boot-log` is computed when the TPM event log replays to the PCRs, and
+otherwise gives the `replay` or `event-log` value that stopped it;
+`interrupts` and `cpu` are only read, since no forged interrupt is sent and
+no speculative leak is tried. A comparison counts a guarantee a boot proved
+and a later one left untested as worse. `[cpu]` decodes the kernel's `adkos: processor` line
 (`adkos_report::cpu`) into `vendor` (`intel`, `amd`, `hygon` or `other`),
 `family`, `model`, `stepping` and `microcode` in hexadecimal, `features`
 (such as `x2apic`, `invariant-tsc`, `aes-ni`, `avx2`, `la57`),
@@ -482,14 +502,44 @@ architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
-`drivers-ms`), and `[memory]` the `usable-kib`, `above-4g-kib`,
+`drivers-ms`), how many time stamp counter cycles each barrier against
+speculation takes, over 1,001 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p99:..,max:..,slow:..%`
+form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
+`verw-cycles`; `cr3-cycles`, reloading the current root, which empties
+the TLB but for global pages, without the misses that follow;
+`bhi-cycles`, the branch history clear; left out on an architecture other
+than x86-64), how many times system calls took the lock on the process
+table in the user-mode check (`user-mode-calls`; a call that blocks takes
+it again when it wakes) and how the cycles each time waited for and held
+it spread, in the same form, there and in the stress check
+(`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
+`stress-lock-hold`, `none` without calls; the kernel counts them only in a
+`selftest` boot, and keeps the times of the first 1,024 calls of each
+check), then what `selftest` measures with
+the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
+counter; left out on an architecture without one): the counter's rate against the system clock
+over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
+the same kernel entry every program uses, timed 10,000 times, as
+`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
+try, the mean, the 99th percentile and the slowest, then the share of tries
+that took more than twice the median, so the report shows whether the
+slowest is rare or common (each time at most 999999999999). It also gives
+`ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
+`ping`, after its three checked pings to `pong` in the user-mode check, to
+time 1,000 more round trips through their channel, each an encoded `echo`
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
+the one program line `[timing]` reads, by `ping`'s fixed process id. The
+figures compare versions on one machine, and are rough on a CPU without
+`invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
+`usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
 usable memory less the free memory: the frames the kernel took for its
 heap and tables, those the boot checks left in use, the frame map and the
 first MiB, which is never handed out, but not the kernel's image nor the
 loader's memory, which are not usable memory, nor the drivers and services
 (`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
-lines alone). `[devices]` gives each PCI function the
+lines alone, except `ping`'s round trips). `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
@@ -510,8 +560,11 @@ and how long drawing took, `paint-ms`, `redraw-ms` and `scroll-16-ms`
 ([Drivers in user space](#drivers-in-user-space); `adkos_report::display`), from the lines of the
 process the kernel names as `display` alone. `[tpm]` gives the
 `interface` from the kernel's `adkos: tpm interface=` line and, when the
-kernel kept a TPM, what `selftest` asks it: whether the firmware started it
-(`started=yes|no`), its `vendor` and `firmware` version, its dictionary
+kernel kept a TPM, `unreachable` with the step at which `selftest` failed
+to open it or got no answer to any question (such as `locality`, `buffer`,
+`not ready` or `no answer`), or else what `selftest` asks it: whether the firmware started it
+(`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
+which the address filter does not take for an IPv4 address), its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
 `lockout-recovery-s`, and the PCR `banks` it allocates
 (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
@@ -1511,7 +1564,12 @@ page lies outside the memory map or in memory it marks reserved or ACPI
 non-volatile, never memory the kernel or the firmware's runtime services
 use, and clear of the kernel's own registers and the framebuffer; a
 standard CRB's buffers must stay in its register page, which `users` checks
-after taking its locality. Such a TPM is not started with the ACPI `_DSM` method, which
+after taking its locality. A standard CRB's locality counts as taken when
+its status register says granted, or when its state register is valid and
+shows locality 0 assigned and active, which is all some firmware TPMs
+show; otherwise opening it fails as `locality-invalid`,
+`locality-unassigned` or `locality-other`, named for the part of the state
+that is missing. Such a TPM is not started with the ACPI `_DSM` method, which
 needs an AML interpreter: `users` writes the start register and waits for
 it to clear, as AMD's `_DSM` does, and skips the locality, ready and idle
 requests. `users` drives the TIS FIFO with byte accesses and burst counts,
@@ -1597,10 +1655,18 @@ count towards the TPM's lockout. The value is stored nowhere: `users` holds
 the volume key at setup, at a reseal and when it opens the disk, and keeps
 only the derived value. With it, `users` defines the TPM's release index
 again, written only with this key, writes the key list version and floor the
-loader enforced (read from `/sys/release`), and then seals. Once the volume
-is mounted it keeps the key's blob, pinned to that primary as a sealed blob
-is, in `/users/.secure-boot` (no account name has a dot), and on every boot
-checks that the TPM loads it. A reseal with the recovery code keeps that key
+loader enforced (read from `/sys/release`), and then seals. The volume
+header keeps the key's blob, pinned to that primary as a sealed blob is,
+beside the name of the writer it records and under the same MAC, so the key
+cannot be lost apart from the seal that needs it. The TPM also keeps the key
+as a persistent object at `0x8102ad01`: on every boot `users` reads its
+public area, and when the name it hashes to is the writer's it raises the
+release index, signs and certifies with that object without the blob;
+otherwise it loads the blob and makes it persistent again, and a TPM that
+refuses (`users secure boot key not persistent reason=...`) is used with
+the blob alone ([rollback](tpm.md#rollback)). A header that records a writer but not its
+blob is of an older format and is refused (`users unavailable
+reason=older disk format: install again`). A reseal with the recovery code keeps that key
 when the TPM's storage primary is still the one the old seal pins and the
 TPM holds the release index written with the key the header records: it
 reads the index through an HMAC session salted to that primary, seals the
