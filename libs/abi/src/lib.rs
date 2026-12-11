@@ -42,13 +42,13 @@ pub mod call {
     pub const FILL: u64 = 26;
     /// Copies bytes of a boot record from an offset, or through a DMA handle the
     /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
-    /// `adkos_user::read_record` and `adkos_user::blocked_dma`.
+    /// `adkos::read_record` and `adkos::blocked_dma`.
     pub const READ: u64 = 27;
     /// Unmaps the shared memory the caller mapped at an address (the start
     /// `MAP` returned), or the range a mapping left reserved when its handle
     /// expired, so that it counts no more against `MAX_MAPPINGS`; the memory's
     /// frames are freed once no handle or mapping refers to them. Any other
-    /// address is `BadAddress`. Dropping `adkos_user::Shared` calls it.
+    /// address is `BadAddress`. Dropping `adkos::Shared` calls it.
     /// Numbers 28 and 29 are reserved (`docs/roadmap.md`).
     pub const UNMAP: u64 = 30;
 }

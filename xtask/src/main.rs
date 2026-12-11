@@ -744,10 +744,10 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
         .collect())
 }
 
-/// Crates whose public API apps build against, with their folders: the app
-/// library and the protocols generated from the IDL.
+/// Crates whose public API apps build against, with their folders: the
+/// library for programs and the protocols generated from the IDL.
 const PUBLIC_API: [(&str, &str); 2] = [
-    ("adkos-user", "user"),
+    ("adkos", "libs/adkos"),
     ("adkos-protocols", "libs/protocols"),
 ];
 
