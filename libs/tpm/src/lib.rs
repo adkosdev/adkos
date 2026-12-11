@@ -119,6 +119,19 @@ pub const RELEASE_SIZE: u16 = 16;
 /// policy session that writes it must use.
 pub const RELEASE_HASH: Hash = Hash::Sha256;
 const RELEASE_ATTRIBUTES: u32 = POLICY_WRITE | WRITE_ALL | OWNER_READ | NO_DA;
+/// The persistent handle of the release index's writer, the machine's
+/// Secure Boot key, so raising the index, signing and certifying do not
+/// depend on the blob the volume header keeps. It lies in the owner's
+/// range of persistent objects, above the storage primaries
+/// (`0x8100_0000` to `0x8100_FFFF`) and the endorsement keys (`0x8101_0000`
+/// to `0x8101_FFFF`) that the TCG reserves, and below the platform's range
+/// (`0x8180_0000` on); its low half matches the NV indexes' `ad` prefix.
+pub const WRITER_HANDLE: u32 = 0x8102_ad01;
+const EVICT_CONTROL: u32 = 0x120;
+const READ_PUBLIC: u32 = 0x173;
+const NV_READ_PUBLIC: u32 = 0x169;
+/// `TPM_RC_NV_SPACE`: no room left for another persistent object.
+pub const NV_SPACE: u32 = 0x14b;
 /// `TPM_EO_EQ`: the index's bytes equal the operand.
 const EQUAL: u16 = 0;
 /// Room for a session nonce: the largest digest. A session's nonces are as
@@ -661,12 +674,59 @@ pub fn signing_modulus(object: &[u8], hash: Hash) -> Option<[u8; MODULUS]> {
 /// named with the hash `key_name` starts with.
 #[must_use]
 pub fn names_signing_key(key_name: &[u8], modulus: &[u8; MODULUS]) -> bool {
-    let hash = key_name
-        .first_chunk()
-        .and_then(|id| Hash::from_id(u16::from_be_bytes(*id)));
-    hash.is_some_and(|hash| {
+    name_hash(key_name).is_some_and(|hash| {
         name(hash, &Command(signing_template(hash)).sized(modulus).0) == key_name
     })
+}
+
+/// The hash a key name such as the release index's writer starts with.
+fn name_hash(key_name: &[u8]) -> Option<Hash> {
+    key_name
+        .first_chunk()
+        .and_then(|id| Hash::from_id(u16::from_be_bytes(*id)))
+}
+
+/// `TPM2_EvictControl` with the owner hierarchy's empty password: makes the
+/// loaded `object` persistent at [`WRITER_HANDLE`]; answered with
+/// [`DEFINED`] while another object holds that handle.
+#[must_use]
+pub fn persist(object: u32) -> Vec<u8> {
+    evict_control(object)
+}
+
+/// `TPM2_EvictControl` that removes the persistent object at
+/// [`WRITER_HANDLE`], with the owner hierarchy's empty password.
+#[must_use]
+pub fn evict() -> Vec<u8> {
+    evict_control(WRITER_HANDLE)
+}
+
+fn evict_control(object: u32) -> Vec<u8> {
+    Command::new(true, EVICT_CONTROL)
+        .u32(OWNER)
+        .u32(object)
+        .authorized(PASSWORD)
+        .u32(WRITER_HANDLE)
+        .finish()
+}
+
+/// `TPM2_ReadPublic` of the object at `handle`, which needs no auth value.
+#[must_use]
+pub fn read_public(handle: u32) -> Vec<u8> {
+    Command::new(false, READ_PUBLIC).u32(handle).finish()
+}
+
+/// The modulus of the Secure Boot key in an answer to [`read_public`], when
+/// its public area is one [`create_signing_key`] makes and its name,
+/// computed from that area rather than taken from the answer, is
+/// `key_name`.
+#[must_use]
+pub fn public_signing_key(response: &[u8], key_name: &[u8]) -> Option<[u8; MODULUS]> {
+    let hash = name_hash(key_name)?;
+    let public = body(response).ok()?.sized()?;
+    let mut unique = Reader(public.strip_prefix(&signing_template(hash)[..])?);
+    let modulus = unique.sized()?.try_into().ok()?;
+    (unique.0.is_empty() && name(hash, public) == key_name).then_some(modulus)
 }
 
 #[must_use]
@@ -832,7 +892,7 @@ pub fn define_counter() -> Vec<u8> {
 
 #[must_use]
 pub fn read_counter_public() -> Vec<u8> {
-    Command::new(false, 0x169).u32(COUNTER).finish()
+    Command::new(false, NV_READ_PUBLIC).u32(COUNTER).finish()
 }
 
 #[must_use]
@@ -1604,12 +1664,30 @@ fn kdfa(
 /// Checks that the index is our boot counter, defined as [`define_counter`]
 /// defines it, rather than an index someone else defined in its place.
 pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
+    index_is(response, &counter_public())
+}
+
+/// `TPM2_NV_ReadPublic` of the [`RELEASE`] index, which needs no auth value.
+#[must_use]
+pub fn read_release_public() -> Vec<u8> {
+    Command::new(false, NV_READ_PUBLIC).u32(RELEASE).finish()
+}
+
+/// Checks, from an answer to [`read_release_public`], that the [`RELEASE`]
+/// index is written only with `writer`, the name of a Secure Boot key.
+pub fn release_written_by(response: &[u8], writer: &[u8]) -> Result<bool, u32> {
+    index_is(response, &release_public(writer))
+}
+
+/// Checks that the public area in an answer to `TPM2_NV_ReadPublic` is
+/// `expected`, whether or not the index was written since.
+fn index_is(response: &[u8], expected: &[u8]) -> Result<bool, u32> {
     let mut public = Vec::from(body(response)?.sized().ok_or(MALFORMED)?);
     let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) else {
         return Ok(false);
     };
     *attributes = (u32::from_be_bytes(*attributes) & !WRITTEN).to_be_bytes();
-    Ok(public == counter_public())
+    Ok(public == expected)
 }
 
 /// The boot counter's value, once the response HMAC of `session` proves it
