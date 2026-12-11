@@ -3879,3 +3879,123 @@ fn many_handles_in_flight_stay_inside_the_kernel_pages_of_the_quota() {
          the quota sets aside {budget}"
     );
 }
+
+/// Random sends of up to 17 handles, receives with too little room,
+/// discards, closes, new channels and handles that expire in flight,
+/// between two processes: nothing panics, no process holds more handles
+/// than its quota, every message a process sent is either queued or repaid,
+/// and once both end nothing is left.
+#[test]
+fn random_handle_traffic_keeps_every_quota_and_leaks_nothing() {
+    const MESSAGES: u64 = 8;
+    const HANDLES: u64 = 24;
+    let quota = Quota {
+        pages: UNBOUNDED,
+        handles: HANDLES,
+        messages: MESSAGES,
+        programs: 0,
+    };
+    let mut random = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |below: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random % below
+    };
+    for _ in 0..1000 {
+        let mut system = System::new();
+        let mut user = User::default();
+        system.set_testing(true);
+        for id in [A, B] {
+            assert!(system.create(id, quota));
+            system.grant(id, Object::Console, Rights::ALL);
+        }
+        let [a, b] = system.channel();
+        system.grant(A, a, Rights::ALL);
+        system.grant(B, b, Rights::ALL);
+        for _ in 0..400 {
+            let id = if next(2) == 0 { A } else { B };
+            let handle = next(HANDLES + 2);
+            match next(8) {
+                0 => {
+                    let expires = if next(3) == 0 {
+                        user.now + 90 + next(3)
+                    } else {
+                        FOREVER
+                    };
+                    let rights = [9, 8, 1, 31][usize::try_from(next(4)).unwrap()];
+                    call(
+                        &mut system,
+                        &mut user,
+                        id,
+                        call::DUPLICATE,
+                        [0, rights, expires, 0],
+                    );
+                }
+                1 => {
+                    call(&mut system, &mut user, id, call::CHANNEL, [0; 4]);
+                }
+                2 | 3 => {
+                    let count = next(MAX_HANDLES as u64 + 2);
+                    let start = next(4);
+                    let listed: Vec<u64> = if next(2) == 0 {
+                        (start..start + count).collect()
+                    } else {
+                        (0..count).map(|_| next(HANDLES + 2)).collect()
+                    };
+                    store(&mut user, LISTED, &listed);
+                    let sizes = (1 + next(8)) | (count << 32);
+                    call(
+                        &mut system,
+                        &mut user,
+                        id,
+                        call::SEND_MANY,
+                        [handle, 0x6000, sizes, LISTED],
+                    );
+                }
+                4 | 5 => {
+                    let room = (16 + next(64)) | (next(MAX_HANDLES as u64 + 1) << 32);
+                    call(
+                        &mut system,
+                        &mut user,
+                        id,
+                        call::RECEIVE_MANY,
+                        [handle, 0x2000, room, GOT],
+                    );
+                }
+                6 => {
+                    call(&mut system, &mut user, id, call::DISCARD, [handle, 0, 0, 0]);
+                }
+                _ => {
+                    if next(4) == 0 {
+                        user.now += 1 + next(3);
+                    } else {
+                        call(&mut system, &mut user, id, call::CLOSE, [handle, 0, 0, 0]);
+                    }
+                }
+            }
+            assert_quotas_hold(&system, MESSAGES, HANDLES);
+        }
+        for id in [A, B] {
+            system.finish(id, crate::UserRun::default());
+        }
+        assert_eq!(system.live(), (0, 0));
+    }
+}
+
+/// No process holds more handles than `handles`, and every message a
+/// process sent is either queued or repaid out of `messages`.
+fn assert_quotas_hold(system: &System, messages: u64, handles: u64) {
+    for (&id, process) in &system.processes {
+        assert!(process.handles.held() as u64 <= handles);
+        let serial = process.serial;
+        let queued = system
+            .channels
+            .iter()
+            .flatten()
+            .flat_map(|channel| channel.inbox.iter().flatten())
+            .filter(|message| message.sender == Some((id, serial)))
+            .count() as u64;
+        assert_eq!(process.messages.saturating_add(queued), messages, "process {id}");
+    }
+}

@@ -1,5 +1,6 @@
 extern crate std;
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -275,4 +276,127 @@ fn an_entry_outside_the_package_or_not_a_program_is_refused() {
             checked.map(|c| c.capsule.runtime)
         );
     }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.checked_rem(below).unwrap()
+    }
+
+    fn index(&mut self, len: usize) -> usize {
+        usize::try_from(self.next(len as u64)).unwrap()
+    }
+}
+
+/// Flips, cuts, lengthens and swaps bytes of the envelope and of every
+/// record and file: no change passes and none panics.
+#[test]
+fn no_random_change_to_a_package_passes() {
+    let (signed, pieces) = sealed(
+        &mut hello(),
+        &[Need::default().with_protocol(ProtocolRef::System(5))],
+    );
+    let publisher = adkos_sign::public_key(&SEED);
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let digests: Vec<[u8; 64]> = pieces.0.keys().copied().collect();
+    for round in 0..3_000 {
+        let mut envelope = signed.clone();
+        let mut changed = Pieces(pieces.0.clone());
+        match random.next(5) {
+            0 => {
+                let at = random.index(envelope.len());
+                envelope[at] ^= 1 << random.next(8);
+            }
+            1 => envelope.truncate(random.index(envelope.len())),
+            2 => envelope.insert(
+                random.index(envelope.len()),
+                u8::try_from(random.next(256)).unwrap(),
+            ),
+            3 => {
+                let piece = changed
+                    .0
+                    .get_mut(&digests[random.index(digests.len())])
+                    .unwrap();
+                let at = random.index(piece.len());
+                piece[at] ^= 1 << random.next(8);
+            }
+            _ => {
+                let (one, other) = (random.index(digests.len()), random.index(digests.len()));
+                let first = changed.0[&digests[one]].clone();
+                let second = changed.0[&digests[other]].clone();
+                if first == second {
+                    continue;
+                }
+                changed.0.insert(digests[one], second);
+                changed.0.insert(digests[other], first);
+            }
+        }
+        assert!(
+            check(&envelope, &publisher, &changed).is_err(),
+            "round {round}"
+        );
+    }
+}
+
+/// A plain model of the path rules: no two files equal ignoring ASCII case,
+/// and no file equal, ignoring case, to a folder of another.
+fn clash(paths: &[&str]) -> bool {
+    let folders = |path: &str| -> Vec<String> {
+        path.match_indices('/')
+            .map(|(at, _)| path[..at].to_ascii_lowercase())
+            .collect()
+    };
+    paths.iter().enumerate().any(|(index, path)| {
+        let lower = path.to_ascii_lowercase();
+        paths.iter().enumerate().any(|(other, next)| {
+            (index != other && lower == next.to_ascii_lowercase()) || folders(next).contains(&lower)
+        })
+    })
+}
+
+/// Random sets of paths from a small alphabet, spread over several pages,
+/// are accepted exactly when the plain model finds no clash.
+#[test]
+fn random_paths_pass_exactly_when_nothing_clashes() {
+    const PARTS: [&str; 6] = ["a", "A", "b", "a-x", "bin", "BIN"];
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let publisher = adkos_sign::public_key(&SEED);
+    let mut clashes = 0;
+    for _ in 0..1_500 {
+        let mut paths: Vec<String> = Vec::new();
+        for _ in 0..=random.next(24) {
+            let depth = 1 + random.next(3);
+            let parts: Vec<&str> = (0..depth)
+                .map(|_| PARTS[random.index(PARTS.len())])
+                .collect();
+            paths.push(parts.join("/"));
+        }
+        paths.sort();
+        paths.dedup();
+        let mut files: Vec<File<'_>> = paths
+            .iter()
+            .map(|path| File {
+                path,
+                bytes: b"x",
+                exec: true,
+            })
+            .collect();
+        let entry = paths[0].clone();
+        let capsule =
+            capsule().with_runtime(Runtime::Native(Native::default().with_entry(Text(&entry))));
+        let mut pieces = Pieces::default();
+        let root = build::package(template(), capsule, &[], &mut files, &mut pieces).unwrap();
+        let signed = envelope::seal(Kind::Package, &root, &SEED).unwrap();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let expected = clash(&refs);
+        clashes += usize::from(expected);
+        let got = check(&signed, &publisher, &pieces);
+        assert_eq!(got.is_err(), expected, "{refs:?}: {:?}", got.err());
+    }
+    assert!(clashes > 100 && clashes < 1_400, "{clashes} of 1500 clash");
 }
