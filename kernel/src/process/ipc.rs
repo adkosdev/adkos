@@ -74,8 +74,9 @@ impl System {
         if transfer != NO_HANDLE {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
-        let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        if sender.messages == 0 || channel.queued_from(peer(end), owner) >= CHANNEL_DEPTH {
+        let inbox = channel.inbox(peer(end)).iter();
+        let queued = inbox.filter(|queued| queued.sender == Some(owner)).count();
+        if sender.messages == 0 || queued >= CHANNEL_DEPTH {
             return Err(Error::WouldBlock);
         }
         let mut bytes = Vec::with_capacity(MAX_MESSAGE);

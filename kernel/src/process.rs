@@ -300,14 +300,6 @@ impl Channel {
         &self.inbox[end]
     }
 
-    /// How many messages from `sender` wait at `end`.
-    fn queued_from(&self, end: usize, sender: Owner) -> usize {
-        self.inbox[end]
-            .iter()
-            .filter(|message| message.sender == Some(sender))
-            .count()
-    }
-
     fn inbox_mut(&mut self, end: usize) -> &mut Inbox {
         &mut self.inbox[end]
     }
