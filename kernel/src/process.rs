@@ -60,9 +60,10 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
-/// The most messages one direction of a channel holds. A peer that reads
-/// slowly then holds at most this many of its sender's message quota, and
-/// the sender's other channels keep working.
+/// The most messages one sender keeps queued in one direction of a
+/// channel. A peer that reads slowly then holds at most this many of the
+/// sender's message quota, the sender's other channels keep working, and a
+/// sender that floods an end shared with others leaves them their own room.
 const CHANNEL_DEPTH: usize = 16;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
@@ -297,6 +298,14 @@ impl Channel {
     /// The messages waiting to be received at `end`.
     fn inbox(&self, end: usize) -> &Inbox {
         &self.inbox[end]
+    }
+
+    /// How many messages from `sender` wait at `end`.
+    fn queued_from(&self, end: usize, sender: Owner) -> usize {
+        self.inbox[end]
+            .iter()
+            .filter(|message| message.sender == Some(sender))
+            .count()
     }
 
     fn inbox_mut(&mut self, end: usize) -> &mut Inbox {

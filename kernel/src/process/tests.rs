@@ -792,6 +792,40 @@ fn a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels
 }
 
 #[test]
+fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
+    const C: u32 = 9;
+    let (mut system, mut user) = connected();
+    assert!(system.create(C, QUOTA));
+    let Some((object, _)) = system.processes[&A].handles.get(1) else {
+        panic!("A holds its end");
+    };
+    let flooder = system.grant(C, object, Rights::WRITE).unwrap();
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                C,
+                call::SEND,
+                [flooder, 0x2000, 1, NO_HANDLE]
+            ),
+            1
+        );
+    }
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            C,
+            call::SEND,
+            [flooder, 0x2000, 1, NO_HANDLE]
+        ),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+}
+
+#[test]
 fn a_sender_out_of_quota_is_pushed_back_on_every_channel() {
     let (mut system, mut user) = connected();
     let mut handles = vec![1];
