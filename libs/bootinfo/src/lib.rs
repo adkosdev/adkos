@@ -542,6 +542,20 @@ pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     }
 }
 
+/// The start of the slot holding `address`, for slots of `slot` bytes laid
+/// out from `first`: count from where a slid area really starts, never from
+/// its unslid base. `None` below `first` or for empty slots.
+#[must_use]
+pub const fn slot_start(first: u64, slot: u64, address: u64) -> Option<u64> {
+    let Some(offset) = address.checked_sub(first) else {
+        return None;
+    };
+    match offset.checked_div(slot) {
+        Some(index) => first.checked_add(index.saturating_mul(slot)),
+        None => None,
+    }
+}
+
 /// The largest framebuffer the kernel's boot screen maps, so the loader
 /// never picks a mode with a larger one.
 pub const MAX_FRAMEBUFFER: u64 = 64 << 20;
@@ -1030,6 +1044,43 @@ mod tests {
         edid[54] = 0;
         edid[55] = 0;
         assert_eq!(edid_native(&edid), None);
+    }
+
+    #[test]
+    fn a_slot_is_found_from_where_the_slid_area_starts() {
+        let slot = 97 * 4096;
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..10_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let first = (1 << 47) + slide(Some(seed), 1 << 43, 1 << 21);
+            let index = seed >> 50;
+            let offset = (seed >> 20) % slot;
+            let start = first + index * slot;
+            assert_eq!(slot_start(first, slot, start + offset), Some(start));
+        }
+        assert_eq!(slot_start(1 << 21, slot, (1 << 21) - 1), None);
+        assert_eq!(slot_start(0, 0, 5), None);
+    }
+
+    #[test]
+    fn a_slot_starts_at_or_below_its_address_and_holds_it() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..100_000 {
+            let (first, slot, address) = (next(), next() >> (next() % 64), next());
+            if let Some(start) = slot_start(first, slot, address) {
+                assert!(first <= start && start <= address);
+                assert!(address - start < slot);
+                assert_eq!((start - first) % slot, 0);
+            }
+        }
     }
 
     #[test]
