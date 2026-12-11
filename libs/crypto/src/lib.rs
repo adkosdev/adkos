@@ -25,7 +25,7 @@ mod p384;
 mod sha256;
 
 pub use adkos_sign::sha384;
-pub use aes::{Aes256, Xts};
+pub use aes::{Aes128, Aes256, Xts};
 pub use argon2::{Cost, argon2id};
 pub use blake2b::blake2b;
 pub use p256::{p256_public, p256_shared, p256_verify};

@@ -42,6 +42,7 @@ dependencies = [
  "adkos-elf",
  "adkos-iommu",
  "adkos-kernel",
+ "adkos-report",
 ]
 
 [[package]]
@@ -94,6 +95,7 @@ dependencies = [
  "adkos-initrd",
  "adkos-keys",
  "adkos-proto",
+ "adkos-report",
  "adkos-sign",
  "adkos-wire",
  "chacha20",
@@ -169,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "adkos-user"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "adkos-abi",
  "adkos-bootinfo",
