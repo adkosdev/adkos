@@ -11,9 +11,11 @@ on:
 permissions:
   contents: read
 
+# A run takes hours, so a new one waits for the one in progress instead of
+# cancelling it; of several waiting, GitHub keeps only the newest.
 concurrency:
   group: nightly
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   nightly:

@@ -500,6 +500,12 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_tpm_firmware_version() {
+        let line = b"[tpm]\nfirmware=3.87 build 0.5\nfirmware=255.255 build 255.255\nfirmware=0.0 build 0.0\n";
+        assert_eq!(scrub(line), line.to_vec());
+    }
+
+    #[test]
     fn leaves_out_the_lines_of_one_process() {
         let log = b"adkos: hello\nadkos: process 9 says recovery key x\nadkos: process 19 says ok\nadkos: process 9 says secret";
         assert_eq!(

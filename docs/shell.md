@@ -472,7 +472,7 @@ owning service grants with some rights.
 9. **Aliases are optional.** Unix aliases (`cat`, `ps`, `kill`) can be turned
    on, and they only expand to the native verbs and actions.
 
-## Packages and `adk`
+## Packages and `cargo adkos`
 
 On the machine, packages are objects of the shell, like everything else:
 `search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`, `update
@@ -492,7 +492,7 @@ another publisher key is another capsule ([names](naming.md#capsules)) and is
 listed apart. `rm pkg nginx` removes the app and its data, after showing how
 much data that is; `rm pkg nginx data=keep` keeps the data. The base is the
 package `base`, and its new version applies at the next restart
-([updates](updates.md)). There is no separate package tool: `adk` is the
+([updates](updates.md)). There is no separate package tool: `cargo adkos` is the
 developer's tool on top of cargo ([developing](developers.md)), and it runs on
 the developer's machine, not in the base.
 
@@ -502,7 +502,7 @@ A script is shell lines saved in a file, for jobs repeated on any machine,
 from a laptop to a server: backups, cleanups and health checks, run by hand or
 on a schedule. It is a list of commands, not a language: anything that needs
 values, conditions or loops is a program, written in Rust or for WASI from the
-`cli` template of [`adk`](developers.md), so the base keeps one way to write
+`cli` template of [`cargo adkos`](developers.md), so the base keeps one way to write
 logic and no interpreter of its own. Three keywords are added; they control
 the lines and are not commands, so the common verbs stay the only ones. A
 keyword counts only at the start of a line or block.
