@@ -23,10 +23,10 @@ unused-allowed-license = "allow"
 # libFuzzer is bundled in libfuzzer-sys under LLVM's NCSA licence; it only
 # builds the fuzz targets and never ships.
 # The libcrux crates of docs/dependencies.md ship in the images under
-# Apache-2.0, compatible with MIT; its text is in LICENSES/Apache-2.0.txt.
-# The dalek crates and subtle ship under BSD-3-Clause, also compatible, with
-# their notices in LICENSES/. unicode-ident runs only at build time, inside a
-# macro.
+# Apache-2.0, the licence of adkos itself, in LICENSE.
+# The dalek crates and subtle ship under BSD-3-Clause, compatible with it,
+# with their notices in LICENSES/. unicode-ident runs only at build time,
+# inside a macro.
 exceptions = [
     { crate = "curve25519-dalek", allow = ["BSD-3-Clause"] },
     { crate = "ed25519-dalek", allow = ["BSD-3-Clause"] },

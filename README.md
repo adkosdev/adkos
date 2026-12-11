@@ -228,9 +228,14 @@ Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 
 ## License
 
-[MIT](LICENSE). The terminal font in `libs/console` is a bitmap rendering of
-IBM Plex Mono, under the SIL Open Font License 1.1
-([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates compiled
-into the images keep their own licences, in [LICENSES](LICENSES): Apache 2.0
-for `libcrux`, BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and
-`subtle`.
+[Apache License, Version 2.0](LICENSE). Anyone may use, change and
+redistribute adkos, in open or closed products, as long as they keep the
+[NOTICE](NOTICE) file, which names the author and the sponsors who make the
+project possible. The name "adkos" and its logo are not covered by the licence.
+
+The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,
+under the SIL Open Font License 1.1
+([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates
+compiled into the images keep their own licences: Apache 2.0 for `libcrux`, and
+BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, in
+[LICENSES](LICENSES).
