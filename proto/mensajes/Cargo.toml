@@ -1,0 +1,16 @@
+[package]
+name = "adkos-proto-mensajes"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Prototype of MENSAJES_RAPIDOS §5 and §6, a workspace of its own like loom/:
+# host tooling that never enters the build of adkos.
+[workspace]
+
+[dependencies]
+
+
+[profile.release]
+debug = false
