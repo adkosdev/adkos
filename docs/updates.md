@@ -180,7 +180,7 @@ list that already exists.
 - **No dependencies between apps**: every package is complete, so removing
   one never breaks another, and a blob two apps share is downloaded once. A
   package may name only a runtime the project ships, with its lowest version:
-  the WebAssembly capsule of
+  the WebAssembly runtime of
   [stage 3](roadmap.md#stage-3-servers-and-virtual-machines) or the reference
   monitor, each a package of its own, or a guest image of
   [item 28](roadmap.md#on-top-of-the-base), built and signed outside the base; the runtime stays while any installed package names it.
