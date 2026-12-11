@@ -1065,6 +1065,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_starts_at_or_below_its_address_and_holds_it() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..100_000 {
+            let (first, slot, address) = (next(), next() >> (next() % 64), next());
+            if let Some(start) = slot_start(first, slot, address) {
+                assert!(first <= start && start <= address);
+                assert!(address - start < slot);
+                assert_eq!((start - first) % slot, 0);
+            }
+        }
+    }
+
+    #[test]
     fn slides_are_aligned_and_stay_inside_the_room() {
         assert_eq!(slide(None, 1 << 30, 1 << 21), 0);
         assert_eq!(slide(Some(7), 1 << 30, 0), 0);
