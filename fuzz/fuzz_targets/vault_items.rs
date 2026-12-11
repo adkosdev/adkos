@@ -118,7 +118,7 @@ fuzz_target!(|data: &[u8]| {
                     AFTER_FIRST_UNLOCK
                 };
                 let text = vec![arg; usize::from(arg) + 1];
-                let stored = items::store(&files, &keys, at, (&text, class), &random).is_ok();
+                let stored = items::store(&files, &keys, at, (&text, class), || Ok(random)).is_ok();
                 assert_eq!(stored, model.may_open(name, class));
                 if stored {
                     model.wrote(&files, at, class, text);
@@ -127,7 +127,7 @@ fuzz_target!(|data: &[u8]| {
             5 => {
                 let before = items::load(&files, &keys, at).ok();
                 let offset = usize::from(arg % 8);
-                if items::write_at(&files, &keys, at, (offset, &[arg; 3]), &random).is_ok() {
+                if items::write_at(&files, &keys, at, (offset, &[arg; 3]), || Ok(random)).is_ok() {
                     let (class, mut text) = before.expect("a write opened what a read could not");
                     let end = offset + 3;
                     text.resize(text.len().max(end), 0);

@@ -1289,12 +1289,7 @@ struct Service {
 
 impl Service {
     fn random<const N: usize>(&mut self) -> Result<[u8; N], Failure> {
-        let mut bytes: [u8; N] = core::array::from_fn(|_| 0);
-        entropy(&mut bytes).map_err(|_| "entropy")?;
-        if let Some(tpm) = &mut self.tpm {
-            tpm.random(&mut bytes)?;
-        }
-        Ok(bytes)
+        random(&mut self.tpm)
     }
 
     /// Starts the TPM and takes the one `volume` request of `files`: `new`
@@ -2617,13 +2612,12 @@ impl Service {
                 .map(Answer::Sealed),
             Request::Write(write) => {
                 let offset = usize::try_from(write.offset).map_err(|_| items::PAST_THE_END)?;
-                let random = self.random()?;
                 items::write_at(
                     &self.files,
                     &self.keys,
                     at,
                     (offset, write.text.0.as_bytes()),
-                    &random,
+                    || random(&mut self.tpm),
                 )
                 .map(Answer::Sealed)
             }
@@ -2632,8 +2626,7 @@ impl Service {
     }
 
     fn store(&mut self, at: (&str, &str), text: (&[u8], u8)) -> Result<usize, Failure> {
-        let random = self.random()?;
-        items::store(&self.files, &self.keys, at, text, &random)
+        items::store(&self.files, &self.keys, at, text, || random(&mut self.tpm))
     }
 
     /// Unlocks account `name` with `key` and answers the far end of a new
@@ -2840,6 +2833,17 @@ fn same_mode(boot: Sealable, recorded: Option<u8>) -> Result<Sealable, Failure> 
     } else {
         Err("tampered")
     }
+}
+
+/// Fresh bytes from the kernel's entropy, mixed with the TPM's when there
+/// is one.
+fn random<const N: usize>(tpm: &mut Option<Tpm>) -> Result<[u8; N], Failure> {
+    let mut bytes: [u8; N] = core::array::from_fn(|_| 0);
+    entropy(&mut bytes).map_err(|_| "entropy")?;
+    if let Some(tpm) = tpm {
+        tpm.random(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// The Secure Boot key's auth value, derived from the volume key.

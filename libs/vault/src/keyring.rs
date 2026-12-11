@@ -2,8 +2,10 @@
 //! is unlocked has its account key here; an account unlocked once since
 //! boot keeps the key of its after-first-unlock class even once it locks,
 //! so its kept items stay readable. Each list holds at most
-//! [`MAX_UNLOCKED`] accounts, and a key leaves memory wiped.
+//! [`MAX_UNLOCKED`] accounts, and a key leaves memory wiped. Each key is
+//! boxed, so the lists can move their entries without leaving copies.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -31,13 +33,13 @@ pub struct Keyring {
 /// A key and the account it belongs to, wiped when it leaves the ring.
 struct Held {
     name: String,
-    key: Key,
+    key: Box<Key>,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         self.key.fill(0);
-        core::hint::black_box(&self.key);
+        core::hint::black_box(&*self.key);
     }
 }
 
@@ -72,11 +74,11 @@ impl Keyring {
         self.forget(name);
         self.kept.push(Held {
             name: String::from(name),
-            key: class_key(&key, AFTER_FIRST_UNLOCK),
+            key: Box::new(class_key(&key, AFTER_FIRST_UNLOCK)),
         });
         self.unlocked.push(Held {
             name: String::from(name),
-            key,
+            key: Box::new(key),
         });
         Ok(())
     }
@@ -109,7 +111,7 @@ fn names(ring: &[Held]) -> Vec<&str> {
 fn find<'a>(ring: &'a [Held], name: &str) -> Option<&'a Key> {
     ring.iter()
         .find(|held| held.name == name)
-        .map(|held| &held.key)
+        .map(|held| &*held.key)
 }
 
 #[cfg(test)]

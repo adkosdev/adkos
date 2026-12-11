@@ -29,26 +29,28 @@ pub fn path(name: &str, item: &str) -> Result<String, Failure> {
     Ok(format!("{ROOT}/{name}/files/{item}"))
 }
 
-/// Seals `text` as `item` of account `name` in `class`, with fresh
-/// `random`, and answers the size stored.
+/// Seals `text` as `item` of account `name` in `class` and answers the size
+/// stored. `random` is called for fresh bytes only once every check passed.
 pub fn store(
     files: &impl Store,
     keys: &Keyring,
     (name, item): (&str, &str),
     (text, class): (&[u8], u8),
-    random: &[u8; FILE_RANDOM],
+    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
 ) -> Result<usize, Failure> {
     let path = path(name, item)?;
     if text.len() > MAX_ITEM {
         return Err(TOO_LARGE);
     }
     let key = keys.class_key(name, class)?;
-    let sealed = [&[class][..], &seal_file(&key, item, random, text)].concat();
+    let sealed = [&[class][..], &seal_file(&key, item, &random()?, text)].concat();
     files.write(&path, &sealed)?;
     Ok(sealed.len())
 }
 
-/// Opens `item` of account `name`: its class and its text.
+/// Opens `item` of account `name`: its class and its text. A text longer
+/// than [`MAX_ITEM`] is refused as [`TOO_LARGE`], since one reply could not
+/// carry it.
 pub fn load(
     files: &impl Store,
     keys: &Keyring,
@@ -59,19 +61,19 @@ pub fn load(
     let key = keys.class_key(name, class)?;
     let text = open_file(&key, item, sealed).ok_or(TAMPERED)?;
     if text.len() > MAX_ITEM {
-        return Err(TAMPERED);
+        return Err(TOO_LARGE);
     }
     Ok((class, text))
 }
 
 /// Writes `bytes` into `item` at `offset`, growing it up to [`MAX_ITEM`],
-/// and seals it again in its own class with fresh `random`.
+/// and seals it again in its own class, as [`store`] does.
 pub fn write_at(
     files: &impl Store,
     keys: &Keyring,
     (name, item): (&str, &str),
     (offset, bytes): (usize, &[u8]),
-    random: &[u8; FILE_RANDOM],
+    random: impl FnOnce() -> Result<[u8; FILE_RANDOM], Failure>,
 ) -> Result<usize, Failure> {
     let (class, mut text) = load(files, keys, (name, item))?;
     if offset > text.len() {
