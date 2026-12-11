@@ -1121,6 +1121,7 @@ dependencies = [
  "adkos-keys",
  "adkos-report",
  "adkos-sign",
+ "adkos-tpm",
  "adkos-vault",
 ]
 

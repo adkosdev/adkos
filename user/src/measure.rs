@@ -1,7 +1,7 @@
 //! Short measurements for test mode's report: how long an operation takes,
-//! as the median and the 99th and 99.9th percentiles of many tries, timed
-//! with the CPU's cycle counter and converted to nanoseconds with its rate
-//! against the system clock. The figures compare versions on one machine;
+//! as the fastest, mean, 99th percentile and slowest of many tries and how
+//! often a try was slow, timed with the CPU's cycle counter and converted to
+//! nanoseconds with its rate against the system clock. The figures compare versions on one machine;
 //! test mode relaxes some rules, so they are never published.
 
 use alloc::vec::Vec;
@@ -12,33 +12,56 @@ use crate::{arch, clock, yield_now};
 /// measured over.
 pub const CALIBRATION_MS: u64 = 100;
 
-/// The median, the 99th and the 99.9th percentile of a measurement.
+/// The largest value a report shows, so that a whole [`Spread`] fits a
+/// report value of 96 bytes; a larger one shows as this.
+pub const MOST_SHOWN: u64 = 999_999_999_999;
+/// How many times the median a try must take to count as slow.
+pub const SLOW_TIMES: u64 = 2;
+
+/// How a measurement's tries spread: the fastest, the mean, the 99th
+/// percentile and the slowest, and how many per mille of the tries were
+/// slow, taking more than [`SLOW_TIMES`] the median, so that a report shows
+/// whether the slowest is rare or common.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Percentiles {
-    pub p50: u64,
+pub struct Spread {
+    pub min: u64,
+    pub mean: u64,
     pub p99: u64,
-    pub p999: u64,
+    pub max: u64,
+    pub slow_per_mille: u64,
 }
 
-impl Percentiles {
-    /// The percentiles of `samples`, which it sorts; `None` when empty.
+impl Spread {
+    /// The spread of `samples`, which it sorts; `None` when empty.
     #[must_use]
     pub fn of(samples: &mut [u64]) -> Option<Self> {
         samples.sort_unstable();
-        let at = |per_mille: usize| {
-            let last = samples.len().checked_sub(1)?;
-            let index = last.saturating_mul(per_mille) / 1000;
-            samples.get(index).copied()
-        };
+        let last = samples.len().checked_sub(1)?;
+        let at = |per_mille: usize| samples.get(last.saturating_mul(per_mille) / 1000).copied();
+        let count = u64::try_from(samples.len()).unwrap_or(u64::MAX);
+        let total = samples
+            .iter()
+            .map(|&sample| u128::from(sample))
+            .sum::<u128>();
+        let mean = total.checked_div(u128::from(count))?;
+        let mean = u64::try_from(mean).unwrap_or(u64::MAX);
+        let slow_above = at(500)?.saturating_mul(SLOW_TIMES);
+        let slow = samples
+            .iter()
+            .filter(|&&sample| sample > slow_above)
+            .count();
+        let slow = u64::try_from(slow).unwrap_or(u64::MAX);
         Some(Self {
-            p50: at(500)?,
+            min: *samples.first()?,
+            mean,
             p99: at(990)?,
-            p999: at(999)?,
+            max: *samples.last()?,
+            slow_per_mille: slow.saturating_mul(1000).checked_div(count)?,
         })
     }
 
-    /// The percentiles of a measurement in counter cycles, in nanoseconds
-    /// at `cycles_per_us` cycles a microsecond.
+    /// The spread of a measurement in counter cycles, in nanoseconds at
+    /// `cycles_per_us` cycles a microsecond.
     #[must_use]
     pub fn nanoseconds(self, cycles_per_us: u64) -> Self {
         let convert = |cycles: u64| {
@@ -49,20 +72,29 @@ impl Percentiles {
             u64::try_from(nanoseconds).unwrap_or(u64::MAX)
         };
         Self {
-            p50: convert(self.p50),
+            min: convert(self.min),
+            mean: convert(self.mean),
             p99: convert(self.p99),
-            p999: convert(self.p999),
+            max: convert(self.max),
+            slow_per_mille: self.slow_per_mille,
         }
     }
 }
 
-impl core::fmt::Display for Percentiles {
-    /// As a report value: `p50:180,p99:250,p999:900`.
+impl core::fmt::Display for Spread {
+    /// As a report value: `min:1300,avg:1340,p99:1350,max:1700,slow:0.2%`,
+    /// each time at most [`MOST_SHOWN`].
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let shown = |value: u64| value.min(MOST_SHOWN);
         write!(
             formatter,
-            "p50:{},p99:{},p999:{}",
-            self.p50, self.p99, self.p999
+            "min:{},avg:{},p99:{},max:{},slow:{}.{}%",
+            shown(self.min),
+            shown(self.mean),
+            shown(self.p99),
+            shown(self.max),
+            self.slow_per_mille / 10,
+            self.slow_per_mille % 10
         )
     }
 }
@@ -91,59 +123,73 @@ fn next_tick(after: u64) -> u64 {
     }
 }
 
-/// Runs `operation` `tries` times and gives the percentiles of how many
+/// Runs `operation` `tries` times and gives the spread of how many
 /// counter cycles each took, keeping `tries` samples on the heap; `None`
 /// without a counter or with no tries.
-pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Percentiles> {
+pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
     let mut samples = Vec::with_capacity(tries);
     for _ in 0..tries {
         let start = arch::cycles()?;
         operation();
         samples.push(arch::cycles()?.saturating_sub(start));
     }
-    Percentiles::of(&mut samples)
+    Spread::of(&mut samples)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Percentiles;
+    use super::Spread;
 
     #[test]
-    fn percentiles_pick_the_sorted_samples() {
+    fn the_spread_gives_the_fastest_mean_and_slowest() {
         let mut samples: alloc::vec::Vec<u64> = (1..=1000).rev().collect();
-        let found = Percentiles::of(&mut samples).unwrap();
+        let found = Spread::of(&mut samples).unwrap();
         assert_eq!(
-            found,
-            Percentiles {
-                p50: 500,
-                p99: 990,
-                p999: 999
-            }
+            (found.min, found.mean, found.p99, found.max),
+            (1, 500, 990, 1000)
         );
-        assert_eq!(Percentiles::of(&mut []), None);
-        let one = Percentiles::of(&mut [7]).unwrap();
-        assert_eq!((one.p50, one.p999), (7, 7));
+        assert_eq!(found.slow_per_mille, 0);
+        assert_eq!(Spread::of(&mut []), None);
+        let one = Spread::of(&mut [7]).unwrap();
+        assert_eq!((one.min, one.mean, one.max), (7, 7, 7));
     }
 
     #[test]
-    fn cycles_convert_to_nanoseconds_and_print_as_a_report_value() {
-        let cycles = Percentiles {
-            p50: 300,
+    fn slow_tries_are_counted_against_the_median() {
+        let mut samples = alloc::vec![100; 990];
+        samples.extend([201; 10]);
+        let found = Spread::of(&mut samples).unwrap();
+        assert_eq!(found.slow_per_mille, 10);
+        assert_eq!(
+            alloc::format!("{found}"),
+            "min:100,avg:101,p99:100,max:201,slow:1.0%"
+        );
+    }
+
+    #[test]
+    fn cycles_convert_to_nanoseconds_and_every_value_fits_a_report() {
+        let cycles = Spread {
+            min: 300,
+            mean: 600,
             p99: 3000,
-            p999: u64::MAX,
+            max: u64::MAX,
+            slow_per_mille: 1000,
         };
         let nanoseconds = cycles.nanoseconds(3000);
-        assert_eq!((nanoseconds.p50, nanoseconds.p99), (100, 1000));
-        assert_eq!(nanoseconds.p999, u64::MAX / 3);
+        assert_eq!((nanoseconds.min, nanoseconds.p99), (100, 1000));
+        assert_eq!(nanoseconds.max, u64::MAX / 3);
+        let widest = alloc::format!("{}", cycles.nanoseconds(0));
         assert_eq!(
-            alloc::format!("{}", cycles.nanoseconds(0)),
-            alloc::format!("p50:300000,p99:3000000,p999:{}", u64::MAX)
+            widest,
+            "min:300000,avg:600000,p99:3000000,max:999999999999,slow:100.0%"
         );
-        let widest = Percentiles {
-            p50: u64::MAX,
+        let all_wide = Spread {
+            min: u64::MAX,
+            mean: u64::MAX,
             p99: u64::MAX,
-            p999: u64::MAX,
+            max: u64::MAX,
+            slow_per_mille: 1000,
         };
-        assert!(alloc::format!("{widest}").len() <= 96);
+        assert!(alloc::format!("{all_wide}").len() <= 96);
     }
 }
