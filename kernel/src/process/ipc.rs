@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights, System,
-    UserAccess, peer, read_message,
+    CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
+    System, UserAccess, peer, read_message,
 };
 
 impl System {
@@ -67,15 +67,17 @@ impl System {
             return Err(Error::PeerClosed);
         }
         let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        if sender.messages == 0 {
-            return Err(Error::WouldBlock);
-        }
         let owner = (call.id, sender.serial);
         if transfer == handle {
             return Err(Error::AccessDenied);
         }
         if transfer != NO_HANDLE {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
+        }
+        let inbox = channel.inbox(peer(end)).iter();
+        let queued = inbox.filter(|queued| queued.sender == Some(owner)).count();
+        if sender.messages == 0 || queued >= CHANNEL_DEPTH {
+            return Err(Error::WouldBlock);
         }
         let mut bytes = Vec::with_capacity(MAX_MESSAGE);
         bytes.extend_from_slice(&read_message(call, address, len)?);
