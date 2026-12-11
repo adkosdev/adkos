@@ -527,6 +527,11 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
     let log = "adkos: process 4 says adkos: memory usable=1 KiB above-4g=1 KiB\n\
         adkos: memory usable=8000 KiB above-4g=2000 KiB reclaimable=300 KiB regions=9\n\
         adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=100 Hz input=1000 Hz\n\
+        adkos: process 4 says adkos: barrier cycles ibpb=1\n\
+        adkos: barrier cycles ibpb=none verw=min:20,avg:22,p99:40,max:600,slow:0.1% cr3=min:150,avg:160,p99:250,max:900,slow:0.0% bhi=min:90,avg:95,p99:120,max:400,slow:0.0%\n\
+        adkos: process 4 says adkos: lock cycles user-mode calls=1 wait=1 hold=1\n\
+        adkos: lock cycles user-mode calls=900 wait=min:30,avg:40,p99:90,max:900,slow:2.0% hold=min:500,avg:700,p99:2000,max:9000,slow:1.5%\n\
+        adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p99:4000,max:20000,slow:12.0% hold=min:400,avg:650,p99:1800,max:7000,slow:0.9%\n\
         adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
         adkos: process 4 says adkos: time stress ms=1\n\
         adkos: process 4 says adkos: memory free=1 KiB\n\
@@ -539,6 +544,36 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
             ("threads-ms", String::from("40")),
             ("user-mode-ms", String::from("120")),
             ("drivers-ms", String::from("900")),
+            ("ibpb-cycles", String::from("none")),
+            (
+                "verw-cycles",
+                String::from("min:20,avg:22,p99:40,max:600,slow:0.1%")
+            ),
+            (
+                "cr3-cycles",
+                String::from("min:150,avg:160,p99:250,max:900,slow:0.0%")
+            ),
+            (
+                "bhi-cycles",
+                String::from("min:90,avg:95,p99:120,max:400,slow:0.0%")
+            ),
+            ("user-mode-calls", String::from("900")),
+            (
+                "user-mode-lock-wait",
+                String::from("min:30,avg:40,p99:90,max:900,slow:2.0%")
+            ),
+            (
+                "user-mode-lock-hold",
+                String::from("min:500,avg:700,p99:2000,max:9000,slow:1.5%")
+            ),
+            (
+                "stress-lock-wait",
+                String::from("min:30,avg:300,p99:4000,max:20000,slow:12.0%")
+            ),
+            (
+                "stress-lock-hold",
+                String::from("min:400,avg:650,p99:1800,max:7000,slow:0.9%")
+            ),
         ]
     );
     assert_eq!(

@@ -172,6 +172,10 @@ impl Platform for Machine {
         arch::ticks()
     }
 
+    fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
+        user::take_lock_cycles()
+    }
+
     fn wait_for_interrupt(&mut self) {
         arch::wait_for_interrupt();
     }
@@ -464,6 +468,20 @@ fn boot<'a>(
     }
 }
 
+/// Says how many time stamp counter cycles each barrier against speculation
+/// takes on this CPU, `none` for one it lacks, so a test mode report shows
+/// what the protections cost.
+fn log_barrier_costs(machine: &mut impl Write) {
+    let _ = write!(machine, "adkos: barrier cycles");
+    for (name, cycles) in arch::barrier_costs() {
+        let _ = match cycles {
+            Some(cycles) => write!(machine, " {name}={cycles}"),
+            None => write!(machine, " {name}=none"),
+        };
+    }
+    let _ = writeln!(machine);
+}
+
 /// Names the main board and the processor model, and says what the
 /// processor offers, so a boot log says what hardware it ran on.
 fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
@@ -573,6 +591,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={state}");
     }
     let _ = writeln!(machine);
+    if adkos_kernel::selftest(command_line) {
+        log_barrier_costs(&mut machine);
+        user::TIME_LOCK.store(true, Ordering::Relaxed);
+    }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(
             machine,

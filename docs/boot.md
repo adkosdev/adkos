@@ -502,9 +502,23 @@ architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
-`drivers-ms`), then what `selftest` measures with the CPU's cycle counter
-(`adkos_user::measure`, x86-64's time stamp counter; left out on an
-architecture without one): the counter's rate against the system clock
+`drivers-ms`), how many time stamp counter cycles each barrier against
+speculation takes, over 1,001 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p99:..,max:..,slow:..%`
+form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
+`verw-cycles`; `cr3-cycles`, reloading the current root, which empties
+the TLB but for global pages, without the misses that follow;
+`bhi-cycles`, the branch history clear; left out on an architecture other
+than x86-64), how many times system calls took the lock on the process
+table in the user-mode check (`user-mode-calls`; a call that blocks takes
+it again when it wakes) and how the cycles each time waited for and held
+it spread, in the same form, there and in the stress check
+(`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
+`stress-lock-hold`, `none` without calls; the kernel counts them only in a
+`selftest` boot, and keeps the times of the first 1,024 calls of each
+check), then what `selftest` measures with
+the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
+counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest

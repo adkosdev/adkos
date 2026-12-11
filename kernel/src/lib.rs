@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod cores;
+mod lock_times;
 mod memory;
 pub mod pci;
 pub mod process;
@@ -23,6 +24,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -95,6 +97,13 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
+    /// How many times system calls took the lock on the process table since
+    /// the last call (a call that blocks takes it again when it wakes) and
+    /// how the cycles they spent waiting for and holding it spread, when
+    /// this boot times them; `None` otherwise.
+    fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+        None
+    }
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
@@ -228,12 +237,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
+            log_lock_cycles(platform, "user-mode")?;
             let asked = options.clone().any(|option| option == STRESS_OPTION);
             if selftest || (asked && testing(mode)) {
                 let stress = check_stress(platform, boot.initrd, deadline)
                     .map(|count| format!("processes={count}"));
                 report(platform, "stress", stress)?;
                 stage.done(platform, "stress")?;
+                log_lock_cycles(platform, "stress")?;
             }
             match start_drivers(platform, &boot, mode) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
@@ -508,6 +519,15 @@ enum UserCheckError {
     LeakedFrames(u32, u64),
     Leftovers(usize, usize),
     SameLayout,
+}
+
+/// Logs the lock cycles of the calls made during `stage`, when the platform
+/// times them.
+fn log_lock_cycles(platform: &mut impl Platform, stage: &str) -> fmt::Result {
+    match platform.take_lock_cycles() {
+        Some(cycles) => writeln!(platform, "{}", cycles.line(stage)),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

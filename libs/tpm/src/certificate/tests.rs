@@ -319,6 +319,7 @@ fn a_known_issuer_with_another_algorithm_is_forged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn the_nv_header_and_padding_are_unwrapped() {
     let leaf = hex(LEAF_256);
     let len = u16::try_from(leaf.len()).unwrap().to_be_bytes();
