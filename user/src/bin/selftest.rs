@@ -255,6 +255,8 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
         return (unreachable(step, &log), None);
     }
     let mut fields = probe::describe(&answers.map(Result::ok));
+    let certificates = probe::certificate_questions().map(|question| tpm.read(&question).ok());
+    fields.extend(probe::describe_certificates(&certificates));
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
     fields.extend(replay_fields(&log, pcrs.as_ref()));

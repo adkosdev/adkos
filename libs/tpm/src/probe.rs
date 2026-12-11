@@ -1,16 +1,18 @@
 //! What a test mode report reads from a TPM: a fixed list of
-//! `GetCapability` questions and one `PCR_Read`, which read and change
-//! nothing in it, and what their answers say. No answer that identifies one
-//! TPM (its endorsement key or serial) is asked for, and the values of PCRs
-//! 0 to 7 are read only to compare them with the event log, never reported.
+//! `GetCapability` questions, one `PCR_Read` and an `NV_ReadPublic` of each
+//! index where a manufacturer may store an endorsement key certificate,
+//! which read and change nothing in it, and what their answers say. No
+//! answer that identifies one TPM (its endorsement key, its certificate or
+//! serial) is asked for, and the values of PCRs 0 to 7 are read only to
+//! compare them with the event log, never reported.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, Hash, INITIALIZE, NO_SESSIONS, PCR_READ,
-    Reader, body, pcr_banks, selection_of,
+    CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, Hash, INITIALIZE, NO_SESSIONS,
+    NV_READ_PUBLIC, PCR_READ, Reader, body, pcr_banks, selection_of,
 };
 
 /// The PCRs the firmware measures the boot into, 0 to 7.
@@ -32,6 +34,23 @@ const BANKS: [(u16, &str); 5] = [
     (0x0012, "sm3"),
 ];
 
+/// The NV indices where the TCG's EK credential profile has a manufacturer
+/// store the endorsement key certificate (RSA 2048, ECC P-256, ECC P-384),
+/// with the report key that says whether each holds one.
+pub const CERTIFICATES: [(u32, &str); 3] = [
+    (0x01c0_0002, "ek-cert-rsa"),
+    (0x01c0_000a, "ek-cert-p256"),
+    (0x01c0_0016, "ek-cert-p384"),
+];
+/// A certificate's size is reported rounded down to this many bytes, so
+/// that it tells the TPM's model rather than the one chip.
+pub const SIZE_STEP: u16 = 64;
+const SIZE_MASK: u16 = SIZE_STEP - 1;
+const _: () = assert!(SIZE_STEP.is_power_of_two());
+/// `TPM_RC_HANDLE` on the first handle: the answer to an `NV_ReadPublic`
+/// of an index that does not exist.
+const NO_SUCH_INDEX: u32 = 0x18b;
+
 /// The questions a report asks, in the order [`describe`] reads their
 /// answers: the manufacturer, the firmware version, the lockout counter
 /// and its limits, and the PCR banks.
@@ -45,17 +64,66 @@ pub fn questions() -> [Vec<u8>; 4] {
     ]
 }
 
-/// Whether `command` only reads: a `GetCapability` or a `PCR_Read` without
-/// sessions, the commands a test mode report may send.
+/// `NV_ReadPublic` of each of [`CERTIFICATES`], in their order, which
+/// [`describe_certificates`] reads.
+#[must_use]
+pub fn certificate_questions() -> [Vec<u8>; 3] {
+    CERTIFICATES.map(|(index, _)| Command::new(false, NV_READ_PUBLIC).u32(index).finish())
+}
+
+/// Whether `command` only reads: a `GetCapability`, a `PCR_Read` or an
+/// `NV_ReadPublic` of one of [`CERTIFICATES`] without sessions, the
+/// commands a test mode report may send.
 #[must_use]
 pub fn reads_only(command: &[u8]) -> bool {
     let mut reader = Reader(command);
     let tag = reader.u16();
     let len = reader.u32().and_then(|len| usize::try_from(len).ok());
     let code = reader.u32();
+    let certificate = code == Some(NV_READ_PUBLIC)
+        && command.len() == 14
+        && reader
+            .u32()
+            .is_some_and(|index| CERTIFICATES.iter().any(|&(known, _)| known == index));
     tag == Some(NO_SESSIONS)
         && len == Some(command.len())
-        && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ))
+        && (code == Some(GET_CAPABILITY) || code == Some(PCR_READ) || certificate)
+}
+
+/// What the answers to [`certificate_questions`] say, as report fields:
+/// for each of [`CERTIFICATES`], `no` when the index does not exist, or
+/// the size of what it holds rounded down to [`SIZE_STEP`] bytes, each left
+/// out when its answer is missing or malformed.
+#[must_use]
+pub fn describe_certificates(answers: &[Option<Vec<u8>>; 3]) -> Vec<(&'static str, String)> {
+    CERTIFICATES
+        .iter()
+        .zip(answers)
+        .filter_map(|(&(index, key), answer)| {
+            let value = match body(answer.as_deref()?) {
+                Err(NO_SUCH_INDEX) => String::from("no"),
+                Err(_) => return None,
+                Ok(mut reader) => {
+                    let size = stored_size(&mut reader, index)?;
+                    format!("{}", size & !SIZE_MASK)
+                }
+            };
+            Some((key, value))
+        })
+        .collect()
+}
+
+/// The data size in the `TPMS_NV_PUBLIC` of an `NV_ReadPublic` answer, if
+/// it describes `index`.
+fn stored_size(reader: &mut Reader<'_>, index: u32) -> Option<u16> {
+    let mut public = Reader(reader.sized()?);
+    if public.u32()? != index {
+        return None;
+    }
+    public.u16()?;
+    public.u32()?;
+    public.sized()?;
+    public.u16()
 }
 
 /// Reads [`BOOT_PCRS`] in the SHA-256 bank, which [`boot_pcr_values`]

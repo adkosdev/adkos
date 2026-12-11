@@ -10,7 +10,6 @@ use adkos_iommu::{Error, Iommu};
 use adkos_kernel::process::Pci;
 use adkos_kernel::topology::Scope;
 
-use super::PAGE;
 use crate::iommu::{self, Remapper, Serves, Unit, bridge};
 
 const AMD_REGISTERS: u64 = 0x4000;
@@ -197,7 +196,8 @@ fn start_vtd(scope: &RemappingUnit<'_>) -> bool {
         scope: devices,
         resolved: complete,
     };
-    let started = iommu::add_unit((scope.segment, scope.base, PAGE), serves, |unit| {
+    let size = iommu::register_bytes(scope.segment, scope.base, Iommu::register_bytes);
+    let started = iommu::add_unit((scope.segment, scope.base, size), serves, |unit| {
         let iommu = Iommu::new(unit).ok()?;
         let found_translating = iommu.found_translating();
         let kind = Kind::Intel(iommu);
