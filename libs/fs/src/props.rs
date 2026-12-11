@@ -32,6 +32,10 @@ struct Disk {
     writes_left: Option<usize>,
     torn: usize,
     lands: u64,
+    /// Blocks per physical sector: when more than one, the write in flight at
+    /// the power loss also ruins the other blocks of its physical sector, as
+    /// a 512e disk cut in the middle of its read-modify-write may.
+    group: usize,
     down: bool,
     writes: usize,
     sealed: bool,
@@ -97,6 +101,20 @@ impl Device for &mut Disk {
                 torn[..self.torn].copy_from_slice(&data[..self.torn]);
                 self.cache.push((block, torn));
                 self.lose_power();
+                if self.group > 1 {
+                    let first = block
+                        .checked_sub(block.checked_rem(self.group).unwrap())
+                        .unwrap();
+                    let end = first
+                        .checked_add(self.group)
+                        .unwrap()
+                        .min(self.blocks.len());
+                    for ruined in first..end {
+                        if ruined != block {
+                            self.blocks[ruined] = [0xa5; BLOCK];
+                        }
+                    }
+                }
                 false
             }
             Some(left) => {
@@ -457,6 +475,7 @@ fn blank(sealed: bool) -> Disk {
         writes_left: None,
         torn: 0,
         lands: 0,
+        group: 1,
         down: false,
         writes: 0,
     }
@@ -593,6 +612,77 @@ proptest! {
         disk.writes_left = Some(recovery_cut.index(dry.writes.checked_add(1).unwrap()));
         disk.lands = recovery_lands;
         disk.torn = 0;
+        drop(mount(&mut disk));
+        disk.lose_power();
+        disk.restore();
+        let mut fs = mount(&mut disk).unwrap();
+        let found = read_tree(&mut fs);
+        if let Some((before, op)) = cut_in {
+            prop_assert!(allowed(&before, op, &found), "cut in {op:?} left {found:?}");
+        } else {
+            prop_assert_eq!(found, tree);
+        }
+        fs.check();
+        prop_assert!(fs.create("/after", Kind::File).is_ok());
+    }
+
+    #[test]
+    #[ignore = "fails with 512-byte blocks: the 4 KiB block format (debt, item 8) must pass it"]
+    fn a_power_cut_ruining_a_4k_sector_keeps_whole_operations(
+        sealed: bool,
+        ops in prop::collection::vec(op(), 1..20),
+        cut: prop::sample::Index,
+        torn in prop_oneof![3 => Just(0), 1 => 1..BLOCK],
+        lands in lands(),
+        recovery_cut: prop::sample::Index,
+        recovery_lands in lands(),
+    ) {
+        let mut disk = formatted(sealed);
+        let mut dry = disk.clone();
+        let mut fs = mount(&mut dry).unwrap();
+        for op in &ops {
+            if matches!(op, Op::Remount) {
+                drop(fs);
+                fs = mount(&mut dry).unwrap();
+            }
+            let _ = run(&mut fs, op);
+        }
+        drop(fs);
+        disk.writes_left = Some(cut.index(dry.writes.checked_sub(disk.writes).unwrap().checked_add(1).unwrap()));
+        disk.torn = torn;
+        disk.lands = lands;
+        disk.group = 8;
+        let mut tree = Tree::new();
+        let mut cut_in = None;
+        let mut fs = mount(&mut disk).unwrap();
+        for op in &ops {
+            let before = tree.clone();
+            if matches!(op, Op::Remount) {
+                drop(fs);
+                fs = mount(&mut disk).unwrap();
+            }
+            match (run(&mut fs, op), apply(&mut tree, op)) {
+                (Err(Error::Device), _) => {
+                    cut_in = Some((before, op));
+                    break;
+                }
+                (Err(Error::Full), _) => {
+                    tree = read_tree(&mut fs);
+                    prop_assert!(allowed(&before, op, &tree));
+                }
+                (result, expected) => prop_assert_eq!(result, expected, "{:?}", op),
+            }
+        }
+        drop(fs);
+        disk.lose_power();
+        disk.restore();
+        let mut dry = disk.clone();
+        dry.writes = 0;
+        drop(mount(&mut dry).unwrap());
+        disk.writes_left = Some(recovery_cut.index(dry.writes.checked_add(1).unwrap()));
+        disk.lands = recovery_lands;
+        disk.torn = 0;
+        disk.group = 1;
         drop(mount(&mut disk));
         disk.lose_power();
         disk.restore();

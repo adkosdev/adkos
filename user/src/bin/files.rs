@@ -102,6 +102,10 @@ impl adkos_gpt::Disk for Whole<'_> {
         })
     }
 
+    fn flush(&mut self) -> bool {
+        self.0.client.flush()
+    }
+
     fn last_block(&self) -> u64 {
         self.0.len.saturating_sub(1)
     }
