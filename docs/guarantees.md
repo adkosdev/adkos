@@ -470,7 +470,8 @@ the shared check once instead of every scenario.
   and their password stops working, so they notice.
 - An owner who types the one-use code before the user claims an account
   that is still empty: nothing of the user's is in it yet, and the user
-  notices because their code no longer opens it. Same scenario.
+  notices because their code no longer opens it:
+  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`.
 - Planned: administration as a capability asked for through the trusted
   path, and the device phrase of [authority](authority.md), item 10 of the
   [roadmap](roadmap.md#roadmap).
