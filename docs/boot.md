@@ -628,8 +628,9 @@ process id in bits 0 to 15, and the TPM's interface in bits 32 and up), so
 no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
-none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), builds the summary from that log, so it lists what the drivers said
+none. `selftest` waits until the log has not changed for 3 seconds and,
+when the kernel started `display`, the driver has logged what it drives
+(60 seconds at most), builds the summary from that log, so it lists what the drivers said
 after the checks (from the log it read first when that fails), adds the report to the zone of the first channel whose driver serves one,
 with the log's lines from the shell left out, since they can hold what its
 user was shown, such as a recovery key, and with every MAC address and IPv4
@@ -892,7 +893,8 @@ kernel stack of the next thread on every switch.
   bytes), `query`, `read` (up to 4 KiB of a boot record from an offset, on its
   handle: the boot log, or for `users` the TPM event log and the loader), `kill` and `pressure` on a process handle; `spawn` (only in test mode,
   for the test programs of the boot archive) and `load` on a launcher handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
-  `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
+  `channel`, `pressure`, `free` and `unmap` (of the caller's own shared
+  mappings) for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable

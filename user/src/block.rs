@@ -292,9 +292,7 @@ impl Peer {
             .then(|| Shared::map(memory).ok())
             .flatten()
             .filter(|buffer| buffer.words().len() >= MAX_BYTES.div_ceil(4));
-        if mapped.is_none() {
-            let _ = close(memory);
-        }
+        let _ = close(memory);
         self.buffer = Some(mapped.ok_or(Failure::Refused)?);
         Ok(())
     }

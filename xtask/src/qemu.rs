@@ -816,6 +816,11 @@ impl Session {
         }
     }
 
+    /// Gives the session `more` time, for a long run of steps.
+    pub fn allow(&mut self, more: Duration) {
+        self.deadline += more;
+    }
+
     pub fn sees(&mut self, pattern: &str) -> Result<String> {
         match self.saw(pattern) {
             Some(line) => Ok(line.clone()),

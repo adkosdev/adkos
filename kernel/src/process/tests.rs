@@ -22,6 +22,7 @@ struct User {
     refuse: bool,
     free_kib: Option<u64>,
     unmapped: Vec<(u64, u64)>,
+    released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
@@ -149,8 +150,13 @@ impl UserAccess for User {
         !self.refuse
     }
 
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
         self.unmapped.push((address, pages));
+        !self.refuse
+    }
+
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.released.push((address, pages));
         !self.refuse
     }
 
@@ -1478,6 +1484,61 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
     call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
     assert_eq!(system.restart(A, true), Some((1, 1)));
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.freed(), [0x10_0000]);
+}
+
+#[test]
+fn a_process_maps_and_unmaps_shared_memory_without_end() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    for _ in 0..1000 {
+        let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+        assert_eq!(
+            call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+            0
+        );
+    }
+    assert_eq!(user.released.len(), 1000);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.freed(), [0x10_0000]);
+}
+
+#[test]
+fn unmap_takes_only_a_shared_mapping_at_its_address() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    for at in [address + 0x1000, 0x9000_0000] {
+        assert_eq!(
+            call(&mut system, &mut user, A, call::UNMAP, [at, 0, 0, 0]),
+            Error::BadAddress.code()
+        );
+    }
+    user.refuse = true;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    user.refuse = false;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(user.released, [(address, 1), (address, 1)]);
+}
+
+#[test]
+fn closing_the_handle_of_an_unmapped_memory_frees_its_frames() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert!(system.freed().is_empty());
+    call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]);
     assert_eq!(system.freed(), [0x10_0000]);
 }
 
@@ -2916,7 +2977,7 @@ fn a_timer_tick_expires_and_closes_a_mapping_without_any_call() {
 }
 
 #[test]
-fn closed_mappings_keep_counting_against_the_limit_until_exit() {
+fn expired_mappings_count_against_the_limit_until_unmapped() {
     let (mut system, mut user) = system();
     let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
     let lent = call(
@@ -2935,6 +2996,20 @@ fn closed_mappings_keep_counting_against_the_limit_until_exit() {
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
         Error::NoMemory.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::UNMAP,
+            [0x5000_0000, 0, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
+        0x5000_0000
     );
 }
 
