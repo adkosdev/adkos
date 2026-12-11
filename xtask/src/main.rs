@@ -8,6 +8,7 @@
 mod build;
 mod fat;
 mod guarantees;
+mod handwritten;
 mod idl;
 mod qemu;
 mod report;
@@ -48,6 +49,9 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  handwritten fail if cryptography is written by hand outside its list or
+             without its row in docs/dependencies.md, or a source file grows
+             past its line limit
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -71,7 +75,7 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+  ci-fast    idl --check, size, guarantees, handwritten, lint, deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
@@ -128,6 +132,7 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("handwritten") => handwritten::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -174,6 +179,7 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    handwritten::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;

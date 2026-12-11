@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -57,14 +57,14 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
-fn is_test_file(path: &Path) -> bool {
+pub fn is_test_file(path: &Path) -> bool {
     let is_test = |name: &std::ffi::OsStr| TEST_MODULES.iter().any(|module| name == *module);
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
-fn code_lines(source: &str) -> usize {
+pub fn code_lines(source: &str) -> usize {
     let mut lines = source.lines().map(str::trim).peekable();
     let mut count = 0;
     while let Some(line) = lines.next() {
