@@ -507,8 +507,11 @@ after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=p50:<n>,p99:<n>,p999:<n>`. The figures compare versions on one
-machine, and are rough on a CPU without `invariant-tsc`; test mode
+`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
+try, the mean, the 99th percentile and the slowest, then the share of tries
+that took more than twice the median, so the report shows whether the
+slowest is rare or common (each time at most 999999999999). The figures
+compare versions on one machine, and are rough on a CPU without `invariant-tsc`; test mode
 relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the

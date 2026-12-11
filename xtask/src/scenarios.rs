@@ -1298,7 +1298,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
-        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("p50:"))
+        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("min:"))
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
