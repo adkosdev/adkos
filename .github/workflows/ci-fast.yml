@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
 
 concurrency:
   group: ci-fast-${{ github.ref }}
@@ -20,6 +21,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Main is frozen while an issue labelled `merge-freeze`, opened by
+      # someone of the project, is open: nothing then passes the merge queue.
+      # See docs/runner.md.
+      - if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          freeze=$(gh api "repos/$GITHUB_REPOSITORY/issues?labels=merge-freeze&state=open" \
+            --jq '[.[] | select(.pull_request == null and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))][0].html_url // empty')
+          if [ -n "$freeze" ]; then
+            echo "::error::main is frozen: $freeze"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
