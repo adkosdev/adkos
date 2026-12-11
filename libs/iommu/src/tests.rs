@@ -584,3 +584,15 @@ fn a_fault_index_past_the_units_records_touches_no_other_register() {
             .all(|(at, _)| *at == FAULT_STATUS || records.contains(at))
     );
 }
+
+#[test]
+fn registers_span_the_iotlb_and_every_fault_record() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    assert_eq!(Iommu::register_bytes(&mut fake), 4096);
+    let iotlb_on_third_page = 0x200 << 8;
+    let mut fake = Fake::new(CAPABILITIES, iotlb_on_third_page);
+    assert_eq!(Iommu::register_bytes(&mut fake), 3 * 4096);
+    let records_past_the_first_page = 0x0f0 << 24 | 0x1f << 40;
+    let mut fake = Fake::new(records_past_the_first_page, 0);
+    assert_eq!(Iommu::register_bytes(&mut fake), 2 * 4096);
+}

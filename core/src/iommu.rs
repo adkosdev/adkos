@@ -208,6 +208,16 @@ fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
         && units.iter().all(|remapper| remapper.unit.base != base)
 }
 
+/// The bytes of registers `measure` reads from the unit at `base`, or one
+/// page when the unit cannot be driven and its registers are not read.
+pub fn register_bytes(segment: u16, base: u64, measure: impl FnOnce(&mut Unit) -> u64) -> u64 {
+    let units = &IOMMU.lock().units;
+    if !usable(units, segment, base, PAGE) {
+        return PAGE;
+    }
+    measure(&mut Unit { base, taken: 0 })
+}
+
 /// Records the unit the firmware lists at `base`, with `size` bytes of
 /// registers, and starts it with `start` when it can be driven. `start`
 /// returns the unit's engine and whether the unit already translated. A unit
