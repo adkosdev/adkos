@@ -382,8 +382,9 @@ const TIMED: usize = 1001;
 /// How the time stamp counter cycles that each barrier the kernel may run
 /// on entry, exit or a switch takes spread over [`TIMED`] tries: IBPB
 /// (`None` on a CPU without it), VERW, and reloading CR3 with the current
-/// root, which empties the TLB but for global pages. For test mode's report.
-pub fn barrier_costs() -> [(&'static str, Option<Spread>); 3] {
+/// root, which empties the TLB but for global pages, and the branch history
+/// clear (`adkos_clear_branch_history`). For test mode's report.
+pub fn barrier_costs() -> [(&'static str, Option<Spread>); 4] {
     let ibpb = if PREDICTOR_BARRIER.load(Ordering::Relaxed) {
         spread_of_cycles(|| write_msr(PRED_CMD, PRED_CMD_IBPB))
     } else {
@@ -396,7 +397,13 @@ pub fn barrier_costs() -> [(&'static str, Option<Spread>); 3] {
         }
     });
     let cr3 = spread_of_cycles(super::reload_root);
-    [("ibpb", ibpb), ("verw", verw), ("cr3", cr3)]
+    let bhi = spread_of_cycles(|| {
+        // SAFETY: the history clear only runs its own branches and calls, which push return addresses below the stack pointer, and changes rax, rcx and flags alone.
+        unsafe {
+            asm!("call adkos_clear_branch_history", out("rax") _, out("rcx") _, options(nomem));
+        }
+    });
+    [("ibpb", ibpb), ("verw", verw), ("cr3", cr3), ("bhi", bhi)]
 }
 
 fn spread_of_cycles(mut operation: impl FnMut()) -> Option<Spread> {
