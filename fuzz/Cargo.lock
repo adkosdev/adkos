@@ -16,6 +16,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-sign",
  "libcrux-blake2",
+ "libcrux-hmac",
  "libcrux-sha2",
 ]
 
@@ -539,6 +540,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97ee551d9b8d0819a50b0de481e6a53914d58d1fff89b392f0fd8b878066f463"
 dependencies = [
  "libcrux-macros",
+]
+
+[[package]]
+name = "libcrux-hmac"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7f92240b4f18d5cc2ea24fd67c5fda319c02220bccb8ead294b39f1de263944"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "libcrux-sha3",
+ "libcrux-traits",
 ]
 
 [[package]]
