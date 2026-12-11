@@ -264,6 +264,7 @@ fn verdict(certificate: &[u8]) -> Verdict {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_leaf_a_known_ca_signed_for_the_ek_is_genuine() {
     assert_eq!(verdict(&hex(LEAF_256)), Verdict::Genuine("Test EK CA 256"));
     assert_eq!(
@@ -273,6 +274,7 @@ fn a_leaf_a_known_ca_signed_for_the_ek_is_genuine() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_shorter_digest_is_widened_and_a_longer_one_cut_to_the_curve() {
     assert_eq!(
         verdict(&hex(LEAF_SHA256_BY_384)),
@@ -285,6 +287,7 @@ fn a_shorter_digest_is_widened_and_a_longer_one_cut_to_the_curve() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_leaf_a_p521_ca_signed_for_the_ek_is_genuine() {
     assert_eq!(
         verdict(&hex(LEAF_SHA512_BY_521)),
@@ -300,6 +303,7 @@ fn a_leaf_a_p521_ca_signed_for_the_ek_is_genuine() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_sha512_digest_is_cut_to_a_smaller_curve() {
     assert_eq!(
         verdict(&hex(LEAF_SHA512_BY_384)),
@@ -310,6 +314,7 @@ fn a_sha512_digest_is_cut_to_a_smaller_curve() {
 /// The P-521 CA is its own issuer, so it goes through the check as a leaf
 /// of itself: its signature verifies, but its key is not the EK's curve.
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_certificate_for_a_p521_key_is_forged() {
     let ca = hex(CA_521);
     assert!(matches!(parse(&ca).unwrap().key, PublicKey::P521(_)));
@@ -317,6 +322,7 @@ fn a_certificate_for_a_p521_key_is_forged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn an_unsorted_multi_valued_name_is_matched_as_its_bytes_stand() {
     let leaf = hex(LEAF_384_UNSORTED);
     let ca = hex(CA_384);
@@ -331,6 +337,7 @@ fn an_unsorted_multi_valued_name_is_matched_as_its_bytes_stand() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn an_issuer_in_printable_strings_matches_a_subject_in_utf8_strings() {
     assert_eq!(
         verdict(&hex(LEAF_PRINTABLE_ISSUER)),
@@ -366,6 +373,7 @@ fn flip_signature(certificate: &mut [u8]) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_changed_signature_is_forged() {
     let mut leaf = hex(LEAF_256);
     flip_signature(&mut leaf);
@@ -373,6 +381,7 @@ fn a_changed_signature_is_forged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_certificate_for_another_point_is_forged() {
     let mut other = point(EK_POINT);
     other[63] ^= 1;
@@ -383,6 +392,7 @@ fn a_certificate_for_another_point_is_forged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_certificate_for_a_key_off_p256_is_forged() {
     assert_eq!(
         verdict(&hex(LEAF_P384_KEY)),
@@ -419,6 +429,7 @@ fn another_algorithm_from_an_issuer_missing_from_the_anchors_is_unknown() {
 /// algorithms: an anchor's name with an algorithm the check does not take
 /// is forged, never unknown.
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_known_issuer_with_another_algorithm_is_forged() {
     let sha256 = "06082a8648ce3d040302";
     let leaf = LEAF_256;
@@ -479,9 +490,9 @@ fn every_verdict_has_its_own_reason() {
     assert_eq!(reasons.len(), verdicts.len());
 }
 
-/// A certificate around a signature whose `r` is `r_content` and `s` is 1,
-/// with any `TBSCertificate`.
-fn with_r(r_content: &[u8]) -> Option<Signature<'static>> {
+/// The `r` read from a certificate around a signature whose `r` is
+/// `r_content` and `s` is 1, with any `TBSCertificate`.
+fn with_r(r_content: &[u8]) -> Option<Vec<u8>> {
     let leaf = hex(LEAF_256);
     let tbs_len = usize::from(u16::from_be_bytes([leaf[6], leaf[7]])) + 4;
     let tbs = &leaf[4..4 + tbs_len];
@@ -502,20 +513,22 @@ fn with_r(r_content: &[u8]) -> Option<Signature<'static>> {
     .concat();
     let body = [tbs, &algorithm, &bits].concat();
     let len = u16::try_from(body.len()).unwrap().to_be_bytes();
-    let certificate = [&[0x30, 0x82][..], &len, &body].concat().leak();
-    parse(certificate).map(|certificate| certificate.signature)
+    let certificate = [&[0x30, 0x82][..], &len, &body].concat();
+    match parse(&certificate)?.signature {
+        Signature::Ecdsa {
+            hash: SignatureHash::Sha256,
+            r,
+            s: &[1],
+        } => Some(r.to_vec()),
+        _ => None,
+    }
 }
 
 #[test]
 fn signature_scalars_are_read_as_strict_der_integers() {
-    let ecdsa = |r: &'static [u8]| Signature::Ecdsa {
-        hash: SignatureHash::Sha256,
-        r,
-        s: &[1],
-    };
-    assert_eq!(with_r(&[0x7f]), Some(ecdsa(&[0x7f])));
-    assert_eq!(with_r(&[0x00, 0x80]), Some(ecdsa(&[0x80])));
-    assert_eq!(with_r(&[0x00]), Some(ecdsa(&[0x00])));
+    assert_eq!(with_r(&[0x7f]), Some(std::vec![0x7f]));
+    assert_eq!(with_r(&[0x00, 0x80]), Some(std::vec![0x80]));
+    assert_eq!(with_r(&[0x00]), Some(std::vec![0x00]));
     assert_eq!(with_r(&[0x80]), None, "negative");
     assert_eq!(with_r(&[0x00, 0x7f]), None, "a zero DER does not allow");
     assert_eq!(with_r(&[]), None, "empty");
@@ -727,6 +740,7 @@ fn every_root_verifies_under_its_issuer() {
 /// same shape as the EK certificates it signs, so it goes through the check
 /// as a leaf of itself.
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn a_vendor_signed_p256_certificate_goes_through_the_check() {
     let der: &[u8] = include_bytes!("../../anchors/nuvoton/root-ca-1110.der");
     let PublicKey::P256(own) = parse(der).unwrap().key else {
