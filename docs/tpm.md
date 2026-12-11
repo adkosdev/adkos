@@ -99,21 +99,8 @@ the key list version, then the floor, each a big-endian `u64`.
   left (`users secure boot key not persistent reason=...`), is used with
   the blob as before and the seal is not affected; while it holds no
   persistent copy the attack on the blob works again (the release index
-  row of [Known debt](debt.md#known-debt) about another system).
-- **A raise that fails closes the accounts.** To tell whether an update
-  asks for a raise, `users` reads the index through an HMAC session salted
-  to the primary the seal pins, so a device on the bus cannot make it look
-  raised. When that read or the raise fails, for any reason (`users
-  release kept reason=...`), `users` withholds the machine secret that boot (`users unavailable reason=release not
-  raised`): the disk is open, but no account opens under a release whose
-  values the TPM does not hold, and the header stays sealed to both
-  values, so the next boot opens with the password and tries again. A
-  device on the TPM bus that fails every raise can therefore keep the
-  index at the held values, and with the UEFI variables cleared the
-  release before the update still opens, but the updated release never
-  runs an account while the index lags it, and says why on every boot
-  (the TPM bus row of [Known debt](debt.md#known-debt)). Someone who deletes
-  the index with the owner hierarchy (whose auth is empty) can define it
+  row of [Known debt](debt.md#known-debt) about another system). Someone
+  who deletes the index with the owner hierarchy (whose auth is empty) can define it
   again, but never write it: an index that was never written fails
   `PolicyNV`, so the TPM refuses the secret, as it does when the index is
   deleted and not defined again. A seal at setup or after a new TPM makes a
@@ -130,6 +117,22 @@ the key list version, then the floor, each a big-endian `u64`.
   the accounts bound to the old machine secret unavailable; after enrolment
   the key the firmware trusts is then lost, and enrolment is done again in
   setup mode.
+- **A raise that fails closes the accounts.** To tell whether an update
+  asks for a raise, `users` reads the index through an HMAC session salted
+  to the primary the seal pins, so a device on the bus cannot make it look
+  raised. When that read fails twice, the header's writer or seal does not
+  check, the raised seal cannot be made, or the raise itself fails (`users
+  release kept reason=...`), `users` withholds the machine secret that boot
+  (`users unavailable reason=release not raised`), and so does a reseal
+  with the recovery code that keeps a writer whose index lags the loader's
+  values. The disk is open, but no account opens under a release whose
+  values the TPM does not hold, and the header stays sealed to the values
+  the index holds, so the next boot opens with the password and tries
+  again. A device on the TPM bus that fails every raise can therefore keep
+  the index at the held values, and with the UEFI variables cleared the
+  release before the update still opens, but the updated release never
+  runs an account while the index lags it, and says why on every boot (the
+  TPM bus row of [Known debt](debt.md#known-debt)).
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.
