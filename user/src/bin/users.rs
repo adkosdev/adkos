@@ -86,6 +86,10 @@ const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
 /// release running while the index lets the release before it open. The
 /// header stays sealed to both values, so the next boot tries again.
 const NOT_RAISED: Failure = "release not raised";
+/// The loader enforced values below those the release index holds, which
+/// it refuses unless a device on the TPM bus forged its unauthenticated
+/// read of the index.
+const BELOW_INDEX: Failure = "release below index";
 const SECRET: usize = 32;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;
@@ -2104,6 +2108,10 @@ impl Service {
             })
             .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
         let (index, loader) = read.inspect_err(|failure| report_kept(failure))?;
+        if loader.0 < index.0 || loader.1 < index.1 {
+            report_kept(BELOW_INDEX);
+            return Err(BELOW_INDEX);
+        }
         let values = (index.0.max(loader.0), index.1.max(loader.1));
         let raised = (values != index).then_some(values);
         if raised.is_none() && format == Format::Release {
@@ -2209,8 +2217,7 @@ impl Service {
             None => None,
         };
         if let Some((kept, _)) = &kept {
-            self.release_lags = loader_release()
-                .is_none_or(|loader| loader.0 > kept.values.0 || loader.1 > kept.values.1);
+            self.release_lags = loader_release() != Some(kept.values);
         }
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),

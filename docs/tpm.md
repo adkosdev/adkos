@@ -123,9 +123,11 @@ the key list version, then the floor, each a big-endian `u64`.
   raised. When that read fails twice, the header's writer or seal does not
   check, the raised seal cannot be made, or the raise itself fails (`users
   release kept reason=...`), `users` withholds the machine secret that boot
-  (`users unavailable reason=release not raised`), and so does a reseal
-  with the recovery code that keeps a writer whose index lags the loader's
-  values. The disk is open, but no account opens under a release whose
+  (`users unavailable reason=release not raised`). So does a boot whose
+  loader enforced values below those the index holds, which only a forged
+  read of the index on the bus can cause, and a reseal with the recovery
+  code that keeps a writer whose index holds other values than the
+  loader's. The disk is open, but no account opens under a release whose
   values the TPM does not hold, and the header stays sealed to the values
   the index holds, so the next boot opens with the password and tries
   again. A device on the TPM bus that fails every raise can therefore keep
