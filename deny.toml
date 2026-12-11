@@ -1,7 +1,8 @@
 # cargo deny policy, checked by `cargo xtask deny` and `cargo xtask ci`.
-# The only external crates are host tooling: proptest (a dev-dependency of
-# adkos-fs), the fuzz crate's libfuzzer-sys and Loom in loom/, a workspace of
-# its own. This keeps any new one honest.
+# External crates are the audited crates of docs/dependencies.md, which ship,
+# and host tooling: proptest (a dev-dependency of adkos-fs), the fuzz crate's
+# libfuzzer-sys and Loom in loom/, a workspace of its own. This keeps any new
+# one honest.
 
 [graph]
 all-features = true
