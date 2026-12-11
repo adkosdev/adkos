@@ -23,7 +23,7 @@ pub const MAX_MESSAGE: usize = 4096;
 /// The largest body.
 pub const MAX_BODY: usize = MAX_MESSAGE - HEADER_SIZE;
 /// The most handles a message can carry.
-pub const MAX_HANDLES: usize = 64;
+pub const MAX_HANDLES: usize = 16;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
 

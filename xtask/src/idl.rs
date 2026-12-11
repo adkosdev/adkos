@@ -20,6 +20,8 @@ use parse::Position;
 const CONTROL: u32 = 0xFFFF_0000;
 /// The largest body (`adkos_wire::MAX_BODY`).
 const MAX_BODY: u64 = 4096 - 16;
+/// The most handles a message carries (`adkos_wire::MAX_HANDLES`).
+const MAX_HANDLES: u64 = 16;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 

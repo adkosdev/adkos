@@ -16,7 +16,10 @@ are served on it when their drivers come.
 
 A message is a 16-byte header followed by a body, at most 4096 bytes in all.
 Handles travel beside the bytes, in the list of handles of the system call
-that sends the message, never inside them. Every integer is little-endian.
+that sends the message, never inside them, at most 16 per message
+(`MAX_HANDLES`): enough for any call, and small enough that the handles a
+message holds in flight stay cheap to count against the sender's quota. Every
+integer is little-endian.
 
 | Bytes  | Field                                                                 |
 |--------|-----------------------------------------------------------------------|
