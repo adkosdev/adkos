@@ -114,6 +114,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vault_items"
+path = "fuzz_targets/vault_items.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"
 test = false
