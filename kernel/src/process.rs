@@ -63,7 +63,7 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::READ + 1;
+const CALLS: u64 = call::UNMAP + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -222,7 +222,10 @@ pub trait UserAccess {
     fn interrupted(&mut self, interrupt: u32) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool;
+    /// Unmaps shared pages, or pages `reserve_shared` left reserved, so that
+    /// the range can be mapped again, and frees the page tables left empty.
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
     /// Frames the caller's address space holds, page tables included, and
     /// the IOMMU tables of its device.
@@ -342,7 +345,8 @@ struct Process {
     serial: u64,
     mapped: Vec<Mapping>,
     revoked: Vec<Mapping>,
-    closed: usize,
+    /// Expired mappings unmapped but left reserved: (address, pages).
+    reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
@@ -498,7 +502,7 @@ impl System {
                 serial: self.serial,
                 mapped: Vec::new(),
                 revoked: Vec::new(),
-                closed: 0,
+                reserved: Vec::new(),
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
@@ -591,7 +595,7 @@ impl System {
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
-        process.closed = 0;
+        process.reserved.clear();
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
