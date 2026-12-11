@@ -11,10 +11,26 @@ model: every convenience below that touches an adkos machine works only when
 its profile allows development, and nothing a developer tool does is possible
 on a production or kiosk profile.
 
+## The crates
+
+The names are fixed, because crates.io never renames a crate. All are under
+`MIT OR Apache-2.0`, as is usual for Rust crates; the rest of the base stays
+under Apache-2.0 alone.
+
+| Crate | What it is |
+|---|---|
+| `adkos` | The library for programs: the runtime on top of `std`. Today it lives in `adkos-user`, together with the base's own services, and moves to its own crate. |
+| `adkos-abi` | The raw system calls and their types, `no_std` and without dependencies. |
+| `adkos-wire` | The [wire format](wire.md) of every message. |
+| `adkos-protocols` | The code generated from the IDL for every protocol. |
+| `cargo-adkos` | The developer tool, run as `cargo adkos`. |
+
+None is published on crates.io yet.
+
 ## The flow
 
 1. **Create**: `cargo adkos new calculator --template app` writes a cargo project that
-   depends on `adkos-user` and `adkos-proto`, with a manifest that needs only
+   depends on `adkos` and `adkos-protocols`, with a manifest that needs only
    what the template uses (`screen` and `input`) and `min_level` set to the
    newest released level.
 2. **Write**: ordinary Rust, `#![forbid(unsafe_code)]`, on adkos's own `std`
@@ -68,7 +84,7 @@ ordinary host process and serves its routed protocols in the same process.
 ### 2. Errors that say what to do
 
 - **At build time**: `cargo adkos build` compares the protocols the code links from
-  `adkos-proto` with the manifest's needs and names the exact line to add or
+  `adkos-protocols` with the manifest's needs and names the exact line to add or
   remove, as Tauri does with its capability files. A need the code never uses
   is a warning, because least privilege also means asking for less.
 - **Against a profile**: `cargo adkos check --profile <file>` resolves the routes as

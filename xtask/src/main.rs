@@ -40,7 +40,7 @@ commands:
   scenarios  run the boot scenarios in QEMU, without the host unit tests
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
-  idl        generate libs/proto from the protocols in idl/; `idl --check`
+  idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
@@ -439,7 +439,7 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-proto",
+    "adkos-protocols",
     "adkos-report",
     "adkos-ring",
     "adkos-serve",
@@ -744,7 +744,7 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
 
 /// Crates whose public API apps build against: the app library and the
 /// protocols generated from the IDL.
-const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-proto"];
+const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-protocols"];
 
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a

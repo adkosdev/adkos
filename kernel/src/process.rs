@@ -12,7 +12,7 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
-use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
 mod calls;
 mod collect;
