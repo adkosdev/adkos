@@ -9,6 +9,8 @@ publish.workspace = true
 adkos-sign.workspace = true
 libcrux-sha2.workspace = true
 libcrux-blake2.workspace = true
+libcrux-hmac.workspace = true
+libcrux-secrets.workspace = true
 
 [lints]
 workspace = true
