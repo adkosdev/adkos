@@ -336,6 +336,16 @@ fn echo_never_shows_what_follows_a_user_action() {
     assert_eq!(echo("do /user/ana lock"), "do /user/ana lock");
     assert_eq!(echo("set /user/ana/notes hi there"), "set /user/ana/notes");
     assert_eq!(echo("set /svc/usb/speed 2"), "set /svc/usb/speed 2");
+    assert_eq!(
+        echo("set /file/to-do ask /user/ana"),
+        "set /file/to-do ask /user/ana"
+    );
+    assert_eq!(echo("set  /user/ana/pin   4321 "), "set /user/ana/pin");
+    assert_eq!(
+        echo("set --keep --keep /user/ana/pin 4321"),
+        "set --keep --keep"
+    );
+    assert_eq!(echo("set /user/"), "set /user/");
     assert_eq!(echo("do /svc/usb restart now"), "do /svc/usb restart now");
 }
 
