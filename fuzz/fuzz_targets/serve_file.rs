@@ -6,7 +6,7 @@
 #![no_main]
 
 use adkos_fs::{BLOCK, Device, Fs};
-use adkos_proto::file::{
+use adkos_protocols::file::{
     self, Failure, GetRequest, GetResponse, ListResponse, MapResponse, NewResponse, Request, SINCE,
 };
 use adkos_serve::file::{LentMemory, Listed, PRIVATE, Reply, answer, path};

@@ -9,7 +9,7 @@
 //! anything left over, and a value decoded and encoded again gives back the
 //! same bytes.
 //!
-//! The code that the IDL generator writes into `libs/proto` is built on
+//! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]

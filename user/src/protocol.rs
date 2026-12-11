@@ -1,4 +1,4 @@
-//! Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
+//! Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_protocols`
 //! generates. The kernel moves at most one handle per message for now.
 
 pub use adkos_wire::control::Session;

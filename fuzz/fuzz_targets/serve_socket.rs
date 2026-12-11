@@ -5,7 +5,7 @@
 #![no_main]
 
 use adkos_net::{FRAME, Limit, Owner, Stack, checksum};
-use adkos_proto::socket::{self, Request, SINCE};
+use adkos_protocols::socket::{self, Request, SINCE};
 use adkos_serve::socket::{encode, handle, ready};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{Header, Kind, MAX_MESSAGE};

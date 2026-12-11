@@ -2,8 +2,8 @@
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
 
-pub use adkos_proto::lane::{KICK, OPEN, PROTOCOL};
-use adkos_proto::lane::{KickRequest, OpenRequest, Request, SINCE};
+pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
+use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
 use adkos_wire::{Handle, Header, MAX_MESSAGE};
 
 use super::{Error, Ring, Shared, close, protocol, wait};
