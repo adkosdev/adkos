@@ -67,7 +67,7 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::DISCARD + 1;
+const CALLS: u64 = call::ENDORSE + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -106,18 +106,39 @@ const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
     Console,
-    Channel { id: usize, end: usize },
+    Channel {
+        id: usize,
+        end: usize,
+    },
     Display(Display),
-    Ports { base: u16, count: u16 },
+    Ports {
+        base: u16,
+        count: u16,
+    },
     Namespace,
     Dma,
     Pci(Pci),
-    Interrupt { number: u32 },
-    Memory { id: usize },
+    Interrupt {
+        number: u32,
+    },
+    Memory {
+        id: usize,
+    },
     Launcher,
-    Registers { base: u64, size: u64 },
-    Process { id: usize },
-    Pressure { id: u32, serial: u64 },
+    /// Prototype: starts third-party programs whose image hash a verifier
+    /// vouches for. Never moved, copied or held by an endorsed program.
+    Endorser,
+    Registers {
+        base: u64,
+        size: u64,
+    },
+    Process {
+        id: usize,
+    },
+    Pressure {
+        id: u32,
+        serial: u64,
+    },
     Record(Record),
 }
 
@@ -357,6 +378,17 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+    /// Set for good when a verifier vouched for the program: it is a third
+    /// party's and never reaches the launcher or the endorser.
+    endorsed: Option<Endorsement>,
+}
+
+/// Prototype: the process that vouched for a third-party program and the
+/// SHA-512 the kernel computed over the image it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Endorsement {
+    pub by: u32,
+    pub image: [u8; 64],
 }
 
 impl Process {
@@ -389,6 +421,8 @@ struct Memory {
 #[derive(Debug)]
 struct Exit {
     child: Option<u32>,
+    /// Who vouched for the program, if it is a third party's.
+    endorsed: Option<Endorsement>,
     report: Option<Vec<u8>>,
     references: usize,
 }
@@ -513,17 +547,20 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
+                endorsed: None,
             },
         );
         true
     }
 
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
-        let slot = self
-            .processes
-            .get_mut(&id)?
-            .handles
-            .insert((object, rights, FOREVER))?;
+        let process = self.processes.get_mut(&id)?;
+        let rights = match object {
+            Object::Endorser | Object::Launcher if process.endorsed.is_some() => return None,
+            Object::Endorser => Rights::WRITE,
+            _ => rights,
+        };
+        let slot = process.handles.insert((object, rights, FOREVER))?;
         self.retain(object);
         Some(slot)
     }
@@ -746,7 +783,18 @@ impl System {
             .processes
             .get(&id)
             .ok_or(Error::BadHandle)
-            .and_then(|process| process.handles.check(handle, needed));
+            .and_then(|process| process.handles.check(handle, needed))
+            .and_then(|(object, rights)| {
+                let endorsed = self.processes.get(&id).and_then(|process| process.endorsed);
+                let moved = needed.contains(Rights::TRANSFER) || needed.contains(Rights::DUPLICATE);
+                match object {
+                    Object::Endorser if moved => Err(Error::AccessDenied),
+                    Object::Endorser | Object::Launcher if endorsed.is_some() => {
+                        Err(Error::AccessDenied)
+                    }
+                    _ => Ok((object, rights)),
+                }
+            });
         match checked {
             Err(Error::AccessDenied) => call.user.audit(format_args!(
                 "process {id} denied {operation} on handle {handle}"

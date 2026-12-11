@@ -4,9 +4,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{
-    ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner, PROGRAM_DOMAIN,
-    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    ArgumentsEvent, Call, Endorsement, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image,
+    KilledEvent, LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner,
+    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
@@ -55,7 +55,7 @@ impl System {
             .find_map(|file| file.ok().filter(|file| file.name == name))
             .ok_or(Error::NotFound)?
             .data;
-        self.launch(call, Image::Static(image), options)
+        self.launch(call, Image::Static(image), options, None)
     }
 
     pub(super) fn load(
@@ -92,7 +92,53 @@ impl System {
             ));
             return Err(Error::AccessDenied);
         }
-        self.launch(call, Image::Loaded(Arc::from(image)), options)
+        self.launch(call, Image::Loaded(Arc::from(image)), options, None)
+    }
+
+    /// Starts the image at `address` if its SHA-512, computed here over the
+    /// kernel's own copy, is the one the verifier declared after it.
+    pub(super) fn endorse(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        options: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Endorser, _) = self.check(call, handle, Rights::WRITE, "endorse")? else {
+            return Err(Error::WrongObject);
+        };
+        let options = launch_options(call, options)?;
+        if len <= 64 || len > MAX_IMAGE.saturating_add(64) {
+            return Err(Error::BadAddress);
+        }
+        let bytes = usize::try_from(len)
+            .ok()
+            .and_then(|len| call.user.read(address, len))
+            .ok_or(Error::BadAddress)?;
+        let (image, declared) = bytes.split_last_chunk::<64>().ok_or(Error::BadAddress)?;
+        let computed = adkos_sign::sha512(image);
+        if computed != *declared {
+            call.user.audit(format_args!(
+                "process {} endorsed an image whose hash differs",
+                call.id
+            ));
+            return Err(Error::AccessDenied);
+        }
+        call.user.audit(format_args!(
+            "process {} started a third-party program {:02x}{:02x}{:02x}{:02x}",
+            call.id, computed[0], computed[1], computed[2], computed[3]
+        ));
+        let endorsement = Endorsement {
+            by: call.id,
+            image: computed,
+        };
+        self.launch(
+            call,
+            Image::Loaded(Arc::from(image)),
+            options,
+            Some(endorsement),
+        )
     }
 
     fn arguments(
@@ -153,6 +199,7 @@ impl System {
         call: &mut Call<'_, impl UserAccess>,
         image: Image,
         options: Launch,
+        endorsed: Option<Endorsement>,
     ) -> Result<u64, Error> {
         let arguments = Self::arguments(call, options.arguments)?;
         let limit = self
@@ -206,6 +253,7 @@ impl System {
         caller.messages = caller.messages.saturating_sub(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
+        child.endorsed = endorsed;
         self.processes.insert(call.id, caller);
         self.processes.insert(id, child);
         let [parent, channel] = self.channel();
@@ -223,6 +271,7 @@ impl System {
         }
         let record = Exit {
             child: Some(id),
+            endorsed,
             report: None,
             references: 1,
         };

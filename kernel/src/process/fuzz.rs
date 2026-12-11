@@ -200,6 +200,7 @@ fn random_system_calls_never_panic_or_leak() {
     system.grant(b, other, Rights::ALL);
     for object in [
         Object::Launcher,
+        Object::Endorser,
         Object::Namespace,
         Object::Dma,
         Object::Record(Record::BootLog),

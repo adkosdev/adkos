@@ -119,6 +119,7 @@ impl System {
             call::SEND_MANY => self.send_many(&mut call, first, second, third, fourth),
             call::RECEIVE_MANY => self.receive_many(&mut call, first, second, third, fourth),
             call::DISCARD => self.discard_head(&mut call, first),
+            call::ENDORSE => self.endorse(&mut call, first, second, third, fourth),
             call::MAP => self.map(&mut call, first, second, third),
             call::DESCRIBE => self.describe(&mut call, first, second),
             call::PORT_IN => self.port(&mut call, first, second, third, None),

@@ -3996,6 +3996,124 @@ fn assert_quotas_hold(system: &System, messages: u64, handles: u64) {
             .flat_map(|channel| channel.inbox.iter().flatten())
             .filter(|message| message.sender == Some((id, serial)))
             .count() as u64;
-        assert_eq!(process.messages.saturating_add(queued), messages, "process {id}");
+        assert_eq!(
+            process.messages.saturating_add(queued),
+            messages,
+            "process {id}"
+        );
     }
+}
+
+/// Asks the kernel to start `image`, declaring `declared` as its SHA-512.
+fn endorse(
+    system: &mut System,
+    user: &mut User,
+    endorser: u64,
+    image: &[u8],
+    declared: [u8; 64],
+) -> u64 {
+    let mut bytes = image.to_vec();
+    bytes.extend_from_slice(&declared);
+    let len = bytes.len() as u64;
+    user.memory.insert(0x8000, bytes);
+    user.memory.insert(0x2400, vec![0; Launch::SIZE]);
+    call(
+        system,
+        user,
+        A,
+        call::ENDORSE,
+        [endorser, 0x8000, len, 0x2400],
+    )
+}
+
+#[test]
+fn an_endorsed_program_runs_only_with_the_hash_the_kernel_computes_and_stays_marked() {
+    let (mut system, mut user) = system();
+    system.programs(&[], None);
+    let endorser = system.grant(A, Object::Endorser, Rights::ALL).unwrap();
+    let image = b"third-party image";
+    let mut wrong = adkos_sign::sha512(image);
+    wrong[0] ^= 1;
+    assert_eq!(
+        endorse(&mut system, &mut user, endorser, image, wrong),
+        Error::AccessDenied.code()
+    );
+    assert!(user.started.is_empty());
+    let launched = endorse(
+        &mut system,
+        &mut user,
+        endorser,
+        image,
+        adkos_sign::sha512(image),
+    );
+    let process = launched & u64::from(u32::MAX);
+    let child = user.started[0].0;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::DESCRIBE,
+            [process, 0x3000, 0, 0]
+        ),
+        0
+    );
+    let described = &user.memory[&0x3000];
+    assert_eq!(described[..8], u64::from(A).to_le_bytes());
+    assert_eq!(described[8..], adkos_sign::sha512(image));
+    assert_eq!(system.grant(child, Object::Endorser, Rights::WRITE), None);
+    assert_eq!(system.grant(child, Object::Launcher, Rights::WRITE), None);
+    assert!(
+        user.audit
+            .iter()
+            .any(|line| line.contains("started a third-party program"))
+    );
+}
+
+#[test]
+fn the_endorser_is_never_copied_or_moved() {
+    let (mut system, mut user) = connected();
+    let endorser = system.grant(A, Object::Endorser, Rights::ALL).unwrap();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [endorser, 1, FOREVER, 0]
+        ),
+        Error::AccessDenied.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [1, 0x2000, 4, endorser]
+        ),
+        Error::AccessDenied.code()
+    );
+    store(&mut user, LISTED, &[endorser]);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND_MANY,
+            [1, 0x2000, 4 | 1 << 32, LISTED]
+        ),
+        Error::AccessDenied.code()
+    );
+    let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
+    assert_eq!(
+        endorse(
+            &mut system,
+            &mut user,
+            launcher,
+            b"image",
+            adkos_sign::sha512(b"image")
+        ),
+        Error::WrongObject.code()
+    );
 }

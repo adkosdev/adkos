@@ -38,9 +38,10 @@ impl System {
         handle: u64,
         address: u64,
     ) -> Result<u64, Error> {
-        let (Object::Display(display), _) = self.check(call, handle, Rights::READ, "describe")?
-        else {
-            return Err(Error::WrongObject);
+        let display = match self.check(call, handle, Rights::READ, "describe")? {
+            (Object::Display(display), _) => display,
+            (Object::Process { id }, _) => return self.describe_process(call, id, address),
+            _ => return Err(Error::WrongObject),
         };
         let fields = [
             display.width,
@@ -51,6 +52,32 @@ impl System {
         let mut bytes = [0; adkos_abi::display::FIELDS * 8];
         for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
             chunk.copy_from_slice(&u64::from(field).to_le_bytes());
+        }
+        if call.user.write(address, &bytes) {
+            Ok(0)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    /// Prototype: who vouched for a launched program (0 for a program of
+    /// adkos) and the SHA-512 of its image, 72 bytes.
+    fn describe_process(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        exit: usize,
+        address: u64,
+    ) -> Result<u64, Error> {
+        let endorsed = self
+            .exits
+            .get(exit)
+            .and_then(Option::as_ref)
+            .ok_or(Error::BadHandle)?
+            .endorsed;
+        let mut bytes = [0; 72];
+        if let Some(endorsement) = endorsed {
+            bytes[..8].copy_from_slice(&u64::from(endorsement.by).to_le_bytes());
+            bytes[8..].copy_from_slice(&endorsement.image);
         }
         if call.user.write(address, &bytes) {
             Ok(0)

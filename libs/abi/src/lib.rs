@@ -64,6 +64,11 @@ pub mod call {
     /// Prototype: drops the message at the head of a channel's inbox and
     /// closes the handles it carried, `[channel]`.
     pub const DISCARD: u64 = 33;
+    /// Prototype: starts a third-party program a verifier vouches for,
+    /// `[endorser, address, len, options]`, where the `len` bytes at
+    /// `address` are the image followed by the SHA-512 the verifier checked.
+    /// The kernel hashes its own copy and refuses any difference.
+    pub const ENDORSE: u64 = 34;
 }
 
 /// Prototype: the most handles one message moves.
