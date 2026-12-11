@@ -315,6 +315,9 @@ pub fn entry(
 pub trait Disk {
     fn read(&mut self, block: u64, data: &mut [u8]) -> bool;
     fn write(&mut self, block: u64, data: &[u8]) -> bool;
+    /// Makes every write so far durable: a disk with a volatile cache may
+    /// land unflushed writes in any order, or not at all, when power is lost.
+    fn flush(&mut self) -> bool;
     fn last_block(&self) -> u64;
 }
 
@@ -402,32 +405,95 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// Sets the attributes of partition `index` in both copies, one copy at
+    /// a time with a flush after each, so a power cut leaves at least one
+    /// copy whole. A copy that was found damaged is first rebuilt, with the
+    /// change, from the other, when the disk takes it. Answers whether the copy read first took the change; when it
+    /// did not, the other copy is left as it was.
     pub fn set(&mut self, disk: &mut impl Disk, index: usize, attributes: u64) -> bool {
+        if let [Some(only), None] | [None, Some(only)] = &mut self.copies
+            && only
+                .header
+                .set_attributes(&mut only.block, only.entries, index, attributes)
+                .is_some()
+        {
+            let _ = self.repair(disk);
+        }
         let mut written = None;
         for copy in self.copies.iter_mut().flatten() {
-            let blocks = copy.entries.len().div_ceil(BLOCK);
-            let mut whole = [0; BLOCK];
             let updated = copy
                 .header
                 .set_attributes(&mut copy.block, copy.entries, index, attributes)
                 .is_some()
-                && copy
-                    .entries
-                    .chunks(BLOCK)
-                    .zip(0..blocks as u64)
-                    .all(|(chunk, at)| {
-                        whole.fill(0);
-                        copy_into(&mut whole, chunk);
-                        copy.header
-                            .entries
-                            .checked_add(at)
-                            .is_some_and(|block| disk.write(block, &whole))
-                    })
-                && disk.write(copy.header.current, &copy.block);
+                && write_entry_block(disk, copy, index)
+                && disk.write(copy.header.current, &copy.block)
+                && disk.flush();
             written.get_or_insert(updated);
+            if !updated {
+                break;
+            }
         }
         written.unwrap_or(false)
     }
+
+    /// Rewrites a copy found damaged from the one that was read, and flushes,
+    /// so that a later cut while updating the good copy cannot lose both.
+    fn repair(&mut self, disk: &mut impl Disk) -> bool {
+        let [first, second] = &self.copies;
+        let (good, at, alternate) = match (first, second) {
+            (Some(_), Some(_)) | (None, None) => return true,
+            (None, Some(backup)) => (backup, 1, backup.header.current),
+            (Some(primary), None) => (primary, primary.header.alternate, 1),
+        };
+        let entries_at = if at < alternate {
+            2
+        } else {
+            match good.header.last_usable.checked_add(1) {
+                Some(next) => next,
+                None => return false,
+            }
+        };
+        let layout = Layout {
+            current: at,
+            alternate,
+            first_usable: good.header.first_usable,
+            last_usable: good.header.last_usable,
+            entries: entries_at,
+            disk: good.block[56..72].try_into().unwrap_or([0; 16]),
+        };
+        let mut block = [0; BLOCK];
+        let mut whole = [0; BLOCK];
+        seal(&layout, &mut block, good.entries).is_some()
+            && good
+                .entries
+                .chunks(BLOCK)
+                .zip(entries_at..)
+                .all(|(chunk, at)| {
+                    whole.fill(0);
+                    copy_into(&mut whole, chunk);
+                    disk.write(at, &whole)
+                })
+            && disk.flush()
+            && disk.write(at, &block)
+            && disk.flush()
+    }
+}
+
+/// Writes the block of `copy`'s entries that holds entry `index`.
+fn write_entry_block(disk: &mut impl Disk, copy: &Side<'_>, index: usize) -> bool {
+    let Some(offset) = index.checked_mul(copy.header.entry_size as usize) else {
+        return false;
+    };
+    let block = offset / BLOCK;
+    let Some(chunk) = copy.entries.chunks(BLOCK).nth(block) else {
+        return false;
+    };
+    let mut whole = [0; BLOCK];
+    copy_into(&mut whole, chunk);
+    copy.header
+        .entries
+        .checked_add(block as u64)
+        .is_some_and(|at| disk.write(at, &whole))
 }
 
 fn read_copy<'a>(
@@ -524,6 +590,9 @@ fn long(bytes: &[u8], at: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod power_cuts;
 
 #[cfg(kani)]
 mod proofs;
