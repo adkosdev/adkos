@@ -241,6 +241,10 @@ impl<D: Disk> adkos_gpt::Disk for Sectors<'_, D> {
         })
     }
 
+    fn flush(&mut self) -> bool {
+        self.0.flush().is_ok()
+    }
+
     fn last_block(&self) -> u64 {
         self.0.sectors().saturating_sub(1)
     }
