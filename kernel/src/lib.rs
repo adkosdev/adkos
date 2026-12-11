@@ -2004,8 +2004,8 @@ mod tests {
             }
         }
 
-        fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
-            self.probe
+        fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)> {
+            self.probe.filter(|_| (pci.vendor, pci.id) == DMA_PROBE)
         }
 
         fn distrust_iommu(&mut self) {
