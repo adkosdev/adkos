@@ -282,6 +282,11 @@ const ECHO_ATTEMPTS: usize = 20;
 const SILENT_ATTEMPTS: usize = 4;
 const STREAM_BYTES: usize = 100_000;
 const MIN_IDLE_PERCENT: u64 = 90;
+/// Programs that use the network one after another: twice the 64 mappings a
+/// process may hold at once, so that `net` must let go of each one's lane.
+const NETWORK_PROGRAMS: u32 = 128;
+/// The time each of those programs adds to the session.
+const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. With `ADKOS_REQUIRE_TOOLS` set, as CI sets it, a
@@ -920,6 +925,8 @@ fn connects_out(session: &mut Session) -> Result {
     Ok(())
 }
 
+/// Answers one query, finding only `adkos.test`, with a one-hour lifetime, so that `net`
+/// still remembers the name at the end of a long run of programs.
 fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     let mut query = [0; 512];
     let (len, from) = socket.recv_from(&mut query)?;
@@ -947,7 +954,7 @@ fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
     ]);
     reply.extend_from_slice(&query[12..len]);
     if known {
-        reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2]);
+        reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4, 10, 0, 2, 2]);
     }
     socket.send_to(&reply, from).map(drop)
 }
@@ -966,7 +973,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let host = thread::spawn(move || -> std::io::Result<()> {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(10)))?;
             let mut asked = Vec::new();
@@ -998,11 +1005,30 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    serves_program_after_program(session, port)?;
     host.join().map_err(|_| "host server panicked")??;
     let answered = resolver.join().map_err(|_| "dns server panicked")?;
     if answered < 2 {
         return Err(format!("the dns server answered {answered} queries").into());
     }
+    Ok(())
+}
+
+/// Runs `fetch` against a closed port in program after program, each with
+/// its own lane to `net`, and then once more against `port`, which `net`
+/// must still serve.
+fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
+    session.allow(NETWORK_PROGRAM_TIME * NETWORK_PROGRAMS);
+    for round in 1..=NETWORK_PROGRAMS {
+        session.type_serial("run fetch 1 with /net\r")?;
+        let line = session.expect("process 9 says exited code=")?;
+        if !line.contains("code=2") {
+            return Err(format!("network program {round} ended with {line}").into());
+        }
+    }
+    session.type_serial(&format!("run fetch {port} with /net\r"))?;
+    session.expect("says fetch got hello fetch")?;
+    session.expect("process 9 says exited code=0")?;
     Ok(())
 }
 
