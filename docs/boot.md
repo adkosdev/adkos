@@ -1233,7 +1233,8 @@ claim it as a BAR.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
-  which resets its device before using it. A clean exit is never restarted.
+  which resets its device before using it. A clean exit is never restarted,
+  and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Start-up failures.** A device driver that cannot bring its device up
@@ -2071,8 +2072,8 @@ file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, a recovery
-key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
-cannot unseal again until a reboot.
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+is not restarted, so its accounts stay closed until a reboot.
 
 ## Network
 
