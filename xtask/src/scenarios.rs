@@ -1747,7 +1747,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial("get /user/ana/notes\rget /file/users/ana/key\rls /file | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
-        "> set /user/ana/notes top secret",
+        "> set /user/ana/notes",
         "stored notes sealed=",
         "> get /user/ana/notes",
         "top secret",
@@ -1769,6 +1769,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
+    session.reject("> set /user/ana/notes top")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!(
         "do /user/ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rdo /user/ana lock\rdo /user/ana unlock\r{DISK_PASSWORD}\r"

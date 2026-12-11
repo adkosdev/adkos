@@ -269,14 +269,23 @@ fn action(word: &str) -> Option<Account> {
 /// What the shell echoes of a typed line. A `do` on a user takes no
 /// arguments, since its secrets are asked for afterwards, so only its verb,
 /// its path and a known action are shown: any other word may be a password
-/// typed by mistake.
+/// typed by mistake. A `set` on a user shows its path but not the text it
+/// seals, so the log and the history never keep an account's item; a `set`
+/// on another path is shown whole, even when its text names a user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut words = self.0.split_whitespace();
-        if words.next() != Some("do") || !self.0.contains(USERS) {
+        let verb = words.next();
+        if !self.0.contains(USERS) {
+            return out.write_str(self.0);
+        }
+        if verb == Some("set") {
+            return write_set(self.0, words, out);
+        }
+        if verb != Some("do") {
             return out.write_str(self.0);
         }
         write!(out, "do {}", words.next().unwrap_or_default())?;
@@ -285,6 +294,26 @@ impl fmt::Display for Echo<'_> {
             None => Ok(()),
         }
     }
+}
+
+/// Writes `line`, a `set` followed by `words`, whole when its path lies
+/// outside `/user/`, and otherwise without its text: an account's item, or
+/// what follows a word typed in place of the path.
+fn write_set<'a>(
+    line: &str,
+    mut words: impl Iterator<Item = &'a str>,
+    out: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let mut path = words.next().unwrap_or_default();
+    let mut keep = "";
+    if path == KEEP.trim_end() {
+        keep = KEEP;
+        path = words.next().unwrap_or_default();
+    }
+    if path.starts_with('/') && !path.starts_with(USERS) {
+        return out.write_str(line);
+    }
+    write!(out, "set {keep}{path}")
 }
 
 #[must_use]
