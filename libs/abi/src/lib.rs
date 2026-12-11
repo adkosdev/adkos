@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 20;
+pub const VERSION: u64 = 21;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -44,6 +44,10 @@ pub mod call {
     /// address of a blocked DMA (at least 8 bytes, the offset ignored); see
     /// `adkos_user::read_record` and `adkos_user::blocked_dma`.
     pub const READ: u64 = 27;
+    /// Unmaps shared memory the caller mapped at an address, or a mapping
+    /// left reserved when its handle expired, so its place counts no more
+    /// against `MAX_MAPPINGS`; see `adkos_user::Shared`.
+    pub const UNMAP: u64 = 30;
 }
 
 /// Memory pressure levels, read from a pressure handle.

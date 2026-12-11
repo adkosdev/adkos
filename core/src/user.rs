@@ -223,6 +223,10 @@ impl UserAccess for Access<'_> {
         self.space.unmap_shared(address, pages)
     }
 
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.space.release_shared(address, pages, crate::free_frame)
+    }
+
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
         arch::write_frame(physical, offset, bytes);
     }

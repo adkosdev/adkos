@@ -69,7 +69,7 @@ impl System {
     ) -> Result<u64, Error> {
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         let mappings = process.mapped.len().saturating_add(process.revoked.len());
-        if mappings.saturating_add(process.closed) >= MAX_MAPPINGS {
+        if mappings.saturating_add(process.reserved.len()) >= MAX_MAPPINGS {
             return Err(Error::NoMemory);
         }
         let memory = self
@@ -133,7 +133,7 @@ impl System {
         let mut stuck = 0_usize;
         for mapping in core::mem::take(&mut process.revoked) {
             if call.user.unmap_shared(mapping.address, mapping.pages) {
-                process.closed = process.closed.saturating_add(1);
+                process.reserved.push((mapping.address, mapping.pages));
                 objects.push(Object::Memory { id: mapping.memory });
             } else {
                 stuck = stuck.saturating_add(1);
@@ -149,6 +149,33 @@ impl System {
         }
         self.drop_references(objects);
         stuck == 0
+    }
+
+    /// Unmaps the shared memory the caller mapped at `address`, or the
+    /// reserved range an expired mapping left there.
+    pub(super) fn unmap(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+    ) -> Result<u64, Error> {
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let mapped = process.mapped.iter().position(|m| m.address == address);
+        let reserved = process.reserved.iter().position(|r| r.0 == address);
+        let pages = match (mapped, reserved) {
+            (Some(at), _) => process.mapped.get(at).map(|mapping| mapping.pages),
+            (None, Some(at)) => process.reserved.get(at).map(|range| range.1),
+            (None, None) => None,
+        };
+        if !pages.is_some_and(|pages| call.user.release_shared(address, pages)) {
+            return Err(Error::BadAddress);
+        }
+        if let Some(at) = mapped {
+            let memory = process.mapped.swap_remove(at).memory;
+            self.drop_references(Vec::from([Object::Memory { id: memory }]));
+        } else if let Some(at) = reserved {
+            process.reserved.swap_remove(at);
+        }
+        Ok(0)
     }
 
     pub(super) fn share(

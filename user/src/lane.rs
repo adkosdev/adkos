@@ -63,9 +63,12 @@ impl Lane {
         Ok(lane)
     }
 
+    /// Maps the lane memory a peer sent and closes its handle.
     pub fn accept(memory: u64) -> Result<Self, Error> {
+        let shared = Shared::map(memory);
+        let _ = close(memory);
         let lane = Self {
-            shared: Shared::map(memory)?,
+            shared: shared?,
             server: true,
         };
         lane.rings().ok_or(Error::NoMemory)?;
