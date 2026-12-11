@@ -13,9 +13,10 @@ on a production or kiosk profile.
 
 ## The crates
 
-The names are fixed, because crates.io never renames a crate. All are under
-`MIT OR Apache-2.0`, as is usual for Rust crates; the rest of the base stays
-under Apache-2.0 alone.
+The names are fixed, because crates.io never renames a crate. `adkos-abi`,
+`adkos-wire` and `adkos-protocols` are under `MIT OR Apache-2.0`, as is usual
+for Rust crates, and `adkos` and `cargo-adkos` will be when they exist as
+crates of their own; the rest of the base stays under Apache-2.0 alone.
 
 | Crate | What it is |
 |---|---|
