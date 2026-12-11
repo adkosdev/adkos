@@ -2062,8 +2062,8 @@ file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery
-key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
-cannot unseal again until a reboot.
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users` is
+not restarted, so its accounts stay closed until a reboot.
 
 ## Network
 
