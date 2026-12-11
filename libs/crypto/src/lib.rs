@@ -16,6 +16,8 @@
 
 extern crate alloc;
 
+use subtle::ConstantTimeEq;
+
 mod aes;
 mod argon2;
 mod blake2b;
@@ -92,15 +94,17 @@ pub fn seal(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8]) -> [u8; TAG] {
     tag
 }
 
-/// Whether `computed` and `stored` are the same tag, in time that does not
-/// depend on where they differ.
+/// Whether `one` and `other` hold the same bytes, in time that depends on
+/// their lengths but not on where they differ (`subtle`).
+#[must_use]
+pub fn same_bytes(one: &[u8], other: &[u8]) -> bool {
+    one.ct_eq(other).into()
+}
+
+/// Whether `computed` and `stored` are the same tag, as [`same_bytes`].
 #[must_use]
 pub fn tags_match(computed: &[u8], stored: &[u8; TAG]) -> bool {
-    let differs = computed
-        .iter()
-        .zip(stored)
-        .fold(0, |differs, (a, b)| differs | (a ^ b));
-    computed.len() == TAG && differs == 0
+    same_bytes(computed, stored)
 }
 
 #[must_use]

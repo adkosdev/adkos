@@ -3,7 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    Aes128, Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, open, seal, sha256,
+    Aes128, Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, open, same_bytes, seal,
+    sha256,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -162,4 +163,12 @@ fn sha256_gives_the_same_hash_however_the_input_is_split() {
         resumed.update(&data[split..]);
         assert_eq!(resumed.finish(), whole);
     }
+}
+
+#[test]
+fn same_bytes_needs_the_same_length_and_content() {
+    assert!(same_bytes(b"tag", b"tag"));
+    assert!(!same_bytes(b"tag", b"tah"));
+    assert!(!same_bytes(b"tag", b"tags"));
+    assert!(!same_bytes(b"", b"t"));
 }
