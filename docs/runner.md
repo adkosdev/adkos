@@ -44,6 +44,13 @@ not the night after. A change that touches none of those lines has no mutants
 and passes at once; one that only deletes lines, weakens tests or edits
 `.cargo/mutants.toml` is left to the nightly run.
 
+To freeze `main`, someone of the project opens an issue with the label
+`merge-freeze`; closing it lifts the freeze. While one is open, `ci-fast`
+fails in the merge queue with a link to the issue, so the queue drops every
+pull request that reaches it and each has to be queued again afterwards.
+GitHub's queue has no pause of its own. An issue opened from outside the
+project does not count, whatever its labels.
+
 Kani checks a crate's harnesses at once, one per core, on a runner with
 16 GB, so each harness keeps its unwinding bound as low as its loops need: a
 bound of 40 on the ring's harnesses once took about 10 GB for one of them and
