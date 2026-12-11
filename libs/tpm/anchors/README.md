@@ -1,0 +1,57 @@
+# EK certificate anchors
+
+The CA certificates whose keys sign TPM endorsement key (EK) certificates,
+compiled into `adkos-tpm` (`libs/tpm/src/certificate/anchors.rs`) for the
+check described in [TPM hardening](../../../docs/tpm.md#the-tpm-bus). Each is
+the CA that signs EK certificates itself, with a P-256 or P-384 key; a chain
+through a CA that is not here comes out `Unknown`. `roots/` holds the vendor
+roots above them, used only by the unit test that checks every anchor's
+signature, and never compiled into an image.
+
+Every file is a vendor's published DER certificate, unmodified, from the URL
+its vendor gives. They were taken from two public collections of those
+files, which record each URL and SHA-256: the mirror bundles of
+[tpm-ca-certificates](https://github.com/loicsikidi/tpm-ca-certificates)
+and the `tpm-ek-anchors` directory of
+[irlume](https://github.com/archledger/irlume); `keylime/tpm_cert_store`
+holds a subset. Each signature was checked with OpenSSL against its root when
+imported, P-521 roots included.
+
+- **Infineon** (46): `infineon/ecc-manufacturing-ca-NNN.der` (OPTIGA(TM) ECC
+  Manufacturing CA 000 to 036, P-256) and `infineon/tpm20-ecc-ca-NNN.der`
+  (OPTIGA(TM) TPM 2.0 ECC CA, P-256 and P-384), from
+  `https://pki.infineon.com/OptigaEccMfrCANNN/OptigaEccMfrCANNN.crt`, under
+  `roots/infineon-ecc-root-ca.der` (OPTIGA(TM) ECC Root CA, P-384,
+  `https://pki.infineon.com/OptigaEccRootCA/OptigaEccRootCA.crt`). Where a CA
+  was re-issued under the same key (034 and 042, in 2023), the current
+  certificate is here. The CAs under ECC Root CA 2 and 3 are on P-521 and
+  left out.
+- **STMicroelectronics** (10): `stmicro/ecc-intermediate-ca-0N.der` (STM TPM
+  ECC Intermediate CA 01 to 03, P-256),
+  `stmicro/ecc384-intermediate-ca-0N.der` (STM TPM ECC384 Intermediate CA 01
+  to 03, P-384), from `https://secure.globalsign.com/stmtpmeccint0N.crt` and
+  `stmtpmecc384int0N.crt`, under `roots/stm-tpm-ecc-root-ca-01.der`
+  (`https://secure.globalsign.com/stmtpmeccroot01.crt`, P-384), itself under
+  `roots/globalsign-tpm-ecc-root-ca.der`
+  (`https://secure.globalsign.com/cacert/tpmeccroot.crt`, P-384); and
+  `stmicro/stsafe-ecc-intermediate-ca-NN.der` (STSAFE TPM ECC Intermediate CA
+  10, 11, 20 and 21, P-384, `https://sw-center.st.com/STSAFE/stsafetpmeccintNN.crt`),
+  under `roots/stsafe-ecc-root-ca-02.der` (P-521,
+  `https://sw-center.st.com/STSAFE/STSAFEEccRootCA02.crt`). ST lists them in
+  its technical note TN1330. Four of the 2018 intermediates name their root
+  in `UTF8String` where the root's own subject is in `PrintableString`, which
+  the check's name comparison allows.
+- **Nuvoton** (12): `nuvoton/root-ca-NNNN.der`, the self-signed roots that
+  sign EK certificates directly (Nuvoton TPM Root CA 1110, 1111, 2110, 2111
+  and 2112 on P-256; NuvotonTPMRootCA 1210, 2210 and 2211 on P-384), and
+  `nuvoton/ecc384-leafca-NNNNNN.der` (NPCTxxx ECC384 LeafCA 012110, 012111,
+  022110 and 022111, P-384) under `roots/nuvoton-ecc521-rootca.der` (P-521),
+  from `https://www.nuvoton.com/security/NTC-TPM-EK-Cert/`, as listed with
+  their SHA-1 thumbprints in Nuvoton's "TPM EK Certificate Chain" document,
+  revision 2.2. Nuvoton TPM Root CA 0100, found only in `keylime`, is left
+  out, having no vendor source.
+
+The roots' SHA-256 are pinned in the unit test
+`every_anchor_is_signed_by_its_vendor_root`'s table. adkos verifies P-256
+and P-384 only, so the signatures of the anchors under a P-521 root are
+checked by the test only as names matching that pinned root.

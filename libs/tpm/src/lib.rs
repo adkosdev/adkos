@@ -1800,6 +1800,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
 }
 
+pub mod certificate;
 pub mod endorsement;
 pub mod probe;
 #[cfg(kani)]

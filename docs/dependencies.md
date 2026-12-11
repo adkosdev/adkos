@@ -78,6 +78,7 @@ that guards the most, or faces the most hostile input, first.
 | GPT (`libs/gpt`) | no `no_std` crate |
 | FAT32 image writer (`xtask/src/fat.rs`) | a host tool that writes the ESP image from our own build tree and parses nothing; `fatfs`, the common crate, would need its own review under `cargo vet` for about 400 lines that only write |
 | TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
+| DER and the few X.509 fields of the EK certificate check (`libs/tpm/src/certificate`) | `der` and `x509-cert` have no public audit and no `safe-to-deploy` audit imported by `cargo vet`, and a decoder that checks names as strict DER refuses Nuvoton's, whose sets are not in sorted order (Python's `cryptography` does); ours reads about a dozen fields with bounds-checked slices and verifies over the certificate's own bytes; `webpki` checks TLS server certificates, not EK ones, with an empty subject and a critical subjectAltName |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
 | Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |

@@ -1,6 +1,7 @@
 //! What a fake TPM, or a device on the TPM's bus, answers: the fuzzer's bytes
-//! go to every reader of a response and of a sealed blob, and as changes to
-//! a real `Unseal` answer authenticated under a known session. The readers
+//! go to every reader of a response, of a sealed blob and of an EK
+//! certificate, and as changes to a real `Unseal` answer authenticated under
+//! a known session. The readers
 //! must not panic, an answer under a session key the fuzzer does not know is
 //! never accepted, and no changed answer passes its HMAC.
 #![no_main]
@@ -86,6 +87,9 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::unpin(data);
     let _ = adkos_tpm::load(0x8100_0001, data);
     let _ = adkos_tpm::recorded_manager(data);
+    let _ = adkos_tpm::certificate::stored_certificate(data);
+    let _ = adkos_tpm::certificate::certificate_chunk(data, adkos_tpm::certificate::CHUNK);
+    let _ = adkos_tpm::certificate::check(data, &[0; 64]);
     for profile in PROFILES {
         if let Ok(values) = adkos_tpm::pcr_values(data, profile.hash) {
             assert!(

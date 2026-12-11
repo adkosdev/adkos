@@ -183,10 +183,34 @@ closes in item 11 in two steps:
    refuses the EK on purpose gains only what it has today.
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
-2. **The EK is a real TPM's.** *Open:* the proof above means nothing until
-   the EK's certificate is checked against its manufacturer's CA, since a
-   device answering for the whole TPM can make an EK of its own and answer
-   the credential with it. The check goes where `users` parses the EK
+2. **The EK is a real TPM's.** *In progress:* the proof above means nothing
+   until the EK's certificate is checked against its manufacturer's CA,
+   since a device answering for the whole TPM can make an EK of its own and
+   answer the credential with it. `adkos_tpm::certificate` has the check,
+   which `users` does not call yet. It reads the certificate of the P-256
+   EK from NV index `0x01c0000a` (`TPM2_NV_ReadPublic` for its size, then
+   `TPM2_NV_Read` in 512-byte pieces, authorized with the index's own empty
+   auth value, or the owner's when only `TPMA_NV_OWNERREAD` allows it),
+   drops the PC Client header and trailing padding a TPM may keep around it,
+   and reads it with a strict DER reader that never panics. The certificate
+   must be signed with ECDSA on SHA-256 or SHA-384, verified over its own
+   `TBSCertificate` bytes (names are never encoded again, since Nuvoton's are
+   not in DER's sorted order), by a CA whose subject is the certificate's
+   issuer; and its key must be the EK's point. The CAs are a fixed list of
+   *anchors* compiled into the crate (`libs/tpm/anchors`): the CAs that sign
+   EK certificates themselves, with P-256 or P-384 keys, from Infineon,
+   STMicroelectronics and Nuvoton; each anchor's own signature is checked
+   against its vendor root in the unit tests. Validity dates are not
+   checked, since nothing at boot has a trusted clock, and revocation is not
+   either. The verdict is *genuine* (and by which anchor), *unknown* (no
+   certificate, a malformed one, another signature algorithm, or an issuer
+   that is no anchor: a certificate signed by a CA on P-521, such as
+   Infineon's TPM 2.0 ECC CAs under its ECC Root CA 2 and 3, comes out
+   unknown, as does one whose CA was published after this list) or *forged* (an anchor's name with a signature that does not
+   verify, or a certificate for another key or not for a P-256 one), each
+   with its own reason for the console. A device can always make the answer
+   unknown by sending no certificate, so an unknown verdict must never count
+   as genuine. The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index; it comes with remote attestation, which also needs it, and
    firmware TPMs, which have no bus, can then be told apart. A device can
