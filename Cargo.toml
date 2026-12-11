@@ -43,6 +43,7 @@ chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 libcrux-sha2 = { version = "=0.0.11", default-features = false, features = ["expose-hacl"] }
 libcrux-blake2 = { version = "=0.0.11", default-features = false }
 libcrux-hmac = { version = "=0.0.11", default-features = false }
+libcrux-p256 = { version = "=0.0.11", default-features = false }
 libcrux-secrets = { version = "=0.0.9", default-features = false }
 
 [workspace.lints.rust]
