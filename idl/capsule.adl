@@ -1,0 +1,628 @@
+/// The capsule manifest: what a capsule is and asks for. It is a record of
+/// its package, signed with it and read at the package's level, so the
+/// publisher's key, not the manifest, says whose capsule it is, and the
+/// package holds its version ([capsules](../docs/capsules.md#capsules)). What
+/// the capsule may finally use is the manifest, narrowed by the profile and
+/// by the person. `libs/capsule` checks the rules the encoding cannot.
+format capsule @since(0) {
+    const MAX_ID = 96;
+    const MAX_PATH = 255;
+    const MAX_PURPOSE = 120;
+    const MAX_OFFERS = 32;
+    const NEEDS_PER_PAGE = 16;
+    const PAGES_PER_INDEX = 63;
+
+    /// What kind of capsule it is.
+    enum Kind : u8 {
+        /// A program with windows or a terminal, started by a person.
+        app = 1,
+        /// Starts other capsules for a person; it never holds their handles.
+        launcher = 2,
+        /// Serves protocols to other capsules.
+        service = 3,
+        /// Drives a device.
+        driver = 4,
+        /// A whole guest system in a virtual machine, for compatibility.
+        vm = 5,
+    }
+
+    /// The scheduling class. `realtime` needs a capability that only a
+    /// profile signed by the machine's owners grants: without it the
+    /// capsule does not start.
+    enum Class : u8 {
+        normal = 1,
+        interactive = 2,
+        background = 3,
+        idle = 4,
+        realtime = 5,
+    }
+
+    /// A native program in Rust, built for the package's architecture:
+    /// `entry` is the path of its blob in the package.
+    struct Native {
+        entry: string<MAX_PATH>;
+    }
+
+    /// A WebAssembly component, compiled ahead of time on the machine:
+    /// `entry` is the path of its blob in the package.
+    struct Wasm {
+        entry: string<MAX_PATH>;
+    }
+
+    /// A micro virtual machine booting the guest image at `image`, the path
+    /// of a blob of the package.
+    struct Guest {
+        image: string<MAX_PATH>;
+    }
+
+    /// What runs the capsule: `vm` for a capsule of that kind and only for
+    /// it, `native` for a driver, and `native` or `wasm` for the rest.
+    union Runtime {
+        @1 native: Native;
+        @2 wasm: Wasm;
+        @3 vm: Guest;
+    }
+
+    /// A protocol: a system one by its identifier in `idl/registry`, or a
+    /// third party's by a reverse domain name of its publisher.
+    union ProtocolRef {
+        @1 system: u32;
+        @2 named: string<MAX_ID>;
+    }
+
+    /// No narrowing.
+    struct Whole {}
+
+    /// Narrows what a handle reaches, per protocol; it grows by levels.
+    union Scope {
+        @1 whole: Whole;
+        /// The port a `socket.listen` handle may listen on.
+        @2 port: u16;
+    }
+
+    /// A handle the capsule asks for.
+    struct Need {
+        protocol: ProtocolRef;
+        /// The lowest level of the protocol it needs.
+        level: u32;
+        /// The rights on the handle, as the protocol's IDL defines them.
+        rights: u64;
+        scope: Scope;
+        /// It works without it, so the profile or the person may refuse it.
+        optional: bool;
+        /// The publisher's own words on why, shown beside the base's fixed
+        /// text and marked as the publisher's: printable text, with no
+        /// control or bidirectional formatting characters.
+        purpose: string<MAX_PURPOSE>?;
+    }
+
+    /// Up to `NEEDS_PER_PAGE` needs. Every page but the last is full and
+    /// none is empty, so one list of needs has one encoding.
+    struct NeedPage {
+        needs: vec<Need, NEEDS_PER_PAGE>;
+    }
+
+    /// The pages of needs. Across the pages the needs are in ascending
+    /// order of their encoded bytes, with no two alike, so a list is written
+    /// one way only; no capsule needs no page.
+    struct NeedIndex {
+        pages: vec<ref<NeedPage>, PAGES_PER_INDEX>;
+    }
+
+    /// The protocols it serves, in ascending order of their encoded bytes,
+    /// none twice. `health` is never listed: `Capsule.health` says whether
+    /// it is served.
+    struct Offers {
+        protocols: vec<ProtocolRef, MAX_OFFERS>;
+    }
+
+    /// What it may use, lent from its parent like the kernel's `Quota`.
+    struct Resources {
+        /// Bytes, rounded up to the machine's page: a page is 4, 16 or
+        /// 64 KiB depending on the architecture.
+        memory: u64;
+        handles: u32;
+        messages: u32;
+        programs: u32;
+        class: Class;
+        /// Bytes of its own storage; 0 for none.
+        storage: u64;
+    }
+
+    enum Start : u8 {
+        /// Started at the first connection to what it offers.
+        on_demand = 1,
+        /// Started with the session or the machine, and kept running.
+        persistent = 2,
+        /// Started by the system on a schedule.
+        task = 3,
+    }
+
+    enum GiveUp : u8 {
+        /// Stopped and left stopped.
+        stop = 1,
+        /// Kept stopped, and what it offers answers that it is out of service.
+        out_of_service = 2,
+        /// Its previous installed generation is started instead.
+        previous_generation = 3,
+    }
+
+    /// How it is restarted after it ends or fails. A profile may make it
+    /// stricter (fewer restarts in a longer window, longer waits), never
+    /// looser.
+    struct Restart {
+        /// Restarts allowed within `window_ms` before giving up; with 0 it is
+        /// never restarted and `window_ms` is 0 too.
+        max: u16;
+        window_ms: u32;
+        /// The wait before the first restart, doubled at each one up to
+        /// `backoff_max_ms`, which is not below it.
+        backoff_ms: u32;
+        backoff_max_ms: u32;
+    }
+
+    struct Lifecycle {
+        start: Start;
+        /// How long it may stay idle before it is stopped: more than 0 for
+        /// `on_demand`, and 0 for the others.
+        idle_stop_ms: u32;
+        restart: Restart;
+        on_give_up: GiveUp;
+    }
+
+    /// How the supervisor watches a capsule that serves `health`. Each
+    /// value is at least 1, and `timeout_ms` is below `check_every_ms`, so
+    /// no setting makes a loop of checks.
+    struct HealthPolicy {
+        start_grace_ms: u32;
+        check_every_ms: u32;
+        timeout_ms: u32;
+        failures_to_restart: u16;
+    }
+
+    const MATCHES_PER_PAGE = 32;
+    const MATCH_PAGES = 4;
+    const MAX_RESOURCES = 16;
+    const MAX_DRIVER_PROTOCOLS = 8;
+    const MAX_FIRMWARE = 8;
+    const MAX_NAME = 32;
+    const MAX_FIRMWARE_NAME = 64;
+    const MAX_HID = 16;
+
+    /// A PCI subsystem: the board maker's own identifiers.
+    struct PciSubsystem {
+        vendor: u16;
+        device: u16;
+    }
+
+    /// A PCI function by its identifiers, in a range of revisions; vendor
+    /// `0xffff` is no device.
+    struct PciId {
+        vendor: u16;
+        device: u16;
+        subsystem: PciSubsystem?;
+        revision_min: u8;
+        revision_max: u8;
+    }
+
+    /// A PCI function by its class code; `mask` says which of the three
+    /// bytes count, bit 0 the programming interface, bit 1 the subclass and
+    /// bit 2 the class, and a byte that does not count is 0.
+    struct PciClass {
+        class: u8;
+        subclass: u8;
+        interface: u8;
+        mask: u8;
+    }
+
+    /// A USB device by its identifiers, in a range of device releases.
+    struct UsbId {
+        vendor: u16;
+        product: u16;
+        release_min: u16;
+        release_max: u16;
+    }
+
+    /// Whether a USB class is the device's or one of its interfaces'.
+    enum UsbLevel : u8 {
+        device = 1,
+        interface = 2,
+    }
+
+    /// A USB device or interface by its class code; `mask` says which of
+    /// the three bytes count, bit 0 the protocol, bit 1 the subclass and
+    /// bit 2 the class, and a byte that does not count is 0.
+    struct UsbClass {
+        class: u8;
+        subclass: u8;
+        protocol: u8;
+        level: UsbLevel;
+        mask: u8;
+    }
+
+    /// An ACPI device by its hardware identifier: a PNP ID of three
+    /// uppercase letters and four hexadecimal digits, or an ACPI ID of four
+    /// uppercase letters or digits and four hexadecimal digits.
+    struct AcpiId {
+        hid: string<MAX_HID>;
+    }
+
+    /// A Devicetree node by its `compatible` string, of visible ASCII.
+    struct Compatible {
+        name: string<MAX_ID>;
+    }
+
+    /// A virtio device of any transport, by its device ID, never 0.
+    struct Virtio {
+        device: u16;
+    }
+
+    /// One device a driver takes. Which match wins when several drivers
+    /// match is fixed by the base (identifiers with subsystem, then
+    /// identifiers, then class), never declared by the publisher.
+    union Match {
+        @1 pci_id: PciId;
+        @2 pci_class: PciClass;
+        @3 usb_id: UsbId;
+        @4 usb_class: UsbClass;
+        @5 acpi: AcpiId;
+        @6 devicetree: Compatible;
+        @7 virtio: Virtio;
+    }
+
+    /// Up to `MATCHES_PER_PAGE` matches; every page but the last is full,
+    /// and across the pages the matches are in ascending order of their
+    /// encoded bytes, none twice.
+    struct MatchPage {
+        matches: vec<Match, MATCHES_PER_PAGE>;
+    }
+
+    enum ResourceKind : u8 {
+        mmio = 1,
+        ioport = 2,
+        interrupt = 3,
+        dma = 4,
+        clock = 5,
+        reset = 6,
+        gpio = 7,
+        regulator = 8,
+    }
+
+    /// The index of a PCI base address register.
+    struct Bar {
+        index: u8;
+    }
+
+    /// A name the firmware's description gives the resource, of visible
+    /// ASCII.
+    struct FirmwareName {
+        name: string<MAX_FIRMWARE_NAME>;
+    }
+
+    /// Where the resource is found on the device.
+    union Selector {
+        @1 bar: Bar;
+        @2 firmware: FirmwareName;
+    }
+
+    /// A resource of the device the driver asks for, under a name of its
+    /// own of visible ASCII.
+    struct NamedResource {
+        name: string<MAX_NAME>;
+        kind: ResourceKind;
+        selector: Selector;
+        /// Without it the driver does not start.
+        required: bool;
+    }
+
+    /// A firmware file the device needs, given to the driver as read-only
+    /// memory and again after each reset, never by a path.
+    struct Firmware {
+        name: string<MAX_FIRMWARE_NAME>;
+        blob: blob;
+        size: u64;
+        optional: bool;
+    }
+
+    /// The firmware files of a driver, sorted by name, none twice, each
+    /// named in visible ASCII and of at least one byte.
+    struct FirmwareList {
+        files: vec<Firmware, MAX_FIRMWARE>;
+    }
+
+    /// What the device can do with DMA.
+    struct Dma {
+        /// Bits of address the device can reach, 32 to 64.
+        address_bits: u8;
+        /// A power of two, in bytes.
+        alignment: u32;
+        /// A transfer never crosses a multiple of this, a power of two, or
+        /// 0 for no boundary.
+        boundary: u64;
+        /// The longest segment, in bytes, at least `alignment`.
+        max_segment: u32;
+        /// It tags its transfers with a process address space identifier.
+        pasid: bool;
+    }
+
+    /// What only a driver declares: the devices it takes, their resources,
+    /// the classes it serves and consumes, its firmware and its DMA.
+    struct Driver {
+        matches: vec<ref<MatchPage>, MATCH_PAGES>;
+        /// Sorted by name, none twice.
+        resources: vec<NamedResource, MAX_RESOURCES>;
+        /// Class protocols it serves, sorted, none twice.
+        serves: vec<ProtocolRef, MAX_DRIVER_PROTOCOLS>;
+        /// Protocols of other drivers it uses, such as a bus, sorted, none
+        /// twice.
+        consumes: vec<ProtocolRef, MAX_DRIVER_PROTOCOLS>;
+        /// Absent when the device needs no firmware file.
+        firmware: ref<FirmwareList>?;
+        dma: Dma;
+    }
+
+    /// The manifest, named by its package.
+    struct Capsule {
+        /// A reverse domain name of 3 to 5 parts of lowercase ASCII letters,
+        /// digits and `_` ([naming](../docs/naming.md#capsules)).
+        id: string<MAX_ID>;
+        kind: Kind;
+        runtime: Runtime;
+        /// The lowest API level it runs on, and the level it was built for,
+        /// not below it ([updates](../docs/updates.md#protocol-compatibility)).
+        min_level: u32;
+        target_level: u32;
+        needs: ref<NeedIndex>;
+        offers: ref<Offers>;
+        resources: Resources;
+        lifecycle: Lifecycle;
+        /// Absent when it does not serve `health`.
+        health: HealthPolicy?;
+        /// Present for a `driver`, and only for one.
+        driver: ref<Driver>?;
+    }
+
+    const INSTALL_ID = 32;
+    const ENTRIES_PER_PAGE = 16;
+    const ROUTES_PER_PAGE = 8;
+    const QUOTAS_PER_PAGE = 16;
+    const RULES_PER_PAGE = 4;
+    const MAX_DEVICE_MATCHES = 8;
+    const MAX_STORES = 8;
+    const MAX_PUBLISHERS = 4;
+    const MAX_USERS = 63;
+    const MAX_ZONE = 64;
+    const MAX_HOST = 253;
+    const MAX_USER_CAPSULES = 32;
+    const MAX_NARROW = 16;
+    const MAX_DESTINATIONS = 15;
+    const MAX_EXTENSIONS = 8;
+
+    /// The machine a profile is for: a random identifier made at
+    /// installation, kept by `users` and changed only by a reset. A profile
+    /// for another machine is refused.
+    struct Machine {
+        install_id: bytes<INSTALL_ID>;
+    }
+
+    /// Where a profile applies; it grows by levels.
+    union Target {
+        @1 machine: Machine;
+    }
+
+    /// Capabilities beyond a capsule's manifest that only a profile signed by
+    /// the machine's owners grants.
+    bits Grants : u8 {
+        /// The `realtime` scheduling class.
+        realtime = 0x1,
+        /// Making virtual machines.
+        virtual_machines = 0x2,
+        /// Handing a device to a guest.
+        guest_devices = 0x4,
+    }
+
+    /// A capsule the profile installs: by its identifier, the key id of its
+    /// publisher and the lowest build it accepts.
+    struct Entry {
+        id: string<MAX_ID>;
+        publisher: blob;
+        min_build: u64;
+        /// The session root; exactly one entry of a profile is.
+        root: bool;
+        grants: Grants;
+    }
+
+    /// Up to `ENTRIES_PER_PAGE` entries; every page but the last is full,
+    /// and across the pages the entries are in ascending order of their
+    /// identifiers, none twice.
+    struct EntryPage {
+        entries: vec<Entry, ENTRIES_PER_PAGE>;
+    }
+
+    struct EntryIndex {
+        pages: vec<ref<EntryPage>, PAGES_PER_INDEX>;
+    }
+
+    /// Who serves a protocol to whom. A protocol not routed to a capsule
+    /// does not exist in its namespace.
+    struct Route {
+        protocol: ProtocolRef;
+        client: string<MAX_ID>;
+        server: string<MAX_ID>;
+        rights: u64;
+        scope: Scope;
+    }
+
+    /// Up to `ROUTES_PER_PAGE` routes; every page but the last is full,
+    /// and across the pages the routes are in ascending order of their
+    /// encoded bytes, with no protocol routed twice to one client.
+    struct RoutePage {
+        routes: vec<Route, ROUTES_PER_PAGE>;
+    }
+
+    struct RouteIndex {
+        pages: vec<ref<RoutePage>, PAGES_PER_INDEX>;
+    }
+
+    /// What a capsule is lent out of the session's budget, and where.
+    struct Quota {
+        id: string<MAX_ID>;
+        resources: Resources;
+        /// The NUMA node its memory is bound to.
+        numa: u32?;
+        /// Cores it runs on alone; 0 for none.
+        isolated_cores: u16;
+    }
+
+    /// Up to `QUOTAS_PER_PAGE` quotas, as entries are paged and ordered.
+    struct QuotaPage {
+        quotas: vec<Quota, QUOTAS_PER_PAGE>;
+    }
+
+    struct QuotaIndex {
+        pages: vec<ref<QuotaPage>, PAGES_PER_INDEX>;
+    }
+
+    /// Narrows a driver to some of the devices its manifest matches.
+    struct DeviceRule {
+        driver: string<MAX_ID>;
+        /// In ascending order of their encoded bytes, none twice.
+        only: vec<Match, MAX_DEVICE_MATCHES>;
+    }
+
+    /// Up to `RULES_PER_PAGE` rules, as entries are paged and ordered by
+    /// driver.
+    struct DevicePage {
+        rules: vec<DeviceRule, RULES_PER_PAGE>;
+    }
+
+    struct DeviceIndex {
+        pages: vec<ref<DevicePage>, PAGES_PER_INDEX>;
+    }
+
+    /// Store files, each the bundle of a store's current root, by hash, in
+    /// ascending order, none twice.
+    struct Stores {
+        files: vec<blob, MAX_STORES>;
+    }
+
+    /// Where the machine installs from: the sources its owners added
+    /// (`whole`), or only a fixed list.
+    union Sources {
+        @1 whole: Whole;
+        @2 fixed: ref<Stores>;
+    }
+
+    enum Powerbox : u8 {
+        /// A capsule may ask the person for any object.
+        open = 1,
+        /// No capsule may ask.
+        none = 2,
+    }
+
+    struct Policy {
+        powerbox: Powerbox;
+        /// The update channel; absent for the default one.
+        channel: string<MAX_ID>?;
+        /// The minute of the day, in `zone`, when the system may restart
+        /// for an update; absent for only when the person restarts it.
+        restart_minute: u16?;
+        /// An IANA time zone name.
+        zone: string<MAX_ZONE>;
+        /// What happens when the session root gives up.
+        on_root_failure: GiveUp;
+    }
+
+    /// Capsule identifiers in ascending order, none twice.
+    struct IdList {
+        ids: vec<string<MAX_ID>, MAX_USER_CAPSULES>;
+    }
+
+    /// The capsules a user may run.
+    union CapsuleChoice {
+        @1 whole: Whole;
+        @2 only: ref<IdList>;
+    }
+
+    /// Takes rights away from what a capsule gets through one protocol.
+    struct Narrow {
+        id: string<MAX_ID>;
+        protocol: ProtocolRef;
+        rights_kept: u64;
+    }
+
+    /// In ascending order of their encoded bytes, with no protocol of one
+    /// capsule narrowed twice.
+    struct NarrowList {
+        narrow: vec<Narrow, MAX_NARROW>;
+    }
+
+    struct Destination {
+        /// A lowercase host name.
+        host: string<MAX_HOST>;
+        /// 0 for any port; a host with any port is not listed again.
+        port: u16;
+    }
+
+    /// In ascending order of their encoded bytes, none twice.
+    struct DestinationList {
+        destinations: vec<Destination, MAX_DESTINATIONS>;
+    }
+
+    /// The network a user's capsules reach.
+    union Network {
+        /// As the rest of the profile says.
+        @1 whole: Whole;
+        @2 none: Whole;
+        /// Only through this filtering capsule.
+        @3 through: string<MAX_ID>;
+        @4 only: ref<DestinationList>;
+    }
+
+    /// Rules the base does not apply itself, such as hours of use, served
+    /// by a capsule of the kind named. A `critical` one that no capsule
+    /// serves refuses the session.
+    struct Extension {
+        kind: string<MAX_ID>;
+        critical: bool;
+        body: blob;
+    }
+
+    /// What a profile narrows for one user; nothing here can grant more
+    /// than the rest of the profile, and a record narrows something.
+    struct UserRules {
+        account: u64;
+        capsules: CapsuleChoice;
+        narrow: ref<NarrowList>?;
+        network: Network;
+        may_install: bool;
+        /// In ascending order of their kinds, none twice.
+        extensions: vec<Extension, MAX_EXTENSIONS>;
+    }
+
+    /// One record per user, in ascending order of their accounts.
+    struct UserIndex {
+        users: vec<ref<UserRules>, MAX_USERS>;
+    }
+
+    /// The signed configuration of everything above the base
+    /// ([profiles](../docs/capsules.md#profiles)). Its version never goes
+    /// down; `users` keeps the highest it applied.
+    struct Profile {
+        level: u32;
+        version: u64;
+        target: Target;
+        capsules: ref<EntryIndex>;
+        routes: ref<RouteIndex>;
+        quotas: ref<QuotaIndex>;
+        /// Absent when no driver is narrowed; an index named is not empty.
+        devices: ref<DeviceIndex>?;
+        sources: Sources;
+        /// Key ids accepted beyond the stores, only with a fixed list of
+        /// them, in ascending order, none twice.
+        publishers: vec<blob, MAX_PUBLISHERS>;
+        /// Absent when no user is narrowed; an index named is not empty.
+        users: ref<UserIndex>?;
+        policy: Policy;
+    }
+}

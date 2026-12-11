@@ -3,7 +3,7 @@
 //! [`Source`], valid at a given level, so a fuzzer reaches the servers'
 //! handling of every method instead of stopping at their decoders.
 
-use crate::{Bytes, Handle, List, Text};
+use crate::{Blob, Bytes, Handle, List, REF_SIZE, Ref, Text};
 
 /// Fuzzer input read front to back. Once it runs out, every number is 0.
 #[derive(Debug)]
@@ -120,6 +120,26 @@ impl<'a, const MAX: usize> Arbitrary<'a> for Text<'a, MAX> {
 impl<'a, const MAX: usize> Arbitrary<'a> for Bytes<'a, MAX> {
     fn arbitrary(source: &mut Source<'a>, _level: u32) -> Self {
         Self(source.bytes(MAX))
+    }
+}
+
+fn digest(source: &mut Source<'_>) -> [u8; REF_SIZE] {
+    let mut digest = [0; REF_SIZE];
+    for chunk in digest.chunks_exact_mut(size_of::<u64>()) {
+        chunk.copy_from_slice(&source.u64().to_le_bytes());
+    }
+    digest
+}
+
+impl<T> Arbitrary<'_> for Ref<T> {
+    fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
+        Self::new(digest(source))
+    }
+}
+
+impl Arbitrary<'_> for Blob {
+    fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
+        Self(digest(source))
     }
 }
 

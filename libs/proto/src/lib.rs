@@ -6,6 +6,7 @@
 pub mod account;
 pub mod audio;
 pub mod block;
+pub mod capsule;
 pub mod clock;
 pub mod compute;
 pub mod device;
@@ -18,6 +19,8 @@ pub mod power_source;
 pub mod process;
 #[cfg(test)]
 pub mod sample;
+#[cfg(test)]
+pub mod sample_document;
 pub mod screen;
 pub mod sensor;
 pub mod serial;

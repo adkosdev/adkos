@@ -19,15 +19,18 @@ A capsule is a running unit; a package is how it is distributed. Every package
 of [updates](updates.md) (a signed manifest listing blobs by hash) carries one
 capsule manifest:
 
-- **Identity**: a reverse domain identifier, the publisher key, a semver
-  version with a `build` number that only goes up, `min_level` and
-  `target_level` ([names and versions](naming.md#capsules)).
+- **Identity**: a reverse domain identifier, `min_level` and `target_level`
+  in the manifest; the publisher key is the key that signs the package and
+  the semver version with a `build` number that only goes up is the
+  package's, so the manifest never repeats what could contradict them
+  ([names and versions](naming.md#capsules)).
 - **Needs**: the IDL protocols it uses, each with a level and the rights it
   wants on the handle, such as `screen.surface` or `socket.connect`. Never a
   category such as "storage" or "network".
 - **Offers**: the protocols it serves.
-- **Resources**: pages, handles, messages and programs (the `Quota` that already
-  exists), a scheduling class (real time, interactive, normal, background or
+- **Resources**: memory in bytes (rounded up to the machine's page, which is
+  4, 16 or 64 KiB by architecture), handles, messages and programs (the
+  `Quota` that already exists), a scheduling class (real time, interactive, normal, background or
   idle) and its own storage.
 - **Lifecycle**: on demand (started at the first connection to what it offers
   and stopped when idle), persistent, or a task the system schedules; how often
@@ -127,9 +130,30 @@ fixes the list of sources.
 ## Encoding
 
 Manifests and profiles use the [wire format](wire.md) and are described in
-`idl/`, so the base gains no new parser and their decoders are the generated ones,
-fuzzed and resting on the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
-signed list of records addressed by hash, as a package manifest lists blobs,
+`idl/` as formats (`idl/capsule.adl` holds both), so the base gains no
+new parser and their decoders are the generated ones, fuzzed and resting on
+the Kani-checked `libs/wire`. `libs/capsule` checks what the encoding cannot:
+the identifier's spelling, which runtime suits which kind (`vm` only for a
+`vm`, native only for a driver), `min_level` not above `target_level`,
+restart and health waits that cannot loop, the publisher's text free of
+control and bidirectional characters, and one encoding for every list, its
+items sorted by their bytes, none twice, and its pages full but the last, so
+one manifest has one hash. For a driver it also checks that every match can
+be met and has one encoding (a class match leaves out only bytes that are 0,
+ACPI and Devicetree identifiers are spelled as their standards spell them),
+that resources are sorted by name and their selectors suit their kind, and
+that the DMA limits agree. For a profile it checks that it names one machine
+by the identifier made at installation and a version above 0, that exactly
+one capsule is the session root, that no protocol is routed twice to one
+client nor a client to itself, that publishers come only with a fixed list
+of stores, that an optional index is absent rather than empty, and that
+zone, channel and restart minute are ones a clock and an update can follow;
+the user section holds only what the session intersects
+(capsules, narrowing, network, installing) and rules the base does not apply
+itself, such as hours of use, as extensions a capsule serves, which refuse
+the session when marked critical and served by none, and a user's record
+narrows something, since one that narrows nothing means what no record
+does. Every record fits one 4080-byte body; a profile is a signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`. A list
 that could overflow one body is a reference to records of its own. Every
@@ -201,6 +225,17 @@ no launcher.
   device's registers, interrupts and an IOMMU DMA domain, and only when the
   profile routes the device to it. A failed driver is restarted with its DMA
   stopped, as drivers already are.
+- Its manifest carries one more record, `Driver` in `idl/capsule.adl`, which
+  only a `driver` has: the devices it takes (PCI and USB identifiers or
+  classes, ACPI identifiers, Devicetree `compatible` strings and virtio
+  devices, in pages of 32 and at most 128), the resources it asks for under
+  names of its own (a PCI base address register, or a name from the
+  firmware's description), the class protocols it serves and consumes, its
+  firmware files, named by hash and handed over as read-only memory, never by
+  a path, and what its device can do with DMA (address bits, alignment,
+  boundary, longest segment). The publisher never ranks its matches: when
+  several drivers match, the base prefers identifiers with a subsystem, then
+  identifiers, then classes.
 - It serves only device classes defined in `idl/`, such as those of the
   [standards table](architecture.md#drivers-by-standard-not-by-product); a new
   kind of device, such as a card reader, first gets its class there. The

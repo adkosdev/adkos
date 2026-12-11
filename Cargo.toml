@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/capsule", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/capsule", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
+adkos-capsule = { path = "libs/capsule" }
 adkos-console = { path = "libs/console" }
 adkos-crypto = { path = "libs/crypto" }
 adkos-hid = { path = "libs/hid" }

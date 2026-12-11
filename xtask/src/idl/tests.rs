@@ -19,10 +19,72 @@ fn a_small_protocol_compiles() {
          @1 go(name: string<MAX>, more: vec<u8, 2>?) -> (ok: bool) ! E;",
     );
     let (name, code, id) = compile(&source, "test", false).unwrap();
-    assert_eq!((name.as_str(), id), ("demo", 3));
+    assert_eq!((name.as_str(), id), ("demo", Some(3)));
     assert!(code.contains("pub const MAX: usize = 16;"));
     assert!(code.contains("Fails with [`E`]."));
     assert!(code.contains("pub enum Request<'a>"));
+}
+
+fn format(body: &str) -> String {
+    format!("format demo @since(1) {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_format_has_records_that_name_each_other_and_no_identifier() {
+    let source =
+        format("struct Page { size: u64; }\nstruct Root { pages: vec<ref<Page>, 2>; icon: blob; }");
+    let (name, code, id) = compile(&source, "test", false).unwrap();
+    assert_eq!((name.as_str(), id), ("demo", None));
+    assert!(!code.contains("PROTOCOL"));
+    assert!(code.contains("pub pages: wire::List<wire::Ref<Page>, 2>,"));
+    assert!(code.contains("impl wire::Record for Page {"));
+    assert!(code.contains("pub icon: wire::Blob,"));
+}
+
+#[test]
+fn a_format_refuses_what_a_record_cannot_carry() {
+    let cases = [
+        ("@1 go();", "a format has no methods"),
+        ("@1 go() -> ();\nlane { go }", "a format has no methods"),
+        ("struct S { h: handle; }", "a record cannot carry a handle"),
+        (
+            "struct S { h: vec<handle, 2>?; }",
+            "a record cannot carry a handle",
+        ),
+        (
+            "struct S { h: handle; }\nstruct T { s: S; }",
+            "a record cannot carry a handle",
+        ),
+        (
+            "union U { @1 h: handle; }",
+            "a record cannot carry a handle",
+        ),
+        (
+            "struct S { r: ref<T>; }",
+            "T is not a struct declared above",
+        ),
+        (
+            "enum E : u8 { a = 1 }\nstruct S { r: ref<E>; }",
+            "E is not a struct declared above",
+        ),
+        (
+            "struct S { r: vec<ref<S>, 64>; }",
+            "S is not a struct declared above",
+        ),
+        (
+            "struct P {}\nstruct S { r: vec<ref<P>, 64>; }",
+            "these fields can take more than 4080 bytes",
+        ),
+    ];
+    for (body, expected) in cases {
+        let message = error(&format(body));
+        assert!(message.ends_with(expected), "{body}: {message}");
+    }
+    assert!(error("format Demo @since(1) {}").ends_with("Demo is not a valid format name"));
+    assert!(
+        error(&wrap("struct P {}\nstruct S { r: ref<P>; }"))
+            .ends_with("only the records of a format hold a ref or a blob")
+    );
 }
 
 #[test]
@@ -33,7 +95,7 @@ fn errors_name_the_line_and_column() {
     );
     assert_eq!(
         error("protocol demo = 3 {}"),
-        "1:19: expected `@since(<level>)` on the protocol, found `{`"
+        "1:19: expected `@since(<level>)` after the name, found `{`"
     );
     assert_eq!(
         error("protocol demo = 3 @since(1) { $ }"),
@@ -43,7 +105,10 @@ fn errors_name_the_line_and_column() {
         error("protocol demo = 3 @since(1) {}\nextra"),
         "2:1: expected the end of the file, found `extra`"
     );
-    assert_eq!(error("enum"), "1:1: expected `protocol`, found `enum`");
+    assert_eq!(
+        error("enum"),
+        "1:1: expected `protocol` or `format`, found `enum`"
+    );
     assert_eq!(
         error("protocol demo = 0xZ @since(1) {}"),
         "1:17: bad number 0xZ"
@@ -200,7 +265,7 @@ fn the_example_in_the_wire_format_document_compiles() {
         .and_then(|rest| rest.split("```").next())
         .unwrap();
     let (name, _, id) = compile(example, "docs/wire.md", false).unwrap();
-    assert_eq!((name.as_str(), id), ("file", 5));
+    assert_eq!((name.as_str(), id), ("file", Some(5)));
 }
 
 #[test]
