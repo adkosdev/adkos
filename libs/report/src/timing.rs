@@ -8,14 +8,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the timing section: the kernel's clock and stages, then
-/// what `ping` and `selftest` measure with the CPU's cycle counter.
-pub const TIMING_KEYS: [&str; 9] = [
+/// what the kernel, `ping` and `selftest` measure with the CPU's cycle
+/// counter.
+pub const TIMING_KEYS: [&str; 12] = [
     "clock",
     "timer-hz",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
     "drivers-ms",
+    "ibpb-cycles",
+    "verw-cycles",
+    "cr3-cycles",
     "cycles-per-us",
     "syscall-ns",
     "ipc-rtt-ns",
@@ -44,9 +48,10 @@ const STAGES: [(&str, &str); 4] = [
     ("drivers", "drivers-ms"),
 ];
 
-/// The clock the kernel counts time with and its timer's rate, then how
-/// many milliseconds each stage after the timer started took, from the
-/// first of the kernel's lines that give them.
+/// The clock the kernel counts time with and its timer's rate, how many
+/// milliseconds each stage after the timer started took, and how many
+/// cycles each barrier against speculation takes in a `selftest` boot, from
+/// the first of the kernel's lines that give them.
 #[must_use]
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
@@ -56,6 +61,15 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             fields.push((key, String::from(ms)));
         }
     }
+    let barriers = line_after(log, "adkos: barrier cycles ").unwrap_or_default();
+    fields.extend(words(
+        barriers,
+        &[
+            ("ibpb=", "ibpb-cycles"),
+            ("verw=", "verw-cycles"),
+            ("cr3=", "cr3-cycles"),
+        ],
+    ));
     fields
 }
 

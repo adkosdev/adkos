@@ -30,7 +30,9 @@ pub use iommu::{Engine as IommuEngine, claim_message, start_interrupt_remapping,
 pub use processor::processor;
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
-pub use speculation::{left_open as speculation_left_open, report_line as speculation};
+pub use speculation::{
+    barrier_costs, left_open as speculation_left_open, report_line as speculation,
+};
 pub use trampoline::set_thread_top as set_kernel_stack;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
@@ -249,7 +251,7 @@ pub fn jitter() -> u64 {
     timestamp().wrapping_sub(start)
 }
 
-fn timestamp() -> u64 {
+pub(super) fn timestamp() -> u64 {
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     unsafe { core::arch::x86_64::_rdtsc() }
 }
@@ -319,6 +321,13 @@ fn write_msr(msr: u32, value: u64) {
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
     }
+}
+
+/// Loads CR3 again with the root it holds, which empties the TLB but for
+/// global pages.
+pub(super) fn reload_root() {
+    // SAFETY: writing back the value CR3 holds keeps every mapping, so the running code stays mapped.
+    unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack, preserves_flags)) };
 }
 
 fn root_table() -> u64 {
