@@ -164,10 +164,35 @@ who had the machine before it was installed, can still answer for the TPM
 and offer a primary of its own, and so learn the machine secret. This is
 accepted until stage 2: it gets only the TPM's half, and the disk still
 needs the password through Argon2id; a firmware TPM has no bus to reach. It
-closes in item 11, with remote attestation, by checking the TPM's
-endorsement key certificate against its manufacturer's and proving that the
-storage primary lives in that TPM (`TPM2_ActivateCredential`) before the
-first seal.
+closes in item 11 in two steps:
+
+1. **The primary lives beside the endorsement key.** *Done:* before the
+   first seal (whenever `users` seals to a TPM that does not hold the
+   release index the header records, and so makes a new writer), `users`
+   creates the endorsement key (EK) from the TCG EK Credential Profile's
+   ECC P-256 template (L-2), makes a random credential for it bound to the
+   storage primary's name (`TPM2_MakeCredential`, computed by `users`, with
+   the AES-128 the template fixes, which wraps only that one-use credential), and
+   asks the TPM to give it back with `TPM2_ActivateCredential`, the EK
+   authorized by `PolicySecret` with the endorsement hierarchy's empty auth
+   value. Only a TPM that holds both the EK's private key and an object of
+   that name can. When the credential comes back different or the TPM
+   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
+   A TPM that will not create the EK cannot be checked, so the seal goes
+   on with `users tpm unverified reason=no endorsement key`; a device that
+   refuses the EK on purpose gains only what it has today.
+   The Secure Boot key and the seal are then made only under a primary of
+   the proved name. This is done for every TPM, CRB ones too.
+2. **The EK is a real TPM's.** *Open:* the proof above means nothing until
+   the EK's certificate is checked against its manufacturer's CA, since a
+   device answering for the whole TPM can make an EK of its own and answer
+   the credential with it. The check goes where `users` parses the EK
+   (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
+   NV index; it comes with remote attestation, which also needs it, and
+   firmware TPMs, which have no bus, can then be told apart. A device can
+   also refuse to make the EK, which today only gives a warning (step 1);
+   once the certificate is checked, a discrete TPM that makes no EK is
+   refused instead, so that refusing it cannot skip the check.
 
 ## Order of work
 
@@ -198,3 +223,9 @@ first seal.
    (`users release raised keys=K floor=F`). Done for encrypted disks sealed
    from now on; what is left is the TPM bus row of
    [Known debt](debt.md#known-debt).
+5. Before the first seal, the proof with `TPM2_ActivateCredential` that the
+   storage primary lives in the TPM of the endorsement key
+   ([The TPM bus](#the-tpm-bus), step 1). (done)
+6. The endorsement key's certificate checked against its manufacturer's CA
+   ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
+   nothing against a device that answers for the whole TPM.
