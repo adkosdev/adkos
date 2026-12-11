@@ -28,7 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          freeze=$(gh api "repos/$GITHUB_REPOSITORY/issues?labels=merge-freeze&state=open" \
+          freeze=$(gh api "repos/$GITHUB_REPOSITORY/issues?labels=merge-freeze&state=open&per_page=100" \
             --jq '[.[] | select(.pull_request == null and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))][0].html_url // empty')
           if [ -n "$freeze" ]; then
             echo "::error::main is frozen: $freeze"
