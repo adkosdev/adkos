@@ -628,8 +628,9 @@ process id in bits 0 to 15, and the TPM's interface in bits 32 and up), so
 no two drivers ever answer on one channel. Each `xhci` looks for the zone on
 the first mass storage device it finds and serves the block protocol on its
 channel over the zone's sectors alone, or closes the channel when there is
-none. `selftest` waits until the log has not changed for 3 seconds (60 at
-most), builds the summary from that log, so it lists what the drivers said
+none. `selftest` waits until the log has not changed for 3 seconds and,
+when the kernel started `display`, the driver has logged what it drives
+(60 seconds at most), builds the summary from that log, so it lists what the drivers said
 after the checks (from the log it read first when that fails), adds the report to the zone of the first channel whose driver serves one,
 with the log's lines from the shell left out, since they can hold what its
 user was shown, such as a recovery key, and with every MAC address and IPv4
@@ -1037,12 +1038,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   starts it. In test mode, where its argument carries the test flag, it
   then times drawing in milliseconds of the system clock, which counts
   10 ms timer ticks, so a time reads as a multiple of 10: the paint
-  above, every cell of the empty grid drawn once in the background color,
-  and 16 full lines written to a full grid, each scrolling it, with lines
-  that alternate two letters so every cell changes; it then clears the
-  grid and logs `display timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
-  A scroll draws only the cells that change and never reads the
-  framebuffer back, since reads of its write-combining memory are slow.
+  above, every cell of the empty grid drawn once, and the grid scrolled 16
+  times, all in the background color so nothing shows, and logs `display
+  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller

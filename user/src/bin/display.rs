@@ -18,8 +18,8 @@ const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
 /// Set in the argument in test mode, which also times the drawing.
 const TEST_MODE: u64 = 1 << 8;
-/// How many full lines test mode scrolls the full grid by to time it.
-const SCROLLS: usize = 16;
+/// How many times test mode scrolls the empty grid to time it.
+const SCROLLS: u64 = 16;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -98,6 +98,18 @@ impl Screen for Cells<'_> {
             }
         }
     }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
+    )]
+    fn scroll(&mut self) {
+        let paper = pixel(self.framebuffer, BACKGROUND);
+        let height = HEIGHT * self.scale;
+        let top = self.margin();
+        self.framebuffer
+            .scroll(top..top + self.rows * height, height, paper);
+    }
 }
 
 fn main(argument: u64) -> u64 {
@@ -106,7 +118,7 @@ fn main(argument: u64) -> u64 {
     };
     let scale = scale(&framebuffer);
     let mut grid = grid(&framebuffer, scale);
-    let (_, rows) = grid.size();
+    let (columns, rows) = grid.size();
     let start = clock();
     if !clear_and_check(&mut framebuffer) {
         return 2;
@@ -118,7 +130,7 @@ fn main(argument: u64) -> u64 {
         rows,
     };
     if argument & TEST_MODE != 0 {
-        time_drawing(&mut grid, &mut cells, paint);
+        time_drawing(&mut cells, columns, paint);
     }
     grid.write(b"", &mut cells);
     let Some(line) = report(&framebuffer, &grid, scale) else {
@@ -150,12 +162,10 @@ fn main(argument: u64) -> u64 {
 }
 
 /// Logs how many milliseconds painting the whole screen took (`paint`),
-/// drawing every cell of the empty grid, and writing [`SCROLLS`] full lines
-/// to a full grid, each scrolling it, so a test mode report shows a console
-/// that got slower. The lines alternate two letters, so that every cell
-/// changes at each scroll, and the grid is cleared after.
-fn time_drawing(grid: &mut Grid, cells: &mut Cells<'_>, paint: u64) {
-    let (columns, rows) = grid.size();
+/// drawing every cell of the empty grid and scrolling it `SCROLLS` times, so
+/// a test mode report shows a console that got slower. What is drawn is the
+/// background alone, before the cursor, so nothing shows.
+fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
     let blank = Cell {
         glyph: glyph(' '),
         ink: 0,
@@ -168,15 +178,11 @@ fn time_drawing(grid: &mut Grid, cells: &mut Cells<'_>, paint: u64) {
         }
     }
     let redraw = clock().saturating_sub(start);
-    for line in 0..rows {
-        write_full_line(grid, cells, line);
-    }
     let start = clock();
-    for line in rows..rows.saturating_add(SCROLLS) {
-        write_full_line(grid, cells, line);
+    for _ in 0..SCROLLS {
+        cells.scroll();
     }
     let scrolls = clock().saturating_sub(start);
-    grid.write(b"\x1b[2J\x1b[H", cells);
     let mut line = Text::<96>::new();
     if write!(
         line,
@@ -186,16 +192,6 @@ fn time_drawing(grid: &mut Grid, cells: &mut Cells<'_>, paint: u64) {
     {
         let _ = write(CONSOLE, line.as_bytes());
     }
-}
-
-/// Writes a line of `grid`'s width, of `a` or `b` as `line` is even or odd,
-/// then a newline.
-fn write_full_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
-    let letter = if line.is_multiple_of(2) { b'a' } else { b'b' };
-    let (columns, _) = grid.size();
-    let text = [letter; MAX_COLUMNS];
-    grid.write(text.get(..columns).unwrap_or(&text), cells);
-    grid.write(b"\n", cells);
 }
 
 /// 2 when the glyphs drawn at their size would make a grid larger than

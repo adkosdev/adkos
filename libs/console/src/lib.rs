@@ -155,11 +155,12 @@ impl Cell {
     }
 }
 
-/// Where a [`Grid`] draws. A grid never asks to read back what it drew,
-/// since reading a framebuffer is slow on most hardware.
+/// Where a [`Grid`] draws.
 pub trait Screen {
     /// Draws `cell` at `column` and `row`, as the cursor when `cursor` is set.
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool);
+    /// Moves every row up by one and clears the last.
+    fn scroll(&mut self);
 }
 
 /// The numbers of an escape sequence read so far: the first [`MAX_VALUES`],
@@ -251,20 +252,15 @@ impl Grid {
     }
 
     /// The cell at `column` of the cursor's row.
-    fn at(&self, column: usize) -> Cell {
-        self.cell(column, self.row)
-    }
-
-    /// The cell at `column` and `row`.
     #[expect(
         clippy::indexing_slicing,
-        reason = "callers pass a row below `rows` and a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
+        reason = "the cursor's row is below `rows` and callers pass a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
     )]
-    fn cell(&self, column: usize, row: usize) -> Cell {
-        let paper = self.papers[row][column];
+    fn at(&self, column: usize) -> Cell {
+        let paper = self.papers[self.row][column];
         Cell {
-            glyph: self.glyphs[row][column],
-            ink: self.inks[row][column],
+            glyph: self.glyphs[self.row][column],
+            ink: self.inks[self.row][column],
             paper: Some(paper).filter(|&paper| paper != NO_PAPER),
         }
     }
@@ -468,25 +464,6 @@ impl Grid {
             self.row = next;
             return;
         }
-        self.scroll(screen);
-    }
-
-    /// Moves every row up by one and clears the last, the cursor's, drawing
-    /// only the cells that change.
-    fn scroll(&mut self, screen: &mut impl Screen) {
-        let last = self.rows.saturating_sub(1);
-        for row in 0..self.rows {
-            for column in 0..self.columns.get() {
-                let next = if row < last {
-                    self.cell(column, row.saturating_add(1))
-                } else {
-                    Cell::blank()
-                };
-                if next != self.cell(column, row) {
-                    screen.draw(column, row, next, false);
-                }
-            }
-        }
         self.glyphs.copy_within(1..self.rows, 0);
         self.inks.copy_within(1..self.rows, 0);
         self.papers.copy_within(1..self.rows, 0);
@@ -494,6 +471,7 @@ impl Grid {
         for column in 0..self.columns.get() {
             self.set(column, blank);
         }
+        screen.scroll();
     }
 }
 
