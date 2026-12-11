@@ -976,8 +976,11 @@ kernel stack of the next thread on every switch.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
   and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it; a sender out of its message quota or an empty
-  queue answers "would block", and a closed peer answers "peer closed". A channel and any
+  `receive` installs it. Each direction of a channel holds at most 16
+  messages, so a peer that reads slowly cannot take its sender's whole
+  message quota from the sender's other channels; a full direction, a
+  sender out of its message quota or an empty queue answers "would block",
+  and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now.
   Messages start with the versioned header of the IDL's

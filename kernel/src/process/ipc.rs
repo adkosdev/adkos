@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights, System,
-    UserAccess, peer, read_message,
+    CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
+    System, UserAccess, peer, read_message,
 };
 
 impl System {
@@ -65,6 +65,9 @@ impl System {
         let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
         if channel.peer_closed(end) {
             return Err(Error::PeerClosed);
+        }
+        if channel.inbox(peer(end)).len() >= CHANNEL_DEPTH {
+            return Err(Error::WouldBlock);
         }
         let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         if sender.messages == 0 {

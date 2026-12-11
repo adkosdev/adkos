@@ -77,6 +77,11 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- A peer that reads slowly holds at most 16 of its sender's messages, so
+  the sender's other channels and the quota it lends its programs keep
+  working; only a sender out of its whole quota is pushed back everywhere:
+  `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
+  `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:
