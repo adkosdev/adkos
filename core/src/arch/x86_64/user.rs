@@ -439,31 +439,64 @@ impl AddressSpace {
         )
     }
 
-    pub fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
-        let Some(end) = pages
+    /// Unmaps borrowed pages and leaves them reserved, so that an access
+    /// faults instead of reaching memory mapped there later.
+    pub fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
+        let present = |entry| entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE;
+        let Some(end) = self.borrowed_range(address, pages, present) else {
+            return false;
+        };
+        self.set_leaves(address, end, DEVICE);
+        true
+    }
+
+    /// Unmaps borrowed pages, or pages `reserve_shared` left reserved, so that
+    /// the range can be mapped again, and frees the page tables left empty.
+    pub fn release_shared(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
+        let borrowed =
+            |entry| entry == DEVICE || entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE;
+        let Some(end) = self.borrowed_range(address, pages, borrowed) else {
+            return false;
+        };
+        self.set_leaves(address, end, 0);
+        let mut region = address.saturating_sub(address % LARGE);
+        while region < end {
+            self.prune(region, &mut free);
+            region = region.saturating_add(LARGE);
+        }
+        true
+    }
+
+    /// The end of `pages` pages from `address` in the loaded space, if
+    /// `borrowed` accepts each one's entry.
+    fn borrowed_range(
+        &self,
+        address: u64,
+        pages: u64,
+        borrowed: impl Fn(u64) -> bool,
+    ) -> Option<u64> {
+        let end = pages
             .checked_mul(PAGE)
             .and_then(|size| address.checked_add(size))
-            .filter(|&end| end <= USER_END && address.is_multiple_of(PAGE))
-        else {
-            return false;
-        };
-        let borrowed = |page| {
-            translate(self.root, page)
-                .is_some_and(|entry| entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE)
-        };
-        if root_table() != self.root || !(address..end).step_by(PAGE as usize).all(borrowed) {
-            return false;
-        }
+            .filter(|&end| end <= USER_END && address.is_multiple_of(PAGE))?;
+        let leaves = (address..end)
+            .step_by(PAGE as usize)
+            .all(|page| translate(self.root, page).is_some_and(&borrowed));
+        (root_table() == self.root && leaves).then_some(end)
+    }
+
+    /// Sets the entries from `address` to `end`, which `borrowed_range`
+    /// checked, to `value`.
+    fn set_leaves(&mut self, address: u64, end: u64, value: u64) {
         for page in (address..end).step_by(PAGE as usize) {
             if let Some(entry) = leaf(self.root, page, false, || None) {
-                // SAFETY: the entry belongs to this space and maps a borrowed frame this space never releases; the space is loaded only on this CPU, whose stale translation `invlpg` drops, and every other CPU reloads its root before running it.
+                // SAFETY: the entry belongs to this space and maps a borrowed frame this space never releases, or none; the space is loaded only on this CPU, whose stale translation `invlpg` drops, and every other CPU reloads its root before running it.
                 unsafe {
-                    *entry = DEVICE;
+                    *entry = value;
                     core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
                 }
             }
         }
-        true
     }
 
     pub fn unmap_heap(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
