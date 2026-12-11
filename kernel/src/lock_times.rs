@@ -43,10 +43,11 @@ impl LockTimes {
     }
 
     /// The calls counted since the last call, and how the kept ones
-    /// spread; it starts counting again.
+    /// spread; it starts counting again. Taken after a check's programs
+    /// have stopped, so no call is still storing its times.
     pub fn take(&self) -> LockCycles {
         let calls = self.calls.swap(0, Ordering::Relaxed);
-        let kept = usize::try_from(calls).map_or(KEPT_CALLS, |calls| calls.min(KEPT_CALLS));
+        let kept = usize::try_from(calls).unwrap_or(usize::MAX);
         let spread = |times: &[AtomicU64; KEPT_CALLS]| {
             let mut samples: Vec<u64> = times
                 .iter()
