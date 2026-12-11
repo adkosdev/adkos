@@ -223,7 +223,8 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
             report(platform, "threads", threads)?;
             stage.done(platform, "threads")?;
-            let user = check_user(platform, boot.initrd, deadline)
+            let timed = if selftest { TIMED_ROUND_TRIPS } else { 0 };
+            let user = check_user(platform, boot.initrd, deadline, timed)
                 .map(|count| format!("processes={count} aslr=yes"));
             report(platform, "user-mode", user)?;
             stage.done(platform, "user-mode")?;
@@ -572,6 +573,9 @@ const SERVICE: process::Quota = process::Quota {
     programs: 64,
 };
 const PING: u32 = 5;
+/// How many round trips `ping` times after its checked ones in a `selftest`
+/// boot, for the report's `ipc-rtt-ns`.
+const TIMED_ROUND_TRIPS: u64 = 1_000;
 const PONG: u32 = 6;
 
 impl Expected {
@@ -1481,6 +1485,7 @@ fn check_user(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     timeout: u64,
+    timed: u64,
 ) -> Result<usize, UserCheckError> {
     let files = adkos_initrd::files(initrd)
         .collect::<Result<Vec<_>, _>>()
@@ -1508,7 +1513,11 @@ fn check_user(
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
         system.set_testing(true);
     });
-    let runs = run_user(platform, &PROCESSES, images, timeout)?;
+    let processes = PROCESSES.map(|(id, name, argument, expected)| {
+        let argument = if id == PING { timed } else { argument };
+        (id, name, argument, expected)
+    });
+    let runs = run_user(platform, &processes, images, timeout)?;
     let distinct = runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
             .skip(index.saturating_add(1))
@@ -2238,6 +2247,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_selftest_boot_asks_ping_to_time_round_trips() {
+        let ping = |command_line| {
+            let mut platform = FakePlatform::new();
+            boot(&mut platform, command_line).unwrap();
+            platform.launched.into_iter().find(|entry| entry.0 == PING)
+        };
+        assert_eq!(ping("selftest"), Some((PING, TIMED_ROUND_TRIPS)));
+        assert_eq!(ping(""), Some((PING, 0)));
+    }
+
+    #[test]
     fn the_keyboard_and_serial_lines_go_to_input_through_the_io_apic() {
         let mut platform = FakePlatform::new();
         boot(&mut platform, "selftest").unwrap();
@@ -2358,7 +2378,7 @@ mod tests {
         let check = |flaw| {
             let mut platform = FakePlatform::new();
             platform.user_flaw = flaw;
-            check_user(&mut platform, initrd(), 10)
+            check_user(&mut platform, initrd(), 10, 0)
         };
         assert_eq!(check(None).unwrap(), 6);
         assert!(matches!(
@@ -2384,7 +2404,7 @@ mod tests {
         let mut platform = FakePlatform::new();
         let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
         assert!(matches!(
-            check_user(&mut platform, missing, 10),
+            check_user(&mut platform, missing, 10, 0),
             Err(UserCheckError::MissingProgram("fault"))
         ));
     }
