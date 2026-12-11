@@ -18,6 +18,7 @@ dependencies = [
  "libcrux-blake2",
  "libcrux-hmac",
  "libcrux-p256",
+ "libcrux-secrets",
  "libcrux-sha2",
 ]
 
