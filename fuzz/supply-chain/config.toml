@@ -31,16 +31,16 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[policy."libcrux-intrinsics:0.0.10"]
+[policy."libcrux-intrinsics:0.0.11"]
 dependency-criteria = { core-models = [], hax-lib = [] }
 
-[policy."libcrux-ml-dsa:0.0.12"]
+[policy."libcrux-ml-dsa:0.0.13"]
 dependency-criteria = { core-models = [], hax-lib = [] }
 
-[policy."libcrux-secrets:0.0.8"]
+[policy."libcrux-secrets:0.0.9"]
 dependency-criteria = { crabgrind = [], hax-lib = [] }
 
-[policy."libcrux-sha3:0.0.12"]
+[policy."libcrux-sha3:0.0.13"]
 dependency-criteria = { hax-lib = [] }
 
 [[exemptions.cc]]
