@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod power_cuts;
 mod qemu;
 mod report;
 mod scenarios;
@@ -174,6 +175,7 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    power_cuts::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
@@ -778,7 +780,9 @@ fn semver(options: &[String]) -> Result {
     })
 }
 
-/// The property tests, with many more cases than the host tests run.
+/// The property tests, with many more cases than the host tests run, and
+/// the slot table's power cuts with every subset of up to eight cached
+/// writes at each cut.
 fn long_properties() -> Result {
     run(build::cargo()
         .args([
@@ -790,7 +794,16 @@ fn long_properties() -> Result {
             "adkos-vault",
             "props::",
         ])
-        .env("PROPTEST_CASES", "200000"))
+        .env("PROPTEST_CASES", "200000"))?;
+    run(build::cargo()
+        .args([
+            "test",
+            "--release",
+            "--package",
+            "adkos-gpt",
+            "power_cuts::",
+        ])
+        .env("POWER_CUT_MASKS", "256"))
 }
 
 /// Which files are mutated is set in `.cargo/mutants.toml`.

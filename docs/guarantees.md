@@ -77,6 +77,13 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- A peer that reads slowly holds at most 16 of a sender's messages, so
+  the sender's other channels and the quota it lends its programs keep
+  working, and a sender that floods an end shared with others leaves them
+  their room; only a sender out of its whole quota is pushed back everywhere:
+  `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
+  `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
+  `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:
@@ -493,6 +500,9 @@ the shared check once instead of every scenario.
   `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
+- A killed `users` is not restarted, so a crash cannot make it forget the
+  wrong disk secrets and owner proofs it counts in memory:
+  `kernel/src/lib.rs::a_killed_users_is_not_restarted_but_other_services_are`.
 - The TPM's lockout counts wrong disk secrets, and it is reached through
   salted, encrypted sessions:
   `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,
