@@ -1,0 +1,10 @@
+[package]
+name = "capsula-hostil"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.release]
+opt-level = 1

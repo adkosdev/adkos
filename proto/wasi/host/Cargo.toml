@@ -1,0 +1,11 @@
+[package]
+name = "anfitrion-wasi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasmtime = "51"
+wasmtime-wasi = "51"

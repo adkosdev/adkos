@@ -8,4 +8,4 @@ mutants.out*
 supply-chain/imports.lock
 fuzz/supply-chain/imports.lock
 loom/supply-chain/imports.lock
-proto/*/target
+proto/**/target
