@@ -1611,7 +1611,7 @@ fn says_which_certificate_indices_hold_something_and_roughly_how_much() {
     let [rsa, p256, _] = probe::CERTIFICATES.map(|(index, _)| index);
     let answers = [
         Some(nv_public(rsa, 1250)),
-        Some(response(0x28b, &[])),
+        Some(response(0x18b, &[])),
         Some(nv_public(p256, 900)),
     ];
     assert_eq!(
@@ -1622,7 +1622,7 @@ fn says_which_certificate_indices_hold_something_and_roughly_how_much() {
         ]
     );
     assert_eq!(
-        probe::describe_certificates(&[None, Some(response(0x101, &[])), Some(vec![0; 3])]),
+        probe::describe_certificates(&[None, Some(response(0x28b, &[])), Some(vec![0; 3])]),
         Vec::new()
     );
 }

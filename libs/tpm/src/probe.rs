@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use super::{
     CAP_PCRS, CAP_PROPERTIES, Command, GET_CAPABILITY, Hash, INITIALIZE, NO_SESSIONS,
-    NV_READ_PUBLIC, PCR_READ, Reader, body, index_missing, pcr_banks, selection_of,
+    NV_READ_PUBLIC, PCR_READ, Reader, body, pcr_banks, selection_of,
 };
 
 /// The PCRs the firmware measures the boot into, 0 to 7.
@@ -47,6 +47,9 @@ pub const CERTIFICATES: [(u32, &str); 3] = [
 pub const SIZE_STEP: u16 = 64;
 const SIZE_MASK: u16 = SIZE_STEP - 1;
 const _: () = assert!(SIZE_STEP.is_power_of_two());
+/// `TPM_RC_HANDLE` on the first handle: the answer to an `NV_ReadPublic`
+/// of an index that does not exist.
+const NO_SUCH_INDEX: u32 = 0x18b;
 
 /// The questions a report asks, in the order [`describe`] reads their
 /// answers: the manufacturer, the firmware version, the lockout counter
@@ -98,7 +101,7 @@ pub fn describe_certificates(answers: &[Option<Vec<u8>>; 3]) -> Vec<(&'static st
         .zip(answers)
         .filter_map(|(&(index, key), answer)| {
             let value = match body(answer.as_deref()?) {
-                Err(code) if index_missing(code) => String::from("no"),
+                Err(NO_SUCH_INDEX) => String::from("no"),
                 Err(_) => return None,
                 Ok(mut reader) => {
                     let size = stored_size(&mut reader, index)?;
