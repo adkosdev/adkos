@@ -109,7 +109,7 @@ fn main(_: u64) -> u64 {
                     handle: Handle(memory),
                     ..
                 }),
-            )) if rounds == ROUNDS => return drain(memory, console),
+            )) if rounds >= ROUNDS => return drain(memory, console),
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);

@@ -507,9 +507,17 @@ after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=p50:<n>,p99:<n>,p999:<n>`. The figures compare versions on one
-machine, and are rough on a CPU without `invariant-tsc`; test mode
-relaxes some rules, so they are never published. `[memory]` gives the
+`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
+try, the mean, the 99th percentile and the slowest, then the share of tries
+that took more than twice the median, so the report shows whether the
+slowest is rare or common (each time at most 999999999999). It also gives
+`ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
+`ping`, after its three checked pings to `pong` in the user-mode check, to
+time 1,000 more round trips through their channel, each an encoded `echo`
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
+the one program line `[timing]` reads, by `ping`'s fixed process id. The
+figures compare versions on one machine, and are rough on a CPU without
+`invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
 usable memory less the free memory: the frames the kernel took for its
@@ -517,7 +525,7 @@ heap and tables, those the boot checks left in use, the frame map and the
 first MiB, which is never handed out, but not the kernel's image nor the
 loader's memory, which are not usable memory, nor the drivers and services
 (`adkos_report::timing` and `adkos_report::memory`, from the kernel's own
-lines alone). `[devices]` gives each PCI function the
+lines alone, except `ping`'s round trips). `[devices]` gives each PCI function the
 kernel lists, keyed by its address, as its ids, class, kind (`usb`, `nvme`, `wireless`,
 `bridge` and so on, `adkos_report::kind`) and driver, `none` without one,
 with `off`, `isolated=yes|no` and `dma=test-only|refused` from the kernel's
