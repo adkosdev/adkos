@@ -491,6 +491,8 @@ the shared check once instead of every scenario.
   another, also on a full volume:
   `libs/vault/src/attempts/tests.rs::the_delay_starts_at_the_last_free_attempt_and_doubles_up_to_an_hour`,
   `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
+  `libs/vault/src/account/tests.rs::an_attempt_that_cannot_be_counted_is_not_tried`,
+  `libs/vault/src/account/tests.rs::a_restarted_service_still_makes_the_next_attempt_wait`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
 - The TPM's lockout counts wrong disk secrets, and it is reached through

@@ -1,0 +1,232 @@
+//! The password checks of the users service, apart from its system calls so
+//! that they run on the host. An account `name` keeps its records under
+//! `/users/<name>/`: `key` (the account key under its password and the
+//! machine secret), `recovery` (under its recovery code), `pending` (under a
+//! one-use code until its first unlock), `machine` (a tag of the machine
+//! secret it was bound to) and `failures` (wrong attempts in a row).
+//!
+//! A wrong attempt is counted on disk before the password is tried, so a
+//! guesser who cuts the service off mid-check has still spent the attempt.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use adkos_crypto::Cost;
+
+use crate::attempts::{self, Attempts};
+use crate::{Key, WRAP_RANDOM};
+
+/// Why a check failed: the users service's reason, which it maps to a code.
+pub type Failure = &'static str;
+
+/// Where an account keeps its records.
+pub const ROOT: &str = "/users";
+
+/// A wrong password, or a code that opens nothing.
+pub const WRONG: Failure = "wrong password";
+/// Too many wrong attempts in a row: the next must wait.
+pub const WAIT: Failure = "too many attempts, wait";
+/// A file that holds a value of the wrong size.
+pub const TAMPERED: Failure = "tampered";
+/// The account is bound to a machine secret this boot does not release.
+pub const TPM_CHANGED: Failure = "tpm changed";
+/// What the store answers for a path that does not exist.
+pub const NOT_FOUND: Failure = "not found";
+
+const MACHINE_TAG: &[u8] = b"adkos machine tag";
+const MAX_NAME: usize = 32;
+
+/// The files the records live in.
+pub trait Store {
+    /// The whole file at `path`, or [`NOT_FOUND`].
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure>;
+    /// Replaces the file at `path` with `data`.
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure>;
+}
+
+/// Whether `name` can name an account: 1 to 32 ASCII letters, digits, `-`
+/// or `_`, so it never holds a `/`.
+#[must_use]
+pub fn valid(name: &str) -> bool {
+    (1..=MAX_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The path of the record `record` of account `name`.
+#[must_use]
+pub fn path(name: &str, record: &str) -> String {
+    format!("{ROOT}/{name}/{record}")
+}
+
+/// What a record of account `name` is wrapped with besides its secret: the
+/// name, and for a `pending` record its kind too, so that a copy of it put
+/// in place of `key` or `recovery` opens nothing.
+#[must_use]
+pub fn wrap_context(name: &str, record: &str) -> String {
+    if record == "pending" {
+        format!("{name}/pending")
+    } else {
+        String::from(name)
+    }
+}
+
+/// A tag that names a machine secret without revealing it.
+#[must_use]
+pub fn machine_tag(machine: &[u8]) -> [u8; 32] {
+    let mut tag = [0; 32];
+    tag.copy_from_slice(&adkos_crypto::derive(machine, MACHINE_TAG, b"")[..32]);
+    tag
+}
+
+/// The machine secret a `recovery` record is wrapped with: none for an
+/// account that records its machine, so the code outlives a TPM change, and
+/// `machine` for an older account that does not.
+#[must_use]
+pub fn recovery_tie(bound: Option<bool>, machine: &[u8]) -> &[u8] {
+    if bound.is_some() { &[] } else { machine }
+}
+
+/// Whether account `name` is bound to `machine`, or `None` for an account
+/// made before accounts recorded their machine.
+pub fn bound_to(store: &impl Store, name: &str, machine: &[u8]) -> Result<Option<bool>, Failure> {
+    match store.read(&path(name, "machine")) {
+        Ok(tag) => Ok(Some(tag == machine_tag(machine))),
+        Err(NOT_FOUND) => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// A password attempt on one record of an account.
+#[derive(Clone, Copy)]
+pub struct Attempt<'a> {
+    pub name: &'a str,
+    pub password: &'a [u8],
+    pub machine: &'a [u8],
+    pub record: &'a str,
+}
+
+/// Shows the account and record only: the password and machine secret stay out
+/// of any log.
+impl core::fmt::Debug for Attempt<'_> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.debug_struct("Attempt")
+            .field("name", &self.name)
+            .field("record", &self.record)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The key `attempt` opens. Refuses before anything else while the
+/// account's wrong attempts must wait; counts the attempt on disk before
+/// trying the password, and refuses if it cannot; clears the count once the
+/// password is right.
+pub fn check(
+    store: &impl Store,
+    waits: &mut Attempts,
+    now: u64,
+    attempt: Attempt<'_>,
+    cost: Cost,
+) -> Result<Key, Failure> {
+    let Attempt {
+        name,
+        password,
+        machine,
+        record,
+    } = attempt;
+    let counter = path(name, "failures");
+    let failures = failures(store, &counter)?;
+    if waits.waiting(name, failures, now) {
+        return Err(WAIT);
+    }
+    let machine = match (bound_to(store, name, machine)?, record) {
+        (Some(false), "key" | "pending") => return Err(TPM_CHANGED),
+        (bound, "recovery") => recovery_tie(bound, machine),
+        _ => machine,
+    };
+    let sealed = store.read(&path(name, record))?;
+    store
+        .write(&counter, &failures.saturating_add(1).to_le_bytes())
+        .map_err(|_| WAIT)?;
+    let context = wrap_context(name, record);
+    let Some(key) = crate::unlock(&context, password, machine, &sealed, cost) else {
+        waits.failed(name, now);
+        return Err(WRONG);
+    };
+    // A count left at one more only shortens the next run of free tries.
+    let _ = store.write(&counter, &0u32.to_le_bytes());
+    waits.forget(name);
+    Ok(key)
+}
+
+/// The wrong attempts in a row the file at `counter` records: none while it
+/// does not exist.
+fn failures(store: &impl Store, counter: &str) -> Result<u32, Failure> {
+    match store.read(counter) {
+        Ok(bytes) => Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| TAMPERED)?)),
+        Err(NOT_FOUND) => Ok(0),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Wraps `key` as record `record` of account `name` under `password` and
+/// `machine`, with `random` for its salt and nonce.
+pub fn rewrap(
+    store: &impl Store,
+    (name, record): (&str, &str),
+    (password, machine): (&[u8], &[u8]),
+    key: &Key,
+    (random, cost): (&[u8; WRAP_RANDOM], Cost),
+) -> Result<(), Failure> {
+    let wrapped = crate::wrap(
+        &wrap_context(name, record),
+        password,
+        machine,
+        random,
+        key,
+        cost,
+    )
+    .ok_or("no memory")?;
+    store.write(&path(name, record), &wrapped)
+}
+
+/// The wait the disk prompt and the owner's proofs share: wrong attempts in
+/// a row and the time of the last, kept in memory only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskAttempts {
+    failures: u32,
+    last: u64,
+}
+
+impl DiskAttempts {
+    /// Whether the next attempt must still wait at `now`.
+    #[must_use]
+    pub fn waiting(&self, now: u64) -> bool {
+        now < self.last.saturating_add(attempts::delay(self.failures))
+    }
+
+    /// Records a wrong attempt at `now`.
+    pub const fn failed(&mut self, now: u64) {
+        self.failures = self.failures.saturating_add(1);
+        self.last = now;
+    }
+
+    /// Clears the count, once an attempt was right.
+    pub const fn succeeded(&mut self) {
+        *self = Self {
+            failures: 0,
+            last: 0,
+        };
+    }
+
+    /// Wrong attempts in a row so far.
+    #[must_use]
+    pub const fn failures(&self) -> u32 {
+        self.failures
+    }
+}
+
+#[cfg(test)]
+mod tests;

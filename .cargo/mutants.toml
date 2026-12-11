@@ -8,6 +8,7 @@ examine_globs = [
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
+    "libs/vault/src/account.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
