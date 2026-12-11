@@ -12,13 +12,13 @@
 //! is removed.
 //!
 //! A file that grows past [`FILE_LINES`] code lines is hard to read and to
-//! test; the few that already do may only shrink.
+//! test; the few that already do may not grow past their recorded size.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
-use crate::size::{code_lines, is_test_file, rust_files};
+use crate::size::{TEST_MODULES, code_lines, is_test_file, rust_files};
 
 const CRYPTO_CRATES: [&str; 2] = ["libs/crypto/src", "libs/sign/src"];
 const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
@@ -139,6 +139,11 @@ fn crypto_files(workspace: &Path) -> Result<Vec<String>> {
                     "{file}: new cryptographic code; use an audited crate and list the file in WRAPPERS, or list it in HANDWRITTEN with its row in {DEPENDENCIES}"
                 ));
             }
+            if !test_modules_gated(&fs::read_to_string(workspace.join(&file))?) {
+                problems.push(format!(
+                    "{file}: a `tests`, `fuzz` or `proofs` module without `#[cfg(...)]` would ship unchecked; gate it or rename it"
+                ));
+            }
             seen.push(file);
         }
     }
@@ -228,6 +233,20 @@ fn kept_parts(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether every module of `source` named like a test module, whose file
+/// these checks skip, is behind a `#[cfg(...)]` and so never ships.
+fn test_modules_gated(source: &str) -> bool {
+    let mut previous = "";
+    source.lines().map(str::trim).all(|line| {
+        let declares = TEST_MODULES
+            .iter()
+            .any(|module| line.ends_with(&format!("mod {module};")));
+        let gated = !declares || previous.starts_with("#[cfg(");
+        previous = line;
+        gated
+    })
+}
+
 /// Files past [`FILE_LINES`] are listed and within their own limit, and
 /// every listed file is still past it.
 fn oversized(workspace: &Path) -> Result<Vec<String>> {
@@ -273,11 +292,12 @@ fn function_names(source: &str) -> impl Iterator<Item = &str> {
         if line.starts_with("//") {
             return None;
         }
-        let (_, after) = line.split_once("fn ")?;
-        let before = &line[..line.len() - after.len() - 3];
-        let is_definition = before.split_whitespace().all(|word| {
-            matches!(word, "pub" | "const" | "unsafe" | "async" | "extern")
-                || word.starts_with("pub(")
+        let (before, after) = line.split_once("fn ")?;
+        let is_definition = without_visibility(before).split_whitespace().all(|word| {
+            matches!(
+                word,
+                "pub" | "const" | "unsafe" | "async" | "extern" | "safe"
+            ) || (word.starts_with('"') && word.ends_with('"'))
         });
         let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
         is_definition
@@ -286,8 +306,22 @@ fn function_names(source: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// `qualifiers` with a leading `pub(...)`, such as `pub(in crate::tpm)`,
+/// taken off.
+fn without_visibility(qualifiers: &str) -> &str {
+    qualifiers
+        .strip_prefix("pub(")
+        .and_then(|rest| rest.split_once(')'))
+        .map_or(qualifiers, |(_, rest)| rest)
+}
+
+/// Whether a word of `name`, with or without a size after it (`aes256`),
+/// is a primitive.
 fn names_a_primitive(name: &str) -> bool {
-    name.split('_').any(|word| PRIMITIVES.contains(&word))
+    name.split('_').any(|word| {
+        let unsized_word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        PRIMITIVES.contains(&word) || PRIMITIVES.contains(&unsized_word)
+    })
 }
 
 #[cfg(test)]
@@ -296,18 +330,26 @@ mod tests {
 
     #[test]
     fn finds_definitions_and_skips_calls_and_comments() {
-        let source = "pub fn hmac(a: u8) {}\n    pub(crate) const fn kdfa() {}\n// fn aes()\nlet x = hmac(1);\nfn mount_encrypted() {}\n";
+        let source = "pub fn hmac(a: u8) {}\n    pub(crate) const fn kdfa() {}\n// fn aes()\nlet x = hmac(1);\nfn mount_encrypted() {}\npub(in crate::tpm) fn kdfe<T>() {}\npub unsafe extern \"C\" fn xts() {}\nf: extern \"C\" fn(u8),\n";
         let names: Vec<_> = function_names(source).collect();
-        assert_eq!(names, ["hmac", "kdfa", "mount_encrypted"]);
+        assert_eq!(names, ["hmac", "kdfa", "mount_encrypted", "kdfe", "xts"]);
     }
 
     #[test]
     fn a_primitive_must_be_a_whole_word() {
         assert!(names_a_primitive("cfb_encrypt"));
         assert!(names_a_primitive("authenticode_sha256"));
+        assert!(names_a_primitive("aes256_encrypt"));
         assert!(!names_a_primitive("texts"));
         assert!(!names_a_primitive("mount_encrypted"));
         assert!(!names_a_primitive("ctrl_pressed"));
+    }
+
+    #[test]
+    fn a_test_module_must_be_gated() {
+        assert!(test_modules_gated("#[cfg(test)]\nmod tests;\n"));
+        assert!(!test_modules_gated("mod tests;\n"));
+        assert!(!test_modules_gated("mod aes;\npub mod proofs;\n"));
     }
 
     #[test]
