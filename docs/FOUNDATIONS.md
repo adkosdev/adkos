@@ -61,8 +61,9 @@ closes it.
 **Easy to build on, in service of the pillars.** Building on adkos should be
 easy for any developer, from someone who writes their own system by hand in
 Rust to a team that makes a desktop or a system for phones or devices. That
-is why the base offers stable interfaces (the IDL and the ABI), the `cargo adkos`
-tool, a clear API, documentation and examples. This serves the four pillars
+is why the base is to offer stable interfaces (the IDL and the ABI, at the
+unstable level 0 until the first release), the `cargo adkos` tool (not built
+yet: roadmap items 14 and 24), a clear API, documentation and examples. This serves the four pillars
 and never ranks above them.
 
 **Design for the finished base.** Every decision is taken for the base as it
