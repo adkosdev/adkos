@@ -102,5 +102,8 @@ pub fn p256_verify(public: &[u8; 64], digest: &[u8; 32], r: &[u8; 32], s: &[u8; 
     P256.verify(public, digest, r, s)
 }
 
+/// Left out of Miri: this arithmetic has no `unsafe` for Miri to check, and
+/// its vectors take hours there.
 #[cfg(test)]
+#[cfg(not(miri))]
 mod tests;
