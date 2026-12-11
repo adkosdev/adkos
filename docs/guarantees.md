@@ -488,6 +488,9 @@ the shared check once instead of every scenario.
   `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
+- A killed `users` is not restarted, so a crash cannot make it forget the
+  wrong disk secrets and owner proofs it counts in memory:
+  `kernel/src/lib.rs::a_killed_users_is_not_restarted_but_other_services_are`.
 - The TPM's lockout counts wrong disk secrets, and it is reached through
   salted, encrypted sessions:
   `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,
