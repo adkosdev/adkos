@@ -334,11 +334,33 @@ fn echo_never_shows_what_follows_a_user_action() {
     assert_eq!(echo("do --keep /user/ana unlock pw"), "do --keep");
     assert_eq!(echo("do /user/ana hunter2"), "do /user/ana");
     assert_eq!(echo("do /user/ana lock"), "do /user/ana lock");
-    assert_eq!(
-        echo("set /user/ana/notes hi there"),
-        "set /user/ana/notes hi there"
-    );
+    assert_eq!(echo("set /user/ana/notes hi there"), "set /user/ana/notes");
+    assert_eq!(echo("set /svc/usb/speed 2"), "set /svc/usb/speed 2");
     assert_eq!(echo("do /svc/usb restart now"), "do /svc/usb restart now");
+}
+
+#[test]
+fn an_items_text_is_neither_echoed_nor_remembered() {
+    let remembered = |line: &str| {
+        Echo(line)
+            .to_string()
+            .split_whitespace()
+            .eq(line.split_whitespace())
+    };
+    for (line, shown) in [
+        ("set /user/ana/pin 4321", "set /user/ana/pin"),
+        (
+            "set --keep /user/ana/card 5500 0000 0000 0004",
+            "set --keep /user/ana/card",
+        ),
+    ] {
+        let Some(Ok(request)) = account(line) else {
+            panic!("{line} is not an item write");
+        };
+        assert!(!request.text.is_empty());
+        assert_eq!(Echo(line).to_string(), shown);
+        assert!(!remembered(line), "{line} would stay in the history");
+    }
 }
 
 #[test]
