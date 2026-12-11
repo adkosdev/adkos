@@ -7,6 +7,8 @@
 //!
 //! A wrong attempt is counted on disk before the password is tried, so a
 //! guesser who cuts the service off mid-check has still spent the attempt.
+//! The `failures` file is made with the account, so that a full volume
+//! cannot stop failures being counted.
 
 use alloc::format;
 use alloc::string::String;
@@ -31,6 +33,8 @@ pub const WAIT: Failure = "too many attempts, wait";
 pub const TAMPERED: Failure = "tampered";
 /// The account is bound to a machine secret this boot does not release.
 pub const TPM_CHANGED: Failure = "tpm changed";
+/// A name [`valid`] refuses.
+pub const BAD_NAME: Failure = "bad name";
 /// What the store answers for a path that does not exist.
 pub const NOT_FOUND: Failure = "not found";
 
@@ -61,12 +65,35 @@ pub fn path(name: &str, record: &str) -> String {
     format!("{ROOT}/{name}/{record}")
 }
 
+/// A record that wraps an account's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    /// Under the password and the machine secret.
+    Key,
+    /// Under the recovery code.
+    Recovery,
+    /// Under a one-use code, until the first unlock.
+    Pending,
+}
+
+impl Record {
+    /// The file the record is kept in, under the account's directory.
+    #[must_use]
+    pub const fn file(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Recovery => "recovery",
+            Self::Pending => "pending",
+        }
+    }
+}
+
 /// What a record of account `name` is wrapped with besides its secret: the
-/// name, and for a `pending` record its kind too, so that a copy of it put
-/// in place of `key` or `recovery` opens nothing.
+/// name, and for a pending record its kind too, so that a copy of it put in
+/// place of the key or recovery record opens nothing.
 #[must_use]
-pub fn wrap_context(name: &str, record: &str) -> String {
-    if record == "pending" {
+pub fn wrap_context(name: &str, record: Record) -> String {
+    if record == Record::Pending {
         format!("{name}/pending")
     } else {
         String::from(name)
@@ -103,9 +130,9 @@ pub fn bound_to(store: &impl Store, name: &str, machine: &[u8]) -> Result<Option
 #[derive(Clone, Copy)]
 pub struct Attempt<'a> {
     pub name: &'a str,
+    pub record: Record,
     pub password: &'a [u8],
     pub machine: &'a [u8],
-    pub record: &'a str,
 }
 
 /// Shows the account and record only: the password and machine secret stay out
@@ -119,40 +146,45 @@ impl core::fmt::Debug for Attempt<'_> {
     }
 }
 
-/// The key `attempt` opens. Refuses before anything else while the
-/// account's wrong attempts must wait; counts the attempt on disk before
-/// trying the password, and refuses if it cannot; clears the count once the
-/// password is right.
+/// The key `attempt` opens. Refuses before anything else a name that is
+/// not [`valid`], and while the account's wrong attempts must wait; counts
+/// the attempt on disk before trying the password, and refuses if it
+/// cannot; clears the count once the password is right. `clock` gives the
+/// time, read again after the password is tried, so a wait starts once the
+/// slow hash has ended.
 pub fn check(
     store: &impl Store,
     waits: &mut Attempts,
-    now: u64,
+    clock: impl Fn() -> u64,
     attempt: Attempt<'_>,
     cost: Cost,
 ) -> Result<Key, Failure> {
     let Attempt {
         name,
+        record,
         password,
         machine,
-        record,
     } = attempt;
+    if !valid(name) {
+        return Err(BAD_NAME);
+    }
     let counter = path(name, "failures");
     let failures = failures(store, &counter)?;
-    if waits.waiting(name, failures, now) {
+    if waits.waiting(name, failures, clock()) {
         return Err(WAIT);
     }
     let machine = match (bound_to(store, name, machine)?, record) {
-        (Some(false), "key" | "pending") => return Err(TPM_CHANGED),
-        (bound, "recovery") => recovery_tie(bound, machine),
+        (Some(false), Record::Key | Record::Pending) => return Err(TPM_CHANGED),
+        (bound, Record::Recovery) => recovery_tie(bound, machine),
         _ => machine,
     };
-    let sealed = store.read(&path(name, record))?;
+    let sealed = store.read(&path(name, record.file()))?;
     store
         .write(&counter, &failures.saturating_add(1).to_le_bytes())
         .map_err(|_| WAIT)?;
     let context = wrap_context(name, record);
     let Some(key) = crate::unlock(&context, password, machine, &sealed, cost) else {
-        waits.failed(name, now);
+        waits.failed(name, clock());
         return Err(WRONG);
     };
     // A count left at one more only shortens the next run of free tries.
@@ -171,25 +203,27 @@ fn failures(store: &impl Store, counter: &str) -> Result<u32, Failure> {
     }
 }
 
-/// Wraps `key` as record `record` of account `name` under `password` and
-/// `machine`, with `random` for its salt and nonce.
+/// Wraps `key` as the record and under the secrets `attempt` names, with
+/// `random` for its salt and nonce.
 pub fn rewrap(
     store: &impl Store,
-    (name, record): (&str, &str),
-    (password, machine): (&[u8], &[u8]),
+    attempt: Attempt<'_>,
     key: &Key,
-    (random, cost): (&[u8; WRAP_RANDOM], Cost),
+    random: &[u8; WRAP_RANDOM],
+    cost: Cost,
 ) -> Result<(), Failure> {
-    let wrapped = crate::wrap(
-        &wrap_context(name, record),
+    let Attempt {
+        name,
+        record,
         password,
         machine,
-        random,
-        key,
-        cost,
-    )
-    .ok_or("no memory")?;
-    store.write(&path(name, record), &wrapped)
+    } = attempt;
+    if !valid(name) {
+        return Err(BAD_NAME);
+    }
+    let context = wrap_context(name, record);
+    let wrapped = crate::wrap(&context, password, machine, random, key, cost).ok_or("no memory")?;
+    store.write(&path(name, record.file()), &wrapped)
 }
 
 /// The wait the disk prompt and the owner's proofs share: wrong attempts in
@@ -219,12 +253,6 @@ impl DiskAttempts {
             failures: 0,
             last: 0,
         };
-    }
-
-    /// Wrong attempts in a row so far.
-    #[must_use]
-    pub const fn failures(&self) -> u32 {
-        self.failures
     }
 }
 

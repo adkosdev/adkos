@@ -18,7 +18,7 @@ use adkos_user::{
     volume, wait_any, write,
 };
 use adkos_vault::account::{
-    self as records, Attempt, DiskAttempts, Store, machine_tag, path, recovery_tie, valid,
+    self as records, Attempt, DiskAttempts, Record, Store, machine_tag, path, recovery_tie, valid,
 };
 use adkos_vault::attempts::Attempts;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
@@ -2325,15 +2325,15 @@ impl Service {
         name: &str,
         password: &str,
         machine: &[u8],
-        record: &str,
+        record: Record,
     ) -> Result<Key, Failure> {
         let attempt = Attempt {
             name,
+            record,
             password: password.as_bytes(),
             machine,
-            record,
         };
-        records::check(&self.files, &mut self.attempts, clock(), attempt, COST)
+        records::check(&self.files, &mut self.attempts, clock, attempt, COST)
     }
 
     /// Wraps `key` under `password` with `machine` and under the recovery
@@ -2351,8 +2351,8 @@ impl Service {
     ) -> Result<(), Failure> {
         self.files
             .write(&path(name, "machine"), &machine_tag(machine))?;
-        self.rewrap(name, code, &[], key, "recovery")?;
-        self.rewrap(name, password, machine, key, "key")
+        self.rewrap(name, code, &[], key, Record::Recovery)?;
+        self.rewrap(name, password, machine, key, Record::Key)
     }
 
     fn rewrap(
@@ -2361,11 +2361,16 @@ impl Service {
         password: &str,
         machine: &[u8],
         key: &Key,
-        record: &str,
+        record: Record,
     ) -> Result<(), Failure> {
         let random = self.random::<WRAP_RANDOM>()?;
-        let secrets = (password.as_bytes(), machine);
-        records::rewrap(&self.files, (name, record), secrets, key, (&random, COST))
+        let attempt = Attempt {
+            name,
+            record,
+            password: password.as_bytes(),
+            machine,
+        };
+        records::rewrap(&self.files, attempt, key, &random, COST)
     }
 
     fn class_key(&self, name: &str, class: u8) -> Result<Key, Failure> {
@@ -2482,7 +2487,7 @@ impl Service {
         self.files
             .write(&path(name, "machine"), &machine_tag(machine))?;
         let throwaway = self.random::<KEY>()?;
-        self.rewrap(name, &code, machine, &throwaway, "pending")?;
+        self.rewrap(name, &code, machine, &throwaway, Record::Pending)?;
         Ok(code)
     }
 
@@ -2503,10 +2508,10 @@ impl Service {
                 "not found"
             });
         }
-        self.check(name, code, machine, "pending")?;
+        self.check(name, code, machine, Record::Pending)?;
         self.room_to_unlock(name)?;
         let claimed = self.new_key(name, password, machine)?;
-        self.files.remove(&path(name, "pending"))?;
+        self.files.remove(&path(name, Record::Pending.file()))?;
         Ok(claimed)
     }
 
@@ -2545,17 +2550,17 @@ impl Service {
 
     /// Whether account `name` has a key or waits for its first unlock.
     fn exists(&self, name: &str) -> Result<bool, Failure> {
-        Ok(self.has_record(name, "key")? || self.has_record(name, "pending")?)
+        Ok(self.has_record(name, Record::Key)? || self.has_record(name, Record::Pending)?)
     }
 
     /// Whether account `name` waits for its first unlock. A `pending` record
     /// left beside a key, by a `claim` cut short, no longer counts.
     fn is_pending(&self, name: &str) -> Result<bool, Failure> {
-        Ok(!self.has_record(name, "key")? && self.has_record(name, "pending")?)
+        Ok(!self.has_record(name, Record::Key)? && self.has_record(name, Record::Pending)?)
     }
 
-    fn has_record(&self, name: &str, record: &str) -> Result<bool, Failure> {
-        match self.files.read(&path(name, record)) {
+    fn has_record(&self, name: &str, record: Record) -> Result<bool, Failure> {
+        match self.files.read(&path(name, record.file())) {
             Ok(_) => Ok(true),
             Err("not found") => Ok(false),
             Err(failure) => Err(failure),
@@ -2592,7 +2597,7 @@ impl Service {
         typed: &str,
         machine: &[u8],
     ) -> Result<(), Failure> {
-        match self.check(name, typed, machine, "key") {
+        match self.check(name, typed, machine, Record::Key) {
             Ok(_) => Ok(()),
             Err("wrong password" | "too many attempts, wait" | "tpm changed" | "not found") => {
                 self.prove_owner(typed, machine)
@@ -2623,11 +2628,11 @@ impl Service {
                 self.create_pending(name, &machine).map(Answer::Pending)
             }
             Request::Unlock(unlock) if self.is_pending(name)? => {
-                self.check(name, unlock.password.0, &machine, "pending")?;
+                self.check(name, unlock.password.0, &machine, Record::Pending)?;
                 Err("first unlock")
             }
             Request::Unlock(unlock) => {
-                let key = self.check(name, unlock.password.0, &machine, "key")?;
+                let key = self.check(name, unlock.password.0, &machine, Record::Key)?;
                 self.open_session(name, key).map(Answer::Session)
             }
             Request::Claim(claim) if !claim.password.0.is_empty() => {
@@ -2636,19 +2641,19 @@ impl Service {
                 Ok(Answer::Claimed(code, session))
             }
             Request::Password(change) if !change.new.0.is_empty() => {
-                let key = self.check(name, change.old.0, &machine, "key")?;
-                self.rewrap(name, change.new.0, &machine, &key, "key")?;
+                let key = self.check(name, change.old.0, &machine, Record::Key)?;
+                self.rewrap(name, change.new.0, &machine, &key, Record::Key)?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
-                let key = self.check(name, renew.password.0, &machine, "key")?;
+                let key = self.check(name, renew.password.0, &machine, Record::Key)?;
                 let code = self.new_code()?;
                 let tie = recovery_tie(records::bound_to(&self.files, name, &machine)?, &machine);
-                self.rewrap(name, &code, tie, &key, "recovery")?;
+                self.rewrap(name, &code, tie, &key, Record::Recovery)?;
                 Ok(Answer::Renewed(code))
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
-                let key = self.check(name, recover.code.0, &machine, "recovery")?;
+                let key = self.check(name, recover.code.0, &machine, Record::Recovery)?;
                 self.room_to_unlock(name)?;
                 self.bind(name, recover.new.0, recover.code.0, &machine, &key)?;
                 self.open_session(name, key).map(Answer::Session)
