@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/adkos", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
 default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+adkos = { path = "libs/adkos" }
 adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }

@@ -1,7 +1,8 @@
 # Writing programs
 
-A program is a `no_std` Rust binary in `user/src/bin` that names its entry
-point with `adkos_user::entry!`. The shell starts it with two handles: `0`, the
+A program is a `no_std` Rust binary on the `adkos` library, such as those in
+`user/src/bin`, that names its entry
+point with `adkos::entry!`. The shell starts it with two handles: `0`, the
 console, and `1`, a channel back to the shell. It can touch nothing else until
 the shell lends it something, and the person lends that by naming it in
 `run <program> [number] with <path>`.
@@ -13,13 +14,13 @@ image), with `Options`: text arguments, handles moved into the child and a
 caller's own (`0` lends a quarter of what is left). The child gets the moved
 handles at `0..n` and its parent channel at `n`; `main` receives a `Start`
 word with `n` and the length of the arguments, read with
-`adkos_user::arguments` or `adkos_user::number`. The caller gets a `Child`: a
+`adkos::arguments` or `adkos::number`. The caller gets a `Child`: a
 process handle, ready under `WAIT` when the child ends, read with `ended` and
 stopped with `kill`, whose `pressure` handle wakes a waiter when the child's
 memory pressure rises (read with `pressure_level`), and the parent channel. A
-program can watch its own pressure with `adkos_user::pressure()`.
+program can watch its own pressure with `adkos::pressure()`.
 
-`adkos_user::app` wraps that model in a few calls:
+`adkos::app` wraps that model in a few calls:
 
 | Call | What it does |
 |---|---|
@@ -44,10 +45,10 @@ ports out of its own, so one program cannot starve the others.
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::app::Network;
-use adkos_user::{Error, say};
+use adkos::app::Network;
+use adkos::{Error, say};
 
-adkos_user::entry!(main);
+adkos::entry!(main);
 
 fn fetch(port: u16) -> Result<(), Error> {
     let network = Network::ask()?;

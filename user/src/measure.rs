@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 pub use adkos_report::{MOST_SHOWN, SLOW_TIMES, Spread};
 
-use crate::{arch, clock, yield_now};
+use crate::{clock, cycles, yield_now};
 
 /// How long, in milliseconds of the system clock, the counter's rate is
 /// measured over.
@@ -21,9 +21,9 @@ pub const CALIBRATION_MS: u64 = 100;
 #[must_use]
 pub fn cycles_per_microsecond() -> Option<u64> {
     let first = next_tick(clock());
-    let start = arch::cycles()?;
+    let start = cycles()?;
     let last = next_tick(first.saturating_add(CALIBRATION_MS).saturating_sub(1));
-    let counted = arch::cycles()?.saturating_sub(start);
+    let counted = cycles()?.saturating_sub(start);
     let microseconds = last.saturating_sub(first).saturating_mul(1000);
     counted.checked_div(microseconds).filter(|&rate| rate > 0)
 }
@@ -45,9 +45,9 @@ fn next_tick(after: u64) -> u64 {
 pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
     let mut samples = Vec::with_capacity(tries);
     for _ in 0..tries {
-        let start = arch::cycles()?;
+        let start = cycles()?;
         operation();
-        samples.push(arch::cycles()?.saturating_sub(start));
+        samples.push(cycles()?.saturating_sub(start));
     }
     Spread::of(&mut samples)
 }
