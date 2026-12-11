@@ -1515,7 +1515,9 @@ fn raises_the_release_index(esp: &Path) -> Result {
 /// again, as a compromised `files`, which holds the volume key, could store
 /// it, the index is still raised. With the persistent object evicted too,
 /// as another system on the machine could, only the garbled blob is left
-/// and the index stays.
+/// and the index stays: then, on every boot, the disk opens with the
+/// password but the machine secret is withheld, so no account opens under
+/// values the TPM does not hold.
 fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -1527,7 +1529,7 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     drop(session);
     let disk = Machine::new(esp.to_path_buf()).disk();
     slots::change_volume_header(&disk, |header| garbled_writer_key(header, &code))?;
-    let raise = |values, expected: &str, refused: &str| -> Result {
+    let raise = |values, expected: &str, refused: &str, machine: &str| -> Result {
         build::sign_release(esp, &build::signing_seed()?, values)?;
         slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
         let mut session = Machine::new(esp.to_path_buf())
@@ -1537,16 +1539,27 @@ fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
         opens_the_disk(&mut session, DISK_PASSWORD)?;
         session.expect("adkos: process 9 says disk open")?;
         session.sees(&format!("adkos: process 18 says {expected}"))?;
-        session.reject(refused)
+        session.reject(refused)?;
+        session.sees(&format!("adkos: process 18 says {machine}"))?;
+        Ok(())
     };
     raise(
         (1, 1),
         "users release raised keys=1 floor=1",
         "release kept",
+        "users ok tpm=yes",
     )?;
     let evicted = qemu::tpm_command(esp, &adkos_tpm::evict())?;
     adkos_tpm::done(&evicted).map_err(|code| format!("eviction refused: {code:#x}"))?;
-    raise((2, 2), "users release kept reason=", "release raised")
+    for _ in 0..2 {
+        raise(
+            (2, 2),
+            "users release kept reason=",
+            "release raised",
+            "users unavailable reason=release not raised",
+        )?;
+    }
+    Ok(())
 }
 
 /// The volume `header` with the private part of the release index writer's

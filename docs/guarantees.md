@@ -225,8 +225,9 @@ the shared check once instead of every scenario.
   by the name its public area hashes to before each use and persisted only
   as the writer the release index names, so a header whose
   writer blob does not load, as a compromised `files` could store, no
-  longer stops a raise; with the object evicted too, the raise fails and
-  the index keeps its values:
+  longer stops a raise; with the object evicted too, the raise fails, the
+  index keeps its values, and on every such boot the machine secret is
+  withheld, so no account opens under values the TPM does not hold:
   `libs/tpm/src/tests.rs::the_writer_is_persisted_and_evicted_at_its_own_handle`,
   `libs/tpm/src/tests.rs::a_persistent_writer_is_taken_only_by_the_name_its_public_area_hashes_to`,
   `libs/tpm/src/tests.rs::the_release_index_is_written_only_by_its_own_writer`,
@@ -473,6 +474,10 @@ the shared check once instead of every scenario.
   for instance by putting back a saved `pending` record and claiming it
   again, but that makes a new key: what the user sealed stays unreadable,
   and their password stops working, so they notice.
+- An owner who types the one-use code before the user claims an account
+  that is still empty: nothing of the user's is in it yet, and the user
+  notices because their code no longer opens it:
+  `xtask/src/scenarios.rs::proves_who_creates_and_removes_accounts`.
 - Planned: administration as a capability asked for through the trusted
   path, and the device phrase of [authority](authority.md), item 10 of the
   [roadmap](roadmap.md#roadmap).
