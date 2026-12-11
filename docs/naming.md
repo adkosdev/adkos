@@ -54,7 +54,8 @@ independent of the release: `adkfs` format 5 and its sealed variant, format 6, t
 envelope of capsule, profile, catalog and script records `adkos-signed-1`
 (planned, [capsules](capsules.md#encoding)), the
 USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`. A format is
+encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`, and the
+standard `GPT` that holds the base slots. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
 not convert a volume in place, so a volume made before an update is still read
@@ -63,8 +64,13 @@ by the previous release, which a rollback may return to (`adkfs` mounts format
 exceptions are a format that breaks a principle, such as the first encrypted
 disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
 disks made before the installer writes real ones (`adkos-crypt2` and
-`adkos-crypt3`): `files` refuses them all, and such a disk is installed
+`adkos-crypt3`): all of them are refused, and such a disk is installed
 again.
+
+Each format names, in `xtask/src/power_cuts.rs`, the host tests that
+cut power while it is rewritten in place, under a disk whose unflushed writes
+land in any subset, or why it is never rewritten in place; `cargo xtask
+ci-fast` fails for a format listed here without one.
 
 ## Capsules
 
