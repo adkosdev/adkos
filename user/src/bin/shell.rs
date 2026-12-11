@@ -1063,23 +1063,57 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
     let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
         return writeln!(console, "error: passwords differ");
     };
-    let request = accounts::Request::Setup(
-        accounts::SetupRequest::default()
-            .with_name(Text(name))
-            .with_password(Text(password)),
-    );
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
-        Ok(set) => {
-            if set.account.0.is_empty() {
-                writeln!(console, "error: {name} not created")?;
-            } else {
-                writeln!(console, "created {name}\nrecovery key {}", set.account.0)?;
+    let mut tpm = accounts::Tpm::Ask;
+    loop {
+        let request = accounts::Request::Setup(
+            accounts::SetupRequest::default()
+                .with_name(Text(name))
+                .with_password(Text(password))
+                .with_tpm(tpm),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot)
+        {
+            Ok(set) => {
+                if set.account.0.is_empty() {
+                    writeln!(console, "error: {name} not created")?;
+                } else {
+                    writeln!(console, "created {name}\nrecovery key {}", set.account.0)?;
+                }
+                return writeln!(console, "disk recovery code: {}", set.recovery.0);
             }
-            writeln!(console, "disk recovery code: {}", set.recovery.0)
+            Err(fault) if unverified(fault, tpm) => tpm = ask_unverified(console)?,
+            Err(fault) => return refused(fault, console),
         }
-        Err(fault) => refused(fault, console),
     }
+}
+
+/// The word the owner types to use a discrete TPM whose maker could not be
+/// verified; anything else, an empty line too, leaves it unused.
+const UNVERIFIED: &str = "unverified";
+
+/// Whether `users` answered a request made with `tpm` that the TPM is not
+/// verified and the owner is to be asked.
+fn unverified(fault: accounts::Fault, tpm: accounts::Tpm) -> bool {
+    tpm == accounts::Tpm::Ask && fault == accounts::Fault::Failed(accounts::Failure::TpmUnverified)
+}
+
+/// Asks the owner whether to use a discrete TPM that `users` could not
+/// verify, for the reason it showed: only the typed word [`UNVERIFIED`]
+/// uses it.
+fn ask_unverified(console: &mut Console) -> Result<accounts::Tpm, fmt::Error> {
+    writeln!(
+        console,
+        "tpm unverified: a device on its bus could read the disk's machine secret. \
+press enter to protect the disk by its password alone, or type {UNVERIFIED} to use the tpm anyway:"
+    )?;
+    let mut typed = [0; LINE];
+    let typed = ask_line(&mut typed, true)?;
+    Ok(if typed == UNVERIFIED {
+        accounts::Tpm::Unverified
+    } else {
+        accounts::Tpm::Without
+    })
 }
 
 /// Opens the locked disk with its password, a server's secret or the
@@ -1117,15 +1151,21 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
     if password.is_empty() {
         return writeln!(console, "error: type a password");
     }
-    let request = accounts::Request::Reseal(
-        accounts::ResealRequest::default()
-            .with_code(Text(code))
-            .with_password(Text(password)),
-    );
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
-    match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
-        Ok(_) => writeln!(console, "disk open and sealed again"),
-        Err(fault) => refused(fault, console),
+    let mut tpm = accounts::Tpm::Ask;
+    loop {
+        let request = accounts::Request::Reseal(
+            accounts::ResealRequest::default()
+                .with_code(Text(code))
+                .with_password(Text(password))
+                .with_tpm(tpm),
+        );
+        let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+        match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot)
+        {
+            Ok(_) => return writeln!(console, "disk open and sealed again"),
+            Err(fault) if unverified(fault, tpm) => tpm = ask_unverified(console)?,
+            Err(fault) => return refused(fault, console),
+        }
     }
 }
 

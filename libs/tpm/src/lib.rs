@@ -1807,3 +1807,4 @@ pub mod probe;
 mod proofs;
 #[cfg(test)]
 mod tests;
+pub mod trust;

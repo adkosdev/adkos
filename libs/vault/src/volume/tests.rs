@@ -210,7 +210,7 @@ fn eight_slots_and_a_network_slot_fit_the_header() {
 
 #[test]
 fn a_tpm_disk_with_its_records_and_a_network_slot_fits_the_header() {
-    let records = (4 + MAX_BOOT) + (4 + MAX_WRITER) + (4 + 1) + (4 + MAX_WRITER_KEY);
+    let records = (4 + MAX_BOOT) + (4 + MAX_WRITER) + (4 + 1) + (4 + MAX_WRITER_KEY) + 4;
     let slots = 2 * (4 + crate::RECORD) + 1200;
     let slot_header = MAGIC.len() + 1 + slots + records + TAG;
     assert!(3 + 498 + slot_header <= MAX_HEADER);
@@ -367,4 +367,35 @@ fn the_mode_record_is_authenticated_and_strict_when_absent() {
     let at = forged.len() - TAG - 1;
     forged[at] ^= 1;
     assert_eq!(authentic_mode(&forged, &KEY), None);
+}
+
+#[test]
+fn the_unverified_mark_is_authenticated_and_cleared_under_the_volume_key() {
+    let random = [5; super::WRAP_RANDOM];
+    let code = slot(
+        Factor::Recovery,
+        &[3; super::CODE],
+        &[],
+        &random,
+        &KEY,
+        CHEAP,
+    )
+    .unwrap();
+    let mode = mode_slot(1).unwrap();
+    let unmarked = encode(&KEY, &[code.clone(), mode.clone()]).unwrap();
+    assert!(!authentic_unverified(&unmarked, &KEY));
+    let marked = encode(&KEY, &[code.clone(), unverified_slot().unwrap(), mode]).unwrap();
+    assert!(authentic_unverified(&marked, &KEY));
+    assert!(!authentic_unverified(&marked, &[9; crate::KEY]));
+    assert_eq!(factors(&marked), [Factor::Recovery]);
+    let mut forged = marked.clone();
+    let at = forged.len() - 1;
+    forged[at] ^= 1;
+    assert!(!authentic_unverified(&forged, &KEY));
+    assert_eq!(without_unverified(&forged, &KEY), None);
+    assert_eq!(without_unverified(&marked, &[9; crate::KEY]), None);
+    let cleared = without_unverified(&marked, &KEY).unwrap();
+    assert_eq!(cleared, unmarked);
+    assert_eq!(authentic_mode(&cleared, &KEY), Some(1));
+    assert!(open(&cleared, Factor::Recovery, &[3; super::CODE], &[], CHEAP).is_some());
 }

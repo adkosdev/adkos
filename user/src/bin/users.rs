@@ -11,6 +11,8 @@ use core::fmt::Write;
 use adkos_gpt::installed::Mode;
 use adkos_proto::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
+use adkos_tpm::certificate::{self, Verdict};
+use adkos_tpm::trust::{self, Action, Evidence};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
@@ -76,8 +78,9 @@ const NOT_HELD: Failure = "release index not held";
 /// The TPM did not give back a credential made for its endorsement key and
 /// the storage primary, so the primary is not the one in that TPM.
 const NOT_GENUINE: Failure = "tpm not genuine";
-/// The TPM refused to create its endorsement key, or answered another one.
-const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
+/// The TPM is discrete and not verified, and the owner was not asked yet
+/// whether to use it.
+const UNVERIFIED: Failure = "tpm unverified";
 const SECRET: usize = 32;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;
@@ -367,38 +370,116 @@ impl Tpm {
         ))
     }
 
-    /// The storage primary of the profile a seal on `hash` takes, once the
-    /// TPM proves that it holds it beside its endorsement key (see
-    /// [`Self::prove_with_endorsement`]). A TPM that makes no endorsement
-    /// key cannot be checked: the seal goes on with a warning, while a
-    /// failed proof stops it.
-    fn proved_primary(&mut self, hash: Hash) -> Result<Pinned, Failure> {
+    /// The storage primary of the profile a seal on `hash` takes, as the
+    /// owner's decision on what the endorsement key shows has it (see
+    /// [`trust::decide`]): with whether the TPM is used unverified, or
+    /// `None` when the TPM is left unused. [`UNVERIFIED`] when the owner
+    /// must be asked first, and [`NOT_GENUINE`] when the TPM is refused.
+    fn trusted_primary(
+        &mut self,
+        hash: Hash,
+        choice: trust::Choice,
+    ) -> Result<Option<(Pinned, bool)>, Failure> {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let mut proved = self.prove_with_endorsement(&primary);
-        if proved == Err(NO_ENDORSEMENT_KEY) {
-            report("users tpm unverified reason=no endorsement key");
-            proved = Ok(());
-        }
+        let evidence = self.endorsement_evidence(&primary);
         let _ = self.call(&adkos_tpm::flush(primary.handle));
-        proved.map(|()| Pinned {
+        let evidence = evidence?;
+        let action = trust::decide(self.interface(), evidence, choice);
+        report_trust(action, evidence);
+        let pinned = Pinned {
             profile,
             name: primary.name,
-        })
+        };
+        match action {
+            Action::Seal | Action::SealWarned => Ok(Some((pinned, false))),
+            Action::SealUnverified => Ok(Some((pinned, true))),
+            Action::WithoutTpm => Ok(None),
+            Action::Ask => Err(UNVERIFIED),
+            Action::Refuse => Err(NOT_GENUINE),
+        }
     }
 
-    /// Proves that `primary` lives in the TPM that holds the endorsement
-    /// key. Until the key's certificate is checked against its manufacturer,
-    /// which is to be done once the key is parsed here, this proves nothing
-    /// against a device that answers for the whole TPM with a key of its own.
-    fn prove_with_endorsement(&mut self, primary: &adkos_tpm::Primary) -> Result<(), Failure> {
+    /// The anchor that certifies the endorsement key, once the TPM proves
+    /// that it holds the `pinned` primary beside it; otherwise why not.
+    fn verify(&mut self, pinned: &Pinned) -> Result<&'static str, Failure> {
+        let primary = self.pinned_primary(pinned)?;
+        let evidence = self.endorsement_evidence(&primary);
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        match evidence? {
+            Evidence::Checked {
+                verdict: Verdict::Genuine(issuer),
+                proved: true,
+            } => Ok(issuer),
+            evidence => Err(evidence.reason()),
+        }
+    }
+
+    /// How the TPM is reached: the TIS FIFO of a discrete TPM, or a CRB,
+    /// taken for a firmware TPM.
+    fn interface(&self) -> trust::Interface {
+        if self.device.discrete() {
+            trust::Interface::Discrete
+        } else {
+            trust::Interface::Firmware
+        }
+    }
+
+    /// What the endorsement key shows of the TPM that holds `primary`: the
+    /// verdict on its certificate for the exact key the credential is then
+    /// made for, and whether the TPM gives that credential back. Until the
+    /// certificate is genuine, the proof means nothing against a device
+    /// that answers for the whole TPM with a key of its own.
+    fn endorsement_evidence(&mut self, primary: &adkos_tpm::Primary) -> Result<Evidence, Failure> {
         let answer = self.call(&endorsement::endorsement_key())?;
-        let handle = adkos_tpm::handle(&answer).map_err(|_| NO_ENDORSEMENT_KEY)?;
-        let proved = endorsement::endorsement_primary(&answer)
-            .map_err(|_| NO_ENDORSEMENT_KEY)
-            .and_then(|key| self.activate(primary, &key));
+        let Ok(handle) = adkos_tpm::handle(&answer) else {
+            return Ok(Evidence::NoEndorsementKey);
+        };
+        let evidence = match endorsement::endorsement_primary(&answer) {
+            Ok(key) => self.checked_endorsement(primary, &key),
+            Err(_) => Ok(Evidence::NoEndorsementKey),
+        };
         let _ = self.call(&adkos_tpm::flush(handle));
-        proved
+        evidence
+    }
+
+    /// The verdict on the certificate of the endorsement key `key`, and
+    /// unless it is forged, whether the TPM activates a credential made for
+    /// that same key and `primary`.
+    fn checked_endorsement(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: &adkos_tpm::Primary,
+    ) -> Result<Evidence, Failure> {
+        let verdict = certificate::check(&self.endorsement_certificate(), &key.point);
+        let proved = match verdict {
+            Verdict::Forged(_) => false,
+            Verdict::Genuine(_) | Verdict::Unknown(_) => match self.activate(primary, key) {
+                Ok(()) => true,
+                Err(NOT_GENUINE) => false,
+                Err(failure) => return Err(failure),
+            },
+        };
+        Ok(Evidence::Checked { verdict, proved })
+    }
+
+    /// The bytes of the endorsement key's certificate index, empty when the
+    /// TPM holds none or does not answer it whole.
+    fn endorsement_certificate(&mut self) -> Vec<u8> {
+        self.read_certificate().unwrap_or_default()
+    }
+
+    fn read_certificate(&mut self) -> Option<Vec<u8>> {
+        let answer = self.call(&certificate::read_certificate_public()).ok()?;
+        let stored = certificate::stored_certificate(&answer).ok()?;
+        let mut blob = Vec::new();
+        for chunk in certificate::chunks(stored.size) {
+            let answer = self
+                .call(&certificate::read_certificate(stored.reader, chunk))
+                .ok()?;
+            blob.extend_from_slice(certificate::certificate_chunk(&answer, chunk.1).ok()?);
+        }
+        Some(blob)
     }
 
     /// Makes a random credential for the endorsement key `key`, bound to
@@ -1183,6 +1264,23 @@ struct Seal {
     writer: Option<Writer>,
     /// The mode the boot that sealed measured, which the header records.
     mode: Mode,
+    /// Whether the TPM is used unverified, as the owner confirmed, which
+    /// the header marks.
+    unverified: bool,
+}
+
+impl Seal {
+    /// Nothing sealed, as on a machine without a TPM.
+    const fn nothing() -> Self {
+        Self {
+            machine: [0; SECRET],
+            sealer: Sealer::None,
+            sealed: Vec::new(),
+            writer: None,
+            mode: Mode::Strict,
+            unverified: false,
+        }
+    }
 }
 
 /// A boot that may seal: the bank, PCRs 4, 7 and 12 there and the mode
@@ -1200,6 +1298,8 @@ struct OldSeal<'a> {
     writer: &'a [u8],
     /// The writer's blob.
     key: &'a [u8],
+    /// Whether the header marks the TPM as used unverified.
+    unverified: bool,
 }
 
 /// The Secure Boot key that writes the release index, by its name and
@@ -1506,6 +1606,10 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("older disk format: install again"));
         }
+        if sealed.is_empty() && self.tpm.is_some() {
+            report("users tpm unused: the disk is protected by its password alone");
+            self.tpm = None;
+        }
         let machine = if self.other_mode(slot_header) {
             Err("boot options")
         } else if sealed.is_empty() {
@@ -1609,7 +1713,12 @@ impl Service {
     /// when `name` is empty, then creates that first account. The shell
     /// never sends an empty name: the server path is kept for the advanced
     /// install ([installer](../../docs/installer.md#the-installer)).
-    fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
+    fn setup(
+        &mut self,
+        name: &str,
+        password: &str,
+        choice: trust::Choice,
+    ) -> Result<Answer, Failure> {
         let Disk::New(request) = self.disk else {
             return Err("bad request");
         };
@@ -1623,11 +1732,12 @@ impl Service {
         let built = self.server_secret(server).and_then(|secret| {
             let pin = secret.as_deref().unwrap_or(password);
             let code = self.random::<{ slots::CODE }>()?;
-            let built = self.build_volume(pin.as_bytes(), &code)?;
+            let built = self.build_volume(pin.as_bytes(), &code, choice)?;
             Ok((secret, code, built))
         });
         let (secret, code, built) = match built {
             Ok(built) => built,
+            Err(UNVERIFIED) => return Err(UNVERIFIED),
             Err(failure) => {
                 refuse_files(&request);
                 return self.fail(failure);
@@ -1675,12 +1785,17 @@ impl Service {
 
     /// A new volume key, sealed machine secret and header with one slot for
     /// `pin` (with the TPM when there is one) and one for the recovery `code`.
-    fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
+    fn build_volume(
+        &mut self,
+        pin: &[u8],
+        code: &[u8; slots::CODE],
+        choice: trust::Choice,
+    ) -> Result<Built, Failure> {
         let auth = seal_auth(pin);
         let key = self.random::<KEY>()?;
         self.derive_keys(&key);
         let machine = self.new_machine_secret()?;
-        let seal = self.fresh(machine, &auth, None)?;
+        let seal = self.fresh(machine, &auth, None, choice)?;
         let header = self.volume_header(&key, pin, code, &seal)?;
         let epoch = match (&mut self.tpm, &self.pinned) {
             (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
@@ -1732,6 +1847,9 @@ impl Service {
         if seal.mode != Mode::Strict {
             slot_list.push(slots::mode_slot(seal.mode.value()).ok_or("no memory")?);
         }
+        if seal.unverified {
+            slot_list.push(slots::unverified_slot().ok_or("no memory")?);
+        }
         let slot_header = slots::encode(key, &slot_list).ok_or("no memory")?;
         slots::pack(seal.sealer, &seal.sealed, &slot_header).ok_or("too large")
     }
@@ -1752,7 +1870,12 @@ impl Service {
     /// [`Self::boot_under_staged_keys`]). A corrupt seal is not one either,
     /// so whoever can write the disk cannot make the owner seal it again and
     /// drop every account's machine binding.
-    fn reseal(&mut self, code: &str, password: &str) -> Result<Answer, Failure> {
+    fn reseal(
+        &mut self,
+        code: &str,
+        password: &str,
+        choice: trust::Choice,
+    ) -> Result<Answer, Failure> {
         let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
             Disk::Locked(locked) if locked.resealable => locked,
             other => {
@@ -1774,8 +1897,12 @@ impl Service {
             }
         };
         self.derive_keys(&opened.key);
-        let resealed = match self.resealed_volume(&opened, old, server, password) {
+        let resealed = match self.resealed_volume(&opened, old, (server, password), choice) {
             Ok(resealed) => resealed,
+            Err(UNVERIFIED) => {
+                self.disk = Disk::Locked(locked);
+                return Err(UNVERIFIED);
+            }
             Err(failure) => {
                 refuse_files(&locked.request);
                 return self.fail(failure);
@@ -1786,8 +1913,13 @@ impl Service {
             .with_epoch(resealed.epoch)
             .with_header(wire::Bytes(&resealed.header))
             .with_adopt(resealed.adopt);
-        let answered =
-            answer_files(&locked.request, &response).and_then(|()| self.answer_advance());
+        let answered = answer_files(&locked.request, &response).and_then(|()| {
+            if resealed.epoch == 0 {
+                Ok(())
+            } else {
+                self.answer_advance()
+            }
+        });
         if let Err(failure) = answered {
             return self.fail(failure);
         }
@@ -1835,12 +1967,14 @@ impl Service {
         if recorded != self.boot_mode()?.value() {
             return Err("tampered");
         }
+        let unverified = slots::authentic_unverified(header, &opened.key);
         Ok((
             opened,
             OldSeal {
                 sealed,
                 writer,
                 key,
+                unverified,
             },
         ))
     }
@@ -1855,20 +1989,22 @@ impl Service {
         &mut self,
         opened: &Opened,
         old: OldSeal<'_>,
-        server: bool,
-        password: &str,
+        (server, password): (bool, &str),
+        choice: trust::Choice,
     ) -> Result<Resealed, Failure> {
         let secret = self.server_secret(server)?;
         let pin = secret.as_deref().unwrap_or(password);
         let auth = seal_auth(pin.as_bytes());
         let machine = self.new_machine_secret()?;
-        let seal = self.fresh(machine, &auth, Some(old))?;
+        let seal = self.fresh(machine, &auth, Some(old), choice)?;
         let header = self.volume_header(&opened.key, pin.as_bytes(), &opened.code, &seal)?;
-        let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
-        let (epoch, adopt) = match tpm.epoch(pinned) {
-            Ok(epoch) => (epoch, false),
-            Err(_) => (tpm.create_counter(pinned)?, true),
+        let (epoch, adopt) = match (self.tpm.as_mut(), self.pinned.as_ref()) {
+            (None, _) => (0, false),
+            (Some(_), None) => return Err("counter unreadable"),
+            (Some(tpm), Some(pinned)) => match tpm.epoch(pinned) {
+                Ok(epoch) => (epoch, false),
+                Err(_) => (tpm.create_counter(pinned)?, true),
+            },
         };
         Ok(Resealed {
             secret,
@@ -2003,6 +2139,9 @@ impl Service {
         self.derive_keys(key);
         let raised = self.raised_header(locked, key, auth);
         let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
+        let verified = self.verified_header(header, key);
+        let changed = raised.is_some() || verified.is_some();
+        let header = verified.as_ref().unwrap_or(header);
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
             (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
             (Some(_), Ok(_), None) => Err("counter unreadable"),
@@ -2012,7 +2151,7 @@ impl Service {
             let mut response = volume::OpenResponse::default()
                 .with_key(wire::Bytes(key))
                 .with_epoch(epoch);
-            if raised.is_some() {
+            if changed {
                 response = response.with_header(wire::Bytes(header));
             }
             answer_files(&locked.request, &response)?;
@@ -2100,6 +2239,37 @@ impl Service {
         Some((header, raise))
     }
 
+    /// `header`, of the volume opened with `key`, without its mark of a TPM
+    /// used unverified, once the TPM proves genuine for the primary the seal
+    /// pins, as after an update that knows its maker. `None` when it has no
+    /// mark, or keeps it, which every boot that opens it warns of.
+    fn verified_header(&mut self, header: &[u8], key: &Key) -> Option<Vec<u8>> {
+        let (kind, sealed, slot_header) = slots::unpack(header)?;
+        if !slots::authentic_unverified(slot_header, key) {
+            return None;
+        }
+        let verified = match (self.tpm.as_mut(), self.pinned.as_ref()) {
+            (Some(tpm), Some(pinned)) => tpm.verify(pinned),
+            _ => Err("secret not released"),
+        };
+        let mut line = Text::<192>::new();
+        let _ = match verified {
+            Ok(issuer) => write!(
+                line,
+                "users tpm genuine issuer={issuer}: unverified mark cleared"
+            ),
+            Err(reason) => write!(
+                line,
+                "users warning: tpm unverified reason={reason}: used as the owner confirmed, \
+a device on its bus can read the machine secret"
+            ),
+        };
+        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        verified.ok()?;
+        let cleared = slots::without_unverified(slot_header, key)?;
+        slots::pack(kind, sealed, &cleared)
+    }
+
     /// Leaves the disk closed for good after `failure`.
     fn fail(&mut self, failure: Failure) -> Result<Answer, Failure> {
         self.finish(Disk::Failed, Err(failure));
@@ -2146,41 +2316,40 @@ impl Service {
     /// The `machine` secret sealed with `auth` to the release index (see
     /// [TPM hardening](../../../docs/tpm.md#rollback)): the one the `old`
     /// seal's writer writes, as it stands, when this TPM holds it, or else
-    /// one a [new writer](Self::new_writer) writes.
+    /// one a [new writer](Self::new_writer) writes, once the TPM is
+    /// trusted as the owner's `choice` allows; or nothing, when the TPM is
+    /// left unused.
     fn fresh(
         &mut self,
         machine: [u8; SECRET],
         auth: &[u8],
         old: Option<OldSeal<'_>>,
+        choice: trust::Choice,
     ) -> Result<Seal, Failure> {
         let Some(tpm) = self.tpm.as_mut() else {
-            return Ok(Seal {
-                machine,
-                sealer: Sealer::None,
-                sealed: Vec::new(),
-                writer: None,
-                mode: Mode::Strict,
-            });
+            return Ok(Seal::nothing());
         };
         let boot = tpm.sealable()?;
         let kept = match old {
             Some(old) => self
                 .kept_writer(&old)?
-                .map(|kept| (kept, Pinned::of(old.sealed))),
+                .map(|kept| (kept, Pinned::of(old.sealed), old.unverified)),
             None => None,
         };
-        let (writer, proved) = match kept {
-            Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
-            None => self
-                .proved_writer(boot.hash)
-                .map(|(writer, proved)| (writer, Some(proved)))?,
+        let trusted = match kept {
+            Some((kept, pinned, unverified)) => Some((kept, pinned.ok_or(NOT_HELD)?, unverified)),
+            None => self.proved_writer(boot.hash, choice)?,
+        };
+        let Some((writer, proved, unverified)) = trusted else {
+            self.tpm = None;
+            return Ok(Seal::nothing());
         };
         let release = adkos_tpm::Requirement {
             writer: &writer.name,
             values: writer.values,
         };
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal(&machine, auth, &boot, release, None, proved.as_ref())?;
+        let sealed = tpm.seal(&machine, auth, &boot, release, None, Some(&proved))?;
         self.pinned = Pinned::of(&sealed);
         Ok(Seal {
             machine,
@@ -2188,6 +2357,7 @@ impl Service {
             sealed,
             writer: Some(writer),
             mode: boot.mode,
+            unverified,
         })
     }
 
@@ -2210,13 +2380,20 @@ impl Service {
     }
 
     /// A [new writer](Self::new_writer) under the storage primary of a seal
-    /// on `hash`, once the TPM proves that it holds that primary beside its
-    /// endorsement key, and the primary as proved: a first seal goes to no
-    /// other.
-    fn proved_writer(&mut self, hash: Hash) -> Result<(Writer, Pinned), Failure> {
+    /// on `hash`, once the TPM is trusted with it (see
+    /// [`Tpm::trusted_primary`]), the primary as proved, and whether the TPM
+    /// is used unverified: a first seal goes to no other. `None` when the
+    /// TPM is left unused.
+    fn proved_writer(
+        &mut self,
+        hash: Hash,
+        choice: trust::Choice,
+    ) -> Result<Option<(Writer, Pinned, bool)>, Failure> {
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let proved = tpm.proved_primary(hash)?;
-        Ok((self.new_writer(&proved)?, proved))
+        let Some((proved, unverified)) = tpm.trusted_primary(hash, choice)? else {
+            return Ok(None);
+        };
+        Ok(Some((self.new_writer(&proved)?, proved, unverified)))
     }
 
     /// A new Secure Boot key, whose auth value is derived from the volume
@@ -2587,9 +2764,13 @@ impl Service {
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         match request {
             Request::Disk(_) => return Ok(Answer::Disk(self.disk_state())),
-            Request::Setup(setup) => return self.setup(setup.name.0, setup.password.0),
+            Request::Setup(setup) => {
+                return self.setup(setup.name.0, setup.password.0, choice(setup.tpm));
+            }
             Request::Start(start) => return self.start(start.secret.0),
-            Request::Reseal(reseal) => return self.reseal(reseal.code.0, reseal.password.0),
+            Request::Reseal(reseal) => {
+                return self.reseal(reseal.code.0, reseal.password.0, choice(reseal.tpm));
+            }
             _ => {}
         }
         let machine = self.machine?;
@@ -2873,6 +3054,7 @@ fn code(failure: Failure) -> account::Failure {
         "reseal" => Code::Reseal,
         "boot options" => Code::BootOptions,
         "first unlock" => Code::FirstUnlock,
+        UNVERIFIED => Code::TpmUnverified,
         _ => Code::Unavailable,
     }
 }
@@ -3197,6 +3379,46 @@ fn valid(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The owner's choice for a TPM not verified, as the shell sends it.
+const fn choice(tpm: account::Tpm) -> trust::Choice {
+    match tpm {
+        account::Tpm::Without => trust::Choice::Without,
+        account::Tpm::Unverified => trust::Choice::Unverified,
+        _ => trust::Choice::Unasked,
+    }
+}
+
+/// Tells the console what was decided on the TPM before its first seal,
+/// and why: nothing for a firmware TPM sealed unverified, as before the
+/// certificate was checked.
+fn report_trust(action: Action, evidence: Evidence) {
+    let reason = evidence.reason();
+    let mut line = Text::<160>::new();
+    let _ = match (action, evidence) {
+        (
+            Action::Seal,
+            Evidence::Checked {
+                verdict: Verdict::Genuine(issuer),
+                ..
+            },
+        ) => write!(line, "users tpm genuine issuer={issuer}"),
+        (Action::Seal, _) => return,
+        (Action::SealWarned | Action::Ask, _) => {
+            write!(line, "users tpm unverified reason={reason}")
+        }
+        (Action::SealUnverified, _) => write!(
+            line,
+            "users tpm unverified reason={reason}: used as the owner confirmed"
+        ),
+        (Action::WithoutTpm, _) => write!(
+            line,
+            "users tpm unverified reason={reason}: the disk is protected by its password alone"
+        ),
+        (Action::Refuse, _) => write!(line, "users tpm not genuine reason={reason}"),
+    };
+    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
 }
 
 fn report(text: &str) {

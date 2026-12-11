@@ -112,6 +112,14 @@ impl Tpm {
         }
     }
 
+    /// Whether the TPM is reached through the TIS FIFO, the interface of a
+    /// discrete TPM on its own bus. A CRB is taken for a firmware TPM,
+    /// which has no bus, though a discrete TPM may also use one.
+    #[must_use]
+    pub const fn discrete(&self) -> bool {
+        self.1.is_none()
+    }
+
     fn open_fifo(mut registers: Registers) -> Result<Self, Failure> {
         registers.write_byte(ACCESS, REQUEST);
         let tpm = Self(registers, None);

@@ -58,6 +58,21 @@ protocol account = 8 @since(0) {
         /// The account waits for its first unlock: the code typed was right,
         /// and `claim` with it and a new password unlocks the account.
         first_unlock = 23,
+        /// The TPM is discrete and its maker could not be verified: the
+        /// owner chooses with `tpm` whether the disk uses it.
+        tpm_unverified = 24,
+    }
+
+    /// What `setup` and `reseal` do with a discrete TPM whose maker could
+    /// not be verified.
+    enum Tpm : u8 {
+        /// Not asked yet: such a TPM is answered `tpm_unverified`.
+        ask = 1,
+        /// Leave the TPM unused: the disk is protected by its secret alone.
+        without = 2,
+        /// The owner typed the confirmation: use the TPM, and mark the disk
+        /// as sealed to a TPM not verified.
+        unverified = 3,
     }
 
     /// Creates an account that waits for its first unlock, with no password
@@ -93,8 +108,9 @@ protocol account = 8 @since(0) {
     /// the disk and the first account, created with it and left locked. With an empty name,
     /// a server: `users` makes the disk secret. Answers the disk's recovery
     /// code, the server's secret (empty with a name) and the account's
-    /// recovery code (empty without one), each shown once.
-    @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+    /// recovery code (empty without one), each shown once. `tpm` says what
+    /// to do with a discrete TPM whose maker could not be verified.
+    @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>, tpm: Tpm)
         -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>, account: string<MAX_CODE>)
         ! Failure;
     /// Opens a locked disk with its password, a server's secret or the
@@ -105,7 +121,8 @@ protocol account = 8 @since(0) {
     /// machine secret and replaces the disk secret. With a `password`, a
     /// personal machine: it becomes the disk password. With an empty one, a
     /// server: `users` makes a new disk secret and answers it, shown once.
-    @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>)
+    /// `tpm` is as for `setup`.
+    @16 reseal(code: string<DISK_CODE>, password: string<MAX_SECRET>, tpm: Tpm)
         -> (secret: string<DISK_CODE>) ! Failure;
     /// The first unlock of an account `create` made: with the `code` it
     /// answered, sets the user's own `password` and a new key, which the

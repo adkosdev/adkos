@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 41] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -193,6 +193,14 @@ const SCENARIOS: [(&str, Check); 39] = [
     (
         "throttles_passwords_on_a_full_volume",
         throttles_passwords_on_a_full_volume,
+    ),
+    (
+        "leaves_an_unverified_discrete_tpm_unused_by_default",
+        leaves_an_unverified_discrete_tpm_unused_by_default,
+    ),
+    (
+        "warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm",
+        warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm,
     ),
     (
         "keeps_users_sealed_with_a_crb_tpm",
@@ -1130,7 +1138,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos-boot: mode no-iommu measured into pcr 13")?;
     session.reject("install image")?;
     session.sees(NO_IOMMU_WARNING)?;
-    let (_, code) = sets_up_the_disk(&mut session)?;
+    let (_, code) = sets_up_the_disk_with_a_discrete_tpm(&mut session, UNVERIFIED)?;
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
@@ -1404,6 +1412,51 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     Ok(())
 }
 
+/// A discrete TPM that `users` cannot verify, as swtpm without an EK
+/// certificate, is left unused unless the owner types the confirmation:
+/// anything else, here an empty line, protects the disk by its password
+/// alone, which the next boot opens without the TPM.
+fn leaves_an_unverified_discrete_tpm_unused_by_default(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    let machine = Machine::new(esp.to_path_buf()).tpm();
+    let mut session = machine.boot()?;
+    sets_up_the_disk_with_a_discrete_tpm(&mut session, "")?;
+    session.sees("adkos: process 18 says users tpm unverified reason=no ek certificate: the disk is protected by its password alone")?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
+    session.reject("users sealed bank=")?;
+    drop(session);
+    let mut next = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    next.sees(
+        "adkos: process 18 says users tpm unused: the disk is protected by its password alone",
+    )?;
+    opens_the_disk(&mut next, DISK_PASSWORD)?;
+    next.expect("adkos: process 9 says disk open")?;
+    next.sees("adkos: process 18 says users ok tpm=no")?;
+    next.reject("users warning")
+}
+
+/// With the confirmation typed, the disk is sealed with the TPM, and the
+/// next boot that opens it warns that the TPM is unverified.
+fn warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk_with_a_discrete_tpm(&mut session, UNVERIFIED)?;
+    session.sees("adkos: process 18 says users tpm unverified reason=no ek certificate: used as the owner confirmed")?;
+    session.sees("adkos: process 18 says users sealed bank=")?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    drop(session);
+    let mut next = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    opens_the_disk(&mut next, DISK_PASSWORD)?;
+    next.expect("adkos: process 9 says disk open")?;
+    next.sees(UNVERIFIED_WARNING)?;
+    next.sees("adkos: process 18 says users ok tpm=yes")?;
+    Ok(())
+}
+
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed", true);
@@ -1411,6 +1464,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (code, _) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha256 aes=256")?;
+    session.reject("users tpm unverified")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
@@ -1605,6 +1659,36 @@ fn hands_over_the_event_log(session: &mut Session) -> Result {
 /// a password too weak for the disk are refused, then `ana` is created with
 /// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
 fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
+    sets_up_the_disk_answering(session, None)
+}
+
+/// [`sets_up_the_disk`] on a machine with a discrete TPM, which swtpm is
+/// (TIS) and which `users` cannot verify, since swtpm writes no P-256 EK
+/// certificate: types `answer` when the shell asks whether to use it.
+fn sets_up_the_disk_with_a_discrete_tpm(
+    session: &mut Session,
+    answer: &str,
+) -> Result<(String, String)> {
+    sets_up_the_disk_answering(session, Some(answer))
+}
+
+/// What the shell asks when `users` could not verify a discrete TPM.
+const UNVERIFIED_PROMPT: &str = "adkos: process 9 says tpm unverified: a device on its bus could read the disk's machine secret. press enter to protect the disk by its password alone, or type unverified to use the tpm anyway:";
+
+/// Answers the question about an unverified discrete TPM with `answer`.
+fn answers_the_unverified_tpm(session: &mut Session, answer: &str) -> Result {
+    session.expect("adkos: process 18 says users tpm unverified reason=no ek certificate")?;
+    session.expect(UNVERIFIED_PROMPT)?;
+    session.type_serial(&format!("{answer}\r"))
+}
+
+/// Sets up the disk as [`sets_up_the_disk`] says, typing `answer` when the
+/// shell asks whether to use an unverified discrete TPM, or expecting no
+/// such question.
+fn sets_up_the_disk_answering(
+    session: &mut Session,
+    answer: Option<&str>,
+) -> Result<(String, String)> {
     let asked = "adkos: process 9 says new disk: type the first user's name";
     session.expect(asked)?;
     session.type_serial("\r")?;
@@ -1618,7 +1702,13 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     session.expect("adkos: process 9 says error: passwords differ")?;
     session.expect(asked)?;
     session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    if let Some(answer) = answer {
+        answers_the_unverified_tpm(session, answer)?;
+    }
     session.expect("adkos: process 9 says created ana")?;
+    if answer.is_none() {
+        session.reject("users tpm unverified")?;
+    }
     let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
     let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
     let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
@@ -1689,7 +1779,8 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let mut session = machine.boot()?;
     session.sees("adkos-boot: release index measured into pcr 14")?;
     session.sees("adkos-boot: signing key measured into pcr 12")?;
-    let (_, code) = sets_up_the_disk(&mut session)?;
+    let (_, code) = sets_up_the_disk_with_a_discrete_tpm(&mut session, UNVERIFIED)?;
+    session.sees("adkos: process 18 says users tpm unverified reason=no ek certificate: used as the owner confirmed")?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     let key = signing_key(&mut session)?;
@@ -1860,6 +1951,13 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
 /// What the kernel shows on every boot of a disk installed in `no-iommu` mode.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
+/// The word that confirms using an unverified discrete TPM.
+const UNVERIFIED: &str = "unverified";
+
+/// What `users` shows on every boot that opens a disk sealed to a TPM the
+/// owner confirmed unverified.
+const UNVERIFIED_WARNING: &str = "adkos: process 18 says users warning: tpm unverified reason=no ek certificate: used as the owner confirmed, a device on its bus can read the machine secret";
+
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 
@@ -1900,6 +1998,7 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
     again.expect("adkos: process 9 says disk open")?;
     again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
+    again.sees(UNVERIFIED_WARNING)?;
     if signing_key(&mut again)? != key {
         return Err("the secure boot key changed on the same tpm".into());
     }
@@ -1949,7 +2048,7 @@ fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     let mut first = machine().boot()?;
     first.sees("adkos-boot: secure boot key not enrolled (nothing staged)")?;
     first.sees("adkos: secure-boot off")?;
-    let (_, code) = sets_up_the_disk(&mut first)?;
+    let (_, code) = sets_up_the_disk_with_a_discrete_tpm(&mut first, UNVERIFIED)?;
     let key = signing_key(&mut first)?;
     first.sees("adkos: process 18 says secure boot off, not safe from another loader")?;
     drop(first);
@@ -2050,6 +2149,7 @@ fn reseals_to_a_new_tpm(esp: &Path, code: &str, dan: &str, key: &str) -> Result 
     opens_the_disk(&mut other, DISK_PASSWORD)?;
     other.expect(RESEAL_PROMPT)?;
     other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    answers_the_unverified_tpm(&mut other, UNVERIFIED)?;
     other.expect(&says("disk open and sealed again"))?;
     other.sees("adkos: process 14 says files replaced the volume header")?;
     other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2032 formatted=no")?;
@@ -2169,7 +2269,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     }
     drop(session);
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
-    sets_up_the_disk(&mut session)?;
+    sets_up_the_disk_with_a_discrete_tpm(&mut session, UNVERIFIED)?;
     session.sees("adkos: process 9 says shell ready")?;
     for index in 0..200 {
         session.type_serial(&format!("new /file/fill{index} dir\r"))?;

@@ -58,6 +58,11 @@ const WRITER_KEY: u8 = 9;
 /// The longest blob of the release index's writer: an RSA-2048 key's,
 /// about 700 bytes, with room for a network slot beside it.
 pub const MAX_WRITER_KEY: usize = 832;
+/// The kind of the slot that marks a volume sealed to a discrete TPM whose
+/// maker could not be verified, as its owner confirmed at the console
+/// ([TPM hardening](../../../docs/tpm.md#the-tpm-bus)). It records nothing
+/// and, like [`BOOT`], wraps no key.
+const UNVERIFIED: u8 = 10;
 
 /// What sealed the machine secret in a volume header, so that other
 /// mechanisms can be added without changing the format again.
@@ -202,6 +207,13 @@ pub fn mode_slot(mode: u8) -> Option<Vec<u8>> {
     record_slot(MODE, &[mode], 1)
 }
 
+/// A slot that marks the volume as sealed to a TPM not verified. The
+/// header's MAC covers it.
+#[must_use]
+pub fn unverified_slot() -> Option<Vec<u8>> {
+    record_slot(UNVERIFIED, &[], 0)
+}
+
 fn record_slot(kind: u8, record: &[u8], max: usize) -> Option<Vec<u8>> {
     let len = u16::try_from(record.len())
         .ok()
@@ -258,6 +270,36 @@ pub fn authentic_writer<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
 #[must_use]
 pub fn authentic_writer_key<'h>(header: &'h [u8], key: &Key) -> Option<&'h [u8]> {
     authentic(header, key, WRITER_KEY)
+}
+
+/// Whether `header` marks the volume as sealed to a TPM not verified, once
+/// the header's MAC checks under the volume `key`.
+#[must_use]
+pub fn authentic_unverified(header: &[u8], key: &Key) -> bool {
+    authentic(header, key, UNVERIFIED).is_some()
+}
+
+/// `header` without its mark of a TPM not verified, authenticated again
+/// under the volume `key`; `None` when its MAC does not check under `key`.
+#[must_use]
+pub fn without_unverified(header: &[u8], key: &Key) -> Option<Vec<u8>> {
+    let (slots, _) = parse(header).filter(|_| checks(header, key))?;
+    let kept = slots
+        .iter()
+        .filter(|slot| (slot.kind, slot.version) != (UNVERIFIED, VERSION))
+        .map(|slot| {
+            let len = u16::try_from(slot.payload.len()).ok()?;
+            Some(
+                [
+                    &[slot.kind, slot.version][..],
+                    &len.to_le_bytes(),
+                    slot.payload,
+                ]
+                .concat(),
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    encode(key, &kept)
 }
 
 /// The mode recorded in `header`, unauthenticated: use it only to choose

@@ -269,6 +269,25 @@ the shared check once instead of every scenario.
   `libs/vault/src/volume/tests.rs::the_recovery_code_opens_without_the_tpm`,
   `libs/vault/src/volume/tests.rs::a_changed_header_opens_nothing`,
   `xtask/src/scenarios.rs::reboots_with_the_same_and_a_new_tpm`.
+- Before the first seal, a discrete TPM is used only when its endorsement
+  key's certificate is genuine for the key the credential is then
+  activated with, or once the owner types the confirmation, which the
+  volume header records under its MAC and every boot that opens the disk
+  warns of; by default the disk is protected by its password alone. A
+  forged certificate or a credential not given back seals nothing, and a
+  firmware TPM seals as before:
+  `libs/tpm/src/trust/tests.rs::a_genuine_tpm_that_activates_the_credential_seals_on_any_interface`,
+  `libs/tpm/src/trust/tests.rs::a_forged_certificate_or_a_failed_proof_is_refused_whatever_the_owner_chose`,
+  `libs/tpm/src/trust/tests.rs::an_unverified_discrete_tpm_is_used_only_once_the_owner_confirms`,
+  `libs/tpm/src/trust/tests.rs::a_firmware_tpm_keeps_sealing_unverified_and_warns_only_without_an_endorsement_key`,
+  `libs/vault/src/volume/tests.rs::the_unverified_mark_is_authenticated_and_cleared_under_the_volume_key`,
+  `scenario leaves_an_unverified_discrete_tpm_unused_by_default`,
+  `scenario warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm`,
+  `scenario keeps_users_sealed_with_a_crb_tpm`.
+- Not tested: a boot that finds a TPM genuine, which seals unasked and
+  clears the header's mark, since no scenario TPM has a certificate from an
+  anchor, the EK certificate check in boot scenarios row of
+  [Known debt](debt.md#known-debt).
 - A volume header names what sealed its blob, an unknown sealer, a blob
   where nothing was sealed or a seal without a blob is refused, and disks
   of older formats are refused to be installed again:

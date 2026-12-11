@@ -124,6 +124,9 @@ pub enum Failure {
     /// The account waits for its first unlock: the code typed was right,
     /// and `claim` with it and a new password unlocks the account.
     FirstUnlock,
+    /// The TPM is discrete and its maker could not be verified: the
+    /// owner chooses with `tpm` whether the disk uses it.
+    TpmUnverified,
 }
 
 impl Failure {
@@ -153,6 +156,7 @@ impl Failure {
             Self::Reseal => 21,
             Self::BootOptions => 22,
             Self::FirstUnlock => 23,
+            Self::TpmUnverified => 24,
         }
     }
 
@@ -182,6 +186,7 @@ impl Failure {
             21 => Some(Self::Reseal),
             22 => Some(Self::BootOptions),
             23 => Some(Self::FirstUnlock),
+            24 => Some(Self::TpmUnverified),
             _ => None,
         }
     }
@@ -203,7 +208,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true, true, true, true,
+            true, true, true, true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -226,7 +231,68 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             19 => Self::Reseal,
             20 => Self::BootOptions,
             21 => Self::FirstUnlock,
+            22 => Self::TpmUnverified,
             _ => Self::BadRequest,
+        }
+    }
+}
+
+/// What `setup` and `reseal` do with a discrete TPM whose maker could
+/// not be verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Tpm {
+    /// Not asked yet: such a TPM is answered `tpm_unverified`.
+    #[default]
+    Ask,
+    /// Leave the TPM unused: the disk is protected by its secret alone.
+    Without,
+    /// The owner typed the confirmation: use the TPM, and mark the disk
+    /// as sealed to a TPM not verified.
+    Unverified,
+}
+
+impl Tpm {
+    /// The value on the wire.
+    #[must_use]
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Ask => 1,
+            Self::Without => 2,
+            Self::Unverified => 3,
+        }
+    }
+
+    /// The member with this value, at any level.
+    #[must_use]
+    pub const fn from_value(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Ask),
+            2 => Some(Self::Without),
+            3 => Some(Self::Unverified),
+            _ => None,
+        }
+    }
+}
+
+impl wire::Wire<'_> for Tpm {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.value(), encoder)
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
+        Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Tpm {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Without,
+            2 => Self::Unverified,
+            _ => Self::Ask,
         }
     }
 }
@@ -1186,7 +1252,8 @@ impl wire::arbitrary::Arbitrary<'_> for DiskResponse {
 /// the disk and the first account, created with it and left locked. With an empty name,
 /// a server: `users` makes the disk secret. Answers the disk's recovery
 /// code, the server's secret (empty with a name) and the account's
-/// recovery code (empty without one), each shown once.
+/// recovery code (empty without one), each shown once. `tpm` says what
+/// to do with a discrete TPM whose maker could not be verified.
 ///
 /// Fails with [`Failure`].
 pub const SETUP: u32 = 14;
@@ -1197,6 +1264,7 @@ pub const SETUP: u32 = 14;
 pub struct SetupRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub tpm: Tpm,
 }
 
 impl<'a> SetupRequest<'a> {
@@ -1213,12 +1281,20 @@ impl<'a> SetupRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `tpm`.
+    #[must_use]
+    pub const fn with_tpm(mut self, tpm: Tpm) -> Self {
+        self.tpm = tpm;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for SetupRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.name, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.tpm, encoder)?;
         Ok(())
     }
 
@@ -1226,6 +1302,7 @@ impl<'a> wire::Wire<'a> for SetupRequest<'a> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            tpm: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1236,6 +1313,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SetupRequest<'a> {
         Self {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            tpm: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1371,6 +1449,7 @@ impl wire::arbitrary::Arbitrary<'_> for StartResponse {
 /// machine secret and replaces the disk secret. With a `password`, a
 /// personal machine: it becomes the disk password. With an empty one, a
 /// server: `users` makes a new disk secret and answers it, shown once.
+/// `tpm` is as for `setup`.
 ///
 /// Fails with [`Failure`].
 pub const RESEAL: u32 = 16;
@@ -1381,6 +1460,7 @@ pub const RESEAL: u32 = 16;
 pub struct ResealRequest<'a> {
     pub code: wire::Text<'a, DISK_CODE>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub tpm: Tpm,
 }
 
 impl<'a> ResealRequest<'a> {
@@ -1397,12 +1477,20 @@ impl<'a> ResealRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `tpm`.
+    #[must_use]
+    pub const fn with_tpm(mut self, tpm: Tpm) -> Self {
+        self.tpm = tpm;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ResealRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.code, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.tpm, encoder)?;
         Ok(())
     }
 
@@ -1410,6 +1498,7 @@ impl<'a> wire::Wire<'a> for ResealRequest<'a> {
         Ok(Self {
             code: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            tpm: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -1420,6 +1509,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ResealRequest<'a> {
         Self {
             code: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            tpm: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1761,6 +1851,10 @@ mod tests {
             round_trip!(Failure::Reseal, level);
             round_trip!(Failure::BootOptions, level);
             round_trip!(Failure::FirstUnlock, level);
+            round_trip!(Failure::TpmUnverified, level);
+            round_trip!(Tpm::Ask, level);
+            round_trip!(Tpm::Without, level);
+            round_trip!(Tpm::Unverified, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1804,6 +1898,11 @@ mod tests {
         assert_eq!(Failure::from_value(0), None);
         assert_eq!(
             wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert_eq!(Tpm::from_value(0), None);
+        assert_eq!(
+            wire::decode::<Tpm>(&0_u8.to_le_bytes(), &[], LATEST),
             Err(wire::Error::Enum)
         );
     }
@@ -1958,7 +2057,8 @@ mod tests {
         assert_eq!(
             SetupRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_tpm(<Tpm>::default()),
             SetupRequest::default()
         );
         assert_eq!(
@@ -1975,7 +2075,8 @@ mod tests {
         assert_eq!(
             ResealRequest::default()
                 .with_code(<wire::Text<'_, DISK_CODE>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_tpm(<Tpm>::default()),
             ResealRequest::default()
         );
         assert_eq!(

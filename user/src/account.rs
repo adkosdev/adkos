@@ -52,6 +52,7 @@ pub const fn reason(failure: Failure) -> &'static str {
         }
         Failure::Reseal => "tpm changed, the disk recovery code seals the disk again",
         Failure::FirstUnlock => "first unlock, set a password",
+        Failure::TpmUnverified => "tpm unverified",
         _ => "unknown failure",
     }
 }

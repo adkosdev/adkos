@@ -160,11 +160,11 @@ sealed from now on, as far as the TPM allows:
    mounts a plain one.
 
 A device already on the bus when the disk is first set up, placed by someone
-who had the machine before it was installed, can still answer for the TPM
-and offer a primary of its own, and so learn the machine secret. This is
-accepted until stage 2: it gets only the TPM's half, and the disk still
-needs the password through Argon2id; a firmware TPM has no bus to reach. It
-closes in item 11 in two steps:
+who had the machine before it was installed, could answer for the TPM
+and offer a primary of its own, and so learn the machine secret. It would
+get only the TPM's half, and the disk still needs the password through
+Argon2id; a firmware TPM has no bus to reach. It is closed in item 11 in
+two steps, for the discrete TPMs `users` can tell apart (step 2):
 
 1. **The primary lives beside the endorsement key.** *Done:* before the
    first seal (whenever `users` seals to a TPM that does not hold the
@@ -178,16 +178,16 @@ closes in item 11 in two steps:
    value. Only a TPM that holds both the EK's private key and an object of
    that name can. When the credential comes back different or the TPM
    refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
-   A TPM that will not create the EK cannot be checked, so the seal goes
-   on with `users tpm unverified reason=no endorsement key`; a device that
-   refuses the EK on purpose gains only what it has today.
+   A TPM that will not create the EK cannot be checked: a firmware TPM
+   seals on with `users tpm unverified reason=no endorsement key`, and a
+   discrete one is treated as one whose certificate is not genuine (step 2).
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
-2. **The EK is a real TPM's.** *In progress:* the proof above means nothing
+2. **The EK is a real TPM's.** *Done:* the proof above means nothing
    until the EK's certificate is checked against its manufacturer's CA,
    since a device answering for the whole TPM can make an EK of its own and
-   answer the credential with it. `adkos_tpm::certificate` has the check,
-   which `users` does not call yet. It reads the certificate of the P-256
+   answer the credential with it. Before the proof, `users` checks the
+   certificate with `adkos_tpm::certificate::check`. It reads the certificate of the P-256
    EK from NV index `0x01c0000a` (`TPM2_NV_ReadPublic` for its size, then
    `TPM2_NV_Read` in 512-byte pieces, authorized with the index's own empty
    auth value, or the owner's when only `TPMA_NV_OWNERREAD` allows it),
@@ -220,20 +220,50 @@ closes in item 11 in two steps:
    is no anchor. So an unknown verdict must never count as genuine, and
    this gap closes only once unknown stops the TPM from being used on
    discrete TPMs (firmware TPMs, which have no bus, can be told apart).
-   On a discrete TPM whose verdict is not genuine, `users` will not use
-   the TPM: the disk is protected by its password alone and says so,
-   unless the owner types a confirmation to use the TPM unverified, which
-   marks the machine as such and is checked again once an update knows
-   the chip. CAs on P-521, such as Infineon's TPM 2.0 ECC CAs under its
+   `users` passes `check` the point of the EK it has just created, the
+   same `key.point` it then makes the credential for, and decides with
+   `adkos_tpm::trust::decide`, by the interface, the evidence and the
+   owner's choice:
+   - A forged certificate, or a credential the TPM does not give back,
+     seals nothing on any TPM: `users tpm not genuine reason=...`, then
+     `users unavailable reason=tpm not genuine`.
+   - A genuine certificate whose credential comes back seals as before:
+     `users tpm genuine issuer=...`.
+   - Anything else (no certificate, a malformed one, an issuer that is no
+     anchor, an unsupported algorithm, or no EK) on a discrete TPM leaves
+     the TPM unused by default. `users` answers `setup` or `reseal` with
+     `tpm_unverified` and says why (`users tpm unverified reason=...`); the
+     shell then asks, and only the typed word `unverified` uses the TPM. An
+     empty line or any other answer seals nothing: the disk is protected
+     by its password alone, as on a machine without a TPM (`users tpm
+     unverified reason=...: the disk is protected by its password alone`),
+     and every later boot of that disk leaves the TPM unused (`users tpm
+     unused`). The typed word seals with the TPM (`...: used as the owner
+     confirmed`) and adds a record to the volume header that marks the TPM
+     as unverified, covered by the header's MAC like the others (kind 10
+     in `libs/vault/src/volume.rs`, kept by a reseal that keeps the
+     writer). Every boot that opens such a disk checks the TPM again with
+     the primary the seal pins: when it is genuine and the credential comes
+     back, as after an update whose anchors know its maker, `users` drops
+     the record and `files` stores the new header (`users tpm genuine
+     issuer=...: unverified mark cleared`); otherwise it warns (`users
+     warning: tpm unverified reason=...`). An owner who types the word
+     accepts that a device on the bus may read the machine secret.
+   - On a firmware TPM, the same verdicts seal as before, with the warning
+     only when there is no EK.
+
+   The interface is the one the firmware's ACPI `TPM2` table names, which
+   the kernel passes `users` with the TPM: the TIS FIFO (start method 6)
+   is a discrete TPM; a CRB (start methods 2, 7 and 8) is taken for a
+   firmware TPM, as Intel's and AMD's are. A discrete TPM behind a CRB
+   cannot be told apart from the table and is taken for a firmware one
+   ([Known debt](debt.md#known-debt), the CRB row). CAs on P-521, such as Infineon's TPM 2.0 ECC CAs under its
    ECC Root CA 2, are anchors like the others, so real TPMs certified on
    P-521 come out genuine ([Known debt](debt.md#known-debt), the EK
    certificate row, for the CAs still left out).
-   The check goes where `users` parses the EK
-   (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index; it comes with remote attestation, which also needs it. A
-   device can also refuse to make the EK, which today only gives a warning
-   (step 1); once the certificate is checked, a discrete TPM that makes no
-   EK is refused instead, so that refusing it cannot skip the check.
+   A device can also refuse to make the EK; on a discrete TPM that counts
+   as not genuine, so refusing it cannot skip the check. Revocation comes
+   with remote attestation, which also needs the certificate.
 
 ## Order of work
 
@@ -269,4 +299,4 @@ closes in item 11 in two steps:
    ([The TPM bus](#the-tpm-bus), step 1). (done)
 6. The endorsement key's certificate checked against its manufacturer's CA
    ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
-   nothing against a device that answers for the whole TPM.
+   nothing against a device that answers for the whole TPM. (done)
