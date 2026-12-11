@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights, System,
-    UserAccess, peer, read_message,
+    Call, Error, FOREVER, Handle, MAX_HANDLES, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
+    System, UserAccess, peer, read_message,
 };
 
 impl System {
@@ -58,6 +58,42 @@ impl System {
         len: u64,
         transfer: u64,
     ) -> Result<u64, Error> {
+        let moved: &[u64] = if transfer == NO_HANDLE {
+            &[]
+        } else {
+            &[transfer]
+        };
+        self.enqueue(call, handle, (address, len), moved)
+    }
+
+    /// Sends a message with the handles listed at `handles`, as
+    /// `count << 32 | len` says.
+    pub(super) fn send_many(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        sizes: u64,
+        handles: u64,
+    ) -> Result<u64, Error> {
+        let (len, count) = (sizes & 0xFFFF_FFFF, sizes >> 32);
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&count| count <= MAX_HANDLES)
+            .ok_or(Error::BadCall)?;
+        let listed = read_words(call, handles, count)?;
+        self.enqueue(call, handle, (address, len), &listed)
+    }
+
+    /// Checks everything a send needs before moving anything, so that a
+    /// refused send leaves every handle with its sender.
+    fn enqueue(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        (address, len): (u64, u64),
+        moved: &[u64],
+    ) -> Result<u64, Error> {
         let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::WRITE, "send")?
         else {
             return Err(Error::WrongObject);
@@ -71,23 +107,31 @@ impl System {
             return Err(Error::WouldBlock);
         }
         let owner = (call.id, sender.serial);
-        if transfer == handle {
-            return Err(Error::AccessDenied);
-        }
-        if transfer != NO_HANDLE {
+        for (index, &transfer) in moved.iter().enumerate() {
+            if transfer == handle
+                || moved
+                    .get(..index)
+                    .is_some_and(|seen| seen.contains(&transfer))
+            {
+                return Err(Error::AccessDenied);
+            }
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
         let mut bytes = Vec::with_capacity(MAX_MESSAGE);
         bytes.extend_from_slice(&read_message(call, address, len)?);
-        let handle = if transfer == NO_HANDLE {
-            None
-        } else {
-            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
-        };
+        let mut handles = Vec::with_capacity(moved.len());
+        for &transfer in moved {
+            handles.push(Some(self.take(
+                call,
+                transfer,
+                Rights::TRANSFER,
+                "transfer",
+            )?));
+        }
         if let Some(channel) = self.channel_at_mut(id) {
             channel.inbox_mut(peer(end)).push_back(Message {
                 bytes,
-                handle,
+                handles,
                 sender: Some(owner),
             });
         }
@@ -226,14 +270,7 @@ impl System {
             }
             _ => return Err(Error::WrongObject),
         };
-        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
-        let Some(message) = channel.inbox(end).front() else {
-            return Err(if channel.peer_closed(end) {
-                Error::PeerClosed
-            } else {
-                Error::WouldBlock
-            });
-        };
+        let message = self.head(id, end)?;
         let len = message.bytes.len() as u64;
         if len > capacity {
             return if call.user.write(received, &len.to_le_bytes()) {
@@ -242,13 +279,16 @@ impl System {
                 Err(Error::BadAddress)
             };
         }
+        if message.handles.len() > 1 {
+            return Err(Error::BadCall);
+        }
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        let slot = match message.handle {
-            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
-            None => None,
+        let slot = match message.handles.first() {
+            Some(Some(_)) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
+            _ => None,
         };
         if !call
             .user
@@ -256,14 +296,119 @@ impl System {
         {
             return Err(Error::BadAddress);
         }
-        let message = self
-            .channel_at_mut(id)
-            .and_then(|channel| channel.inbox_mut(end).pop_front())
-            .ok_or(Error::WouldBlock)?;
-        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
-            process.handles.insert(handle);
+        let message = self.pop(id, end)?;
+        if let (Some(Some(handle)), Some(process)) =
+            (message.handles.first(), self.processes.get_mut(&call.id))
+        {
+            process.handles.insert(*handle);
         }
         self.repay_message(&message);
         Ok(message.bytes.len() as u64)
     }
+
+    /// Receives a message and every handle it carries into the receiver's
+    /// table, or nothing when either does not fit.
+    pub(super) fn receive_many(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        capacities: u64,
+        handles: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "receive")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let (capacity, room) = (capacities & 0xFFFF_FFFF, capacities >> 32);
+        let message = self.head(id, end)?;
+        let (len, count) = (message.bytes.len() as u64, message.handles.len() as u64);
+        let held = message.handles.iter().flatten().count();
+        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        if len > capacity || count > room || held > process.handles.spare() {
+            return if call.user.write(handles, &(len | count << 32).to_le_bytes()) {
+                Err(Error::NoMemory)
+            } else {
+                Err(Error::BadAddress)
+            };
+        }
+        if !call.user.write(address, &message.bytes) {
+            return Err(Error::BadAddress);
+        }
+        let message = self.pop(id, end)?;
+        let mut indexes = Vec::with_capacity(message.handles.len().saturating_mul(8));
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        for moved in &message.handles {
+            let index = moved
+                .and_then(|handle| process.handles.insert(handle))
+                .unwrap_or(NO_HANDLE);
+            indexes.extend_from_slice(&index.to_le_bytes());
+        }
+        self.repay_message(&message);
+        if call.user.write(handles, &indexes) {
+            Ok(len | count << 32)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    /// Drops the message at the head of the inbox, so that a message whose
+    /// handles do not fit cannot block a server.
+    pub(super) fn discard_head(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "discard")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        self.head(id, end)?;
+        let message = self.pop(id, end)?;
+        let objects = self.discard(alloc::vec![message]);
+        if self.drop_references(objects) {
+            self.collect();
+        }
+        Ok(0)
+    }
+
+    fn head(&self, id: usize, end: usize) -> Result<&Message, Error> {
+        let channel = self.channel_at(id).ok_or(Error::BadHandle)?;
+        channel
+            .inbox(end)
+            .front()
+            .ok_or(if channel.peer_closed(end) {
+                Error::PeerClosed
+            } else {
+                Error::WouldBlock
+            })
+    }
+
+    fn pop(&mut self, id: usize, end: usize) -> Result<Message, Error> {
+        self.channel_at_mut(id)
+            .and_then(|channel| channel.inbox_mut(end).pop_front())
+            .ok_or(Error::WouldBlock)
+    }
+}
+
+fn read_words(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+    count: usize,
+) -> Result<Vec<u64>, Error> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = call
+        .user
+        .read(address, count.saturating_mul(8))
+        .ok_or(Error::BadAddress)?;
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|chunk| {
+            let mut word = [0; 8];
+            word.copy_from_slice(chunk);
+            u64::from_le_bytes(word)
+        })
+        .collect())
 }

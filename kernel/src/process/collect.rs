@@ -55,11 +55,13 @@ impl System {
                 continue;
             }
             if let Some(channel) = self.channel_at(id) {
-                pending.extend(channel.inbox(end).iter().filter_map(|message| {
-                    match message.handle?.0 {
-                        Object::Channel { id, end } => Some((id, end)),
-                        _ => None,
-                    }
+                let moved = channel
+                    .inbox(end)
+                    .iter()
+                    .flat_map(|message| message.handles.iter().flatten());
+                pending.extend(moved.filter_map(|handle| match handle.0 {
+                    Object::Channel { id, end } => Some((id, end)),
+                    _ => None,
                 }));
             }
         }
@@ -114,11 +116,11 @@ impl System {
         orphaned
     }
 
-    fn discard(&mut self, messages: Vec<Message>) -> Vec<Object> {
+    pub(super) fn discard(&mut self, messages: Vec<Message>) -> Vec<Object> {
         let mut objects = Vec::new();
         for message in messages {
             self.repay_message(&message);
-            objects.extend(message.handle.map(|handle| handle.0));
+            objects.extend(message.handles.iter().flatten().map(|handle| handle.0));
         }
         objects
     }

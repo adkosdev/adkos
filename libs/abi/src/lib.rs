@@ -51,7 +51,23 @@ pub mod call {
     /// address is `BadAddress`. Dropping `adkos_user::Shared` calls it.
     /// Numbers 28 and 29 are reserved (`docs/roadmap.md`).
     pub const UNMAP: u64 = 30;
+    /// Prototype: sends a message with up to `MAX_HANDLES` handles,
+    /// `[channel, address, len | count << 32, handles address]`, all or
+    /// nothing.
+    pub const SEND_MANY: u64 = 31;
+    /// Prototype: receives a message and its handles,
+    /// `[channel, address, capacity | handle capacity << 32, handles
+    /// address]`, answering `len | count << 32`. When either does not fit
+    /// it answers `NoMemory`, keeps the message and writes `len | count <<
+    /// 32` at the handles address.
+    pub const RECEIVE_MANY: u64 = 32;
+    /// Prototype: drops the message at the head of a channel's inbox and
+    /// closes the handles it carried, `[channel]`.
+    pub const DISCARD: u64 = 33;
 }
+
+/// Prototype: the most handles one message moves.
+pub const MAX_HANDLES: usize = 16;
 
 /// Memory pressure levels, read from a pressure handle.
 pub mod pressure {

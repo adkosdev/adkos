@@ -2779,7 +2779,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             let inbox = place - 2;
             system.channels[inbox / 2].as_mut().unwrap().inbox[inbox % 2].push_back(Message {
                 bytes: Vec::new(),
-                handle: Some((object(end), Rights::ALL, FOREVER)),
+                handles: alloc::vec![Some((object(end), Rights::ALL, FOREVER))],
                 sender: Some((2, serial)),
             });
             system.processes.get_mut(&2).unwrap().messages -= 1;
@@ -3635,4 +3635,188 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     user.no_iommu = true;
     let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
     assert_eq!(unserved, Error::NotFound.code());
+}
+
+/// Lends `count` duplicates of A's console with `rights`, as handle indexes.
+fn console_copies(system: &mut System, user: &mut User, count: usize, rights: u64) -> Vec<u64> {
+    (0..count)
+        .map(|_| call(system, user, A, call::DUPLICATE, [0, rights, FOREVER, 0]))
+        .collect()
+}
+
+const LISTED: u64 = 0x4000;
+const GOT: u64 = 0x5000;
+
+#[test]
+fn a_message_moves_many_handles_in_the_order_listed() {
+    let (mut system, mut user) = connected();
+    let lent = console_copies(&mut system, &mut user, MAX_HANDLES, 9);
+    store(&mut user, LISTED, &lent);
+    let sizes = 4 | (MAX_HANDLES as u64) << 32;
+    let sent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::SEND_MANY,
+        [1, 0x2000, sizes, LISTED],
+    );
+    assert_eq!(sent, 4);
+    for handle in &lent {
+        assert_eq!(
+            call(&mut system, &mut user, A, call::CLOSE, [*handle, 0, 0, 0]),
+            Error::BadHandle.code()
+        );
+    }
+    let room = 16 | (MAX_HANDLES as u64) << 32;
+    let got = call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE_MANY,
+        [0, 0x2000, room, GOT],
+    );
+    assert_eq!(got, sizes);
+    let indexes: [u64; MAX_HANDLES] = words(&user, GOT);
+    for index in indexes {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                B,
+                call::WRITE,
+                [index, 0x2000, 2, 0]
+            ),
+            2
+        );
+    }
+}
+
+#[test]
+fn a_refused_send_leaves_every_handle_with_the_sender() {
+    let (mut system, mut user) = connected();
+    let mut lent = console_copies(&mut system, &mut user, 3, 9);
+    lent.extend(console_copies(&mut system, &mut user, 1, 1));
+    store(&mut user, LISTED, &lent);
+    let sizes = 4 | 4 << 32;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND_MANY,
+            [1, 0x2000, sizes, LISTED]
+        ),
+        Error::AccessDenied.code()
+    );
+    let twice = [lent[0], lent[1], lent[0]];
+    store(&mut user, LISTED, &twice);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND_MANY,
+            [1, 0x2000, 4 | 3 << 32, LISTED]
+        ),
+        Error::AccessDenied.code()
+    );
+    let itself = [lent[0], 1];
+    store(&mut user, LISTED, &itself);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND_MANY,
+            [1, 0x2000, 4 | 2 << 32, LISTED]
+        ),
+        Error::AccessDenied.code()
+    );
+    let too_many = 4 | (MAX_HANDLES as u64 + 1) << 32;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND_MANY,
+            [1, 0x2000, too_many, LISTED]
+        ),
+        Error::BadCall.code()
+    );
+    for handle in lent {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::WRITE,
+                [handle, 0x2000, 2, 0]
+            ),
+            2
+        );
+    }
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE_MANY,
+            [0, 0x2000, 16 | 16 << 32, GOT]
+        ),
+        Error::WouldBlock.code()
+    );
+}
+
+#[test]
+fn a_receiver_without_room_keeps_the_message_or_discards_it() {
+    let (mut system, mut user) = connected();
+    let lent = console_copies(&mut system, &mut user, 4, 9);
+    store(&mut user, LISTED, &lent);
+    let sizes = 4 | 4 << 32;
+    call(
+        &mut system,
+        &mut user,
+        A,
+        call::SEND_MANY,
+        [1, 0x2000, sizes, LISTED],
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE_MANY,
+            [0, 0x2000, 16 | 3 << 32, GOT]
+        ),
+        Error::NoMemory.code()
+    );
+    assert_eq!(words::<1>(&user, GOT), [sizes]);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE,
+            [0, 0x2000, 16, 0x3000]
+        ),
+        Error::BadCall.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, B, call::DISCARD, [0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE_MANY,
+            [0, 0x2000, 16 | 16 << 32, GOT]
+        ),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, B, call::DISCARD, [0, 0, 0, 0]),
+        Error::WouldBlock.code()
+    );
 }

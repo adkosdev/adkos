@@ -26,6 +26,12 @@ pub const MAX_BODY: usize = MAX_MESSAGE - HEADER_SIZE;
 pub const MAX_HANDLES: usize = 64;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
+/// Prototype: the protocol identifier in the header of every channel that
+/// speaks a third-party protocol, named by reverse domain in its `hello`.
+/// `0xE000_0000` to `0xEFFF_FFFF` are reserved for this.
+pub const NAMED: u32 = 0xE000_0000;
+/// Prototype: the longest name of a third-party protocol.
+pub const MAX_PROTOCOL_NAME: usize = 96;
 
 /// Why a message could not be encoded or decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,20 +158,25 @@ pub mod status {
     pub const UNSUPPORTED: u32 = super::CONTROL + 2;
     /// A `hello` came after the channel's level was fixed.
     pub const LATE_HELLO: u32 = super::CONTROL + 3;
+    /// Prototype: a channel of a named protocol whose first request was not
+    /// a `hello` with the name the server speaks.
+    pub const WRONG_PROTOCOL: u32 = super::CONTROL + 4;
 }
 
 /// Control methods that every protocol answers.
 pub mod control {
-    use super::{Decoder, Encoder, Error, Wire, decode, status};
+    use super::{Decoder, Encoder, Error, MAX_PROTOCOL_NAME, Text, Wire, decode, status};
 
     /// The first message on a channel: `Hello` in, `Welcome` back.
     pub const HELLO: u32 = super::CONTROL;
 
-    /// The levels a client speaks, both included.
+    /// The levels a client speaks, both included, and the name of the
+    /// protocol on a channel of a third-party protocol.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct Hello {
+    pub struct Hello<'a> {
         pub min: u32,
         pub max: u32,
+        pub name: Option<Text<'a, MAX_PROTOCOL_NAME>>,
     }
 
     /// The level both ends use from now on.
@@ -174,7 +185,7 @@ pub mod control {
         pub level: u32,
     }
 
-    impl Hello {
+    impl Hello<'_> {
         /// The highest level in both ranges, which a server answers with.
         #[must_use]
         pub fn agree(self, min: u32, max: u32) -> Option<Welcome> {
@@ -204,15 +215,36 @@ pub mod control {
         /// Decides what to do with a request for `method` with `body`, from a
         /// server that speaks the levels `min` to `max`.
         pub fn accept(&mut self, method: u32, body: &[u8], min: u32, max: u32) -> Accepted {
+            self.accept_named(None, method, body, (min, max))
+        }
+
+        /// Like [`Session::accept`], for a server of the third-party
+        /// protocol `name`: until a `hello` with that name fixed the level,
+        /// every request is refused.
+        pub fn accept_named(
+            &mut self,
+            name: Option<&str>,
+            method: u32,
+            body: &[u8],
+            (min, max): (u32, u32),
+        ) -> Accepted {
             if method != HELLO {
-                return Accepted::Serve(self.speak(min));
+                return match (self.level, name) {
+                    (None, Some(_)) => Accepted::Hello(Err(status::WRONG_PROTOCOL)),
+                    _ => Accepted::Serve(self.speak(min)),
+                };
             }
             if self.level.is_some() {
                 return Accepted::Hello(Err(status::LATE_HELLO));
             }
-            let agreed = decode::<Hello>(body, &[], 0)
+            let agreed = decode::<Hello<'_>>(body, &[], 0)
                 .map_err(|_| status::BAD_MESSAGE)
-                .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
+                .and_then(|hello| {
+                    if hello.name.map(|text| text.0) != name {
+                        return Err(status::WRONG_PROTOCOL);
+                    }
+                    hello.agree(min, max).ok_or(status::UNSUPPORTED)
+                });
             self.level = agreed.ok().map(|welcome| welcome.level);
             Accepted::Hello(agreed)
         }
@@ -223,16 +255,18 @@ pub mod control {
         }
     }
 
-    impl Wire<'_> for Hello {
+    impl<'a> Wire<'a> for Hello<'a> {
         fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), Error> {
             encoder.u32(self.min)?;
-            encoder.u32(self.max)
+            encoder.u32(self.max)?;
+            self.name.encode(encoder)
         }
 
-        fn decode(decoder: &mut Decoder<'_>) -> Result<Self, Error> {
+        fn decode(decoder: &mut Decoder<'a>) -> Result<Self, Error> {
             Ok(Self {
                 min: decoder.u32()?,
                 max: decoder.u32()?,
+                name: Option::decode(decoder)?,
             })
         }
     }

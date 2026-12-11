@@ -9,8 +9,9 @@ use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
+    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HANDLES, MAX_IMAGE, MAX_MAPPINGS,
+    MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure,
+    queue,
 };
 use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
@@ -63,7 +64,7 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::UNMAP + 1;
+const CALLS: u64 = call::DISCARD + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -256,7 +257,10 @@ type Inbox = LinkedList<Message>;
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
-    handle: Option<Handle>,
+    /// The handles moved with the message, in the order the sender listed
+    /// them; one that expired on the way stays as `None`, so the indexes a
+    /// body names keep pointing at the right handle.
+    handles: Vec<Option<Handle>>,
     sender: Option<Owner>,
 }
 
@@ -826,10 +830,9 @@ impl System {
             .iter_mut()
             .flatten()
             .flat_map(|channel| &mut channel.inbox);
-        for message in inboxes.flatten() {
-            if let Some((object, ..)) = message
-                .handle
-                .take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
+        for slot in inboxes.flatten().flat_map(|message| &mut message.handles) {
+            if let Some((object, ..)) =
+                slot.take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
             {
                 expired.push(object);
             }
@@ -850,7 +853,8 @@ impl System {
             .iter()
             .flatten()
             .flat_map(|channel| channel.inbox.iter().flatten())
-            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+            .flat_map(|message| message.handles.iter().flatten())
+            .map(|&(_, _, until)| until);
         held.chain(queued).fold(FOREVER, u64::min)
     }
 }

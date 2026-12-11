@@ -41,7 +41,8 @@ fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     if header.kind != Kind::Request || header.protocol != echo::PROTOCOL || header.method != HELLO {
         return None;
     }
-    let agreed = match decode::<Hello>(body, &[], 0) {
+    let agreed = match decode::<Hello<'_>>(body, &[], 0) {
+        Ok(hello) if hello.name.is_some() => Err(status::WRONG_PROTOCOL),
         Ok(hello) => hello
             .agree(echo::SINCE, echo::SINCE)
             .ok_or(status::UNSUPPORTED),
@@ -110,6 +111,20 @@ fn main(_: u64) -> u64 {
                     ..
                 }),
             )) if rounds >= ROUNDS => return drain(memory, console),
+            Some((
+                _,
+                Request::Lend(LendRequest {
+                    label: Text("greeter"),
+                    handle: Handle(greeter),
+                    ..
+                }),
+            )) => {
+                if adkos_user::greeter::serve(greeter).is_err() {
+                    return 10;
+                }
+                let _ = adkos_user::close(greeter);
+                continue;
+            }
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);

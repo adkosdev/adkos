@@ -233,14 +233,18 @@ fn levels_are_required_explicitly() {
 
 #[test]
 fn hello_agrees_on_the_highest_common_level() {
-    let hello = Hello { min: 2, max: 5 };
+    let hello = Hello {
+        min: 2,
+        max: 5,
+        name: None,
+    };
     assert_eq!(hello.agree(1, 9), Some(Welcome { level: 5 }));
     assert_eq!(hello.agree(1, 3), Some(Welcome { level: 3 }));
     assert_eq!(hello.agree(5, 9), Some(Welcome { level: 5 }));
     assert_eq!(hello.agree(6, 9), None);
     assert_eq!(hello.agree(0, 1), None);
     let (bytes, len, _, _) = bytes_of(&hello, 0);
-    assert_eq!(&bytes[..len], [2, 0, 0, 0, 5, 0, 0, 0]);
+    assert_eq!(&bytes[..len], [2, 0, 0, 0, 5, 0, 0, 0, 0]);
     assert_eq!(decode(&bytes[..len], &[], 0), Ok(hello));
     let welcome = Welcome { level: 3 };
     let (bytes, len, _, _) = bytes_of(&welcome, 0);
@@ -250,7 +254,14 @@ fn hello_agrees_on_the_highest_common_level() {
 #[test]
 fn the_first_request_fixes_the_level_of_a_channel() {
     let hello = |min, max| {
-        let (bytes, len, _, _) = bytes_of(&Hello { min, max }, 0);
+        let (bytes, len, _, _) = bytes_of(
+            &Hello {
+                min,
+                max,
+                name: None,
+            },
+            0,
+        );
         (bytes, len)
     };
     let (bytes, len) = hello(2, 5);
@@ -299,11 +310,29 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
         transaction: 1,
     };
     let mut bytes = [0; 32];
-    let (len, count) = message(request, &Hello { min: 1, max: 1 }, 0, &mut bytes, &mut []).unwrap();
-    assert_eq!((len, count), (HEADER_SIZE + 8, 0));
+    let (len, count) = message(
+        request,
+        &Hello {
+            min: 1,
+            max: 1,
+            name: None,
+        },
+        0,
+        &mut bytes,
+        &mut [],
+    )
+    .unwrap();
+    assert_eq!((len, count), (HEADER_SIZE + 9, 0));
     let (header, body) = Header::decode(&bytes[..len]).unwrap();
     assert_eq!(header, request);
-    assert_eq!(decode(body, &[], 0), Ok(Hello { min: 1, max: 1 }));
+    assert_eq!(
+        decode(body, &[], 0),
+        Ok(Hello {
+            min: 1,
+            max: 1,
+            name: None
+        })
+    );
     assert_eq!(
         message(request, &0_u8, 0, &mut [0; 15], &mut []),
         Err(Error::Full)
@@ -335,4 +364,44 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
     assert_eq!(status::UNSUPPORTED, CONTROL + 2);
     assert_eq!(status::LATE_HELLO, CONTROL + 3);
     assert_eq!(MAX_BODY, 4080);
+}
+
+#[test]
+fn a_named_protocol_serves_nothing_before_a_hello_with_its_name() {
+    let named = |name: Option<&'static str>| {
+        let hello = Hello {
+            min: 1,
+            max: 2,
+            name: name.map(Text),
+        };
+        let (bytes, len, _, _) = bytes_of(&hello, 0);
+        bytes[..len].to_vec()
+    };
+    let ours = Some("dev.adkos.example.greeter");
+    let mut silent = Session::default();
+    assert_eq!(
+        silent.accept_named(ours, 7, &[], (1, 2)),
+        Accepted::Hello(Err(status::WRONG_PROTOCOL))
+    );
+    let mut other = Session::default();
+    assert_eq!(
+        other.accept_named(ours, control::HELLO, &named(Some("dev.other")), (1, 2)),
+        Accepted::Hello(Err(status::WRONG_PROTOCOL))
+    );
+    let mut unnamed = Session::default();
+    assert_eq!(
+        unnamed.accept_named(ours, control::HELLO, &named(None), (1, 2)),
+        Accepted::Hello(Err(status::WRONG_PROTOCOL))
+    );
+    let mut registry = Session::default();
+    assert_eq!(
+        registry.accept(control::HELLO, &named(ours), 1, 2),
+        Accepted::Hello(Err(status::WRONG_PROTOCOL))
+    );
+    let mut good = Session::default();
+    assert_eq!(
+        good.accept_named(ours, control::HELLO, &named(ours), (1, 2)),
+        Accepted::Hello(Ok(Welcome { level: 2 }))
+    );
+    assert_eq!(good.accept_named(ours, 7, &[], (1, 2)), Accepted::Serve(2));
 }

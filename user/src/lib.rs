@@ -9,6 +9,7 @@ pub mod block;
 pub mod checks;
 pub mod driver;
 pub mod file;
+pub mod greeter;
 pub mod input;
 pub mod install;
 pub mod lane;
@@ -193,6 +194,60 @@ pub fn receive_large(handle: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
             }
         }
     }
+}
+
+/// Prototype: sends `bytes` with every handle in `handles`, all or none.
+pub fn send_many(channel: u64, bytes: &[u8], handles: &[u64]) -> Result<u64, Error> {
+    let sizes = bytes.len() as u64 | (handles.len() as u64) << 32;
+    checked(
+        call::SEND_MANY,
+        [channel, address(bytes), sizes, address_of(handles)],
+    )
+}
+
+/// Prototype: receives a message into `buffer` and its handles into
+/// `handles`, as `(len, count)`; a handle that expired on the way reads as
+/// `NO_HANDLE`.
+pub fn receive_many(
+    channel: u64,
+    buffer: &mut [u8],
+    handles: &mut [u64; adkos_abi::MAX_HANDLES],
+) -> Result<(usize, usize), Error> {
+    let room = buffer.len() as u64 | (handles.len() as u64) << 32;
+    let sizes = checked(
+        call::RECEIVE_MANY,
+        [
+            channel,
+            buffer.as_mut_ptr().addr() as u64,
+            room,
+            handles.as_mut_ptr().addr() as u64,
+        ],
+    )?;
+    let len = usize::try_from(sizes & 0xFFFF_FFFF).map_err(|_| Error::BadAddress)?;
+    let count = usize::try_from(sizes >> 32).map_err(|_| Error::BadAddress)?;
+    Ok((len, count))
+}
+
+/// Prototype: waits for a message like [`receive_many`].
+pub fn wait_many(
+    channel: u64,
+    buffer: &mut [u8],
+    handles: &mut [u64; adkos_abi::MAX_HANDLES],
+) -> Result<(usize, usize), Error> {
+    loop {
+        match receive_many(channel, buffer, handles) {
+            Err(Error::WouldBlock) => {
+                wait_any(&[channel], FOREVER)?;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Prototype: drops the message at the head of `channel` and closes its
+/// handles.
+pub fn discard(channel: u64) -> Result<(), Error> {
+    checked(call::DISCARD, [channel, 0, 0, 0]).map(|_| ())
 }
 
 pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {

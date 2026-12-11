@@ -304,6 +304,9 @@ pub fn run_all(profile: Profile) -> Result {
             scope.spawn(|| {
                 while let Some((name, check)) = SCENARIOS.get(next.fetch_add(1, Ordering::Relaxed))
                 {
+                    if env::var("ADKOS_ONLY").is_ok_and(|only| !name.contains(&only)) {
+                        continue;
+                    }
                     let index = SCENARIOS.iter().position(|entry| entry.0 == *name);
                     let result = prepare(&esp, name).and_then(|copy| check(&copy));
                     if let (Some(index), Ok(mut finished)) = (index, finished.lock()) {
@@ -1254,6 +1257,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
     session.sees("adkos: time drivers ms=")?;
+    for count in [0, 1, 4, 16] {
+        println!("{}", session.sees(&format!("ping pass handles={count} "))?);
+    }
+    println!("{}", session.sees("ping rtt-ns=")?);
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;

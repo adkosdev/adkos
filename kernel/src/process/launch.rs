@@ -217,7 +217,7 @@ impl System {
         {
             channel.inbox_mut(end).push_back(Message {
                 bytes: bytes.clone(),
-                handle: None,
+                handles: Vec::new(),
                 sender: None,
             });
         }
