@@ -188,8 +188,8 @@ fn verify_p384(point: &[u8; 96], digest: &[u8], r: &[u8], s: &[u8]) -> Option<bo
     ))
 }
 
-/// A digest of at most 64 bytes as P-521's ECDSA takes it: its leftmost 521
-/// bits, which are all of it, with zeros before it.
+/// A digest as P-521's ECDSA takes it: SHA-256, SHA-384 and SHA-512
+/// digests are all shorter than 521 bits, so all of it, with zeros before it.
 fn verify_p521(point: &[u8; 132], digest: &[u8], r: &[u8], s: &[u8]) -> Option<bool> {
     Some(adkos_crypto::p521_verify(
         point,

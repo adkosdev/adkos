@@ -19,7 +19,7 @@ imported, and is checked again by the unit tests below.
 
 - **Infineon** (61): `infineon/ecc-manufacturing-ca-NNN.der` (OPTIGA(TM) ECC
   Manufacturing CA 000 to 036, P-256) and `infineon/tpm20-ecc-ca-NNN.der`
-  (OPTIGA(TM) TPM 2.0 ECC CA, P-256 and P-384), from
+  (OPTIGA(TM) TPM 2.0 ECC CA, P-256, P-384 and, under ECC Root CA 2, P-521), from
   `https://pki.infineon.com/OptigaEccMfrCANNN/OptigaEccMfrCANNN.crt`, under
   `roots/infineon-ecc-root-ca.der` (OPTIGA(TM) ECC Root CA, P-384,
   `https://pki.infineon.com/OptigaEccRootCA/OptigaEccRootCA.crt`); and the

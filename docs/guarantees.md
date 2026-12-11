@@ -311,8 +311,8 @@ the shared check once instead of every scenario.
   `libs/crypto/src/ec/tests.rs::p521_multiples_of_the_generator`,
   `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
 - ECDSA verification on P-256 with SHA-256, P-384 with SHA-384 and P-521
-  with SHA-512 accepts the valid NIST, RFC 6979 and Wycheproof signatures
-  and rejects the invalid ones (`r` or `s` of zero or out of range, keys off
+  with SHA-512 accepts the valid NIST and Wycheproof signatures (and the
+  RFC 6979 ones on P-256 and P-384) and rejects the invalid ones (`r` or `s` of zero or out of range, keys off
   the curve, sums at infinity, any changed bit) without panicking:
   `libs/crypto/src/ec/tests.rs::p256_matches_the_nist_vectors`,
   `libs/crypto/src/ec/tests.rs::p384_matches_the_nist_vectors`,
