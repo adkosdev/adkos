@@ -319,6 +319,10 @@ the shared check once instead of every scenario.
   `libs/crypto/src/ec/tests.rs::p256_matches_the_wycheproof_edge_cases`,
   `libs/crypto/src/ec/tests.rs::p384_matches_the_wycheproof_edge_cases`,
   `libs/crypto/src/ec/tests.rs::p384_rejects_every_changed_bit`,
+  `libs/crypto/src/ec/tests.rs::p256_rejects_every_changed_bit`,
+  `libs/crypto/src/ec/tests.rs::p256_verifies_a_digest_above_the_order`,
+  `libs/crypto/src/ec/tests.rs::montgomery_constants_are_right_for_both_curves`,
+  `libs/crypto/src/ec/tests.rs::p384_derives_the_rfc_6979_public_key`,
   `libs/crypto/src/ec/tests.rs::rejects_malformed_keys_and_signatures`.
 - AES, the sealing AEAD, tag comparison, HMAC, the hashes, P-256 and
   Ed25519 signing take the same time for every secret input:

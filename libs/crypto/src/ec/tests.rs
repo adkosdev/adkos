@@ -265,3 +265,17 @@ fn rejects_malformed_keys_and_signatures() {
     }
     assert!(!p384_verify(&[0; 96], &[0; 48], &[0; 48], &[0; 48]));
 }
+
+/// A digest above the P-256 group order, signed apart from this crate with
+/// Python's `cryptography`: the digest is reduced modulo the order first.
+#[test]
+fn p256_verifies_a_digest_above_the_order() {
+    let public = hex(concat!(
+        "424b742dc917baf3b4c0b5ccfa2bba1463be3028ace9d8ef034a3b50e7da2aca",
+        "3333ace5df766f12fb0d684c11747dab14f0852974150fd33ae544ef3987b8ae"
+    ));
+    let r = hex("72cb6831897aff3b0790497239b50bab60b12b06050099574695c5fa9a845a2c");
+    let s = hex("836295fe75c7533f1bb358ac7f2ed61ddf36190d34d6b92671000fc4bcc510f3");
+    assert!(p256_verify(&public, &[0xff; 32], &r, &s));
+    assert!(!p256_verify(&public, &[0xfe; 32], &r, &s));
+}
