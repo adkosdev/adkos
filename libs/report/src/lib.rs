@@ -103,7 +103,8 @@ pub enum Section {
     /// The keys of `MEMORY_KEYS`: the usable memory and what the base uses.
     Memory,
     /// The keys of `TPM_KEYS`: the TPM's interface, maker, firmware, lockout
-    /// counter and PCR banks.
+    /// counter, PCR banks and which endorsement key certificate slots hold
+    /// something.
     Tpm,
     /// Each PCI function by its address: its ids, class, kind and driver.
     Devices,
