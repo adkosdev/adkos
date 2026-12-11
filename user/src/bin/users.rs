@@ -11,7 +11,7 @@ use core::fmt::Write;
 use adkos_gpt::installed::Mode;
 use adkos_proto::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
-use adkos_tpm::{Format, Hash, MODULUS, Profile};
+use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
@@ -73,6 +73,11 @@ const PENDING: Failure = "pending";
 /// TPM does not hold it, as a new or cleared TPM, a deleted index, or one
 /// defined again for another writer.
 const NOT_HELD: Failure = "release index not held";
+/// The TPM did not give back a credential made for its endorsement key and
+/// the storage primary, so the primary is not the one in that TPM.
+const NOT_GENUINE: Failure = "tpm not genuine";
+/// The TPM refused to create its endorsement key, or answered another one.
+const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
 const SECRET: usize = 32;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;
@@ -276,10 +281,10 @@ impl Tpm {
         boot: &Sealable,
         release: adkos_tpm::Requirement<'_>,
         raised: Option<(u64, u64)>,
+        proved: Option<&Pinned>,
     ) -> Result<Vec<u8>, Failure> {
         let hash = boot.hash;
-        let profile = self.profile(hash)?;
-        let primary = self.primary(profile)?;
+        let (profile, primary) = self.sealing_primary(hash, proved)?;
         let options = adkos_tpm::options_pcr(hash, boot.mode.mark());
         let policy = adkos_tpm::ReleasePolicy::new(hash, &boot.measured, &options, release, raised);
         let object = self.create(&primary, hash, PATIENCE, |parent| {
@@ -306,6 +311,21 @@ impl Tpm {
         ))
     }
 
+    /// The primary a seal on `hash` goes under, and its profile: the
+    /// `proved` one, by its name, or else the one of the profile the TPM
+    /// takes now.
+    fn sealing_primary(
+        &mut self,
+        hash: Hash,
+        proved: Option<&Pinned>,
+    ) -> Result<(Profile, adkos_tpm::Primary), Failure> {
+        if let Some(pinned) = proved {
+            return Ok((pinned.profile, self.pinned_primary(pinned)?));
+        }
+        let profile = self.profile(hash)?;
+        Ok((profile, self.primary(profile)?))
+    }
+
     /// The bank [`Self::bank`] picks, PCRs 4, 7 and 12 there and the mode
     /// the loader measured, when this boot may seal: PCR 15 is not extended
     /// yet, there are no boot options, and PCRs 4 and 12 were measured,
@@ -329,13 +349,12 @@ impl Tpm {
         })
     }
 
-    /// Creates a Secure Boot key used with `auth`, under a primary of the
-    /// profile a seal would take, and answers its blob, pinned to that
+    /// Creates a Secure Boot key used with `auth`, under the `proved`
+    /// primary the seal will pin, and answers its blob, pinned to that
     /// primary as a sealed blob is.
-    fn create_signing_key(&mut self, auth: &[u8]) -> Result<Vec<u8>, Failure> {
-        let (hash, _) = self.bank()?;
-        let profile = self.profile(hash)?;
-        let primary = self.primary(profile)?;
+    fn create_signing_key(&mut self, auth: &[u8], proved: &Pinned) -> Result<Vec<u8>, Failure> {
+        let (profile, hash) = (proved.profile, proved.profile.hash);
+        let primary = self.pinned_primary(proved)?;
         let object = self.create(&primary, hash, KEY_PATIENCE, |parent| {
             adkos_tpm::create_signing_key(parent, auth, hash)
         });
@@ -346,6 +365,96 @@ impl Tpm {
             &primary.name,
             Format::Key,
         ))
+    }
+
+    /// The storage primary of the profile a seal on `hash` takes, once the
+    /// TPM proves that it holds it beside its endorsement key (see
+    /// [`Self::prove_with_endorsement`]). A TPM that makes no endorsement
+    /// key cannot be checked: the seal goes on with a warning, while a
+    /// failed proof stops it.
+    fn proved_primary(&mut self, hash: Hash) -> Result<Pinned, Failure> {
+        let profile = self.profile(hash)?;
+        let primary = self.primary(profile)?;
+        let mut proved = self.prove_with_endorsement(&primary);
+        if proved == Err(NO_ENDORSEMENT_KEY) {
+            report("users tpm unverified reason=no endorsement key");
+            proved = Ok(());
+        }
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        proved.map(|()| Pinned {
+            profile,
+            name: primary.name,
+        })
+    }
+
+    /// Proves that `primary` lives in the TPM that holds the endorsement
+    /// key. Until the key's certificate is checked against its manufacturer,
+    /// which is to be done once the key is parsed here, this proves nothing
+    /// against a device that answers for the whole TPM with a key of its own.
+    fn prove_with_endorsement(&mut self, primary: &adkos_tpm::Primary) -> Result<(), Failure> {
+        let answer = self.call(&endorsement::endorsement_key())?;
+        let handle = adkos_tpm::handle(&answer).map_err(|_| NO_ENDORSEMENT_KEY)?;
+        let proved = endorsement::endorsement_primary(&answer)
+            .map_err(|_| NO_ENDORSEMENT_KEY)
+            .and_then(|key| self.activate(primary, &key));
+        let _ = self.call(&adkos_tpm::flush(handle));
+        proved
+    }
+
+    /// Makes a random credential for the endorsement key `key`, bound to
+    /// `primary`'s name, and checks that the TPM gives it back.
+    fn activate(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        key: &adkos_tpm::Primary,
+    ) -> Result<(), Failure> {
+        let credential = Self::fresh::<32>()?;
+        let (id_object, secret) = Self::make_credential(key, &primary.name, &credential)?;
+        let nonce = Self::nonce(Hash::Sha256)?;
+        let session = self.endorsement_session()?;
+        let command = endorsement::activate_credential(
+            primary.handle,
+            (key.handle, session),
+            &nonce,
+            (&id_object, &secret),
+        );
+        let answer = self.call(&command);
+        let _ = self.call(&adkos_tpm::flush(session));
+        match endorsement::activated(&answer?, &credential) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(NOT_GENUINE),
+        }
+    }
+
+    /// A credential for the endorsement key `key`, drawing the ephemeral
+    /// secret again in the rare case that it is not below the group order.
+    fn make_credential(
+        key: &adkos_tpm::Primary,
+        name: &[u8],
+        credential: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+        for _ in 0..4 {
+            let ephemeral = Self::fresh::<32>()?;
+            if let Some(made) =
+                endorsement::make_credential(&key.point, &ephemeral, name, credential)
+            {
+                return Ok(made);
+            }
+        }
+        Err(NOT_GENUINE)
+    }
+
+    /// A policy session that has run `PolicySecret` with the endorsement
+    /// hierarchy's empty auth value, as the endorsement key's policy needs.
+    fn endorsement_session(&mut self) -> Result<u32, Failure> {
+        let nonce = Self::nonce(Hash::Sha256)?;
+        let session = self.handle(&endorsement::endorsement_session(&nonce))?;
+        let policy = self.call(&endorsement::policy_endorsement(session));
+        let policy = policy.and_then(|answer| adkos_tpm::done(&answer).map_err(|_| NOT_GENUINE));
+        if policy.is_err() {
+            let _ = self.call(&adkos_tpm::flush(session));
+        }
+        policy.map(|()| session)
     }
 
     /// Runs `use_key` with the release index's writer `key`, ready as
@@ -1951,6 +2060,7 @@ impl Service {
         let writer = slots::authentic_writer(slot_header, key)?;
         let tpm = self.tpm.as_mut()?;
         let format = adkos_tpm::unpin(sealed)?.format;
+        let pinned = Pinned::of(sealed);
         let read = tpm
             .release_values()
             .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
@@ -1974,7 +2084,7 @@ impl Service {
         let sealed = tpm
             .sealable()
             .and_then(|boot| same_mode(boot, recorded))
-            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised));
+            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised, pinned.as_ref()));
         let sealed = match sealed {
             Ok(sealed) => sealed,
             Err(failure) => {
@@ -2054,19 +2164,23 @@ impl Service {
         };
         let boot = tpm.sealable()?;
         let kept = match old {
-            Some(old) => self.kept_writer(&old)?,
+            Some(old) => self
+                .kept_writer(&old)?
+                .map(|kept| (kept, Pinned::of(old.sealed))),
             None => None,
         };
-        let writer = match kept {
-            Some(kept) => kept,
-            None => self.new_writer()?,
+        let (writer, proved) = match kept {
+            Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
+            None => self
+                .proved_writer(boot.hash)
+                .map(|(writer, proved)| (writer, Some(proved)))?,
         };
         let release = adkos_tpm::Requirement {
             writer: &writer.name,
             values: writer.values,
         };
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let sealed = tpm.seal(&machine, auth, &boot, release, None)?;
+        let sealed = tpm.seal(&machine, auth, &boot, release, None, proved.as_ref())?;
         self.pinned = Pinned::of(&sealed);
         Ok(Seal {
             machine,
@@ -2095,15 +2209,26 @@ impl Service {
         }
     }
 
+    /// A [new writer](Self::new_writer) under the storage primary of a seal
+    /// on `hash`, once the TPM proves that it holds that primary beside its
+    /// endorsement key, and the primary as proved: a first seal goes to no
+    /// other.
+    fn proved_writer(&mut self, hash: Hash) -> Result<(Writer, Pinned), Failure> {
+        let tpm = self.tpm.as_mut().ok_or("gone")?;
+        let proved = tpm.proved_primary(hash)?;
+        Ok((self.new_writer(&proved)?, proved))
+    }
+
     /// A new Secure Boot key, whose auth value is derived from the volume
-    /// key, which the volume header keeps; it defines the release index
-    /// again, writes it the values the loader enforced and is made
-    /// persistent in place of any object at its handle.
-    fn new_writer(&mut self) -> Result<Writer, Failure> {
+    /// key, which the volume header keeps, created under the `proved`
+    /// primary; it defines the release index again, writes it the values
+    /// the loader enforced and is made persistent in place of any object at
+    /// its handle.
+    fn new_writer(&mut self, proved: &Pinned) -> Result<Writer, Failure> {
         let values = loader_release().ok_or("release unknown")?;
         let auth = self.signing_auth.ok_or("no signing auth")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let blob = tpm.create_signing_key(&auth)?;
+        let blob = tpm.create_signing_key(&auth, proved)?;
         if blob.len() > slots::MAX_WRITER_KEY {
             return Err("too large");
         }

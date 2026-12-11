@@ -20,7 +20,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use adkos_crypto::{Aes256, p256_shared};
+use adkos_crypto::{Aes128, Aes256, p256_shared};
 
 const SAMPLES: usize = 200_000;
 /// dudect reports a leak above 4.5; shared CI runners are noisier, so a leak must stand out more.
@@ -126,6 +126,16 @@ fn the_key_schedule_takes_the_same_time_for_every_key() {
     assert_constant("key schedule", |seed| {
         t_of(seed, [0; 32], |key| {
             black_box(Aes256::new(key));
+        })
+    });
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn the_aes_128_key_schedule_and_encryption_take_the_same_time_for_every_key() {
+    assert_constant("aes-128", |seed| {
+        t_of(seed, [0; 16], |key| {
+            black_box(Aes128::new(key).encrypt(&[0x42; 16]));
         })
     });
 }
