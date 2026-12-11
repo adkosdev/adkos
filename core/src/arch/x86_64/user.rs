@@ -441,7 +441,7 @@ impl AddressSpace {
 
     /// Unmaps borrowed pages and leaves them reserved, so that an access
     /// faults instead of reaching memory mapped there later.
-    pub fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+    pub fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
         let present = |entry| entry & (PRESENT | USER | DEVICE) == PRESENT | USER | DEVICE;
         let Some(end) = self.borrowed_range(address, pages, present) else {
             return false;
@@ -450,7 +450,7 @@ impl AddressSpace {
         true
     }
 
-    /// Unmaps borrowed pages, or pages `unmap_shared` left reserved, so that
+    /// Unmaps borrowed pages, or pages `reserve_shared` left reserved, so that
     /// the range can be mapped again, and frees the page tables left empty.
     pub fn release_shared(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
         let borrowed =

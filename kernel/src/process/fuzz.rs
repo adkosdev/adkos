@@ -93,7 +93,7 @@ impl UserAccess for Machine {
     fn unmap_heap(&mut self, _: u64, _: u64) -> bool {
         true
     }
-    fn unmap_shared(&mut self, _: u64, _: u64) -> bool {
+    fn reserve_shared(&mut self, _: u64, _: u64) -> bool {
         true
     }
     fn release_shared(&mut self, _: u64, _: u64) -> bool {

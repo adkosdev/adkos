@@ -222,8 +222,8 @@ pub trait UserAccess {
     fn interrupted(&mut self, interrupt: u32) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
-    /// Unmaps shared pages, or pages `unmap_shared` left reserved, so that
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool;
+    /// Unmaps shared pages, or pages `reserve_shared` left reserved, so that
     /// the range can be mapped again, and frees the page tables left empty.
     fn release_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;

@@ -150,7 +150,7 @@ impl UserAccess for User {
         !self.refuse
     }
 
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
         self.unmapped.push((address, pages));
         !self.refuse
     }

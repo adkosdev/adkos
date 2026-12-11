@@ -219,8 +219,8 @@ impl UserAccess for Access<'_> {
         self.space.unmap_heap(address, pages, crate::free_frame)
     }
 
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
-        self.space.unmap_shared(address, pages)
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.space.reserve_shared(address, pages)
     }
 
     fn release_shared(&mut self, address: u64, pages: u64) -> bool {
@@ -411,9 +411,10 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn. The entry must stay until the second is gone, the
-/// user root must match the root below the kernel half throughout, and every
-/// frame must come back.
+/// and unmaps them in turn, then maps a borrowed page there, reserves it and
+/// releases it. The entry must stay until the last page is gone, the user
+/// root must match the root below the kernel half throughout, and every frame
+/// must come back.
 pub fn check_page_tables() -> bool {
     const TOP: u64 = 1 << 39;
     let pages = [TOP, 2 * TOP - PAGE];
@@ -433,10 +434,22 @@ pub fn check_page_tables() -> bool {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
         space.top_entries().filter(|_| unmapped)
     });
+    let borrowed = crate::allocate_frame();
+    let shared = borrowed.is_some_and(|frame| {
+        space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.reserve_shared(TOP, 1)
+            && space.top_entries() == Some(1)
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.top_entries() == Some(0)
+    });
     arch::set_root(None);
     arch::restore_interrupts(interrupts);
+    if let Some(frame) = borrowed {
+        crate::free_frame(frame);
+    }
     let (held, released) = space.release(crate::free_frame);
     mapped
+        && shared
         && top == Some(1)
         && tops == [Some(1), Some(0)]
         && held == released
