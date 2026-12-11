@@ -433,8 +433,8 @@ capability model of `std`: `mio` waits only on handles the program holds, and
 `crossterm` drives only the terminal lent to it. Each is checked in CI by the
 parts of its crate's own tests that apply.
 
-**WebAssembly capsule.** The project ships and maintains one reference
-capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
+**WebAssembly runtime.** The project ships and maintains one reference
+runtime, outside the base, that runs WebAssembly programs built for WASI 0.2
 (Preview 2, the component model) unchanged, so a program written in Rust, C or
 any language that targets WASI runs on adkos, and on every architecture it
 supports, without a port. It aims to be as fast and as compatible as the best
@@ -444,9 +444,10 @@ WASI runtimes elsewhere:
   continuously, taken at its latest stable version through `cargo vet`, and
   built on adkos's `std` with Wasmtime's own platform layer for systems other
   than Unix and Windows.
-- Each WASI program runs in its own instance of the capsule, a process with
-  that program's own manifest, grants and quotas, so a program that escaped
-  Wasmtime's sandbox would hold only its own handles, never another's.
+- A WASI program is an ordinary capsule whose manifest says `runtime: wasm`,
+  not a kind of its own ([capsules](capsules.md#capsules)): it runs in its own
+  process, with its own manifest, grants and quotas, so a program that
+  escaped Wasmtime's sandbox would hold only its own handles, never another's.
 - Every WASI interface is served by an adkos capability the capsule holds:
   files and directories by handles that the manifest or the powerbox grants,
   sockets by the socket service, clocks and randomness by the kernel. A
@@ -456,16 +457,20 @@ WASI runtimes elsewhere:
   wrote into code. A module is compiled to native code by Cranelift,
   Wasmtime's optimising compiler, when its package is installed, in a base
   service of its own that holds no handle but the module it reads and the
-  code it writes, and treats the module as untrusted input. The service tags
-  the code with HMAC-SHA512 under a 256-bit key of the machine that the TPM
-  never guards alone (derived, as the disk key is, from what the TPM seals
-  and a factor it does not hold), over the hashes of the module and the code,
-  the package and capsule it was compiled for, the compiler's version and the
-  CPU features it used. The kernel maps such code executable only into a
-  WebAssembly capsule instance of the package and capsule the tag names,
-  never as a program image, and refuses code from a compiler version below a
-  floor that a fix of Cranelift raises, so the affected modules are compiled
-  again.
+  code it writes, treats the module as untrusted input and is charged to a
+  quota of its own, since one module can ask for far more memory to compile
+  than to run. A package never carries compiled code: only what this service
+  compiled on the machine runs. The service tags the whole compiled file with
+  HMAC-SHA512 under a 256-bit key of the machine that the TPM never guards
+  alone (derived, as the disk key is, from what the TPM seals and a factor it
+  does not hold), over the hashes of the module and the code, the package and
+  capsule it was compiled for, the compiler's version, the CPU features it
+  used and the key's epoch, so a new epoch voids everything a faulty
+  compiler produced. The kernel knows only "tagged code ahead of time", a
+  right of the profile: it maps such code executable only into the process of
+  the package and capsule the tag names, never as a program image, and
+  refuses code from a compiler version below a floor that a fix of Cranelift
+  raises, so the affected modules are compiled again.
 - This adds to the trusted base: Cranelift is trusted to compile safe code,
   since a miscompiled module could leave Wasmtime's sandbox, though only into
   its own process and grants; and a compromised service could tag any code,
@@ -528,7 +533,7 @@ capsules:
 
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
 library tests that apply to it in CI, and the `mio` and `crossterm` backends
-the parts of theirs; the WebAssembly capsule passes the
+the parts of theirs; the WebAssembly runtime passes the
 official WASI test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same
