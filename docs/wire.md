@@ -15,11 +15,9 @@ are served on it when their drivers come.
 ## Messages
 
 A message is a 16-byte header followed by a body, at most 4096 bytes in all.
-Handles travel beside the bytes, in the list of handles of the system call
-that sends the message, never inside them, at most 16 per message
-(`MAX_HANDLES`): enough for any call, and small enough that the handles a
-message holds in flight stay cheap to count against the sender's quota. Every
-integer is little-endian.
+Handles travel beside the bytes, never inside them. The format allows at most
+16 per message (`MAX_HANDLES`), enough for any call; the kernel carries one
+handle per message today. Every integer is little-endian.
 
 | Bytes  | Field                                                                 |
 |--------|-----------------------------------------------------------------------|
@@ -68,7 +66,7 @@ anything longer than its maximum. Decoding and encoding again gives back the
 same bytes, which the fuzzer checks.
 
 Every container has a maximum, and the generator refuses a message whose
-largest value would not fit in 4080 bytes, so a decoder never allocates on the
+largest value would not fit in 4080 bytes or could hold more than 16 handles, so a decoder never allocates on the
 peer's word. Larger data moves through lanes or shared memory.
 
 ## Levels
