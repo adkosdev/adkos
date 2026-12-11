@@ -1,7 +1,7 @@
-//! The NIST prime curves `y^2 = x^3 - 3x + b` (P-256 and P-384), generic over
-//! the number of 64-bit limbs. Points are added with the complete formulas of
-//! Renes, Costello and Batina (2015), which also double and handle the point
-//! at infinity.
+//! The NIST prime curves `y^2 = x^3 - 3x + b` (P-256, P-384 and P-521),
+//! generic over the number of 64-bit limbs. Points are added with the
+//! complete formulas of Renes, Costello and Batina (2015), which also double
+//! and handle the point at infinity.
 //!
 //! Multiplication by a secret ([`Curve::public`], [`Curve::shared`]) runs in
 //! constant time: one addition per scalar bit whatever the bit, chosen with
@@ -210,8 +210,9 @@ impl<const N: usize> Curve<N> {
 
     /// The affine `x` of `u1 * G + u2 * Q`, where `u1 = e / s` and
     /// `u2 = r / s` modulo `n`, beside `r`; `None` when an input is out of
-    /// range or the sum is the point at infinity. As `x < p < 2n`, one
-    /// reduction gives `x mod n`.
+    /// range or the sum is the point at infinity. The digest `e` is reduced
+    /// modulo `n` whatever its size, as [`Modulus::reduce`] does for any
+    /// value.
     fn signed_x(
         &self,
         public: &[u8],

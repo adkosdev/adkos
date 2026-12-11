@@ -5,9 +5,10 @@
 //! A discrete TPM keeps the certificate of its ECC P-256 EK (template L-2)
 //! in the NV index [`EK_CERTIFICATE`] (TCG EK Credential Profile), read
 //! with [`read_certificate_public`] and [`read_certificate`].
-//! [`check`] reads only the certificate itself, signed with ECDSA on SHA-256
-//! or SHA-384 by one of the manufacturer CAs in [`ANCHORS`], and verifies the
-//! signature over the certificate's own `TBSCertificate` bytes. Names are
+//! [`check`] reads only the certificate itself, signed with ECDSA on SHA-256,
+//! SHA-384 or SHA-512 by one of the manufacturer CAs in [`ANCHORS`], on
+//! P-256, P-384 or P-521, and verifies the signature over the certificate's
+//! own `TBSCertificate` bytes. Names are
 //! never encoded again, since some vendors' are not in DER's canonical
 //! order. Validity dates are not checked: nothing at boot has a trusted
 //! clock, and some EK certificates outlive their dates. Revocation is not
@@ -25,7 +26,7 @@ mod der;
 mod x509;
 
 pub use anchors::ANCHORS;
-pub use x509::{Certificate, PublicKey, Signature, parse, same_name};
+pub use x509::{Certificate, PublicKey, Signature, SignatureHash, parse, same_name};
 
 /// The NV index of the certificate of the ECC NIST P-256 EK, template L-2.
 pub const EK_CERTIFICATE: u32 = 0x01c0_000a;
@@ -66,7 +67,7 @@ pub enum Unknown {
     /// The NV index holds something other than one certificate in DER.
     Malformed,
     /// Issued by a CA that is not among the anchors, with an algorithm
-    /// other than ECDSA on SHA-256 or SHA-384.
+    /// other than ECDSA on SHA-256, SHA-384 or SHA-512.
     UnsupportedAlgorithm,
     /// Issued by a CA that is not among the anchors.
     UnknownIssuer,
@@ -76,7 +77,7 @@ pub enum Unknown {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forged {
     /// No anchor of the issuer's name verifies the signature, or it is not
-    /// ECDSA on SHA-256 or SHA-384.
+    /// ECDSA on SHA-256, SHA-384 or SHA-512.
     BadSignature,
     /// The certificate is for another key than the EK.
     OtherKey,
@@ -145,7 +146,9 @@ pub fn check_against(nv_blob: &[u8], ek_point: &[u8; 64], anchors: &[Anchor]) ->
     match certificate.key {
         PublicKey::P256(point) if point == ek_point => Verdict::Genuine(issuer),
         PublicKey::P256(_) => Verdict::Forged(Forged::OtherKey),
-        PublicKey::P384(_) | PublicKey::Other => Verdict::Forged(Forged::NotP256),
+        PublicKey::P384(_) | PublicKey::P521(_) | PublicKey::Other => {
+            Verdict::Forged(Forged::NotP256)
+        }
     }
 }
 
@@ -159,6 +162,7 @@ pub fn signed_by(certificate: &Certificate<'_>, issuer_key: PublicKey<'_>) -> bo
     let verified = match issuer_key {
         PublicKey::P256(point) => verify_p256(point, &digest, r, s),
         PublicKey::P384(point) => verify_p384(point, &digest, r, s),
+        PublicKey::P521(point) => verify_p521(point, &digest, r, s),
         PublicKey::Other => None,
     };
     verified == Some(true)
@@ -179,6 +183,17 @@ fn verify_p384(point: &[u8; 96], digest: &[u8], r: &[u8], s: &[u8]) -> Option<bo
     Some(adkos_crypto::p384_verify(
         point,
         &digest,
+        &widened(r)?,
+        &widened(s)?,
+    ))
+}
+
+/// A digest of at most 64 bytes as P-521's ECDSA takes it: its leftmost 521
+/// bits, which are all of it, with zeros before it.
+fn verify_p521(point: &[u8; 132], digest: &[u8], r: &[u8], s: &[u8]) -> Option<bool> {
+    Some(adkos_crypto::p521_verify(
+        point,
+        &widened(digest)?,
         &widened(r)?,
         &widened(s)?,
     ))

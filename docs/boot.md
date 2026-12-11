@@ -1517,8 +1517,8 @@ request answers `Denied`.
 ## Encrypted users and the TPM
 
 `libs/crypto` is our own AES-256 (and XTS), Argon2id (one
-lane), P-256 ECDH in constant time, ECDSA verification on P-256 and P-384
-(public data, so in variable time, over the same field code), a one-block
+lane), P-256 ECDH in constant time, ECDSA verification on P-256, P-384 and
+P-521 (public data, so in variable time, over the same field code), a one-block
 HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,

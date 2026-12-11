@@ -193,20 +193,19 @@ closes in item 11 in two steps:
    auth value, or the owner's when only `TPMA_NV_OWNERREAD` allows it),
    drops the PC Client header and trailing padding a TPM may keep around it,
    and reads it with a strict DER reader that never panics. The certificate
-   must be signed with ECDSA on SHA-256 or SHA-384, verified over its own
+   must be signed with ECDSA on SHA-256, SHA-384 or SHA-512 (the digest
+   fitted to the CA's curve), verified over its own
    `TBSCertificate` bytes (names are never encoded again, since Nuvoton's are
    not in DER's sorted order), by a CA whose subject is the certificate's
    issuer; and its key must be the EK's point. The CAs are a fixed list of
    *anchors* compiled into the crate (`libs/tpm/anchors`): the CAs that sign
-   EK certificates themselves, with P-256 or P-384 keys, from Infineon,
+   EK certificates themselves, with P-256, P-384 or P-521 keys, from Infineon,
    STMicroelectronics and Nuvoton; each anchor's own signature is checked
    against its vendor root in the unit tests. Validity dates are not
    checked, since nothing at boot has a trusted clock, and revocation is not
    either. The verdict is *genuine* (and by which anchor), *unknown* (no
-   certificate, a malformed one, or an issuer that is no anchor: a
-   certificate signed by a CA on P-521, such as Infineon's TPM 2.0 ECC CAs
-   under its ECC Root CA 2 and 3, comes out unknown, as does one whose CA
-   was published after this list) or *forged* (an anchor's name with a
+   certificate, a malformed one, or an issuer that is no anchor, such as a
+   CA published after this list) or *forged* (an anchor's name with a
    signature that does not verify or with another signature algorithm, or
    a certificate for another key or not for a P-256 one), each with its
    own reason for the console.
@@ -225,8 +224,10 @@ closes in item 11 in two steps:
    the TPM: the disk is protected by its password alone and says so,
    unless the owner types a confirmation to use the TPM unverified, which
    marks the machine as such and is checked again once an update knows
-   the chip. P-521 chains, unknown today, are supported first, or real
-   TPMs certified on P-521 would lose the TPM ([Known debt](debt.md#known-debt), the EK certificate row).
+   the chip. CAs on P-521, such as Infineon's TPM 2.0 ECC CAs under its
+   ECC Root CA 2, are anchors like the others, so real TPMs certified on
+   P-521 come out genuine ([Known debt](debt.md#known-debt), the EK
+   certificate row, for the CAs still left out).
    The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index; it comes with remote attestation, which also needs it. A

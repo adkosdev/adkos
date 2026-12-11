@@ -1,6 +1,6 @@
 //! The CA certificates whose keys sign EK certificates, by vendor: the
-//! CAs that sign the leaves themselves, each with a P-256 or P-384 key. Where
-//! each comes from is in `libs/tpm/anchors/README.md`.
+//! CAs that sign the leaves themselves, each with a P-256, P-384 or P-521
+//! key. Where each comes from is in `libs/tpm/anchors/README.md`.
 
 use super::Anchor;
 
@@ -164,8 +164,56 @@ pub static ANCHORS: &[Anchor] = &[
         "infineon/tpm20-ecc-ca-042.der"
     ),
     anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 052",
+        "infineon/tpm20-ecc-ca-052.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 054",
+        "infineon/tpm20-ecc-ca-054.der"
+    ),
+    anchor!(
         "Infineon OPTIGA(TM) TPM 2.0 ECC CA 055",
         "infineon/tpm20-ecc-ca-055.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 056",
+        "infineon/tpm20-ecc-ca-056.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 059",
+        "infineon/tpm20-ecc-ca-059.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 061",
+        "infineon/tpm20-ecc-ca-061.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 062",
+        "infineon/tpm20-ecc-ca-062.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 064",
+        "infineon/tpm20-ecc-ca-064.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 065",
+        "infineon/tpm20-ecc-ca-065.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 066",
+        "infineon/tpm20-ecc-ca-066.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 069",
+        "infineon/tpm20-ecc-ca-069.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 070",
+        "infineon/tpm20-ecc-ca-070.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 071",
+        "infineon/tpm20-ecc-ca-071.der"
     ),
     anchor!(
         "Infineon OPTIGA(TM) TPM 2.0 ECC CA 074",
@@ -182,6 +230,18 @@ pub static ANCHORS: &[Anchor] = &[
     anchor!(
         "Infineon OPTIGA(TM) TPM 2.0 ECC CA 078",
         "infineon/tpm20-ecc-ca-078.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 079",
+        "infineon/tpm20-ecc-ca-079.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 080",
+        "infineon/tpm20-ecc-ca-080.der"
+    ),
+    anchor!(
+        "Infineon OPTIGA(TM) TPM 2.0 ECC CA 081",
+        "infineon/tpm20-ecc-ca-081.der"
     ),
     anchor!(
         "Infineon OPTIGA(TM) TPM 2.0 ECC CA 084",

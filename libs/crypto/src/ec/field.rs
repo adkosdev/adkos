@@ -1,6 +1,10 @@
-//! Arithmetic modulo an odd number `m` of `N` 64-bit limbs whose top bit is
-//! set, in Montgomery form with `R = 2^(64N)`: the residue `x` is kept as
-//! `x * R mod m`. It serves both a curve's prime field and its group order.
+//! Arithmetic modulo an odd number `m` of `N` 64-bit limbs, in Montgomery
+//! form with `R = 2^(64N)`: the residue `x` is kept as `x * R mod m`. It
+//! serves both a curve's prime field and its group order. `m` need not fill
+//! its top limb: P-521's prime and order set only 9 bits of the ninth. No
+//! step relies on `m > R / 2`: Montgomery multiplication of `a < R` by
+//! `b < m` gives a result below `a * b / R + m < 2m`, so one conditional
+//! subtraction ends it whatever the size of `m`.
 //! Every operation runs in constant time, with masks instead of branches,
 //! except the exponent walk of [`Modulus::invert`], whose exponent is public.
 
@@ -117,7 +121,7 @@ impl<const N: usize> Modulus<N> {
     /// A modulus `value` with its Montgomery constants `one = R mod m` and
     /// `squared_radix = R^2 mod m`, which the tests recompute.
     pub(crate) const fn new(value: Limbs<N>, one: Limbs<N>, squared_radix: Limbs<N>) -> Self {
-        assert!(value[0] & 1 == 1 && value[N - 1] >> 63 == 1);
+        assert!(value[0] & 1 == 1 && value[N - 1] != 0);
         Self {
             value,
             factor: reduction_factor(value[0]),
@@ -141,9 +145,12 @@ impl<const N: usize> Modulus<N> {
         select(mask(carry | (borrow ^ 1)), less, value)
     }
 
-    /// `value mod m` for any `N`-limb value, which is below `2m`.
+    /// `value mod m` for any `N`-limb value, through the Montgomery form and
+    /// back. One conditional subtraction would need `value < 2m`, which every
+    /// `N`-limb value meets only when `m > R / 2`: not for P-521, whose order
+    /// is near `2^521` in limbs that reach `2^576`.
     pub(crate) fn reduce(&self, value: Limbs<N>) -> Limbs<N> {
-        self.reduce_once(value, 0)
+        self.plain(self.montgomery(value))
     }
 
     pub(crate) fn add(&self, a: Limbs<N>, b: Limbs<N>) -> Limbs<N> {
@@ -185,7 +192,8 @@ impl<const N: usize> Modulus<N> {
         (carry >> 64) as u64
     }
 
-    /// The Montgomery form of `value < m`.
+    /// The Montgomery form of `value`, reduced modulo `m` on the way: any
+    /// `N`-limb value, as `squared_radix < m`.
     pub(crate) fn montgomery(&self, value: Limbs<N>) -> Limbs<N> {
         self.mul(value, self.squared_radix)
     }

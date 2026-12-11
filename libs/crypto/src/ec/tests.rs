@@ -3,11 +3,14 @@ use alloc::vec::Vec;
 use super::{Curve, Modulus};
 use crate::p256::P256;
 use crate::p384::P384;
-use crate::{p256_verify, p384_verify, sha256, sha384};
+use crate::p521::P521;
+use crate::{p256_verify, p384_verify, p521_verify, sha256, sha384, sha512};
 
 mod vectors;
 
-use vectors::{CAVP_P256, CAVP_P384, Vector, WYCHEPROOF_P256, WYCHEPROOF_P384};
+use vectors::{
+    CAVP_P256, CAVP_P384, CAVP_P521, Vector, WYCHEPROOF_P256, WYCHEPROOF_P384, WYCHEPROOF_P521,
+};
 
 fn hex<const N: usize>(text: &str) -> [u8; N] {
     let bytes = bytes(text);
@@ -36,11 +39,42 @@ fn check_modulus<const N: usize>(modulus: &Modulus<N>) {
 }
 
 #[test]
-fn montgomery_constants_are_right_for_both_curves() {
+fn montgomery_constants_are_right_for_every_curve() {
     check_modulus(&P256.field);
     check_modulus(&P256.order);
     check_modulus(&P384.field);
     check_modulus(&P384.order);
+    check_modulus(&P521.field);
+    check_modulus(&P521.order);
+}
+
+/// The order `n` of the P-521 group, from SEC 2.
+const P521_ORDER: &str = "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409";
+
+/// P-521's numbers fill 521 of the 576 bits of nine limbs, so an `N`-limb
+/// value can exceed twice the order: `reduce` must still give the
+/// remainder. `2^576 - 1 mod n` was computed apart from this crate, with
+/// Python's integers.
+#[test]
+fn p521_reduces_values_far_above_the_order() {
+    let order = &P521.order;
+    let expected = from_hex::<9>(concat!(
+        "000000000000000000000000000000000000000000000000000000000000000002d73cbc",
+        "3e206834ca4019ff5b847b2d17e2251b23bb31dc28a2482470b763cdfb7fffffffffffff",
+    ));
+    assert_eq!(order.reduce([u64::MAX; 9]), expected);
+    let n = from_hex::<9>(&alloc::format!("{P521_ORDER:0>144}"));
+    assert_eq!(order.reduce(n), [0; 9]);
+    let mut above = n;
+    above[0] += 5;
+    let mut five = [0; 9];
+    five[0] = 5;
+    assert_eq!(order.reduce(above), five);
+}
+
+/// The little-endian limbs of the big-endian number in `text`.
+fn from_hex<const N: usize>(text: &str) -> [u64; N] {
+    super::field::from_bytes(&bytes(text)).unwrap()
 }
 
 fn public<const N: usize>(curve: &Curve<N>, secret: &str) -> Option<Vec<u8>> {
@@ -166,6 +200,15 @@ fn p256_vector(vector: &Vector) -> bool {
     )
 }
 
+fn p521_vector(vector: &Vector) -> bool {
+    p521_verify(
+        &hex(vector.public),
+        &sha512(&bytes(vector.message)),
+        &hex(vector.r),
+        &hex(vector.s),
+    )
+}
+
 fn p384_vector(vector: &Vector) -> bool {
     p384_verify(
         &hex(vector.public),
@@ -192,6 +235,16 @@ fn p384_matches_the_nist_vectors() {
 }
 
 #[test]
+fn p521_matches_the_nist_vectors() {
+    check_vectors(CAVP_P521, p521_vector);
+}
+
+#[test]
+fn p521_matches_the_wycheproof_edge_cases() {
+    check_vectors(WYCHEPROOF_P521, p521_vector);
+}
+
+#[test]
 fn p256_matches_the_wycheproof_edge_cases() {
     check_vectors(WYCHEPROOF_P256, p256_vector);
 }
@@ -210,15 +263,15 @@ fn each_flip<const L: usize>(value: [u8; L], mut check: impl FnMut([u8; L])) {
     }
 }
 
-type Verify<const KEY: usize, const SIZE: usize> =
-    fn(&[u8; KEY], &[u8; SIZE], &[u8; SIZE], &[u8; SIZE]) -> bool;
+type Verify<const KEY: usize, const DIGEST: usize, const SIZE: usize> =
+    fn(&[u8; KEY], &[u8; DIGEST], &[u8; SIZE], &[u8; SIZE]) -> bool;
 
 /// Flips every bit of the key, digest, `r` and `s` of a valid signature in
 /// turn: none of the results may verify, nor panic.
-fn rejects_every_flipped_bit<const KEY: usize, const SIZE: usize>(
+fn rejects_every_flipped_bit<const KEY: usize, const DIGEST: usize, const SIZE: usize>(
     vector: &Vector,
-    digest: [u8; SIZE],
-    verify: Verify<KEY, SIZE>,
+    digest: [u8; DIGEST],
+    verify: Verify<KEY, DIGEST, SIZE>,
 ) {
     let key: [u8; KEY] = hex(vector.public);
     let (r, s) = (hex(vector.r), hex(vector.s));
@@ -245,6 +298,30 @@ fn p384_rejects_every_changed_bit() {
     rejects_every_flipped_bit(vector, sha384(&bytes(vector.message)), p384_verify);
 }
 
+#[test]
+fn p521_rejects_every_changed_bit() {
+    let vector = first_valid(CAVP_P521);
+    rejects_every_flipped_bit(vector, sha512(&bytes(vector.message)), p521_verify);
+}
+
+/// Multiples of the P-521 generator, padded to nine limbs: `1 * G` is the
+/// generator of SEC 2, `(n - 1) * G` is its negation `(x, p - y)`, and `0`
+/// and `n` are refused as secrets.
+#[test]
+fn p521_multiples_of_the_generator() {
+    let pad = |number: &str| alloc::format!("{number:0>144}");
+    let x = "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66";
+    let y = "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650";
+    let minus_y = "00e7c6d6958765c43ffba375a04bd382e426670abbb6a864bb97e85042e8d8c199d368118d66a10bd9bf3aaf46fec052f89ecac38f795d8d3dbf77416b89602e99af";
+    let last = "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386408";
+    let generator = bytes(&(pad(x) + &pad(y)));
+    assert_eq!(public(&P521, &pad("1")), Some(generator));
+    let negated = bytes(&(pad(x) + &pad(minus_y)));
+    assert_eq!(public(&P521, &pad(last)), Some(negated));
+    assert_eq!(public(&P521, &pad(P521_ORDER)), None);
+    assert_eq!(public(&P521, &pad("0")), None);
+}
+
 /// A key off the curve, with a coordinate not below the prime, or all zeros
 /// (which would stand for the point at infinity) never verifies, nor do
 /// `r` or `s` of zero or the group order.
@@ -264,6 +341,13 @@ fn rejects_malformed_keys_and_signatures() {
         assert!(!p256_verify(&key, &digest, &r, &bad));
     }
     assert!(!p384_verify(&[0; 96], &[0; 48], &[0; 48], &[0; 48]));
+    assert!(!p521_verify(&[0; 132], &[0; 64], &[0; 66], &[0; 66]));
+    assert!(!p521_verify(
+        &[0xff; 132],
+        &[0xff; 64],
+        &[0xff; 66],
+        &[0xff; 66]
+    ));
 }
 
 /// A digest above the P-256 group order, signed apart from this crate with

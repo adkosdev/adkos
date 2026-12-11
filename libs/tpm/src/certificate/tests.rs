@@ -8,7 +8,6 @@ extern crate std;
 use std::vec::Vec;
 
 use super::*;
-use crate::Hash;
 
 fn hex(text: &str) -> Vec<u8> {
     text.as_bytes()
@@ -155,6 +154,85 @@ const LEAF_RSA: &str = concat!(
     "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8",
     "f9fafbfcfdfeff",
 );
+/// A second test chain, made the same way with Python's `cryptography`:
+/// `CA_521`, a self-signed CA on P-521 that signs with SHA-512, and
+/// `CA_384_SHA512`, one on P-384 that signs with SHA-512, each named in three
+/// sets as usual, with EK leaves of the same shape as above for `EK_POINT`.
+/// OpenSSL verified every leaf against its CA.
+const CA_521: &str = concat!(
+    "3082020a3082016ba003020102020103300a06082a8648ce3d0403043040310b3009060355040613",
+    "02585831183016060355040a0c0f546573742054504d2056656e646f723117301506035504030c0e",
+    "5465737420454b20434120353231301e170d3230303130313030303030305a170d33303031303130",
+    "30303030305a3040310b300906035504061302585831183016060355040a0c0f546573742054504d",
+    "2056656e646f723117301506035504030c0e5465737420454b2043412035323130819b301006072a",
+    "8648ce3d020106052b81040023038186000400e6261cbbecc79d6c10f8b1a8f74a81ad6ec5b0fa58",
+    "dc430b1c34cdea57645b46c6574a54ca7aaae7437747a612bfbbc7ba2cfc4807b33f85d36a93f9a0",
+    "f27780170029d141a6f051fc0fd254a44fbc4646b79702e3dc7e526a994506233d586314dd6fbabc",
+    "efe742f22cc9191e883c534e3aa8a390c7d745b968acf62d54319e02c4ffa3133011300f0603551d",
+    "130101ff040530030101ff300a06082a8648ce3d04030403818c00308188024201a47940da932b10",
+    "d2bda58b008121e1d4976972f62560a02c405ca5eac4e8e1f4d64168a0cbc762acf07e213ed65fe5",
+    "c7844d201a5f4c6a7e5003c8fbab365c5965024200d71fdb29c2daf7d5864cb28c5c8cbbc189354d",
+    "c71c1d95d22f6aa8fde90b29dba34f53db4901620815ba91f1096517274cbb3f262b08886ffa637b",
+    "f09ebe24b7ba",
+);
+const CA_384_SHA512: &str = concat!(
+    "308201ce30820153a003020102020104300a06082a8648ce3d0403043047310b3009060355040613",
+    "02585831183016060355040a0c0f546573742054504d2056656e646f72311e301c06035504030c15",
+    "5465737420454b2043412033383420534841353132301e170d3230303130313030303030305a170d",
+    "3330303130313030303030305a3047310b300906035504061302585831183016060355040a0c0f54",
+    "6573742054504d2056656e646f72311e301c06035504030c155465737420454b2043412033383420",
+    "5348413531323076301006072a8648ce3d020106052b81040022036200047b6bb0f3277a6a520a59",
+    "0c29bf1f15713bea04cf86bfc7eb800c3b7de10aba16f1ebde0ed64081b2f46badeea5caf8ec0404",
+    "0abb2002550421aa35f4a6f500f2551054180bcf77136c8987de2cb37116b24f243f9f7924801a19",
+    "d11766bc2275a3133011300f0603551d130101ff040530030101ff300a06082a8648ce3d04030403",
+    "69003066023100ff800773894ef0efb417fe3790f8574e9a9e96dcf6b30a6af1efbd08d535aa9437",
+    "41d9ec3d7b10be2f6fc7147df40a65023100d3c03a4f5c68847c296f5d342cf846dfa99f40681054",
+    "f4de4aac42988feffc1e9c9d4b38f7e6fd5f02219234a1e11097",
+);
+const LEAF_SHA512_BY_521: &str = concat!(
+    "308201e330820144a003020102020111300a06082a8648ce3d0403043040310b3009060355040613",
+    "02585831183016060355040a0c0f546573742054504d2056656e646f723117301506035504030c0e",
+    "5465737420454b20434120353231301e170d3230303130313030303030305a170d33303031303130",
+    "30303030305a30003059301306072a8648ce3d020106082a8648ce3d0301070342000493af889b74",
+    "497a8e59e19edd398894bccfd1b04bc1f17cb57dc8f63692ff5ef2605403b5974a88286e412b9f67",
+    "d0ec1cd9f61667bb4ee74a527ee915450a1706a36f306d304d0603551d110101ff04433041a43f30",
+    "3d313b300d060567810502020c04544553543014060567810502010c0b69643a3534343535333534",
+    "3014060567810502030c0b69643a3030303130303032300c0603551d130101ff04023000300e0603",
+    "551d0f0101ff040403020308300a06082a8648ce3d04030403818c00308188024200c59510af7154",
+    "4170acaea195bb7031f752ddd6531a8ce9b3a08532090a6de2a934b0ecbb4cdcd1bd66b2ef740d2e",
+    "9986cb8597a1629667b7562e262510321e0c350242008ccb84dcd3cfa6ef95a17c9e35f11e300a7d",
+    "3278a6f57aa46e035a047e090fd2058143dbb6c84d6aae3b844117de4d013a6b4bce15923ac514a8",
+    "47638175c22caa",
+);
+const LEAF_SHA256_BY_521: &str = concat!(
+    "308201e230820144a003020102020112300a06082a8648ce3d0403023040310b3009060355040613",
+    "02585831183016060355040a0c0f546573742054504d2056656e646f723117301506035504030c0e",
+    "5465737420454b20434120353231301e170d3230303130313030303030305a170d33303031303130",
+    "30303030305a30003059301306072a8648ce3d020106082a8648ce3d0301070342000493af889b74",
+    "497a8e59e19edd398894bccfd1b04bc1f17cb57dc8f63692ff5ef2605403b5974a88286e412b9f67",
+    "d0ec1cd9f61667bb4ee74a527ee915450a1706a36f306d304d0603551d110101ff04433041a43f30",
+    "3d313b300d060567810502020c04544553543014060567810502010c0b69643a3534343535333534",
+    "3014060567810502030c0b69643a3030303130303032300c0603551d130101ff04023000300e0603",
+    "551d0f0101ff040403020308300a06082a8648ce3d04030203818b00308187024200aebf58134052",
+    "bfe837dd50af9d41e16fb3b612a1ed35cbffc4962732eb2ab4e50d23ceaed83f321053c86b6e39b8",
+    "96abc4b7a144d071584f71f07a5318dcaddc2102417ead63fb44685d6ed6853ecbc9ed965d3ba46c",
+    "bb9d43cacf2295d511a6c4c81a6d9350a77dfd0e127f140c3a5ba81bd371e416b1297486d612d260",
+    "f7846aa989b4",
+);
+const LEAF_SHA512_BY_384: &str = concat!(
+    "308201c53082014ba003020102020113300a06082a8648ce3d0403043047310b3009060355040613",
+    "02585831183016060355040a0c0f546573742054504d2056656e646f72311e301c06035504030c15",
+    "5465737420454b2043412033383420534841353132301e170d3230303130313030303030305a170d",
+    "3330303130313030303030305a30003059301306072a8648ce3d020106082a8648ce3d0301070342",
+    "000493af889b74497a8e59e19edd398894bccfd1b04bc1f17cb57dc8f63692ff5ef2605403b5974a",
+    "88286e412b9f67d0ec1cd9f61667bb4ee74a527ee915450a1706a36f306d304d0603551d110101ff",
+    "04433041a43f303d313b300d060567810502020c04544553543014060567810502010c0b69643a35",
+    "343435353335343014060567810502030c0b69643a3030303130303032300c0603551d130101ff04",
+    "023000300e0603551d0f0101ff040403020308300a06082a8648ce3d040304036800306502307389",
+    "af5489e4b402e9839b9bda7dd92962375404feae1b5168c9a7be048e17a94c0ddbae9c981c25fc97",
+    "745a9af8d40e023100a3cfb787b1ca41724c7436430cd1f99d0c61cdd471990c1c1fd6b0fac1c4cf",
+    "d193ae8d2e05a67dfbfafd9514db44c60f",
+);
 const EK_POINT: &str = concat!(
     "93af889b74497a8e59e19edd398894bccfd1b04bc1f17cb57dc8f63692ff5ef2",
     "605403b5974a88286e412b9f67d0ec1cd9f61667bb4ee74a527ee915450a1706",
@@ -169,6 +247,14 @@ static TEST_ANCHORS: std::sync::LazyLock<Vec<Anchor>> = std::sync::LazyLock::new
         Anchor {
             name: "Test EK CA 384",
             der: hex(CA_384).leak(),
+        },
+        Anchor {
+            name: "Test EK CA 521",
+            der: hex(CA_521).leak(),
+        },
+        Anchor {
+            name: "Test EK CA 384 SHA512",
+            der: hex(CA_384_SHA512).leak(),
         },
     ]
 });
@@ -196,6 +282,38 @@ fn a_shorter_digest_is_widened_and_a_longer_one_cut_to_the_curve() {
         verdict(&hex(LEAF_SHA384_BY_256)),
         Verdict::Genuine("Test EK CA 256")
     );
+}
+
+#[test]
+fn a_leaf_a_p521_ca_signed_for_the_ek_is_genuine() {
+    assert_eq!(
+        verdict(&hex(LEAF_SHA512_BY_521)),
+        Verdict::Genuine("Test EK CA 521")
+    );
+    assert_eq!(
+        verdict(&hex(LEAF_SHA256_BY_521)),
+        Verdict::Genuine("Test EK CA 521")
+    );
+    let mut changed = hex(LEAF_SHA512_BY_521);
+    flip_signature(&mut changed);
+    assert_eq!(verdict(&changed), Verdict::Forged(Forged::BadSignature));
+}
+
+#[test]
+fn a_sha512_digest_is_cut_to_a_smaller_curve() {
+    assert_eq!(
+        verdict(&hex(LEAF_SHA512_BY_384)),
+        Verdict::Genuine("Test EK CA 384 SHA512")
+    );
+}
+
+/// The P-521 CA is its own issuer, so it goes through the check as a leaf
+/// of itself: its signature verifies, but its key is not the EK's curve.
+#[test]
+fn a_certificate_for_a_p521_key_is_forged() {
+    let ca = hex(CA_521);
+    assert!(matches!(parse(&ca).unwrap().key, PublicKey::P521(_)));
+    assert_eq!(verdict(&ca), Verdict::Forged(Forged::NotP256));
 }
 
 #[test]
@@ -391,7 +509,7 @@ fn with_r(r_content: &[u8]) -> Option<Signature<'static>> {
 #[test]
 fn signature_scalars_are_read_as_strict_der_integers() {
     let ecdsa = |r: &'static [u8]| Signature::Ecdsa {
-        hash: Hash::Sha256,
+        hash: SignatureHash::Sha256,
         r,
         s: &[1],
     };
@@ -441,7 +559,7 @@ fn damaged(blob: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
 
 #[test]
 fn a_truncated_or_flipped_leaf_never_panics_and_is_never_genuine() {
-    for leaf in [LEAF_256, LEAF_384_UNSORTED] {
+    for leaf in [LEAF_256, LEAF_384_UNSORTED, LEAF_SHA512_BY_521] {
         for blob in damaged(&hex(leaf)) {
             assert!(!matches!(verdict(&blob), Verdict::Genuine(_)));
         }
@@ -458,11 +576,14 @@ fn truncated_or_flipped_vendor_certificates_never_panic() {
 }
 
 #[test]
-fn every_anchor_is_one_ecdsa_certificate_with_a_p256_or_p384_key() {
+fn every_anchor_is_one_ecdsa_certificate_with_a_key_on_a_nist_curve() {
     for anchor in ANCHORS {
         let certificate = parse(anchor.der).unwrap_or_else(|| panic!("{}", anchor.name));
         assert!(
-            matches!(certificate.key, PublicKey::P256(_) | PublicKey::P384(_)),
+            matches!(
+                certificate.key,
+                PublicKey::P256(_) | PublicKey::P384(_) | PublicKey::P521(_)
+            ),
             "{}",
             anchor.name
         );
@@ -478,7 +599,7 @@ fn every_anchor_is_one_ecdsa_certificate_with_a_p256_or_p384_key() {
 /// The vendor roots above the anchors, shipped only for this test, with the
 /// SHA-256 of each file as published by its vendor, each matching the
 /// fingerprint tpm-ca-certificates records (SHA-1 for Nuvoton's).
-const ROOTS: [(&[u8], &str); 5] = [
+const ROOTS: [(&[u8], &str); 6] = [
     (
         include_bytes!("../../anchors/roots/infineon-ecc-root-ca.der"),
         "cfeb02fecd55ad7a73c6e1d11985d4c47dee248ab63dcb66091a2489660443c3",
@@ -499,6 +620,10 @@ const ROOTS: [(&[u8], &str); 5] = [
         include_bytes!("../../anchors/roots/nuvoton-ecc521-rootca.der"),
         "083e7bd13e8fe0bb9b0c64db9e0c8356681df65714d2d5c4925eb98ae1369d40",
     ),
+    (
+        include_bytes!("../../anchors/roots/infineon-ecc-root-ca-2.der"),
+        "ee0c827555c4e9012037df4257bb8aaa26084a17b13ede41cd7895c8d6c11190",
+    ),
 ];
 
 #[test]
@@ -508,13 +633,10 @@ fn the_roots_are_the_files_their_vendors_publish() {
     }
 }
 
-/// The anchors whose own file is pinned by its SHA-256, since no root this
-/// crate can verify with signs them: Nuvoton's self-signed roots, and the
-/// CAs under a P-521 root (Nuvoton's ECC521 root and ST's STSAFE ECC Root CA
-/// 02), whose signatures were checked with OpenSSL when they were imported.
-/// Each matches the fingerprint tpm-ca-certificates records (SHA-1 for
-/// Nuvoton's, as Nuvoton publishes them; SHA-256 for ST's).
-const PINNED: [(&str, &str); 15] = [
+/// The anchors whose own file is pinned by its SHA-256, since no root
+/// signs them: Nuvoton's self-signed roots, each matching the SHA-1
+/// fingerprint tpm-ca-certificates records, as Nuvoton publishes them.
+const PINNED: [(&str, &str); 7] = [
     (
         "Nuvoton TPM Root CA 1110",
         "2782e51a95e86d9557fe4204316cf805bd6f5898f81f9732e944d742bcdc5f54",
@@ -543,38 +665,6 @@ const PINNED: [(&str, &str); 15] = [
         "NuvotonTPMRootCA2211",
         "2bbc5db224b8f28a6d2cf336d4da7ab21c8c490e3d60ef497801dc0b6ac00227",
     ),
-    (
-        "NPCTxxx ECC384 LeafCA 012110",
-        "bf4cd3d1224b5d3f954991992ef30f91a34f7a880fabae75ad10184594ddf42b",
-    ),
-    (
-        "NPCTxxx ECC384 LeafCA 012111",
-        "30dd089c936d158c4515fb5cf00e0ee3f8f5ea4bc7d4844d4dec6ef23d040fc8",
-    ),
-    (
-        "NPCTxxx ECC384 LeafCA 022110",
-        "99517a0395f95ea8422abe75997f4be1107c0249749407f4fe1de3c1e5a43dcc",
-    ),
-    (
-        "NPCTxxx ECC384 LeafCA 022111",
-        "aa9a1682088775b6c2558c89a891591713ee0f23adada04e17d001a7fbbd55d0",
-    ),
-    (
-        "STSAFE TPM ECC Intermediate CA 10",
-        "af644ce30a372fc59d0185bcc515779fea77e7d662281b39b36c32bb36b2f3a9",
-    ),
-    (
-        "STSAFE TPM ECC Intermediate CA 11",
-        "7954a80c48f59d1bbcbc5de39da42de963bf9d6fce2e7b0614fec0abed7d0c61",
-    ),
-    (
-        "STSAFE TPM ECC Intermediate CA 20",
-        "ad032d3a142c4aaf35b39ade2d311e943986f4f522ebcd65cd94c5edc1416836",
-    ),
-    (
-        "STSAFE TPM ECC Intermediate CA 21",
-        "6a4a8e2a9c2e58540d4dd2e51ad557ec4dab706173368f3546082568e0532c5b",
-    ),
 ];
 
 /// Whether `anchor`'s file is the one [`PINNED`] holds for its name.
@@ -586,41 +676,44 @@ fn pinned(anchor: &Anchor) -> bool {
 
 /// Every anchor is tied to a pinned file: a self-signed one is itself
 /// pinned and verifies under its own key; any other is issued by one of
-/// [`ROOTS`], each pinned above, and verifies under it, or, under a P-521
-/// root, which `adkos-crypto` cannot verify with, is itself pinned. No
-/// anchor passes on a name alone.
+/// [`ROOTS`], each pinned above, and verifies under it, P-521 roots
+/// included. No anchor passes on a name alone.
 #[test]
 fn every_anchor_is_tied_to_a_pinned_root() {
     let roots: Vec<_> = ROOTS.iter().map(|(der, _)| parse(der).unwrap()).collect();
-    let mut tied_by_pin = 0;
+    let mut self_signed = 0;
     for anchor in ANCHORS {
         let certificate = parse(anchor.der).unwrap();
         if same_name(certificate.subject, certificate.issuer) {
             assert!(pinned(anchor), "self-signed {} not pinned", anchor.name);
             assert!(signed_by(&certificate, certificate.key), "{}", anchor.name);
-            tied_by_pin += 1;
+            self_signed += 1;
             continue;
         }
         let root = roots
             .iter()
             .find(|root| same_name(root.subject, certificate.issuer))
             .unwrap_or_else(|| panic!("no pinned root for {}", anchor.name));
-        match root.key {
-            PublicKey::P256(_) | PublicKey::P384(_) => {
-                assert!(signed_by(&certificate, root.key), "{}", anchor.name);
-            }
-            PublicKey::Other => {
-                assert!(pinned(anchor), "{} under P-521, not pinned", anchor.name);
-                tied_by_pin += 1;
-            }
-        }
+        assert!(signed_by(&certificate, root.key), "{}", anchor.name);
     }
-    assert_eq!(tied_by_pin, PINNED.len(), "a pin no anchor uses");
-    let stm_root = &roots[2];
-    assert!(
-        signed_by(stm_root, roots[1].key),
-        "GlobalSign signs STM's root"
-    );
+    assert_eq!(self_signed, PINNED.len(), "a pin no anchor uses");
+}
+
+/// Every root verifies under its issuer's key, its own but for STM's, which
+/// another root signs; P-521 roots included.
+#[test]
+fn every_root_verifies_under_its_issuer() {
+    let roots: Vec<_> = ROOTS.iter().map(|(der, _)| parse(der).unwrap()).collect();
+    for root in &roots {
+        let issuer = roots
+            .iter()
+            .find(|issuer| same_name(issuer.subject, root.issuer))
+            .unwrap();
+        assert!(signed_by(root, issuer.key));
+    }
+    let p521 = |root: &&Certificate<'_>| matches!(root.key, PublicKey::P521(_));
+    assert_eq!(roots.iter().filter(p521).count(), 3);
+    assert!(!same_name(roots[2].subject, roots[2].issuer), "STM's root");
 }
 
 /// A real vendor-signed P-256 key: Nuvoton's legacy root 1110 is a
