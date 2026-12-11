@@ -78,4 +78,4 @@ reads them in full.
 - A pull request whose checks still fail a week after it was opened is closed.
 
 By contributing you agree that your work is released under the
-[MIT license](LICENSE).
+[Apache License, Version 2.0](LICENSE).

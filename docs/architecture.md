@@ -213,8 +213,8 @@ accelerated GPUs, MIPI cameras, and the display, clock and audio blocks of each
 ARM SoC, none of which has a standard) and any closed or undocumented device
 are never part of the base: they are driver capsules, isolated processes
 behind the same class protocols, so nothing in the base or above them changes.
-Base drivers are written from published specifications under the MIT licence,
-never ported from other systems' drivers
+Base drivers are written from published specifications under the Apache-2.0
+licence, never ported from other systems' drivers
 ([principle](FOUNDATIONS.md#principles)). "Foreign drivers are never run"
 means code from other systems in any form (a driver VM, a compatibility layer
 or a binary module). A native adkos driver from a third party, under any
