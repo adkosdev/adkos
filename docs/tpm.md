@@ -177,8 +177,10 @@ closes in item 11 in two steps:
    authorized by `PolicySecret` with the endorsement hierarchy's empty auth
    value. Only a TPM that holds both the EK's private key and an object of
    that name can. When the credential comes back different or the TPM
-   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`
-   (or `reason=no endorsement key` when the TPM will not create the EK).
+   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
+   A TPM that will not create the EK cannot be checked, so the seal goes
+   on with `users tpm unverified reason=no endorsement key`; a device that
+   refuses the EK on purpose gains only what it has today.
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
 2. **The EK is a real TPM's.** *Open:* the proof above means nothing until

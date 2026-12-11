@@ -369,11 +369,17 @@ impl Tpm {
 
     /// The storage primary of the profile a seal on `hash` takes, once the
     /// TPM proves that it holds it beside its endorsement key (see
-    /// [`Self::prove_with_endorsement`]).
+    /// [`Self::prove_with_endorsement`]). A TPM that makes no endorsement
+    /// key cannot be checked: the seal goes on with a warning, while a
+    /// failed proof stops it.
     fn proved_primary(&mut self, hash: Hash) -> Result<Pinned, Failure> {
         let profile = self.profile(hash)?;
         let primary = self.primary(profile)?;
-        let proved = self.prove_with_endorsement(&primary);
+        let mut proved = self.prove_with_endorsement(&primary);
+        if proved == Err(NO_ENDORSEMENT_KEY) {
+            report("users tpm unverified reason=no endorsement key");
+            proved = Ok(());
+        }
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         proved.map(|()| Pinned {
             profile,
