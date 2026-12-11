@@ -203,20 +203,33 @@ closes in item 11 in two steps:
    against its vendor root in the unit tests. Validity dates are not
    checked, since nothing at boot has a trusted clock, and revocation is not
    either. The verdict is *genuine* (and by which anchor), *unknown* (no
-   certificate, a malformed one, another signature algorithm, or an issuer
-   that is no anchor: a certificate signed by a CA on P-521, such as
-   Infineon's TPM 2.0 ECC CAs under its ECC Root CA 2 and 3, comes out
-   unknown, as does one whose CA was published after this list) or *forged* (an anchor's name with a signature that does not
-   verify, or a certificate for another key or not for a P-256 one), each
-   with its own reason for the console. A device can always make the answer
-   unknown by sending no certificate, so an unknown verdict must never count
-   as genuine. The check goes where `users` parses the EK
+   certificate, a malformed one, or an issuer that is no anchor: a
+   certificate signed by a CA on P-521, such as Infineon's TPM 2.0 ECC CAs
+   under its ECC Root CA 2 and 3, comes out unknown, as does one whose CA
+   was published after this list) or *forged* (an anchor's name with a
+   signature that does not verify or with another signature algorithm, or
+   a certificate for another key or not for a P-256 one), each with its
+   own reason for the console.
+   A genuine certificate is public, so a device answering for the TPM can
+   copy one from another TPM. `check` defeats that only when the caller
+   passes the exact EK point that it then gives `TPM2_MakeCredential`: the
+   certificate then names a key whose private half the device does not
+   hold, and the credential cannot be activated. A point read apart from the
+   one the credential is made for proves nothing.
+   A device on the bus can always make the verdict unknown: by leaving the
+   index empty, by sending garbage, or by a certificate from an issuer that
+   is no anchor. So an unknown verdict must never count as genuine, and
+   this gap closes only once unknown stops the TPM from being used on
+   discrete TPMs (firmware TPMs, which have no bus, can be told apart).
+   That decision is pending with the owner, and P-521 chains, unknown
+   today, must be supported first, or real TPMs certified on P-521 would
+   be refused ([Known debt](debt.md#known-debt), the EK certificate row).
+   The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index; it comes with remote attestation, which also needs it, and
-   firmware TPMs, which have no bus, can then be told apart. A device can
-   also refuse to make the EK, which today only gives a warning (step 1);
-   once the certificate is checked, a discrete TPM that makes no EK is
-   refused instead, so that refusing it cannot skip the check.
+   NV index; it comes with remote attestation, which also needs it. A
+   device can also refuse to make the EK, which today only gives a warning
+   (step 1); once the certificate is checked, a discrete TPM that makes no
+   EK is refused instead, so that refusing it cannot skip the check.
 
 ## Order of work
 

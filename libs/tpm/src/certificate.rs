@@ -3,8 +3,8 @@
 //! a device answering for it.
 //!
 //! A discrete TPM keeps the certificate of its ECC P-256 EK (template L-2)
-//! in the NV index [`EK_CERTIFICATE`] (TCG EK Credential Profile, the NV
-//! indices of EK certificates), read with [`read_certificate_public`] and [`read_certificate`].
+//! in the NV index [`EK_CERTIFICATE`] (TCG EK Credential Profile), read
+//! with [`read_certificate_public`] and [`read_certificate`].
 //! [`check`] reads only the certificate itself, signed with ECDSA on SHA-256
 //! or SHA-384 by one of the manufacturer CAs in [`ANCHORS`], and verifies the
 //! signature over the certificate's own `TBSCertificate` bytes. Names are
@@ -65,7 +65,8 @@ pub enum Unknown {
     NoCertificate,
     /// The NV index holds something other than one certificate in DER.
     Malformed,
-    /// Signed with an algorithm other than ECDSA on SHA-256 or SHA-384.
+    /// Issued by a CA that is not among the anchors, with an algorithm
+    /// other than ECDSA on SHA-256 or SHA-384.
     UnsupportedAlgorithm,
     /// Issued by a CA that is not among the anchors.
     UnknownIssuer,
@@ -74,7 +75,8 @@ pub enum Unknown {
 /// Why a certificate is [`Verdict::Forged`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forged {
-    /// No anchor of the issuer's name verifies the signature.
+    /// No anchor of the issuer's name verifies the signature, or it is not
+    /// ECDSA on SHA-256 or SHA-384.
     BadSignature,
     /// The certificate is for another key than the EK.
     OtherKey,
@@ -102,6 +104,15 @@ impl Verdict {
 /// Checks the certificate in `nv_blob`, the bytes of the NV index
 /// [`EK_CERTIFICATE`], for the EK at `ek_point` (`x || y`), against
 /// [`ANCHORS`].
+///
+/// A genuine certificate is public, so a device answering for the TPM can
+/// copy one from another TPM. This defeats that only when `ek_point` is
+/// the exact point the caller gives `TPM2_MakeCredential`: the device then
+/// cannot activate the credential without that key's private half.
+///
+/// A device on the bus can always make the verdict [`Verdict::Unknown`]
+/// (an empty index, garbage, an issuer that is no anchor), so `Unknown`
+/// must never count as genuine.
 #[must_use]
 pub fn check(nv_blob: &[u8], ek_point: &[u8; 64]) -> Verdict {
     check_against(nv_blob, ek_point, ANCHORS)
@@ -116,16 +127,17 @@ pub fn check_against(nv_blob: &[u8], ek_point: &[u8; 64], anchors: &[Anchor]) ->
     let Some(certificate) = unwrap_nv(nv_blob).and_then(parse) else {
         return Verdict::Unknown(Unknown::Malformed);
     };
-    if certificate.signature == Signature::Unsupported {
-        return Verdict::Unknown(Unknown::UnsupportedAlgorithm);
-    }
     let mut issuers = anchors
         .iter()
         .filter_map(|anchor| Some((anchor.name, parse(anchor.der)?)))
         .filter(|(_, ca)| same_name(ca.subject, certificate.issuer))
         .peekable();
     if issuers.peek().is_none() {
-        return Verdict::Unknown(Unknown::UnknownIssuer);
+        return Verdict::Unknown(if certificate.signature == Signature::Unsupported {
+            Unknown::UnsupportedAlgorithm
+        } else {
+            Unknown::UnknownIssuer
+        });
     }
     let Some((issuer, _)) = issuers.find(|(_, ca)| signed_by(&certificate, ca.key)) else {
         return Verdict::Forged(Forged::BadSignature);

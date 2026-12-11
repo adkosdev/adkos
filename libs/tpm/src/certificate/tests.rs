@@ -286,11 +286,28 @@ fn an_issuer_missing_from_the_anchors_is_unknown() {
 }
 
 #[test]
-fn a_certificate_signed_with_another_algorithm_is_unknown() {
+fn another_algorithm_from_an_issuer_missing_from_the_anchors_is_unknown() {
     assert_eq!(
-        verdict(&hex(LEAF_RSA)),
+        check_against(&hex(LEAF_RSA), &point(EK_POINT), &[]),
         Verdict::Unknown(Unknown::UnsupportedAlgorithm)
     );
+    assert_eq!(
+        verdict(&hex(LEAF_RSA)),
+        Verdict::Forged(Forged::BadSignature)
+    );
+}
+
+/// `LEAF_256` with ecdsa-with-SHA224 (`...04 03 01`) in both its signature
+/// algorithms: an anchor's name with an algorithm the check does not take
+/// is forged, never unknown.
+#[test]
+fn a_known_issuer_with_another_algorithm_is_forged() {
+    let sha256 = "06082a8648ce3d040302";
+    let leaf = LEAF_256;
+    assert_eq!(leaf.matches(sha256).count(), 2);
+    let changed = hex(&leaf.replace(sha256, "06082a8648ce3d040301"));
+    assert_eq!(parse(&changed).unwrap().signature, Signature::Unsupported);
+    assert_eq!(verdict(&changed), Verdict::Forged(Forged::BadSignature));
 }
 
 #[test]
@@ -459,7 +476,8 @@ fn every_anchor_is_one_ecdsa_certificate_with_a_p256_or_p384_key() {
 }
 
 /// The vendor roots above the anchors, shipped only for this test, with the
-/// SHA-256 of each file as published by its vendor.
+/// SHA-256 of each file as published by its vendor, each matching the
+/// fingerprint tpm-ca-certificates records (SHA-1 for Nuvoton's).
 const ROOTS: [(&[u8], &str); 5] = [
     (
         include_bytes!("../../anchors/roots/infineon-ecc-root-ca.der"),
@@ -490,26 +508,114 @@ fn the_roots_are_the_files_their_vendors_publish() {
     }
 }
 
-/// Every anchor's signature verifies under its issuer: itself for Nuvoton's
-/// self-signed roots, else one of [`ROOTS`]. A root on P-521 (Nuvoton's
-/// ECC521 root and ST's STSAFE ECC Root CA 02), which
-/// `adkos-crypto` cannot verify with, is only matched by name, its file
-/// pinned by its SHA-256 above; their signatures were checked with OpenSSL
-/// when the anchors were imported.
+/// The anchors whose own file is pinned by its SHA-256, since no root this
+/// crate can verify with signs them: Nuvoton's self-signed roots, and the
+/// CAs under a P-521 root (Nuvoton's ECC521 root and ST's STSAFE ECC Root CA
+/// 02), whose signatures were checked with OpenSSL when they were imported.
+/// Each matches the fingerprint tpm-ca-certificates records (SHA-1 for
+/// Nuvoton's, as Nuvoton publishes them; SHA-256 for ST's).
+const PINNED: [(&str, &str); 15] = [
+    (
+        "Nuvoton TPM Root CA 1110",
+        "2782e51a95e86d9557fe4204316cf805bd6f5898f81f9732e944d742bcdc5f54",
+    ),
+    (
+        "Nuvoton TPM Root CA 1111",
+        "e38c280f7c0e0b49f31efc7531032bb6a86c3fba4eb89beb1d510eaa4510ae4a",
+    ),
+    (
+        "NuvotonTPMRootCA1210",
+        "ba70a6ea7b77c7fee8947a07b1e70e0b26d39ce5e6307f63d5e4b9507f19a157",
+    ),
+    (
+        "Nuvoton TPM Root CA 2111",
+        "cd8185ff8995ed09811970090a8c36fafab34ef87f47fa51fdb9ecf95c9c2e04",
+    ),
+    (
+        "Nuvoton TPM Root CA 2112",
+        "66e3a1013d4f697700f731e7d68c69b58351f90ec9580d85862d020ab4abf1af",
+    ),
+    (
+        "NuvotonTPMRootCA2210",
+        "fc61abbc18100f460205ebe09d8c3e6995ac2be2234344a7facb62e15f9a7584",
+    ),
+    (
+        "NuvotonTPMRootCA2211",
+        "2bbc5db224b8f28a6d2cf336d4da7ab21c8c490e3d60ef497801dc0b6ac00227",
+    ),
+    (
+        "NPCTxxx ECC384 LeafCA 012110",
+        "bf4cd3d1224b5d3f954991992ef30f91a34f7a880fabae75ad10184594ddf42b",
+    ),
+    (
+        "NPCTxxx ECC384 LeafCA 012111",
+        "30dd089c936d158c4515fb5cf00e0ee3f8f5ea4bc7d4844d4dec6ef23d040fc8",
+    ),
+    (
+        "NPCTxxx ECC384 LeafCA 022110",
+        "99517a0395f95ea8422abe75997f4be1107c0249749407f4fe1de3c1e5a43dcc",
+    ),
+    (
+        "NPCTxxx ECC384 LeafCA 022111",
+        "aa9a1682088775b6c2558c89a891591713ee0f23adada04e17d001a7fbbd55d0",
+    ),
+    (
+        "STSAFE TPM ECC Intermediate CA 10",
+        "af644ce30a372fc59d0185bcc515779fea77e7d662281b39b36c32bb36b2f3a9",
+    ),
+    (
+        "STSAFE TPM ECC Intermediate CA 11",
+        "7954a80c48f59d1bbcbc5de39da42de963bf9d6fce2e7b0614fec0abed7d0c61",
+    ),
+    (
+        "STSAFE TPM ECC Intermediate CA 20",
+        "ad032d3a142c4aaf35b39ade2d311e943986f4f522ebcd65cd94c5edc1416836",
+    ),
+    (
+        "STSAFE TPM ECC Intermediate CA 21",
+        "6a4a8e2a9c2e58540d4dd2e51ad557ec4dab706173368f3546082568e0532c5b",
+    ),
+];
+
+/// Whether `anchor`'s file is the one [`PINNED`] holds for its name.
+fn pinned(anchor: &Anchor) -> bool {
+    PINNED.iter().any(|(name, sha256)| {
+        *name == anchor.name && adkos_crypto::sha256(anchor.der).to_vec() == hex(sha256)
+    })
+}
+
+/// Every anchor is tied to a pinned file: a self-signed one is itself
+/// pinned and verifies under its own key; any other is issued by one of
+/// [`ROOTS`], each pinned above, and verifies under it, or, under a P-521
+/// root, which `adkos-crypto` cannot verify with, is itself pinned. No
+/// anchor passes on a name alone.
 #[test]
-fn every_anchor_is_signed_by_its_vendor_root() {
+fn every_anchor_is_tied_to_a_pinned_root() {
     let roots: Vec<_> = ROOTS.iter().map(|(der, _)| parse(der).unwrap()).collect();
+    let mut tied_by_pin = 0;
     for anchor in ANCHORS {
         let certificate = parse(anchor.der).unwrap();
-        let issuer = core::iter::once(certificate)
-            .chain(roots.iter().copied())
-            .find(|ca| same_name(ca.subject, certificate.issuer))
-            .unwrap_or_else(|| panic!("no issuer for {}", anchor.name));
-        match issuer.key {
-            PublicKey::Other => {}
-            key => assert!(signed_by(&certificate, key), "{}", anchor.name),
+        if same_name(certificate.subject, certificate.issuer) {
+            assert!(pinned(anchor), "self-signed {} not pinned", anchor.name);
+            assert!(signed_by(&certificate, certificate.key), "{}", anchor.name);
+            tied_by_pin += 1;
+            continue;
+        }
+        let root = roots
+            .iter()
+            .find(|root| same_name(root.subject, certificate.issuer))
+            .unwrap_or_else(|| panic!("no pinned root for {}", anchor.name));
+        match root.key {
+            PublicKey::P256(_) | PublicKey::P384(_) => {
+                assert!(signed_by(&certificate, root.key), "{}", anchor.name);
+            }
+            PublicKey::Other => {
+                assert!(pinned(anchor), "{} under P-521, not pinned", anchor.name);
+                tied_by_pin += 1;
+            }
         }
     }
+    assert_eq!(tied_by_pin, PINNED.len(), "a pin no anchor uses");
     let stm_root = &roots[2];
     assert!(
         signed_by(stm_root, roots[1].key),

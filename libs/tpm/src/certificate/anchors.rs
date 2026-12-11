@@ -258,7 +258,6 @@ pub static ANCHORS: &[Anchor] = &[
     anchor!("Nuvoton TPM Root CA 1110", "nuvoton/root-ca-1110.der"),
     anchor!("Nuvoton TPM Root CA 1111", "nuvoton/root-ca-1111.der"),
     anchor!("NuvotonTPMRootCA1210", "nuvoton/root-ca-1210.der"),
-    anchor!("Nuvoton TPM Root CA 2110", "nuvoton/root-ca-2110.der"),
     anchor!("Nuvoton TPM Root CA 2111", "nuvoton/root-ca-2111.der"),
     anchor!("Nuvoton TPM Root CA 2112", "nuvoton/root-ca-2112.der"),
     anchor!("NuvotonTPMRootCA2210", "nuvoton/root-ca-2210.der"),

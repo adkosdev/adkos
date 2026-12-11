@@ -41,17 +41,26 @@ imported, P-521 roots included.
   its technical note TN1330. Four of the 2018 intermediates name their root
   in `UTF8String` where the root's own subject is in `PrintableString`, which
   the check's name comparison allows.
-- **Nuvoton** (12): `nuvoton/root-ca-NNNN.der`, the self-signed roots that
-  sign EK certificates directly (Nuvoton TPM Root CA 1110, 1111, 2110, 2111
-  and 2112 on P-256; NuvotonTPMRootCA 1210, 2210 and 2211 on P-384), and
+- **Nuvoton** (11): `nuvoton/root-ca-NNNN.der`, the self-signed roots that
+  sign EK certificates directly (Nuvoton TPM Root CA 1110, 1111, 2111 and
+  2112 on P-256; NuvotonTPMRootCA 1210, 2210 and 2211 on P-384), and
   `nuvoton/ecc384-leafca-NNNNNN.der` (NPCTxxx ECC384 LeafCA 012110, 012111,
   022110 and 022111, P-384) under `roots/nuvoton-ecc521-rootca.der` (P-521),
   from `https://www.nuvoton.com/security/NTC-TPM-EK-Cert/`, as listed with
   their SHA-1 thumbprints in Nuvoton's "TPM EK Certificate Chain" document,
   revision 2.2. Nuvoton TPM Root CA 0100, found only in `keylime`, is left
-  out, having no vendor source.
+  out, having no vendor source. Nuvoton TPM Root CA 2110 is left out too:
+  its fingerprint could not be confirmed by any source other than the
+  collection it came from (tpm-ca-certificates does not list it, and
+  Nuvoton's own document could not be reached), so an EK certificate it
+  signs comes out `Unknown`.
 
-The roots' SHA-256 are pinned in the unit test
-`every_anchor_is_signed_by_its_vendor_root`'s table. adkos verifies P-256
-and P-384 only, so the signatures of the anchors under a P-521 root are
-checked by the test only as names matching that pinned root.
+The unit test `every_anchor_is_tied_to_a_pinned_root` ties every anchor to
+a pinned file, and none by name alone. The roots' SHA-256 are pinned in its
+`ROOTS` table, and every anchor under a P-256 or P-384 root must verify
+under it. adkos verifies P-256 and P-384 only, so Nuvoton's self-signed
+roots and the anchors under a P-521 root (Nuvoton's LeafCAs and ST's STSAFE
+intermediates) have their own SHA-256 pinned in its `PINNED` table. Every
+pin matches the fingerprint tpm-ca-certificates records for the file
+(`.tpm-roots.yaml`, `.tpm-intermediates.yaml`; SHA-1 for Nuvoton's, which
+is what Nuvoton publishes).
