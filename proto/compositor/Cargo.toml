@@ -1,0 +1,11 @@
+[package]
+name = "adkos-proto-compositor"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A toy compositor to attack the trusted path of docs/capsules.md and to
+# measure input-to-photon, a workspace of its own like loom/.
+[workspace]
+
+[dependencies]
