@@ -152,10 +152,6 @@ fn paths_stay_inside_the_package() {
         let built = build::package(template(), capsule(), &[], &mut files, &mut pieces);
         assert_eq!(built.err(), Some(Error::Path), "{path}");
     }
-    assert!(follows("a", "b"));
-    assert!(!follows("bin/Hello", "bin/hello"));
-    assert!(!follows("bin", "bin/hello"));
-    assert!(!follows("b", "a"));
 }
 
 #[test]
@@ -166,4 +162,117 @@ fn a_package_for_another_capsule_is_refused() {
     let signed = envelope::seal(Kind::Package, &root, &SEED).unwrap();
     let publisher = adkos_sign::public_key(&SEED);
     assert_eq!(check(&signed, &publisher, &pieces).err(), Some(Error::Id));
+}
+
+#[test]
+fn a_case_collision_between_distant_paths_is_refused() {
+    let mut files = vec![
+        File {
+            path: "A",
+            bytes: b"one",
+            exec: false,
+        },
+        File {
+            path: "B",
+            bytes: b"two",
+            exec: false,
+        },
+        File {
+            path: "a",
+            bytes: b"three",
+            exec: true,
+        },
+    ];
+    let (signed, pieces) = sealed(&mut files, &[]);
+    let publisher = adkos_sign::public_key(&SEED);
+    let checked = check(&signed, &publisher, &pieces);
+    assert_eq!(
+        checked.as_ref().err(),
+        Some(&Error::Path),
+        "{:?}",
+        checked
+            .as_ref()
+            .map(|c| c.blobs.iter().map(|b| b.path.0).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_file_and_folder_clash_between_distant_paths_is_refused() {
+    let mut files = vec![
+        File {
+            path: "bin",
+            bytes: b"file",
+            exec: false,
+        },
+        File {
+            path: "bin-x",
+            bytes: b"between",
+            exec: false,
+        },
+        File {
+            path: "bin/hello",
+            bytes: b"\x7fELF hello",
+            exec: true,
+        },
+    ];
+    let (signed, pieces) = sealed(&mut files, &[]);
+    let publisher = adkos_sign::public_key(&SEED);
+    let checked = check(&signed, &publisher, &pieces);
+    assert_eq!(
+        checked.as_ref().err(),
+        Some(&Error::Path),
+        "{:?}",
+        checked
+            .as_ref()
+            .map(|c| c.blobs.iter().map(|b| b.path.0).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_file_and_folder_clash_differing_in_case_is_refused() {
+    let mut files = vec![
+        File {
+            path: "BIN",
+            bytes: b"file",
+            exec: false,
+        },
+        File {
+            path: "bin/hello",
+            bytes: b"\x7fELF hello",
+            exec: true,
+        },
+    ];
+    let (signed, pieces) = sealed(&mut files, &[]);
+    let publisher = adkos_sign::public_key(&SEED);
+    let checked = check(&signed, &publisher, &pieces);
+    assert_eq!(
+        checked.as_ref().err(),
+        Some(&Error::Path),
+        "{:?}",
+        checked
+            .as_ref()
+            .map(|c| c.blobs.iter().map(|b| b.path.0).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn an_entry_outside_the_package_or_not_a_program_is_refused() {
+    for entry in [
+        "../../system/bin/shell",
+        "share/greeting.txt",
+        "bin/missing",
+    ] {
+        let capsule =
+            capsule().with_runtime(Runtime::Native(Native::default().with_entry(Text(entry))));
+        let mut pieces = Pieces::default();
+        let root = build::package(template(), capsule, &[], &mut hello(), &mut pieces).unwrap();
+        let signed = envelope::seal(Kind::Package, &root, &SEED).unwrap();
+        let publisher = adkos_sign::public_key(&SEED);
+        let checked = check(&signed, &publisher, &pieces);
+        assert!(
+            checked.is_err(),
+            "entry {entry:?} passed as {:?}",
+            checked.map(|c| c.capsule.runtime)
+        );
+    }
 }

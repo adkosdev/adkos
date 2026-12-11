@@ -3404,7 +3404,8 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
     assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);
     let node = size_of::<Message>() + 2 * size_of::<usize>();
-    assert!((MAX_MESSAGE + 2 * node) as u64 <= MESSAGE_BYTES);
+    let in_flight = MAX_HANDLES * (slot + size_of::<Option<Channel>>());
+    assert!((MAX_MESSAGE + 2 * node + in_flight) as u64 <= MESSAGE_BYTES);
     assert!(2 * size_of::<Process>() as u64 + MAX_MAPPINGS as u64 * 64 <= 16 << 10);
     let quota = Quota {
         pages: 0,
@@ -3556,9 +3557,9 @@ fn kernel_pages_count_every_quota_and_round_up() {
     };
     assert_eq!(pages(0, 0, 0), 28);
     assert_eq!(pages(1, 0, 0), 29);
-    assert_eq!(pages(0, 2, 0), 31);
+    assert_eq!(pages(0, 2, 0), 32);
     assert_eq!(pages(0, 0, 3), 112);
-    assert_eq!(pages(5, 3, 2), 89);
+    assert_eq!(pages(5, 3, 2), 90);
 }
 
 #[test]
@@ -3818,5 +3819,63 @@ fn a_receiver_without_room_keeps_the_message_or_discards_it() {
     assert_eq!(
         call(&mut system, &mut user, B, call::DISCARD, [0, 0, 0, 0]),
         Error::WouldBlock.code()
+    );
+}
+
+/// Attack: a process with a quota of 17 handles and 64 messages parks 16
+/// fresh channel ends in each of its 64 messages, keeping more kernel heap
+/// alive than `kernel_pages` sets aside for that quota.
+#[test]
+#[expect(clippy::cast_possible_truncation, reason = "a host test on 64-bit")]
+fn many_handles_in_flight_stay_inside_the_kernel_pages_of_the_quota() {
+    const C: u32 = 9;
+    let quota = Quota {
+        pages: UNBOUNDED,
+        handles: 17,
+        messages: 64,
+        programs: 0,
+    };
+    let (mut system, mut user) = connected();
+    assert!(system.create(C, quota));
+    let [c, receiver_end] = system.channel();
+    assert_eq!(
+        system.grant(C, c, Rights::READ.with(Rights::WRITE)),
+        Some(0)
+    );
+    assert!(system.grant(B, receiver_end, Rights::READ).is_some());
+    let channels_before = system.live().1;
+    let mut sent = 0;
+    for _ in 0..64 {
+        let mut listed = Vec::new();
+        for _ in 0..8 {
+            let pair = call(&mut system, &mut user, C, call::CHANNEL, [0; 4]);
+            listed.push(pair & 0xffff_ffff);
+            listed.push(pair >> 32);
+        }
+        store(&mut user, LISTED, &listed);
+        let sizes = 1 | (MAX_HANDLES as u64) << 32;
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                C,
+                call::SEND_MANY,
+                [0, 0x2000, sizes, LISTED]
+            ),
+            1
+        );
+        sent += 1;
+    }
+    let channels = system.live().1 - channels_before;
+    let in_flight = sent * MAX_HANDLES;
+    let node = size_of::<Message>() + 2 * size_of::<usize>();
+    let entry = size_of::<Option<handles::Entry<Object>>>();
+    let share = size_of::<Option<Channel>>();
+    let kept = sent * (MAX_MESSAGE + node) + in_flight * entry + channels * share;
+    let budget = kernel_pages(quota) as usize * 4096 - (quota.programs as usize + 1) * (112 << 10);
+    assert!(
+        kept <= budget,
+        "{channels} channels and {in_flight} handles in flight keep {kept} bytes, \
+         the quota sets aside {budget}"
     );
 }

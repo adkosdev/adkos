@@ -67,12 +67,25 @@ fn keygen(dir: &Path) -> Result {
     let mut seed = [0; adkos_sign::SEED];
     fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
     fs::create_dir_all(dir)?;
-    fs::write(dir.join("publisher.seed"), seed)?;
+    write_secret(&dir.join("publisher.seed"), &seed)?;
     fs::write(dir.join("publisher.public"), adkos_sign::public_key(&seed))?;
     println!(
         "key id {}",
         hex(&envelope::key_id(&adkos_sign::public_key(&seed)))
     );
+    Ok(())
+}
+
+/// Writes a new file only its owner can read, never over an existing one.
+fn write_secret(path: &Path, bytes: &[u8]) -> Result {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
     Ok(())
 }
 
@@ -189,4 +202,21 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn keygen_keeps_the_seed_to_its_owner() {
+        let dir = std::env::temp_dir().join(format!("adkos-keygen-{}", std::process::id()));
+        super::keygen(&dir).unwrap();
+        let mode = std::fs::metadata(dir.join("publisher.seed"))
+            .unwrap()
+            .permissions()
+            .mode();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mode & 0o077, 0, "publisher.seed has mode {mode:o}");
+    }
 }

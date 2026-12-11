@@ -35,8 +35,11 @@ pub(crate) const FIRST_LAUNCHED: u32 = 100;
 const HANDLE_BYTES: u64 = 768;
 /// Kernel heap bytes that one queued message takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
-/// its place in an inbox.
-const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
+/// its place in an inbox, and every handle it can carry: its slot and the
+/// channel record it can keep alive while no table holds it.
+const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64
+    + 256
+    + MAX_HANDLES as u64 * (size_of::<Option<Handle>>() + size_of::<Option<Channel>>()) as u64;
 /// Kernel bytes that one process takes at most: its records and its 96 KiB
 /// kernel stack (384 KiB under KASAN, whose test builds may run short).
 const PROCESS_BYTES: u64 = 112 << 10;

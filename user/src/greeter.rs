@@ -129,6 +129,7 @@ pub fn hello(channel: u64) -> Result<u32, Error> {
     };
     send(channel, header(Kind::Request, HELLO, 1), &range, 0)?;
     let received = Received::wait(channel)?;
+    received.close_handles();
     let (answer, body, _) = received.parts()?;
     match reply::<Welcome>(&answer, body, &[], 0) {
         Ok(Ok(Welcome { level })) if answer.method == HELLO => Ok(level),

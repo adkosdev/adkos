@@ -7,10 +7,12 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeSet;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_proto::capsule::{Capsule, Need, NeedIndex, NeedPage, Offers};
-use adkos_proto::package::{BLOBS_PER_PAGE, Blob, BlobIndex, BlobPage, Package};
+use adkos_proto::capsule::{Capsule, Need, NeedIndex, NeedPage, Offers, Runtime};
+use adkos_proto::package::{BLOBS_PER_PAGE, Blob, BlobIndex, BlobPage, Mode, Package};
 use adkos_wire::{MAX_BODY, Ref, Wire, decode, encode};
 
 pub mod build;
@@ -75,6 +77,9 @@ pub fn check<'a>(
     let offers: Offers<'a> = record(store, &capsule.offers, package.level)?;
     adkos_capsule::check_offers(&offers, package.level).map_err(Error::Capsule)?;
     let blobs = blobs(store, &package)?;
+    if !runs_from_the_package(&capsule.runtime, &blobs) {
+        return Err(Error::Path);
+    }
     for blob in &blobs {
         fetch(store, &blob.sha512.0)
             .ok()
@@ -126,6 +131,7 @@ fn blobs<'a>(store: &'a impl Store, package: &Package<'a>) -> Result<Vec<Blob<'a
         return Err(Error::Pages);
     }
     let mut blobs: Vec<Blob<'a>> = Vec::new();
+    let mut paths = Paths::default();
     for (number, at) in pages.iter().enumerate() {
         let page: BlobPage<'a> = record(store, at, package.level)?;
         let last = number.saturating_add(1) == pages.len();
@@ -134,11 +140,10 @@ fn blobs<'a>(store: &'a impl Store, package: &Package<'a>) -> Result<Vec<Blob<'a
             return Err(Error::Pages);
         }
         for blob in page.blobs.as_slice() {
-            if !safe_path(blob.path.0)
-                || blobs
-                    .last()
-                    .is_some_and(|before| !follows(before.path.0, blob.path.0))
-            {
+            let ordered = blobs
+                .last()
+                .is_none_or(|before| before.path.0 < blob.path.0);
+            if !safe_path(blob.path.0) || !ordered || !paths.add(blob.path.0) {
                 return Err(Error::Path);
             }
             blobs.push(*blob);
@@ -161,17 +166,47 @@ pub fn safe_path(path: &str) -> bool {
     })
 }
 
-/// Whether `next` comes after `before` in byte order, differs from it in
-/// more than letter case, and neither is a folder of the other.
-fn follows(before: &str, next: &str) -> bool {
-    let folder = |path: &str, of: &str| {
-        of.strip_prefix(path)
-            .is_some_and(|rest| rest.starts_with('/'))
+/// The files of a package and the folders they make, with ASCII letters
+/// folded to lower case, so that no two files differ only in case and no
+/// file has the name of a folder, wherever they sort.
+#[derive(Debug, Default)]
+struct Paths {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+impl Paths {
+    /// Adds a file; false if it clashes with one already added.
+    fn add(&mut self, path: &str) -> bool {
+        let path = path.to_ascii_lowercase();
+        if self.files.contains(&path) || self.folders.contains(&path) {
+            return false;
+        }
+        let folders = path
+            .match_indices('/')
+            .map(|(at, _)| path.get(..at).unwrap_or_default());
+        for folder in folders {
+            if self.files.contains(folder) {
+                return false;
+            }
+            self.folders.insert(String::from(folder));
+        }
+        self.files.insert(path)
+    }
+}
+
+/// Whether the program the runtime starts is a file of the package: an
+/// executable one for native code and WebAssembly, any file for a disk image.
+fn runs_from_the_package(runtime: &Runtime<'_>, blobs: &[Blob<'_>]) -> bool {
+    let (path, exec) = match runtime {
+        Runtime::Native(native) => (native.entry.0, true),
+        Runtime::Wasm(wasm) => (wasm.entry.0, true),
+        Runtime::Vm(guest) => (guest.image.0, false),
+        _ => return false,
     };
-    before < next
-        && !before.eq_ignore_ascii_case(next)
-        && !folder(before, next)
-        && !folder(next, before)
+    blobs
+        .iter()
+        .any(|blob| blob.path.0 == path && (!exec || blob.mode.contains(Mode::EXEC)))
 }
 
 /// Encodes `value` as a record and gives its bytes.
