@@ -78,6 +78,18 @@ const NOT_HELD: Failure = "release index not held";
 const NOT_GENUINE: Failure = "tpm not genuine";
 /// The TPM refused to create its endorsement key, or answered another one.
 const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
+/// Why the machine secret is withheld after the disk opened: an update
+/// raised the values the loader enforces, and the TPM's release index could
+/// not be raised to them.
+/// No account opens under a release whose values the TPM does not hold, so
+/// a device on the TPM bus that fails every raise cannot keep the updated
+/// release running while the index lets the release before it open. The
+/// header stays sealed to both values, so the next boot tries again.
+const NOT_RAISED: Failure = "release not raised";
+/// The loader enforced values below those the release index holds, which
+/// it refuses unless a device on the TPM bus forged its unauthenticated
+/// read of the index.
+const BELOW_INDEX: Failure = "release below index";
 const SECRET: usize = 32;
 /// How long a TPM may take to make an RSA key: tens of seconds on many.
 const KEY_PATIENCE: u64 = 300_000;
@@ -1235,6 +1247,9 @@ struct Raise {
     values: (u64, u64),
 }
 
+/// A volume header sealed again for a raise, and the raise it waits for.
+type RaisedHeader = (Vec<u8>, Option<Raise>);
+
 struct Service {
     files: Files,
     tpm: Option<Tpm>,
@@ -1252,6 +1267,10 @@ struct Service {
     /// The release index's writer and the values to raise it to once the
     /// volume is mounted, after the header sealed to them was answered.
     raise: Option<Raise>,
+    /// Set when this boot opened the volume under release values the TPM's
+    /// index lags and that no raise will bring up to the loader's, so the
+    /// machine secret is withheld (see [`NOT_RAISED`]).
+    release_lags: bool,
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
     disk_attempts: (u32, u64),
@@ -1327,6 +1346,10 @@ impl Service {
     fn finish(&mut self, disk: Disk, machine: Result<[u8; SECRET], Failure>) {
         self.disk = disk;
         self.machine = machine;
+        self.raise_pending();
+        if core::mem::take(&mut self.release_lags) {
+            self.machine = Err(NOT_RAISED);
+        }
         let mut line = Text::<96>::new();
         let _ = match self.machine {
             Ok(_) => write!(
@@ -1397,8 +1420,29 @@ impl Service {
         WriterKey::new(writer, blob, self.pinned.as_ref()).ok_or("not the release writer")
     }
 
-    /// Takes the Secure Boot key the volume header names, raises the
-    /// release index with it when an update asks, checks that this TPM
+    /// Raises the release index to the values an update asks for, with the
+    /// writer the open volume's header names; when the raise fails, the
+    /// machine secret is withheld (see [`NOT_RAISED`]).
+    fn raise_pending(&mut self) {
+        let Some(Raise { writer, values }) = self.raise.take() else {
+            return;
+        };
+        if self.machine.is_err() {
+            return;
+        }
+        let raised = match (self.writer_key(), &mut self.tpm, self.signing_auth) {
+            (Ok(key), Some(tpm), Some(auth)) if key.name == writer => {
+                tpm.raise_release(&key, &auth, values, true)
+            }
+            (Ok(_), Some(_), Some(_)) => Err("not the release writer"),
+            (Err(failure), ..) => Err(failure),
+            _ => Err("no signing key"),
+        };
+        report_raise(raised, values);
+        self.release_lags |= raised.is_err();
+    }
+
+    /// Takes the Secure Boot key the volume header names, checks that this TPM
     /// holds or loads it, makes its certificate when it has none yet, and
     /// tells the console a fingerprint of the key. Its auth value is
     /// derived from the volume key, which a reseal keeps, so the key
@@ -1416,14 +1460,6 @@ impl Service {
         else {
             return None;
         };
-        if let Some(Raise { writer, values }) = self.raise.take() {
-            let raised = match &key {
-                Ok(key) if key.name == writer => tpm.raise_release(key, &auth, values, true),
-                Ok(_) => Err("not the release writer"),
-                Err(failure) => Err(*failure),
-            };
-            report_raise(raised, values);
-        }
         let prepared = key.and_then(|key| {
             let modulus = tpm.writer_modulus(&key)?;
             certify(&self.files, tpm, (&key, &auth), modulus)?;
@@ -2002,6 +2038,8 @@ impl Service {
     fn open_volume(&mut self, locked: &Locked, key: &Key, auth: &[u8]) -> Result<Answer, Failure> {
         self.derive_keys(key);
         let raised = self.raised_header(locked, key, auth);
+        self.release_lags = raised.is_err();
+        let raised = raised.ok().flatten();
         let header = raised.as_ref().map_or(&locked.header, |(header, _)| header);
         let epoch = match (&mut self.tpm, &locked.machine, &self.pinned) {
             (Some(tpm), Ok(_), Some(pinned)) => tpm.epoch(pinned),
@@ -2045,36 +2083,39 @@ impl Service {
     /// the index is raised, so the previous release reads the header again.
     /// A power loss before the index is raised leaves a seal the next boot
     /// still opens (see [TPM hardening](../../../docs/tpm.md#rollback)).
+    /// Answers the failure when a raise may be needed and could not be
+    /// prepared, so the caller withholds the machine secret.
     fn raised_header(
         &mut self,
         locked: &Locked,
         key: &Key,
         auth: &[u8],
-    ) -> Option<(Vec<u8>, Option<Raise>)> {
-        let machine = locked
-            .machine
-            .as_ref()
-            .ok()
-            .filter(|_| self.pinned.is_some())?;
-        let (_, sealed, slot_header) = slots::unpack(&locked.header)?;
-        let writer = slots::authentic_writer(slot_header, key)?;
-        let tpm = self.tpm.as_mut()?;
-        let format = adkos_tpm::unpin(sealed)?.format;
+    ) -> Result<Option<RaisedHeader>, Failure> {
+        let (Ok(machine), Some(_), Some(tpm)) = (&locked.machine, &self.pinned, &mut self.tpm)
+        else {
+            return Ok(None);
+        };
+        let (_, sealed, slot_header) = slots::unpack(&locked.header).ok_or("tampered")?;
+        let writer = slots::authentic_writer(slot_header, key).ok_or("tampered")?;
+        let unpinned = adkos_tpm::unpin(sealed).ok_or("tampered")?;
+        let format = unpinned.format;
         let pinned = Pinned::of(sealed);
         let read = tpm
-            .release_values()
+            .writer_release(sealed, writer)
+            .or_else(|failure| match failure {
+                NOT_HELD => Err(failure),
+                _ => tpm.writer_release(sealed, writer),
+            })
             .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
-        let (index, loader) = match read {
-            Ok(read) => read,
-            Err(failure) => {
-                report_kept(failure);
-                return None;
-            }
-        };
+        let (index, loader) = read.inspect_err(|failure| report_kept(failure))?;
+        if loader.0 < index.0 || loader.1 < index.1 {
+            report_kept(BELOW_INDEX);
+            return Err(BELOW_INDEX);
+        }
         let values = (index.0.max(loader.0), index.1.max(loader.1));
         let raised = (values != index).then_some(values);
         if raised.is_none() && format == Format::Release {
-            return None;
+            return Ok(None);
         }
         let release = adkos_tpm::Requirement {
             writer,
@@ -2085,19 +2126,25 @@ impl Service {
             .sealable()
             .and_then(|boot| same_mode(boot, recorded))
             .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised, pinned.as_ref()));
-        let sealed = match sealed {
-            Ok(sealed) => sealed,
+        let header = sealed.and_then(|sealed| {
+            slots::pack(Sealer::Tpm2, &sealed, slot_header).ok_or("header too large")
+        });
+        let header = match header {
+            Ok(header) => header,
             Err(failure) => {
                 report_kept(failure);
-                return None;
+                return if raised.is_some() {
+                    Err(failure)
+                } else {
+                    Ok(None)
+                };
             }
         };
-        let header = slots::pack(Sealer::Tpm2, &sealed, slot_header)?;
         let raise = raised.map(|values| Raise {
             writer: Vec::from(writer),
             values,
         });
-        Some((header, raise))
+        Ok(Some((header, raise)))
     }
 
     /// Leaves the disk closed for good after `failure`.
@@ -2169,6 +2216,9 @@ impl Service {
                 .map(|kept| (kept, Pinned::of(old.sealed))),
             None => None,
         };
+        if let Some((kept, _)) = &kept {
+            self.release_lags = loader_release() != Some(kept.values);
+        }
         let (writer, proved) = match kept {
             Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
             None => self
@@ -3229,6 +3279,7 @@ fn main(tpm: u64) -> u64 {
         signing_auth: None,
         staging_key: None,
         raise: None,
+        release_lags: false,
         disk: Disk::Failed,
         disk_attempts: (0, 0),
         unlocked: Vec::new(),
