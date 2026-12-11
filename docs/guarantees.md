@@ -500,6 +500,9 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - A recovery key resets the password and binds the account to a new machine
   secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
+- The account's password replaces a lost recovery key, a wrong password is
+  refused, and the old key then recovers nothing:
+  `xtask/src/scenarios.rs::renews_the_recovery_key`.
 - A changed PCR 7 seals the disk again only on a boot under exactly the
   keys enrolment staged, as the first after enrolment is, with the same
   loader in PCR 4 and an event log the TPM's PCR 7 vouches for, read

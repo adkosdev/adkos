@@ -623,7 +623,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

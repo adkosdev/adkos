@@ -2328,7 +2328,7 @@ impl Service {
         }
         let machine = match (self.bound_to(name, machine)?, record) {
             (Some(false), "key" | "pending") => return Err("tpm changed"),
-            (Some(_), "recovery") => &[][..],
+            (bound, "recovery") => recovery_tie(bound, machine),
             _ => machine,
         };
         let context = wrap_context(name, record);
@@ -2671,6 +2671,13 @@ impl Service {
                 self.rewrap(name, change.new.0, &machine, &key, "key")?;
                 Ok(Answer::Done)
             }
+            Request::RenewRecovery(renew) => {
+                let key = self.check(name, renew.password.0, &machine, "key")?;
+                let code = self.new_code()?;
+                let tie = recovery_tie(self.bound_to(name, &machine)?, &machine);
+                self.rewrap(name, &code, tie, &key, "recovery")?;
+                Ok(Answer::Renewed(code))
+            }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
                 let key = self.check(name, recover.code.0, &machine, "recovery")?;
                 self.room_to_unlock(name)?;
@@ -2813,6 +2820,7 @@ enum Answer {
         account: String,
     },
     Resealed(String),
+    Renewed(String),
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
@@ -2893,9 +2901,17 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
         | Request::Unlock(account::UnlockRequest { name, .. })
         | Request::Password(account::PasswordRequest { name, .. })
         | Request::Remove(account::RemoveRequest { name, .. })
-        | Request::Recover(account::RecoverRequest { name, .. }) => name.0,
+        | Request::Recover(account::RecoverRequest { name, .. })
+        | Request::RenewRecovery(account::RenewRecoveryRequest { name, .. }) => name.0,
         _ => "",
     }
+}
+
+/// The machine secret a `recovery` record is wrapped with: none for an
+/// account that records its machine (see `bound_to`), so the code outlives a
+/// TPM change, and `machine` for an older account that does not.
+fn recovery_tie(bound: Option<bool>, machine: &[u8]) -> &[u8] {
+    if bound.is_some() { &[] } else { machine }
 }
 
 /// The code the shell gets for a failure; the detailed reason stays here.
@@ -3431,6 +3447,11 @@ fn reply(
         }
         Ok(Answer::Resealed(secret)) => {
             let response = account::ResealResponse::default().with_secret(wire::Text(secret));
+            protocol::answer(channel, request, Ok(&response), level)
+        }
+        Ok(Answer::Renewed(code)) => {
+            let response =
+                account::RenewRecoveryResponse::default().with_recovery(wire::Text(code));
             protocol::answer(channel, request, Ok(&response), level)
         }
         Err(failure) => return fail(channel, request, code(failure).value()),

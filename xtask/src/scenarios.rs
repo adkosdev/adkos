@@ -1708,8 +1708,8 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
 }
 
 /// Bob's first unlock: a wrong code is refused, and the right one lets him
-/// set his own password and shows him his recovery key.
-fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
+/// set his own password and shows him his recovery key, and answers that key.
+fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial(&format!(
         "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
@@ -1722,7 +1722,33 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    shown_code(session, &says("recovery key "), 49).map(drop)
+    shown_code(session, &says("recovery key "), 49)
+}
+
+/// Bob replaces his recovery key `old` with his password: a wrong password
+/// is refused, and afterwards only the new key recovers the account.
+fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(
+        "do /user/bob new-recovery\rbobpass3\rdo /user/bob new-recovery\rbobpass1\r",
+    )?;
+    for line in [
+        "to replace the recovery key of bob, their password:",
+        "error: wrong password",
+        "new recovery key for bob, the old one no longer works",
+    ] {
+        session.expect(&says(line))?;
+    }
+    let new = shown_code(session, &says("recovery key "), 49)?;
+    if new == old {
+        return Err("the recovery key was not replaced".into());
+    }
+    session.type_serial(&format!(
+        "do /user/bob recover\r{old}\rbobpass3\rbobpass3\rdo /user/bob recover\r{new}\rbobpass1\rbobpass1\r"
+    ))?;
+    session.expect(&says("error: wrong password"))?;
+    session.expect(&says("recovered bob"))?;
+    Ok(())
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -1816,6 +1842,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "swordfish",
         "bobpass1",
         "bobpass2",
+        "bobpass3",
         "panic",
     ] {
         session.reject(secret)?;
@@ -1855,7 +1882,8 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
-    claims_a_new_account(session, &first)?;
+    let recovery = claims_a_new_account(session, &first)?;
+    renews_the_recovery_key(session, &recovery)?;
     session.type_serial(
         "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
     )?;
