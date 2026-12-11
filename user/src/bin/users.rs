@@ -2060,6 +2060,7 @@ impl Service {
         let writer = slots::authentic_writer(slot_header, key)?;
         let tpm = self.tpm.as_mut()?;
         let format = adkos_tpm::unpin(sealed)?.format;
+        let pinned = Pinned::of(sealed);
         let read = tpm
             .release_values()
             .and_then(|index| Ok((index, loader_release().ok_or("release unknown")?)));
@@ -2083,7 +2084,7 @@ impl Service {
         let sealed = tpm
             .sealable()
             .and_then(|boot| same_mode(boot, recorded))
-            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised, None));
+            .and_then(|boot| tpm.seal(machine, auth, &boot, release, raised, pinned.as_ref()));
         let sealed = match sealed {
             Ok(sealed) => sealed,
             Err(failure) => {
@@ -2163,11 +2164,13 @@ impl Service {
         };
         let boot = tpm.sealable()?;
         let kept = match old {
-            Some(old) => self.kept_writer(&old)?,
+            Some(old) => self
+                .kept_writer(&old)?
+                .map(|kept| (kept, Pinned::of(old.sealed))),
             None => None,
         };
         let (writer, proved) = match kept {
-            Some(kept) => (kept, None),
+            Some((kept, pinned)) => (kept, Some(pinned.ok_or(NOT_HELD)?)),
             None => self
                 .proved_writer(boot.hash)
                 .map(|(writer, proved)| (writer, Some(proved)))?,
