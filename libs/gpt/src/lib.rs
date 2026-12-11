@@ -166,6 +166,24 @@ impl Header {
         Some(())
     }
 
+    /// This header's `block` moved to `current`, pointing to `alternate`
+    /// and to entries at `entries`, with everything else kept.
+    fn moved(
+        &self,
+        block: &[u8; BLOCK],
+        current: u64,
+        alternate: u64,
+        entries: u64,
+    ) -> [u8; BLOCK] {
+        let mut moved = *block;
+        moved[24..32].copy_from_slice(&current.to_le_bytes());
+        moved[32..40].copy_from_slice(&alternate.to_le_bytes());
+        moved[72..80].copy_from_slice(&entries.to_le_bytes());
+        let crc = header_crc(&moved, self.size as usize);
+        moved[16..20].copy_from_slice(&crc.to_le_bytes());
+        moved
+    }
+
     fn reseal(&mut self, block: &mut [u8; BLOCK], entries: &[u8]) {
         self.entries_crc = crc32(entries);
         block[88..92].copy_from_slice(&self.entries_crc.to_le_bytes());
@@ -351,11 +369,10 @@ impl<'a> Table<'a> {
         {
             copies[1] = None;
         }
-        if let [Some(first), Some(second)] = &mut copies
+        if let [Some(first), Some(second)] = &copies
             && first.entries != second.entries
         {
-            second.entries.copy_from_slice(first.entries);
-            second.header.reseal(&mut second.block, second.entries);
+            copies[1] = None;
         }
         (copies[0].is_some() || copies[1].is_some()).then_some(Self { copies })
     }
@@ -407,76 +424,76 @@ impl<'a> Table<'a> {
 
     /// Sets the attributes of partition `index` in both copies, one copy at
     /// a time with a flush after each, so a power cut leaves at least one
-    /// copy whole. A copy that was found damaged is first rebuilt, with the
-    /// change, from the other, when the disk takes it. Answers whether the copy read first took the change; when it
-    /// did not, the other copy is left as it was.
+    /// copy whole. When only one copy is whole (the other was invalid, laid
+    /// out differently or held other entries), the other is first rebuilt
+    /// from it, with the change. Answers whether the copy read first took
+    /// the change; when it did not, the other copy is left as it was.
     pub fn set(&mut self, disk: &mut impl Disk, index: usize, attributes: u64) -> bool {
-        if let [Some(only), None] | [None, Some(only)] = &mut self.copies
-            && only
-                .header
-                .set_attributes(&mut only.block, only.entries, index, attributes)
-                .is_some()
-        {
-            let _ = self.repair(disk);
-        }
         let mut written = None;
         for copy in self.copies.iter_mut().flatten() {
             let updated = copy
                 .header
                 .set_attributes(&mut copy.block, copy.entries, index, attributes)
-                .is_some()
-                && write_entry_block(disk, copy, index)
-                && disk.write(copy.header.current, &copy.block)
-                && disk.flush();
+                .is_some();
             written.get_or_insert(updated);
             if !updated {
                 break;
             }
         }
-        written.unwrap_or(false)
+        if written != Some(true) {
+            return false;
+        }
+        let _ = self.repair(disk);
+        let mut copies = self.copies.iter().flatten();
+        let first = copies
+            .next()
+            .is_some_and(|copy| write_change(disk, copy, index));
+        if first {
+            for copy in copies {
+                let _ = write_change(disk, copy, index);
+            }
+        }
+        first
     }
 
-    /// Rewrites a copy found damaged from the one that was read, and flushes,
-    /// so that a later cut while updating the good copy cannot lose both.
+    /// Writes the missing copy whole from the one that is, entries first,
+    /// and flushes, so that a cut while the whole copy is then updated
+    /// cannot lose both. A copy that cannot be written is left missing.
     fn repair(&mut self, disk: &mut impl Disk) -> bool {
-        let [first, second] = &self.copies;
-        let (good, at, alternate) = match (first, second) {
-            (Some(_), Some(_)) | (None, None) => return true,
-            (None, Some(backup)) => (backup, 1, backup.header.current),
-            (Some(primary), None) => (primary, primary.header.alternate, 1),
+        let (good, at, alternate) = match &self.copies {
+            [Some(_), Some(_)] | [None, None] => return true,
+            [None, Some(backup)] => (backup, 1, backup.header.current),
+            [Some(primary), None] => (primary, primary.header.alternate, 1),
         };
-        let entries_at = if at < alternate {
-            2
+        let Some(entries_at) = (if at < alternate {
+            Some(2)
         } else {
-            match good.header.last_usable.checked_add(1) {
-                Some(next) => next,
-                None => return false,
-            }
+            good.header.last_usable.checked_add(1)
+        }) else {
+            return false;
         };
-        let layout = Layout {
-            current: at,
-            alternate,
-            first_usable: good.header.first_usable,
-            last_usable: good.header.last_usable,
-            entries: entries_at,
-            disk: good.block[56..72].try_into().unwrap_or([0; 16]),
-        };
-        let mut block = [0; BLOCK];
+        let block = good.header.moved(&good.block, at, alternate, entries_at);
         let mut whole = [0; BLOCK];
-        seal(&layout, &mut block, good.entries).is_some()
-            && good
-                .entries
-                .chunks(BLOCK)
-                .zip(entries_at..)
-                .all(|(chunk, at)| {
-                    whole.fill(0);
-                    copy_into(&mut whole, chunk);
-                    disk.write(at, &whole)
-                })
+        good.entries
+            .chunks(BLOCK)
+            .zip(entries_at..)
+            .all(|(chunk, at)| {
+                whole.fill(0);
+                copy_into(&mut whole, chunk);
+                disk.write(at, &whole)
+            })
             && disk.flush()
             && disk.write(at, &block)
             && disk.flush()
     }
+}
+
+/// Writes the block of `copy`'s entries that holds entry `index`, then its
+/// header, and flushes.
+fn write_change(disk: &mut impl Disk, copy: &Side<'_>, index: usize) -> bool {
+    write_entry_block(disk, copy, index)
+        && disk.write(copy.header.current, &copy.block)
+        && disk.flush()
 }
 
 /// Writes the block of `copy`'s entries that holds entry `index`.

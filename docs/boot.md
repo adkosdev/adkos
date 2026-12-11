@@ -215,13 +215,13 @@ the table, uses the primary and falls back to the backup. A change goes to
 one copy at a time, only the block of entries it touches and then the header,
 with a flush after each copy, so a power cut leaves at least one copy whole;
 a copy found invalid is first rebuilt from the valid one, with the change,
-and flushed. The host tests cut power at every write and flush of a whole
+its entries before its header, and flushed. The host tests cut power at every write and flush of a whole
 A/B update under a disk whose unflushed writes land in any subset
 (`libs/gpt/src/power_cuts.rs`). A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
 pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
-backup whose layout differs from the primary is ignored, so a write never lands
-outside the table. The usable blocks must also leave room for the protective
+backup whose layout or entries differ from the primary's is treated as
+invalid, so a write never lands outside the table. The usable blocks must also leave room for the protective
 MBR and both copies' tables, so a partition never covers a table even when
 only one copy was read. A slot holds `adkos-slot-2` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the loader length (byte

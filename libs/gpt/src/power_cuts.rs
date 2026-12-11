@@ -3,14 +3,14 @@
 //! A disk with a volatile write cache loses power after a given number of
 //! writes and flushes. Writes since the last flush sit in the cache, and at
 //! the power loss each of them lands or not, as a mask picks; nothing flushed
-//! is lost. The tests walk every cut point with [`masks`] masks each:
+//! is lost. Each block write lands whole or not at all; a torn physical
+//! sector is the adkfs tests' concern. The tests walk every cut point with [`masks`] masks each:
 //! a few by default, and every subset of up to eight cached writes in the
 //! long run (`POWER_CUT_MASKS=256`, `cargo xtask nightly`).
 
 #![expect(
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
-    clippy::doc_markdown,
     reason = "a test model over small disks, where the numbers cannot overflow"
 )]
 
@@ -56,7 +56,7 @@ impl Cached {
                 let mask = self.mask;
                 let cache = core::mem::take(&mut self.cache);
                 for (index, (block, data)) in cache.into_iter().enumerate() {
-                    if mask.rotate_right(u32::try_from(index % 64).unwrap()) & 1 == 1 {
+                    if (mask >> (index % 64)) & 1 == 1 {
                         self.blocks[block] = data;
                     }
                 }
@@ -145,6 +145,11 @@ impl Disk for Loader<'_> {
 /// A disk with a slot table on both ends: slot 0 confirmed with version 1,
 /// slot 1 empty.
 fn installed() -> Cached {
+    installed_at(1)
+}
+
+/// [`installed`], with the empty slot at entry `second`.
+fn installed_at(second: usize) -> Cached {
     let mut entries = vec![0; 128 * 128];
     let old = Slot {
         priority: 1,
@@ -153,7 +158,7 @@ fn installed() -> Cached {
         trying: false,
     };
     entry(&mut entries, 0, SLOT, [1; 16], SLOTS[0], old.attributes(0)).unwrap();
-    entry(&mut entries, 1, SLOT, [2; 16], SLOTS[1], 0).unwrap();
+    entry(&mut entries, second, SLOT, [2; 16], SLOTS[1], 0).unwrap();
     let mut disk = Cached {
         blocks: vec![[0; BLOCK]; usize::try_from(DISK).unwrap()],
         cache: Vec::new(),
@@ -234,8 +239,8 @@ fn image(disk: &mut impl Disk, slot: usize) -> Option<u64> {
     version
 }
 
-/// Installs `version` into the slot not in use, as ACTUALIZACIONES_AB §4.1
-/// step 5 says: take the free slot out of the choice, write, flush, read
+/// Installs `version` into the slot not in use, as an update client would:
+/// take the free slot out of the choice, write, flush, read
 /// back, and only then give it the highest priority and its tries.
 fn install(disk: &mut Cached, version: u64) -> bool {
     let Some(found) = slots(disk) else {
@@ -492,4 +497,155 @@ fn a_cut_while_the_loader_counts_a_try_on_a_damaged_primary_keeps_a_table() {
         "a cut after {lost:?} of {} writes and flushes leaves no valid table",
         probe.ops
     );
+}
+
+/// A disk whose writes to `refused` blocks fail, as a bad sector does.
+struct Refusing<'a> {
+    disk: &'a mut Cached,
+    refused: core::ops::RangeInclusive<u64>,
+}
+
+impl Disk for Refusing<'_> {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        self.disk.read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        !self.refused.contains(&block) && self.disk.write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.disk.flush()
+    }
+
+    fn last_block(&self) -> u64 {
+        self.disk.last_block()
+    }
+}
+
+/// The loader changes the table several times through one loaded `Table`.
+/// With the slots in different entry blocks, a cut that leaves the copies
+/// with different entries, and a second cut during the next boot's changes,
+/// still leave a whole copy.
+#[test]
+fn two_cuts_with_slots_in_different_entry_blocks_keep_a_table() {
+    let second = BLOCK / 128;
+    let trial = Slot {
+        priority: 2,
+        tries: 3,
+        successful: false,
+        trying: false,
+    };
+    let boot = |disk: &mut Cached| {
+        let mut buffer = vec![0; TABLE_BUFFER];
+        let Some(mut table) = Table::load(disk, &mut buffer) else {
+            return;
+        };
+        for (index, bit) in [(0, 49), (second, 52)] {
+            let attributes = table.partition(index).unwrap().attributes ^ (1 << bit);
+            table.set(disk, index, attributes);
+        }
+    };
+    let base = installed_at(second);
+    let mut probe = base.clone();
+    probe.ops = 0;
+    set(&mut probe, second, trial);
+    let mut lost = Vec::new();
+    for first_cut in 0..=probe.ops {
+        let mut cut_once = base.clone();
+        cut_once.ops_left = Some(first_cut);
+        cut_once.mask = u64::MAX;
+        set(&mut cut_once, second, trial);
+        cut_once.restore();
+        let mut probe = cut_once.clone();
+        probe.ops = 0;
+        boot(&mut probe);
+        for second_cut in 0..=probe.ops {
+            for mask in [0, u64::MAX] {
+                let mut disk = cut_once.clone();
+                disk.ops_left = Some(second_cut);
+                disk.mask = mask;
+                boot(&mut disk);
+                disk.restore();
+                let mut buffer = vec![0; TABLE_BUFFER];
+                if Table::load(&mut disk, &mut buffer).is_none() {
+                    lost.push((first_cut, second_cut, mask));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "no valid table after {lost:?}");
+}
+
+/// A copy rebuilt from one with 256-byte entries keeps that layout, so the
+/// table lists the same partitions before and after.
+#[test]
+fn a_rebuilt_copy_keeps_entries_of_256_bytes() {
+    let mut disk = installed();
+    let last = DISK - 1;
+    let mut entries = vec![0; 64 * 256];
+    entry(&mut entries, 0, SLOT, [1; 16], SLOTS[0], 0).unwrap();
+    entry(&mut entries, 1, SLOT, [7; 16], SLOTS[1], 0).unwrap();
+    let wide: Vec<u8> = entries
+        .chunks(128)
+        .take(64)
+        .flat_map(|entry| entry.iter().copied().chain([0; 128]))
+        .collect();
+    let at = last - 32;
+    let layout = Layout {
+        current: last,
+        alternate: 1,
+        first_usable: 34,
+        last_usable: DISK - 34,
+        entries: at,
+        disk: [9; 16],
+    };
+    let mut header = [0; BLOCK];
+    seal(&layout, &mut header, &wide).unwrap();
+    header[80..84].copy_from_slice(&64u32.to_le_bytes());
+    header[84..88].copy_from_slice(&256u32.to_le_bytes());
+    let crc = crate::header_crc(&header, 92);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    disk.blocks[usize::try_from(last).unwrap()] = header;
+    for (chunk, block) in wide
+        .chunks(BLOCK)
+        .zip(&mut disk.blocks[usize::try_from(at).unwrap()..])
+    {
+        block.copy_from_slice(chunk);
+    }
+    disk.blocks[1] = [0; BLOCK];
+    let listed = |disk: &mut Cached| {
+        let mut buffer = vec![0; TABLE_BUFFER];
+        let table = Table::load(disk, &mut buffer).unwrap();
+        table.slots().map(|(index, _)| index).collect::<Vec<_>>()
+    };
+    let before = listed(&mut disk);
+    assert_eq!(before, [0, 1]);
+    assert!(set(&mut disk, 0, Slot::from_attributes(0).confirmed()));
+    disk.blocks[usize::try_from(last).unwrap()] = [0; BLOCK];
+    assert_eq!(
+        listed(&mut disk),
+        before,
+        "the rebuilt primary lists other partitions"
+    );
+}
+
+/// A damaged copy that cannot be rewritten, as on a bad sector, does not
+/// stop a change to the whole copy, and the table still loads.
+#[test]
+fn a_copy_that_cannot_be_rebuilt_leaves_the_other_changed() {
+    let mut disk = installed();
+    disk.blocks[1][88] ^= 1;
+    let confirmed = Slot {
+        priority: 2,
+        tries: 0,
+        successful: true,
+        trying: false,
+    };
+    let mut refusing = Refusing {
+        disk: &mut disk,
+        refused: 1..=33,
+    };
+    assert!(set(&mut refusing, 1, confirmed));
+    assert_eq!(slots(&mut disk).unwrap()[1], confirmed);
 }
