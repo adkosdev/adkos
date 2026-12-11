@@ -1,0 +1,169 @@
+extern crate std;
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use adkos_proto::capsule::{
+    Capsule, Kind as CapsuleKind, Lifecycle, Native, Need, ProtocolRef, Restart, Runtime, Start,
+};
+use adkos_proto::package::{Arch, Package, Version};
+use adkos_wire::Text;
+
+use super::build::{self, File, Pieces};
+use super::*;
+
+const SEED: [u8; adkos_sign::SEED] = [7; adkos_sign::SEED];
+const OTHER: [u8; adkos_sign::SEED] = [9; adkos_sign::SEED];
+const ID: &str = "dev.adkos.example.hello";
+
+fn capsule() -> Capsule<'static> {
+    Capsule::default()
+        .with_id(Text(ID))
+        .with_kind(CapsuleKind::App)
+        .with_runtime(Runtime::Native(
+            Native::default().with_entry(Text("bin/hello")),
+        ))
+        .with_min_level(0)
+        .with_target_level(0)
+        .with_lifecycle(
+            Lifecycle::default()
+                .with_start(Start::Persistent)
+                .with_restart(
+                    Restart::default()
+                        .with_max(3)
+                        .with_window_ms(60_000)
+                        .with_backoff_ms(100)
+                        .with_backoff_max_ms(5_000),
+                ),
+        )
+}
+
+fn template() -> Package<'static> {
+    Package::default()
+        .with_id(Text(ID))
+        .with_version(Version::default().with_minor(1))
+        .with_build(1)
+        .with_arch(Arch::X8664)
+}
+
+fn sealed(files: &mut [File<'_>], needs: &[Need<'_>]) -> (Vec<u8>, Pieces) {
+    let mut pieces = Pieces::default();
+    let root = build::package(template(), capsule(), needs, files, &mut pieces).unwrap();
+    (envelope::seal(Kind::Package, &root, &SEED).unwrap(), pieces)
+}
+
+fn hello() -> Vec<File<'static>> {
+    vec![
+        File {
+            path: "bin/hello",
+            bytes: b"\x7fELF hello",
+            exec: true,
+        },
+        File {
+            path: "share/greeting.txt",
+            bytes: b"hola",
+            exec: false,
+        },
+    ]
+}
+
+#[test]
+fn a_sealed_package_checks_and_lists_its_files_and_needs() {
+    let need = Need::default()
+        .with_protocol(ProtocolRef::System(5))
+        .with_rights(2);
+    let (signed, pieces) = sealed(&mut hello(), &[need]);
+    let publisher = adkos_sign::public_key(&SEED);
+    let checked = check(&signed, &publisher, &pieces).unwrap();
+    assert_eq!(checked.package.id.0, ID);
+    assert_eq!(checked.capsule.id.0, ID);
+    assert_eq!(checked.needs, [need]);
+    let paths: Vec<_> = checked.blobs.iter().map(|blob| blob.path.0).collect();
+    assert_eq!(paths, ["bin/hello", "share/greeting.txt"]);
+}
+
+#[test]
+fn another_key_a_flipped_byte_or_a_missing_file_is_refused() {
+    let (signed, pieces) = sealed(&mut hello(), &[]);
+    let publisher = adkos_sign::public_key(&SEED);
+    assert_eq!(
+        check(&signed, &adkos_sign::public_key(&OTHER), &pieces).err(),
+        Some(Error::Envelope)
+    );
+    for at in [20, signed.len() / 2, signed.len() - 1] {
+        let mut flipped = signed.clone();
+        flipped[at] ^= 1;
+        assert_eq!(
+            check(&flipped, &publisher, &pieces).err(),
+            Some(Error::Envelope),
+            "byte {at}"
+        );
+    }
+    let mut longer = signed.clone();
+    longer.push(0);
+    assert_eq!(
+        check(&longer, &publisher, &pieces).err(),
+        Some(Error::Envelope)
+    );
+    let elf = adkos_sign::sha512(b"\x7fELF hello");
+    let mut tampered = Pieces(pieces.0.clone());
+    tampered.0.insert(elf, b"\x7fELF evil!".to_vec());
+    assert_eq!(
+        check(&signed, &publisher, &tampered).err(),
+        Some(Error::Missing)
+    );
+    tampered.0.remove(&elf);
+    assert_eq!(
+        check(&signed, &publisher, &tampered).err(),
+        Some(Error::Missing)
+    );
+}
+
+#[test]
+fn a_package_signature_never_passes_as_a_profile() {
+    let (signed, _) = sealed(&mut hello(), &[]);
+    let publisher = adkos_sign::public_key(&SEED);
+    let mut profile = signed.clone();
+    profile[14] = Kind::Profile as u8;
+    assert_eq!(envelope::open(&profile, Kind::Profile, &publisher), None);
+    assert_eq!(envelope::open(&signed, Kind::Profile, &publisher), None);
+}
+
+#[test]
+fn paths_stay_inside_the_package() {
+    for path in [
+        "../etc",
+        "a/../b",
+        "/abs",
+        "a//b",
+        "./a",
+        "a/",
+        "",
+        "dir/cálc",
+        "a b",
+    ] {
+        assert!(!safe_path(path), "{path}");
+        let mut files = [File {
+            path,
+            bytes: b"x",
+            exec: false,
+        }];
+        let mut pieces = Pieces::default();
+        let built = build::package(template(), capsule(), &[], &mut files, &mut pieces);
+        assert_eq!(built.err(), Some(Error::Path), "{path}");
+    }
+    assert!(follows("a", "b"));
+    assert!(!follows("bin/Hello", "bin/hello"));
+    assert!(!follows("bin", "bin/hello"));
+    assert!(!follows("b", "a"));
+}
+
+#[test]
+fn a_package_for_another_capsule_is_refused() {
+    let mut pieces = Pieces::default();
+    let other = template().with_id(Text("dev.adkos.example.other"));
+    let root = build::package(other, capsule(), &[], &mut hello(), &mut pieces).unwrap();
+    let signed = envelope::seal(Kind::Package, &root, &SEED).unwrap();
+    let publisher = adkos_sign::public_key(&SEED);
+    assert_eq!(check(&signed, &publisher, &pieces).err(), Some(Error::Id));
+}

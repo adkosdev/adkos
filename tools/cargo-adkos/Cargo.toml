@@ -1,0 +1,15 @@
+[package]
+name = "cargo-adkos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adkos-package.workspace = true
+adkos-proto.workspace = true
+adkos-sign.workspace = true
+adkos-wire.workspace = true
+
+[lints]
+workspace = true

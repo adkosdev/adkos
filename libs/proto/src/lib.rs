@@ -15,6 +15,7 @@ pub mod file;
 pub mod input;
 pub mod install;
 pub mod lane;
+pub mod package;
 pub mod power_source;
 pub mod process;
 #[cfg(test)]

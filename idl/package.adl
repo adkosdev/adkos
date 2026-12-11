@@ -1,0 +1,65 @@
+/// Prototype: a package, the signed list of what a capsule is made of
+/// ([capsules](../docs/capsules.md#capsules)). The publisher signs this
+/// record in an `adkos-signed-1` envelope of kind 1; it names the capsule
+/// manifest and every file by their SHA-512, so one signature covers all.
+format package @since(0) {
+    const MAX_ID = 96;
+    const MAX_PATH = 255;
+    const MAX_PRE = 32;
+    const BLOBS_PER_PAGE = 10;
+    const PAGES_PER_INDEX = 8;
+
+    /// The processor a native package runs on; `any` for WebAssembly and data.
+    enum Arch : u16 {
+        any = 1,
+        x86_64 = 2,
+        aarch64 = 3,
+        riscv64 = 4,
+    }
+
+    /// Semantic version, for people; `build` orders versions for updates.
+    struct Version {
+        major: u32;
+        minor: u32;
+        patch: u32;
+        pre: string<MAX_PRE>?;
+    }
+
+    /// Bits of a file.
+    bits Mode : u8 {
+        /// A program the capsule may start.
+        exec = 0x1,
+    }
+
+    /// One file of the package.
+    struct Blob {
+        /// Relative, ASCII `[A-Za-z0-9._-]` parts separated by `/`.
+        path: string<MAX_PATH>;
+        size: u64;
+        sha512: blob;
+        mode: Mode;
+    }
+
+    /// Files in ascending order of their paths, every page but the last full.
+    struct BlobPage {
+        blobs: vec<Blob, BLOBS_PER_PAGE>;
+    }
+
+    struct BlobIndex {
+        pages: vec<ref<BlobPage>, PAGES_PER_INDEX>;
+    }
+
+    /// The record the publisher signs.
+    struct Package {
+        level: u32;
+        /// The same identifier as the capsule manifest's.
+        id: string<MAX_ID>;
+        version: Version;
+        /// Only goes up from one version to the next.
+        build: u64;
+        arch: Arch;
+        /// The SHA-512 of the capsule manifest record.
+        capsule: blob;
+        blobs: ref<BlobIndex>;
+    }
+}
