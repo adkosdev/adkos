@@ -233,5 +233,8 @@ impl<const N: usize> Curve<N> {
     }
 }
 
+/// Left out of Miri: this arithmetic has no `unsafe` for Miri to check, and
+/// its vectors take hours there.
 #[cfg(test)]
+#[cfg(not(miri))]
 mod tests;
