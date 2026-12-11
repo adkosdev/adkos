@@ -192,7 +192,7 @@ adkos/
 ├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
 ├── user/     user runtime library and every user-space program: drivers, services, shell
-├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, serve, ...)
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, protocols, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
 └── docs/
@@ -229,7 +229,7 @@ adkos/
 adkos is a minimal, solid base in Rust; building native software on it must be easy and safe, for desktop and mobile alike.
 
 - **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android ([names and versions](naming.md)). An app built today keeps running years later, and there are no shared system libraries to break.
-- **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly programs built for WASI will run unchanged in an official reference capsule, outside the base, each program confined like any other app and compiled ahead of time by a service of the base, never just in time (planned: roadmap stage 3).
+- **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly programs built for WASI will run unchanged on an official reference runtime, outside the base, each program an ordinary capsule (`runtime: wasm`) confined like any other app and compiled ahead of time by a service of the base, never just in time (planned: roadmap stage 3).
 - **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which system capsules run, which sources may be added and what each capsule may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **Surfaces and input, not a toolkit.** The base defines the protocols for surfaces, input, touch, accessibility and localization, and the compositor isolates windows: no app sees another's screen contents or input. UI toolkits are built on top of those protocols by others, as capsules or libraries an app links; the base ships none.

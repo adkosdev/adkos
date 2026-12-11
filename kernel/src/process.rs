@@ -12,7 +12,7 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
-use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
 mod calls;
 mod collect;
@@ -60,6 +60,11 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
+/// The most messages one sender keeps queued in one direction of a
+/// channel. A peer that reads slowly then holds at most this many of the
+/// sender's message quota, the sender's other channels keep working, and a
+/// sender that floods an end shared with others leaves them their own room.
+const CHANNEL_DEPTH: usize = 16;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.

@@ -980,8 +980,13 @@ kernel stack of the next thread on every switch.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
   and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it; a sender out of its message quota or an empty
-  queue answers "would block", and a closed peer answers "peer closed". A channel and any
+  `receive` installs it. A sender keeps at most 16 messages queued in
+  each direction of a channel, so a peer that reads slowly cannot take its
+  sender's whole message quota from the sender's other channels, and a
+  sender flooding an end it shares leaves the others their room; a sender
+  at that depth, a
+  sender out of its message quota or an empty queue answers "would block",
+  and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now.
   Messages start with the versioned header of the IDL's
@@ -1233,7 +1238,8 @@ claim it as a BAR.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
-  which resets its device before using it. A clean exit is never restarted.
+  which resets its device before using it. A clean exit is never restarted,
+  and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Start-up failures.** A device driver that cannot bring its device up
@@ -1760,7 +1766,8 @@ dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
 wrong password). Each time it seals or releases, `users` checks that lockout:
 while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
 values, one forgiven every ten minutes of TPM uptime, then gives the
-hierarchy a random auth value and forgets it, taking the change as done only
+hierarchy a random auth value and forgets it (until the final volume keeps
+it, [the TPM's lockout auth](volume.md#the-tpms-lockout-auth)), taking the change as done only
 with the TPM's HMAC over its answer, so no one can reset the count or raise
 the limits (`users lockout open reason=...` when that fails); a TPM whose
 lockout hierarchy already has an auth value keeps its own limits. The auth
@@ -2069,8 +2076,8 @@ file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, a recovery
-key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
-cannot unseal again until a reboot.
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+is not restarted, so its accounts stay closed until a reboot.
 
 ## Network
 

@@ -589,6 +589,14 @@ const STRESS: [(u32, &str, u64, Expected); 6] = [
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const DRIVER_RESTARTS: u8 = 3;
+
+/// How many times the kernel restarts `id` after it is killed. `users`
+/// counts wrong disk secrets and owner proofs in its memory, so a restart
+/// would give back the attempts a crash made it forget: it is never
+/// restarted, and its accounts stay closed until the next boot.
+const fn restarts(id: u32) -> u8 {
+    if id == USERS { 0 } else { DRIVER_RESTARTS }
+}
 const SERVICE: process::Quota = process::Quota {
     pages: 0,
     handles: 1024,
@@ -894,7 +902,7 @@ fn start_drivers(
                 .iter()
                 .find(|entry| entry.0 == id)
                 .map(|entry| entry.2);
-            system.supervise(id, device, DRIVER_RESTARTS);
+            system.supervise(id, device, restarts(id));
         }
     });
     let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
@@ -2235,6 +2243,18 @@ mod tests {
         assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
         let mut system = process::System::new();
         assert!(users(&mut system, None, Mode::Closed).is_none());
+    }
+
+    #[test]
+    fn a_killed_users_is_not_restarted_but_other_services_are() {
+        let mut system = process::System::new();
+        for id in [USERS, FILES, SHELL] {
+            system.create(id, SERVICE);
+            system.supervise(id, None, restarts(id));
+        }
+        assert_eq!(system.restart(USERS, true), None);
+        assert_eq!(system.restart(FILES, true), Some((1, DRIVER_RESTARTS)));
+        assert_eq!(system.restart(SHELL, true), Some((1, DRIVER_RESTARTS)));
     }
 
     #[test]

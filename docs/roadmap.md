@@ -24,7 +24,7 @@ of the base is outside the stages.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges and one interrupt table per device; PCI enumeration; display, PS/2 input and, in test mode, serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs (USB 3 hubs written, run by no scenario), a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` format 5 with a write-ahead journal, 48-bit block numbers in 64-bit fields (volumes up to 128 PiB), names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files; sealed volumes (format 6), where every block is checked against a tree of keyed tags, for every encrypted volume; and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the user runtime and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
-- **Protocols**: the IDL in `idl/`, its stable wire format ([wire.md](wire.md)) with a 4080-byte body as an invariant, the runtime `libs/wire` and the generated `libs/proto`, used by most system protocols.
+- **Protocols**: the IDL in `idl/`, its stable wire format ([wire.md](wire.md)) with a 4080-byte body as an invariant, the runtime `libs/wire` and the generated `libs/protocols`, used by most system protocols.
 - **Libraries**: a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, physical window, heap, stacks and register pages, TPM through the FIFO and CRB interfaces, with secrets unsealed through a salted, encrypted and authenticated session bound to the storage primary, encrypted users bound to the TPM, disk encryption, password attempt limits, a recovery key, protection classes, sessions, powerbox and trusted confirmation.
 
@@ -364,7 +364,7 @@ then:
 Part A starts with a study of the boundary between a capsule and the system, followed by a security review that tries to break it: what a compromised capsule (an app, a driver, a desktop or a service) can do through its handles, IPC, the IDL and wire format, and the system calls; how the failures of similar boundaries elsewhere (Android's Binder, Mach messages and XPC on Apple's systems, D-Bus) apply to it; where post-quantum cryptography belongs on it (a channel inside one machine is guarded by the kernel, a channel that leaves it by items 9 and 18); and how to make it easier still for a developer to use correctly. Each finding, with a reproducer that fails, becomes a pull request that keeps it as a regression test, or a row of [Known debt](debt.md#known-debt), before work on items 5 to 14 goes on.
 
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, a wait set for many handles (as the `std` section above describes), several requests in flight per client and multiple queues per device remain. DMA mappings stay strict, each one removed from the IOMMU when its request ends, with addresses reserved per request and the invalidations kept to the entries removed, so that strict mode costs little ([Fast & Safe IO Memory Protection](https://www.cs.cornell.edu/~ragarwal/pubs/fands.pdf)) and isolation is never loosened for speed; and the threshold between copying a message and sharing its pages in a lane is chosen by measurement. Threads in user space come with this item: several threads per process, each scheduled on any CPU, sharing the process's address space, handles and quotas, designed together with the wait set so that one thread can wait while another submits. Their design keeps isolation as it is: SMT siblings stay offline until the core scheduling of item 17; unmapping a page reaches every core that runs the process before its frame is reused, since the lazy TLB invalidation of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) assumes one thread per process; each thread's vector state is saved at each switch, never lazily; quotas stay charged per process, not per thread; and killing a process or revoking a handle reaches all of its threads. NVMe queues per CPU and multi-threaded drivers then follow.
-6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `wireless`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, and the bus protocols `usb_device`, `i2c`, `spi` and `gpio`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, `compute` by virtio-gpu (item 16) and drivers on top of the base, and `wireless` by Wi-Fi drivers on top of the base.
+6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/protocols` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `install`, `screen`, `input`, `socket`, `block`, `lane` and `process` run on it, each channel keeps the level its `hello` chose (`screen` and `input` have no `hello` yet), and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `wireless`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, and the bus protocols `usb_device`, `i2c`, `spi` and `gpio`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), and with a terminal protocol for the text console in place of the one-way `screen` and `input`, as the `std` section above describes, so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 19, `audio` and `sensor` by the standard drivers of item 20, `compute` by virtio-gpu (item 16) and drivers on top of the base, and `wireless` by Wi-Fi drivers on top of the base.
 7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`; user stacks sized by the program instead of fixed.
 8. `adkfs` on top of the page cache, with read-ahead on sequential access, and its limits in [Known debt](debt.md#known-debt) closed: one final on-disk format, as [the final volume](volume.md) designs it, with 4 KiB blocks, 32-byte keyed tags, a cipher suite named in the header and key slots without a fixed count on sealed volumes and a hybrid logical journal, which records small changes such as an `fsync` of a few blocks as compact entries instead of whole blocks (as ext4's fast commits do), made before any volume holds real data, with each commit anchored in the TPM without wearing its NV memory, the unkeyed hash of old volumes, the linear search for free inodes and a first setup that a power loss leaves unmountable.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
@@ -433,8 +433,8 @@ capability model of `std`: `mio` waits only on handles the program holds, and
 `crossterm` drives only the terminal lent to it. Each is checked in CI by the
 parts of its crate's own tests that apply.
 
-**WebAssembly capsule.** The project ships and maintains one reference
-capsule, outside the base, that runs WebAssembly programs built for WASI 0.2
+**WebAssembly runtime.** The project ships and maintains one reference
+runtime, outside the base, that runs WebAssembly programs built for WASI 0.2
 (Preview 2, the component model) unchanged, so a program written in Rust, C or
 any language that targets WASI runs on adkos, and on every architecture it
 supports, without a port. It aims to be as fast and as compatible as the best
@@ -444,9 +444,10 @@ WASI runtimes elsewhere:
   continuously, taken at its latest stable version through `cargo vet`, and
   built on adkos's `std` with Wasmtime's own platform layer for systems other
   than Unix and Windows.
-- Each WASI program runs in its own instance of the capsule, a process with
-  that program's own manifest, grants and quotas, so a program that escaped
-  Wasmtime's sandbox would hold only its own handles, never another's.
+- A WASI program is an ordinary capsule whose manifest says `runtime: wasm`,
+  not a kind of its own ([capsules](capsules.md#capsules)): it runs in its own
+  process, with its own manifest, grants and quotas, so a program that
+  escaped Wasmtime's sandbox would hold only its own handles, never another's.
 - Every WASI interface is served by an adkos capability the capsule holds:
   files and directories by handles that the manifest or the powerbox grants,
   sockets by the socket service, clocks and randomness by the kernel. A
@@ -456,16 +457,20 @@ WASI runtimes elsewhere:
   wrote into code. A module is compiled to native code by Cranelift,
   Wasmtime's optimising compiler, when its package is installed, in a base
   service of its own that holds no handle but the module it reads and the
-  code it writes, and treats the module as untrusted input. The service tags
-  the code with HMAC-SHA512 under a 256-bit key of the machine that the TPM
-  never guards alone (derived, as the disk key is, from what the TPM seals
-  and a factor it does not hold), over the hashes of the module and the code,
-  the package and capsule it was compiled for, the compiler's version and the
-  CPU features it used. The kernel maps such code executable only into a
-  WebAssembly capsule instance of the package and capsule the tag names,
-  never as a program image, and refuses code from a compiler version below a
-  floor that a fix of Cranelift raises, so the affected modules are compiled
-  again.
+  code it writes, treats the module as untrusted input and is charged to a
+  quota of its own, since one module can ask for far more memory to compile
+  than to run. A package never carries compiled code: only what this service
+  compiled on the machine runs. The service tags the whole compiled file with
+  HMAC-SHA512 under a 256-bit key of the machine that the TPM never guards
+  alone (derived, as the disk key is, from what the TPM seals and a factor it
+  does not hold), over the hashes of the module and the code, the package and
+  capsule it was compiled for, the compiler's version, the CPU features it
+  used and the key's epoch, so a new epoch voids everything a faulty
+  compiler produced. The kernel knows only "tagged code ahead of time", a
+  right of the profile: it maps such code executable only into the process of
+  the package and capsule the tag names, never as a program image, and
+  refuses code from a compiler version below a floor that a fix of Cranelift
+  raises, so the affected modules are compiled again.
 - This adds to the trusted base: Cranelift is trusted to compile safe code,
   since a miscompiled module could leave Wasmtime's sandbox, though only into
   its own process and grants; and a compromised service could tag any code,
@@ -528,7 +533,7 @@ capsules:
 
 **Exit**: items 15 to 18 done; the `std` target passes the parts of Rust's own
 library tests that apply to it in CI, and the `mio` and `crossterm` backends
-the parts of theirs; the WebAssembly capsule passes the
+the parts of theirs; the WebAssembly runtime passes the
 official WASI test suite in CI; the signed image boots on every platform of the table and passes
 the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); `aarch64` on QEMU `virt` passes the same

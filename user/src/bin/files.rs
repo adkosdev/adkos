@@ -10,7 +10,7 @@ use core::fmt::Write;
 
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS};
-use adkos_proto::file::{self, Request};
+use adkos_protocols::file::{self, Request};
 use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside};

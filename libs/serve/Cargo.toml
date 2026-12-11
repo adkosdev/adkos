@@ -9,7 +9,7 @@ publish.workspace = true
 adkos-abi.workspace = true
 adkos-fs.workspace = true
 adkos-net.workspace = true
-adkos-proto.workspace = true
+adkos-protocols.workspace = true
 adkos-wire.workspace = true
 
 [lints]
