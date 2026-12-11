@@ -25,28 +25,18 @@ pub static OUTPUT: SpinLock<()> = SpinLock::new(());
 /// Whether system calls count the cycles they wait for and hold
 /// [`SYSTEM`], which a `selftest` boot turns on for its report.
 pub static TIME_LOCK: AtomicBool = AtomicBool::new(false);
-static LOCK_CALLS: AtomicU64 = AtomicU64::new(0);
-static LOCK_WAITED: AtomicU64 = AtomicU64::new(0);
-static LOCK_HELD: AtomicU64 = AtomicU64::new(0);
+static LOCK_TIMES: adkos_kernel::LockTimes = adkos_kernel::LockTimes::new();
 
-/// The calls counted since the last call, and their cycles; `None` unless
-/// [`TIME_LOCK`] is on.
+/// The calls counted since the last call, and how their cycles spread;
+/// `None` unless [`TIME_LOCK`] is on.
 pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
-    TIME_LOCK
-        .load(Ordering::Relaxed)
-        .then(|| adkos_kernel::LockCycles {
-            calls: LOCK_CALLS.swap(0, Ordering::Relaxed),
-            waited: LOCK_WAITED.swap(0, Ordering::Relaxed),
-            held: LOCK_HELD.swap(0, Ordering::Relaxed),
-        })
+    TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
 }
 
 /// Adds a call that asked for the lock at `asked`, got it at `got` and let
 /// it go at `released`, in cycles.
 fn count_lock(asked: u64, got: u64, released: u64) {
-    LOCK_CALLS.fetch_add(1, Ordering::Relaxed);
-    LOCK_WAITED.fetch_add(got.wrapping_sub(asked), Ordering::Relaxed);
-    LOCK_HELD.fetch_add(released.wrapping_sub(got), Ordering::Relaxed);
+    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
 }
 
 struct Access<'a> {

@@ -503,29 +503,35 @@ architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
-speculation takes, as the median of 1,001 tries the kernel times at boot
-in a `selftest` boot alone (`ibpb-cycles`, `none` on a CPU without IBPB;
+speculation takes, over 1,001 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p99:..,max:..,slow:..%`
+form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
 the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and the cycles each time waited for and held it on
-average, there and in the stress check (`user-mode-lock-wait`,
-`user-mode-lock-hold`, `stress-lock-wait`, `stress-lock-hold`; the kernel
-counts them only in a `selftest` boot), then what `selftest` measures with
+it again when it wakes) and how the cycles each time waited for and held
+it spread, in the same form, there and in the stress check
+(`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
+`stress-lock-hold`, `none` without calls; the kernel counts them only in a
+`selftest` boot, and keeps the times of the first 1,024 calls of each
+check), then what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=p50:<n>,p99:<n>,p999:<n>`. It also gives `ipc-rtt-ns`, in the
-same form: in a `selftest` boot the kernel asks `ping`, after its three
-checked pings to `pong` in the user-mode check, to time 1,000 more round
-trips through their channel, each an encoded `echo` request and its decoded
-answer, and `ping` says them as `ping rtt-ns=...`, the one program line
-`[timing]` reads, by `ping`'s fixed process id. The figures compare versions on one
-machine, and are rough on a CPU without `invariant-tsc`; test mode
-relaxes some rules, so they are never published. `[memory]` gives the
+`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
+try, the mean, the 99th percentile and the slowest, then the share of tries
+that took more than twice the median, so the report shows whether the
+slowest is rare or common (each time at most 999999999999). It also gives
+`ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
+`ping`, after its three checked pings to `pong` in the user-mode check, to
+time 1,000 more round trips through their channel, each an encoded `echo`
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
+the one program line `[timing]` reads, by `ping`'s fixed process id. The
+figures compare versions on one machine, and are rough on a CPU without
+`invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
 `reclaimable-kib` and `free-kib` of those lines and `base-used-kib`, the
 usable memory less the free memory: the frames the kernel took for its
@@ -1646,10 +1652,18 @@ count towards the TPM's lockout. The value is stored nowhere: `users` holds
 the volume key at setup, at a reseal and when it opens the disk, and keeps
 only the derived value. With it, `users` defines the TPM's release index
 again, written only with this key, writes the key list version and floor the
-loader enforced (read from `/sys/release`), and then seals. Once the volume
-is mounted it keeps the key's blob, pinned to that primary as a sealed blob
-is, in `/users/.secure-boot` (no account name has a dot), and on every boot
-checks that the TPM loads it. A reseal with the recovery code keeps that key
+loader enforced (read from `/sys/release`), and then seals. The volume
+header keeps the key's blob, pinned to that primary as a sealed blob is,
+beside the name of the writer it records and under the same MAC, so the key
+cannot be lost apart from the seal that needs it. The TPM also keeps the key
+as a persistent object at `0x8102ad01`: on every boot `users` reads its
+public area, and when the name it hashes to is the writer's it raises the
+release index, signs and certifies with that object without the blob;
+otherwise it loads the blob and makes it persistent again, and a TPM that
+refuses (`users secure boot key not persistent reason=...`) is used with
+the blob alone ([rollback](tpm.md#rollback)). A header that records a writer but not its
+blob is of an older format and is refused (`users unavailable
+reason=older disk format: install again`). A reseal with the recovery code keeps that key
 when the TPM's storage primary is still the one the old seal pins and the
 TPM holds the release index written with the key the header records: it
 reads the index through an HMAC session salted to that primary, seals the

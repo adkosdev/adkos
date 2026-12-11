@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 38] = [
+const SCENARIOS: [(&str, Check); 39] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -199,6 +199,10 @@ const SCENARIOS: [(&str, Check); 38] = [
         keeps_users_sealed_with_a_crb_tpm,
     ),
     ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
+    (
+        "raises_the_release_index_with_the_persistent_tpm_key",
+        raises_the_release_index_with_the_persistent_tpm_key,
+    ),
     (
         "enrols_its_own_secure_boot_key_with_a_tpm",
         enrols_its_own_secure_boot_key_with_a_tpm,
@@ -1294,13 +1298,13 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
-        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("p50:"))
-        && field("timing", "ipc-rtt-ns").is_some_and(|round_trip| round_trip.starts_with("p50:"))
-        && field("timing", "verw-cycles").is_some()
-        && field("timing", "cr3-cycles").is_some()
-        && field("timing", "bhi-cycles").is_some()
-        && field("timing", "user-mode-lock-hold").is_some()
-        && field("timing", "stress-lock-wait").is_some()
+        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("min:"))
+        && field("timing", "ipc-rtt-ns").is_some_and(|round_trip| round_trip.starts_with("min:"))
+        && field("timing", "verw-cycles").is_some_and(|verw| verw.starts_with("min:"))
+        && field("timing", "cr3-cycles").is_some_and(|cr3| cr3.starts_with("min:"))
+        && field("timing", "bhi-cycles").is_some_and(|bhi| bhi.starts_with("min:"))
+        && field("timing", "user-mode-lock-hold").is_some_and(|hold| hold.starts_with("min:"))
+        && field("timing", "stress-lock-wait").is_some_and(|wait| wait.starts_with("min:"))
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
@@ -1461,6 +1465,90 @@ fn raises_the_release_index(esp: &Path) -> Result {
         session.sees(&format!("adkos: process 18 says {expected}"))?;
     }
     Ok(())
+}
+
+/// The release index's writer persists in the TPM, so a raise needs
+/// neither the blob the volume header keeps nor its parse: with the blob's
+/// private part garbled under its recorded name and the header's MAC made
+/// again, as a compromised `files`, which holds the volume key, could store
+/// it, the index is still raised. With the persistent object evicted too,
+/// as another system on the machine could, only the garbled blob is left
+/// and the index stays.
+fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    let (_, code) = sets_up_the_disk(&mut session)?;
+    signing_key(&mut session)?;
+    session.reject("users secure boot key not persistent")?;
+    drop(session);
+    let disk = Machine::new(esp.to_path_buf()).disk();
+    slots::change_volume_header(&disk, |header| garbled_writer_key(header, &code))?;
+    let raise = |values, expected: &str, refused: &str| -> Result {
+        build::sign_release(esp, &build::signing_seed()?, values)?;
+        slots::write_slots(&disk, &[(&slots::image(esp)?, slot(1, 0, true))])?;
+        let mut session = Machine::new(esp.to_path_buf())
+            .crb_tpm()
+            .kept_disk()
+            .boot()?;
+        opens_the_disk(&mut session, DISK_PASSWORD)?;
+        session.expect("adkos: process 9 says disk open")?;
+        session.sees(&format!("adkos: process 18 says {expected}"))?;
+        session.reject(refused)
+    };
+    raise(
+        (1, 1),
+        "users release raised keys=1 floor=1",
+        "release kept",
+    )?;
+    let evicted = qemu::tpm_command(esp, &adkos_tpm::evict())?;
+    adkos_tpm::done(&evicted).map_err(|code| format!("eviction refused: {code:#x}"))?;
+    raise((2, 2), "users release kept reason=", "release raised")
+}
+
+/// The volume `header` with the private part of the release index writer's
+/// blob garbled, its public part and so its name kept, and the MAC made
+/// again under the volume key the recovery `code` opens.
+fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
+    use adkos_vault::volume::{self, Factor};
+    let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
+    let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
+    let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
+        .ok_or("the recovery code does not open the volume")?;
+    let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
+    let mut records = slot_records(slot_header)?;
+    let record = records
+        .iter_mut()
+        .find(|record| record.get(SLOT_HEADER..) == Some(writer_key))
+        .ok_or("no writer key")?;
+    let integrity = SLOT_HEADER + 8..SLOT_HEADER + 40;
+    for byte in record.get_mut(integrity).ok_or("short writer key")? {
+        *byte ^= 0x5a;
+    }
+    let slots = volume::encode(&key, &records).ok_or("cannot encode the volume slots")?;
+    Ok(volume::pack(sealer, blob, &slots).ok_or("volume header too large")?)
+}
+
+/// The bytes of a slot's kind, version and length, before its record.
+const SLOT_HEADER: usize = 4;
+
+/// Each slot of `slot_header`, whole, as [`adkos_vault::volume::encode`]
+/// takes them.
+fn slot_records(slot_header: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let rest = slot_header
+        .strip_prefix(adkos_vault::volume::MAGIC)
+        .ok_or("bad slots")?;
+    let (&count, mut rest) = rest.split_first().ok_or("bad slots")?;
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let (&[_, _, low, high], _) = rest.split_first_chunk().ok_or("bad slots")?;
+        let len = SLOT_HEADER + usize::from(u16::from_le_bytes([low, high]));
+        let (record, after) = rest.split_at_checked(len).ok_or("bad slots")?;
+        records.push(record.to_vec());
+        rest = after;
+    }
+    Ok(records)
 }
 
 /// A raise cut short by a power loss after `files` stored the raised header,

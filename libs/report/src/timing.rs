@@ -32,7 +32,7 @@ pub const TIMING_KEYS: [&str; 18] = [
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
-/// gives the percentiles of its timed round trips to `pong`; 5 is the
+/// gives the spread of its timed round trips to `pong`; 5 is the
 /// kernel's `PING`, and the kernel's prefix keeps any other program from
 /// starting a line with it.
 const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
@@ -97,7 +97,7 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     fields
 }
 
-/// The percentiles of `ping`'s timed round trips to `pong` through a
+/// The spread of `ping`'s timed round trips to `pong` through a
 /// channel, in nanoseconds, as `ping` gives them.
 #[must_use]
 pub fn round_trips(log: &str) -> Option<(&'static str, String)> {

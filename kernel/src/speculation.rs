@@ -386,23 +386,9 @@ fn branch_history(report: CpuReport) -> BranchHistory {
     }
 }
 
-/// The median of `samples`, which it sorts; `None` when empty.
-#[must_use]
-pub fn median(samples: &mut [u64]) -> Option<u64> {
-    samples.sort_unstable();
-    samples.get(samples.len() / 2).copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_median_is_the_middle_sample() {
-        assert_eq!(median(&mut [9, 1, 5]), Some(5));
-        assert_eq!(median(&mut [4, 2, 8, 6]), Some(6));
-        assert_eq!(median(&mut []), None);
-    }
 
     #[test]
     fn indexes_inside_the_bound_are_kept_and_the_rest_refused() {

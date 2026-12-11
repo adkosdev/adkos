@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod cores;
+mod lock_times;
 mod memory;
 pub mod pci;
 pub mod process;
@@ -23,6 +24,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+pub use lock_times::{KEPT_CALLS, LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -97,8 +99,8 @@ pub trait Platform: Write + pci::Config {
     fn ticks(&self) -> u64;
     /// How many times system calls took the lock on the process table since
     /// the last call (a call that blocks takes it again when it wakes) and
-    /// the cycles they spent waiting for and holding it, when this boot
-    /// times them; `None` otherwise.
+    /// how the cycles they spent waiting for and holding it spread, when
+    /// this boot times them; `None` otherwise.
     fn take_lock_cycles(&mut self) -> Option<LockCycles> {
         None
     }
@@ -517,28 +519,6 @@ enum UserCheckError {
     LeakedFrames(u32, u64),
     Leftovers(usize, usize),
     SameLayout,
-}
-
-/// What [`Platform::take_lock_cycles`] counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LockCycles {
-    pub calls: u64,
-    pub waited: u64,
-    pub held: u64,
-}
-
-impl LockCycles {
-    /// The line that says, for `stage`, how many calls there were and the
-    /// cycles each waited for and held the lock on average.
-    fn line(self, stage: &str) -> String {
-        let average = |total: u64| total.checked_div(self.calls).unwrap_or(0);
-        format!(
-            "adkos: lock cycles {stage} calls={} wait={} hold={}",
-            self.calls,
-            average(self.waited),
-            average(self.held)
-        )
-    }
 }
 
 /// Logs the lock cycles of the calls made during `stage`, when the platform
@@ -2099,23 +2079,6 @@ mod tests {
                 install_mode: Some(adkos_bootinfo::STRICT),
             },
         )
-    }
-
-    #[test]
-    fn the_lock_line_gives_averages_per_call() {
-        let cycles = LockCycles {
-            calls: 4,
-            waited: 10,
-            held: 400,
-        };
-        assert_eq!(
-            cycles.line("stress"),
-            "adkos: lock cycles stress calls=4 wait=2 hold=100"
-        );
-        assert_eq!(
-            LockCycles::default().line("user-mode"),
-            "adkos: lock cycles user-mode calls=0 wait=0 hold=0"
-        );
     }
 
     #[test]
