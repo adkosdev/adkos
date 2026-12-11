@@ -566,8 +566,11 @@ to open it or got no answer to any question (such as `locality`, `buffer`,
 (`started=yes|no`), its `vendor` and `firmware` version (as `3.87 build 0.5`,
 which the address filter does not take for an IPv4 address), its dictionary
 attack `lockout` count and maximum with `lockout-interval-s` and
-`lockout-recovery-s`, and the PCR `banks` it allocates
-(`adkos_tpm::probe`), then whether the loader handed over a TPM event log
+`lockout-recovery-s`, the PCR `banks` it allocates, and for each NV
+index where a manufacturer may store the endorsement key certificate
+(`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
+rounded down to 64 bytes so that it tells the model and not the chip, from
+its public area alone, never the certificate (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
 (`event-log=yes|no|unreadable`), how many of its entries extend a
 register (`events`), and whether replaying their SHA-256 digests gives
 the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`
@@ -580,7 +583,8 @@ this machine's previous report on that stick, `changed`, or `first`,
 compared by keyed tags the record's header keeps and never by their
 values (`adkos_user::report::Marks`, below). In test mode the kernel
 hands the TPM and the event log to `selftest` instead of `users`, and
-`selftest` sends it only `GetCapability` and `PCR_Read` without sessions, the commands that change
+`selftest` sends it only `GetCapability`, `PCR_Read` and `NV_ReadPublic`
+of those three indices, without sessions, the commands that change
 nothing in it: any other command is refused before it reaches the TPM
 (`adkos_user::tpm::ReadOnly`), so a test boot never seals, unseals,
 extends nor clears anything, and the report never carries a PCR value or

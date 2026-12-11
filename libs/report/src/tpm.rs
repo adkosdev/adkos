@@ -5,7 +5,7 @@
 use alloc::string::String;
 
 /// The keys of the TPM section.
-pub const TPM_KEYS: [&str; 14] = [
+pub const TPM_KEYS: [&str; 17] = [
     "interface",
     "unreachable",
     "started",
@@ -20,6 +20,9 @@ pub const TPM_KEYS: [&str; 14] = [
     "replay",
     "pcr4",
     "pcr7",
+    "ek-cert-rsa",
+    "ek-cert-p256",
+    "ek-cert-p384",
 ];
 
 /// The interface of the TPM the kernel hands out (`fifo`, `crb`,

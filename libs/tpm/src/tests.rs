@@ -1485,6 +1485,10 @@ fn a_report_asks_only_questions_that_read() {
         assert!(probe::reads_only(&question));
     }
     assert!(probe::reads_only(&probe::read_boot_pcrs()));
+    for question in probe::certificate_questions() {
+        assert!(probe::reads_only(&question));
+    }
+    assert!(!probe::reads_only(&read_counter_public()));
     assert!(!probe::reads_only(&startup()));
     assert!(!probe::reads_only(&random(8)));
     assert!(!probe::reads_only(&extend(&[Hash::Sha256], b"event")));
@@ -1584,4 +1588,41 @@ fn reads_pcrs_0_to_7_and_takes_their_values_only_when_all_are_there() {
         None
     );
     assert_eq!(probe::boot_pcr_values(&response(INITIALIZE, &[])), None);
+}
+
+/// An `NV_ReadPublic` answer for `index` holding `size` bytes.
+fn nv_public(index: u32, size: u16) -> Vec<u8> {
+    let mut public = Vec::new();
+    public.extend(index.to_be_bytes());
+    public.extend(0x000b_u16.to_be_bytes());
+    public.extend(0x2004_0002_u32.to_be_bytes());
+    public.extend(0_u16.to_be_bytes());
+    public.extend(size.to_be_bytes());
+    let mut body = Vec::new();
+    body.extend(u16::try_from(public.len()).unwrap().to_be_bytes());
+    body.extend(public);
+    body.extend(34_u16.to_be_bytes());
+    body.extend([0; 34]);
+    response(0, &body)
+}
+
+#[test]
+fn says_which_certificate_indices_hold_something_and_roughly_how_much() {
+    let [rsa, p256, _] = probe::CERTIFICATES.map(|(index, _)| index);
+    let answers = [
+        Some(nv_public(rsa, 1250)),
+        Some(response(0x28b, &[])),
+        Some(nv_public(p256, 900)),
+    ];
+    assert_eq!(
+        probe::describe_certificates(&answers),
+        vec![
+            ("ek-cert-rsa", alloc::string::String::from("1216")),
+            ("ek-cert-p256", alloc::string::String::from("no")),
+        ]
+    );
+    assert_eq!(
+        probe::describe_certificates(&[None, Some(response(0x101, &[])), Some(vec![0; 3])]),
+        Vec::new()
+    );
 }
