@@ -399,3 +399,26 @@ fn the_unverified_mark_is_authenticated_and_cleared_under_the_volume_key() {
     assert_eq!(authentic_mode(&cleared, &KEY), Some(1));
     assert!(open(&cleared, Factor::Recovery, &[3; super::CODE], &[], CHEAP).is_some());
 }
+
+#[test]
+fn only_a_tpm_seal_writes_tpm_records() {
+    let random = [1; WRAP_RANDOM];
+    let pin = slot(Factor::Pin, PIN, &[], &random, &KEY, CHEAP).unwrap();
+    let code = slot(Factor::Recovery, CODE, &[], &random, &KEY, CHEAP).unwrap();
+    assert!(!tpm_records(
+        &encode(&KEY, &[pin.clone(), code.clone()]).unwrap()
+    ));
+    assert!(tpm_records(&desktop()));
+    let records = [
+        boot_slot(&[1; 4]).unwrap(),
+        writer_slot(&[2; 4]).unwrap(),
+        writer_key_slot(&[3; 4]).unwrap(),
+        mode_slot(1).unwrap(),
+        unverified_slot().unwrap(),
+    ];
+    for record in records {
+        let header = encode(&KEY, &[pin.clone(), code.clone(), record]).unwrap();
+        assert!(tpm_records(&header));
+    }
+    assert!(!tpm_records(b"not a header"));
+}

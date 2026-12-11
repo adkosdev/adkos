@@ -96,8 +96,8 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
 - **Breaking changes.** Removing, reordering or changing a field, value or
   method needs a new protocol with a new identifier. Until the first public
   release no level is frozen, so a level-0 method or value used only inside
-  the base is removed in place, and its ordinal or value is never given
-  again.
+  the base may be changed or removed in place, and a removed ordinal or
+  value is never given again.
 - **Identifiers.** `idl/registry` lists every protocol identifier ever given,
   and an identifier is never reused. `0xF000_0000` and up are kept for tests.
   Method ordinals are written in the IDL; `0xFFFF_0000` and up are kept for

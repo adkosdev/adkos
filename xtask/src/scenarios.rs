@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 41] = [
+const SCENARIOS: [(&str, Check); 42] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -201,6 +201,10 @@ const SCENARIOS: [(&str, Check); 41] = [
     (
         "warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm",
         warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm,
+    ),
+    (
+        "reseals_to_a_new_unverified_tpm_as_password_only",
+        reseals_to_a_new_unverified_tpm_as_password_only,
     ),
     (
         "keeps_users_sealed_with_a_crb_tpm",
@@ -1455,6 +1459,43 @@ fn warns_on_every_boot_of_a_disk_sealed_to_an_unverified_tpm(esp: &Path) -> Resu
     next.sees(UNVERIFIED_WARNING)?;
     next.sees("adkos: process 18 says users ok tpm=yes")?;
     Ok(())
+}
+
+/// A disk sealed to an unverified TPM, booted with a new one that cannot
+/// be verified either, is sealed again by the recovery code and a new
+/// password; an empty line at the question leaves the new TPM unused, says
+/// why, and the next boot opens the disk with the new password alone.
+fn reseals_to_a_new_unverified_tpm_as_password_only(esp: &Path) -> Result {
+    const NEW_PASSWORD: &str = "kestrel42x";
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    let mut first = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    let (_, code) = sets_up_the_disk_with_a_discrete_tpm(&mut first, UNVERIFIED)?;
+    first.sees("adkos: process 18 says users ok tpm=yes")?;
+    drop(first);
+    let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::remove_dir_all(other.tpm_state())?;
+    let mut other = other.boot()?;
+    opens_the_disk(&mut other, DISK_PASSWORD)?;
+    other.expect(RESEAL_PROMPT)?;
+    other.type_serial(&format!("{code}\r{NEW_PASSWORD}\r{NEW_PASSWORD}\r"))?;
+    answers_the_unverified_tpm(&mut other, "")?;
+    other.expect("adkos: process 9 says disk open and sealed again")?;
+    other.sees("adkos: process 18 says users tpm unverified reason=no ek certificate: the disk is protected by its password alone")?;
+    other.sees("adkos: process 14 says files replaced the volume header")?;
+    other.sees("adkos: process 18 says users ok tpm=no")?;
+    other.reject("users sealed bank=")?;
+    other.reject(NEW_PASSWORD)?;
+    drop(other);
+    let mut next = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    next.sees(
+        "adkos: process 18 says users tpm unused: the disk is protected by its password alone",
+    )?;
+    opens_the_disk(&mut next, NEW_PASSWORD)?;
+    next.expect("adkos: process 9 says disk open")?;
+    next.sees("adkos: process 18 says users ok tpm=no")?;
+    next.reject("users warning")
 }
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {

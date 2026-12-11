@@ -1291,6 +1291,13 @@ struct Sealable {
     mode: Mode,
 }
 
+/// The disk secret a reseal seals with: the `password` typed, or a new
+/// server secret when `server` is set.
+struct DiskSecret<'a> {
+    server: bool,
+    password: &'a str,
+}
+
 /// A seal a reseal replaces, with the name of the Secure Boot key its
 /// header records as the release index's writer.
 struct OldSeal<'a> {
@@ -1606,6 +1613,10 @@ impl Service {
             refuse_files(&request);
             return self.finish(Disk::Failed, Err("older disk format: install again"));
         }
+        if sealed.is_empty() && slots::tpm_records(slot_header) {
+            refuse_files(&request);
+            return self.finish(Disk::Failed, Err("tampered"));
+        }
         if sealed.is_empty() && self.tpm.is_some() {
             report("users tpm unused: the disk is protected by its password alone");
             self.tpm = None;
@@ -1897,7 +1908,8 @@ impl Service {
             }
         };
         self.derive_keys(&opened.key);
-        let resealed = match self.resealed_volume(&opened, old, (server, password), choice) {
+        let typed = DiskSecret { server, password };
+        let resealed = match self.resealed_volume(&opened, old, &typed, choice) {
             Ok(resealed) => resealed,
             Err(UNVERIFIED) => {
                 self.disk = Disk::Locked(locked);
@@ -1989,11 +2001,11 @@ impl Service {
         &mut self,
         opened: &Opened,
         old: OldSeal<'_>,
-        (server, password): (bool, &str),
+        typed: &DiskSecret<'_>,
         choice: trust::Choice,
     ) -> Result<Resealed, Failure> {
-        let secret = self.server_secret(server)?;
-        let pin = secret.as_deref().unwrap_or(password);
+        let secret = self.server_secret(typed.server)?;
+        let pin = secret.as_deref().unwrap_or(typed.password);
         let auth = seal_auth(pin.as_bytes());
         let machine = self.new_machine_secret()?;
         let seal = self.fresh(machine, &auth, Some(old), choice)?;

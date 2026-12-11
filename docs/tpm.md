@@ -248,7 +248,10 @@ two steps, for the discrete TPMs `users` can tell apart (step 2):
      the record and `files` stores the new header (`users tpm genuine
      issuer=...: unverified mark cleared`); otherwise it warns (`users
      warning: tpm unverified reason=...`). An owner who types the word
-     accepts that a device on the bus may read the machine secret.
+     accepts that a device on the bus may read the machine secret. A
+     compromised `files` service, which holds the volume key, can store a
+     header re-MACed without the mark and so silence the warning, as it can
+     already rewrite the other records.
    - On a firmware TPM, the same verdicts seal as before, with the warning
      only when there is no EK.
 
@@ -262,7 +265,8 @@ two steps, for the discrete TPMs `users` can tell apart (step 2):
    P-521 come out genuine ([Known debt](debt.md#known-debt), the EK
    certificate row, for the CAs still left out).
    A device can also refuse to make the EK; on a discrete TPM that counts
-   as not genuine, so refusing it cannot skip the check. Revocation comes
+   as unverified, as a missing certificate does, so the owner is asked and
+   refusing it cannot skip the check. Revocation comes
    with remote attestation, which also needs the certificate.
 
 ## Order of work

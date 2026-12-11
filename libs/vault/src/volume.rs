@@ -243,6 +243,21 @@ pub fn recorded_writer_key(header: &[u8]) -> Option<&[u8]> {
     recorded(header, WRITER_KEY)
 }
 
+/// Whether `header` holds a record that only a seal to the TPM writes: a
+/// slot of a factor that uses the TPM, the boot, the release index's writer
+/// or its blob, a mode or the mark of a TPM not verified. Unauthenticated:
+/// a header whose sealed blob is empty but that holds one was emptied
+/// outside the MAC, and refusing it beats claiming the password opens it.
+#[must_use]
+pub fn tpm_records(header: &[u8]) -> bool {
+    parse(header).is_some_and(|(slots, _)| {
+        slots.iter().any(|slot| {
+            Factor::from_byte(slot.kind).is_some_and(Factor::uses_tpm)
+                || matches!(slot.kind, BOOT | WRITER | WRITER_KEY | MODE | UNVERIFIED)
+        })
+    })
+}
+
 fn recorded(header: &[u8], kind: u8) -> Option<&[u8]> {
     let (slots, _) = parse(header)?;
     slots
