@@ -302,7 +302,7 @@ the shared check once instead of every scenario.
   trust adds SLH-DSA:
   `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
   `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`.
-- The primitives that stay ours match official vectors:
+- The primitives, ours and those of the crates behind our modules, match official vectors:
   `libs/sign/src/tests.rs::ed25519_matches_rfc_8032`,
   `libs/sign/src/tests.rs::sha384_matches_the_nist_examples`,
   `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,

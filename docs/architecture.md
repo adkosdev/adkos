@@ -98,7 +98,9 @@ QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
 the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
-- **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
+- **Assume nothing optional exists** (the aim: the PIT fallback, COM1 at its
+  fixed port and the PS/2 controller are still used, see
+  [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback. The CMOS real-time clock is never read: the loader
   takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)).
