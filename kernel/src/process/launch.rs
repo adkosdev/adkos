@@ -214,7 +214,10 @@ impl System {
             if moved.iter().take(index).any(|&earlier| earlier == handle) {
                 return Err(Error::AccessDenied);
             }
-            self.check(call, handle, Rights::TRANSFER, "transfer")?;
+            let (object, _) = self.check(call, handle, Rights::TRANSFER, "transfer")?;
+            if endorsed.is_some() && matches!(object, Object::Launcher | Object::Endorser) {
+                return Err(Error::AccessDenied);
+            }
         }
         let start = Start {
             parent: u32::try_from(moved.len()).map_err(|_| Error::BadAddress)?,

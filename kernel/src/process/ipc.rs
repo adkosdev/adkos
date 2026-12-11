@@ -282,6 +282,7 @@ impl System {
         if message.handles.len() > 1 {
             return Err(Error::BadCall);
         }
+        self.may_receive(call.id, message)?;
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
@@ -325,6 +326,7 @@ impl System {
         let (len, count) = (message.bytes.len() as u64, message.handles.len() as u64);
         let held = message.handles.iter().flatten().count();
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        self.may_receive(call.id, message)?;
         if len > capacity || count > room || held > process.handles.spare() {
             return if call.user.write(handles, &(len | count << 32).to_le_bytes()) {
                 Err(Error::NoMemory)
@@ -370,6 +372,18 @@ impl System {
             self.collect();
         }
         Ok(0)
+    }
+
+    /// Refuses, keeping it queued, a message carrying a handle the receiver
+    /// may not hold; the receiver can drop it with `DISCARD`.
+    fn may_receive(&self, id: u32, message: &Message) -> Result<(), Error> {
+        let process = self.processes.get(&id).ok_or(Error::BadHandle)?;
+        let moved = message.handles.iter().flatten();
+        moved
+            .clone()
+            .all(|&(object, ..)| process.may_hold(object))
+            .then_some(())
+            .ok_or(Error::AccessDenied)
     }
 
     fn head(&self, id: usize, end: usize) -> Result<&Message, Error> {

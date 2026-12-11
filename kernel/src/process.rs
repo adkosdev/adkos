@@ -392,6 +392,13 @@ pub struct Endorsement {
 }
 
 impl Process {
+    /// Whether `object` may be placed in this process's table: a program a
+    /// verifier vouched for never holds the launcher or the endorser, however
+    /// the handle would reach it.
+    fn may_hold(&self, object: Object) -> bool {
+        self.endorsed.is_none() || !matches!(object, Object::Launcher | Object::Endorser)
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -555,10 +562,13 @@ impl System {
 
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
         let process = self.processes.get_mut(&id)?;
-        let rights = match object {
-            Object::Endorser | Object::Launcher if process.endorsed.is_some() => return None,
-            Object::Endorser => Rights::WRITE,
-            _ => rights,
+        if !process.may_hold(object) {
+            return None;
+        }
+        let rights = if object == Object::Endorser {
+            Rights::WRITE
+        } else {
+            rights
         };
         let slot = process.handles.insert((object, rights, FOREVER))?;
         self.retain(object);
@@ -787,9 +797,10 @@ impl System {
             .and_then(|(object, rights)| {
                 let endorsed = self.processes.get(&id).and_then(|process| process.endorsed);
                 let moved = needed.contains(Rights::TRANSFER) || needed.contains(Rights::DUPLICATE);
+                let used = needed != Rights::NONE;
                 match object {
                     Object::Endorser if moved => Err(Error::AccessDenied),
-                    Object::Endorser | Object::Launcher if endorsed.is_some() => {
+                    Object::Endorser | Object::Launcher if endorsed.is_some() && used => {
                         Err(Error::AccessDenied)
                     }
                     _ => Ok((object, rights)),

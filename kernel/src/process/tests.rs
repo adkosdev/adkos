@@ -4117,3 +4117,96 @@ fn the_endorser_is_never_copied_or_moved() {
         Error::WrongObject.code()
     );
 }
+
+/// Attack: the Launcher moved into an endorsed child through ENDORSE's own
+/// list of moved handles.
+#[test]
+fn the_launcher_never_moves_into_an_endorsed_program_at_its_start() {
+    let (mut system, mut user) = system();
+    system.programs(&[], None);
+    let endorser = system.grant(A, Object::Endorser, Rights::ALL).unwrap();
+    let launcher = system.grant(A, Object::Launcher, Rights::ALL).unwrap();
+    let image = b"third-party image";
+    let mut bytes = image.to_vec();
+    bytes.extend_from_slice(&adkos_sign::sha512(image));
+    let len = bytes.len() as u64;
+    user.memory.insert(0x8000, bytes);
+    store(&mut user, 0x2800, &[launcher]);
+    let options = Launch {
+        handles: (0x2800, 1),
+        ..Launch::default()
+    };
+    let words: Vec<u8> = options
+        .words()
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    user.memory.insert(0x2400, words);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::ENDORSE,
+            [endorser, 0x8000, len, 0x2400]
+        ),
+        Error::AccessDenied.code()
+    );
+    assert!(user.started.is_empty());
+    assert!(system.held(A).contains(&Object::Launcher));
+}
+
+#[test]
+fn an_endorsed_program_refuses_a_launcher_sent_to_it_and_can_drop_it() {
+    let (mut system, mut user) = system();
+    system.programs(&[], None);
+    let endorser = system.grant(A, Object::Endorser, Rights::ALL).unwrap();
+    let launcher = system.grant(A, Object::Launcher, Rights::ALL).unwrap();
+    let image = b"third-party image";
+    let started = endorse(
+        &mut system,
+        &mut user,
+        endorser,
+        image,
+        adkos_sign::sha512(image),
+    );
+    let talk = started >> 32;
+    let child = user.started[0].0;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [talk, 0x2000, 4, launcher]
+        ),
+        4
+    );
+    for (number, room) in [(call::RECEIVE, 16), (call::RECEIVE_MANY, 16 | 16 << 32)] {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                child,
+                number,
+                [0, 0x2000, room, 0x3100]
+            ),
+            Error::AccessDenied.code()
+        );
+    }
+    assert!(!system.held(child).contains(&Object::Launcher));
+    assert_eq!(
+        call(&mut system, &mut user, child, call::DISCARD, [0, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::RECEIVE,
+            [0, 0x2000, 16, 0x3100]
+        ),
+        Error::WouldBlock.code()
+    );
+}
