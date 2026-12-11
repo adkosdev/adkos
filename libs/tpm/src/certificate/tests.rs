@@ -440,6 +440,7 @@ fn a_known_issuer_with_another_algorithm_is_forged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn the_nv_header_and_padding_are_unwrapped() {
     let leaf = hex(LEAF_256);
     let len = u16::try_from(leaf.len()).unwrap().to_be_bytes();
@@ -721,6 +722,7 @@ fn every_anchor_is_tied_to_a_pinned_root() {
 /// Every root verifies under its issuer's key, its own but for STM's, which
 /// another root signs; P-521 roots included.
 #[test]
+#[cfg_attr(miri, ignore = "signature checks take many minutes under Miri")]
 fn every_root_verifies_under_its_issuer() {
     let roots: Vec<_> = ROOTS.iter().map(|(der, _)| parse(der).unwrap()).collect();
     for root in &roots {
