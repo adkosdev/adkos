@@ -42,6 +42,8 @@ const SIGNING: u32 = 0x0004_0472;
 /// UEFI firmware verifies.
 pub const MODULUS: usize = 256;
 const CREATE: u32 = 0x153;
+const CREATE_PRIMARY: u32 = 0x131;
+const START_AUTH_SESSION: u32 = 0x176;
 const HIERARCHY_CHANGE_AUTH: u32 = 0x129;
 const DICTIONARY_ATTACK_PARAMETERS: u32 = 0x13a;
 const NV_READ: u32 = 0x14e;
@@ -494,12 +496,17 @@ pub fn pcr_banks() -> Vec<u8> {
 
 #[must_use]
 pub fn primary(profile: Profile) -> Vec<u8> {
-    let public = Command(template(profile)).u16(0).u16(0).0;
-    Command::new(true, 0x131)
-        .u32(OWNER)
+    create_primary(OWNER, &Command(template(profile)).u16(0).u16(0).0)
+}
+
+/// `TPM2_CreatePrimary` of `public` under `hierarchy`, authorized with its
+/// empty auth value.
+fn create_primary(hierarchy: u32, public: &[u8]) -> Vec<u8> {
+    Command::new(true, CREATE_PRIMARY)
+        .u32(hierarchy)
         .authorized(PASSWORD)
         .sized(&[0; 4])
-        .sized(&public)
+        .sized(public)
         .u16(0)
         .u32(0)
         .finish()
@@ -762,7 +769,7 @@ fn start_session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash, kind: u8)
         .sized(&share[..32])
         .sized(&share[32..])
         .0;
-    Command::new(false, 0x176)
+    Command::new(false, START_AUTH_SESSION)
         .u32(key)
         .u32(NOBODY)
         .sized(nonce)
@@ -1404,16 +1411,22 @@ fn authenticated<'r>(
     let hash = session.hash;
     let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
     let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
-    let differences = expected
-        .iter()
-        .zip(proof)
-        .fold(u8::from(proof.len() != expected.len()), |any, (a, b)| {
-            any | (a ^ b)
-        });
-    if differences != 0 {
+    if !same_bytes(&expected, proof) {
         return Err(MALFORMED);
     }
     Ok((parameters, fresh, attributes))
+}
+
+/// Whether `one` and `other` hold the same bytes, compared in constant time
+/// for a given length.
+fn same_bytes(one: &[u8], other: &[u8]) -> bool {
+    let differences = one
+        .iter()
+        .zip(other)
+        .fold(u8::from(one.len() != other.len()), |any, (a, b)| {
+            any | (a ^ b)
+        });
+    differences == 0
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
@@ -1465,11 +1478,17 @@ pub struct Primary {
 
 /// The primary created from the template of `profile`.
 pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
+    created_primary(response, &template(profile), profile.hash)
+}
+
+/// The primary in the answer to `TPM2_CreatePrimary`, once its public area
+/// is `template` followed by a point, named with `hash`.
+fn created_primary(response: &[u8], template: &[u8], hash: Hash) -> Result<Primary, u32> {
     let mut reader = body(response)?;
     let handle = reader.u32().ok_or(MALFORMED)?;
     reader.u32().ok_or(MALFORMED)?;
     let area = reader.sized().ok_or(MALFORMED)?;
-    let mut unique = Reader(area.strip_prefix(&template(profile)[..]).ok_or(MALFORMED)?);
+    let mut unique = Reader(area.strip_prefix(template).ok_or(MALFORMED)?);
     let mut point = [0; 64];
     for half in point.chunks_exact_mut(32) {
         let coordinate = unique.sized().filter(|x| x.len() <= 32).ok_or(MALFORMED)?;
@@ -1482,8 +1501,8 @@ pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
     }
     Ok(Primary {
         handle,
-        hash: profile.hash,
-        name: name(profile.hash, area),
+        hash,
+        name: name(hash, area),
         point,
     })
 }
@@ -1494,19 +1513,32 @@ pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
 /// on the curve.
 #[must_use]
 pub fn salt(hash: Hash, ephemeral: &[u8; 32], point: &[u8; 64]) -> Option<([u8; 64], Vec<u8>)> {
+    kdfe(hash, b"SECRET\0", ephemeral, point)
+}
+
+/// The ECDH share of `ephemeral` and one `hash` digest of `KDFe` (TPM 2.0
+/// part 1, annex C.6.1) with `label`, its terminating zero included, over
+/// the secret it shares with `point`. `None` when the secret is out of
+/// range or the point is not on the curve.
+fn kdfe(
+    hash: Hash,
+    label: &[u8],
+    ephemeral: &[u8; 32],
+    point: &[u8; 64],
+) -> Option<([u8; 64], Vec<u8>)> {
     let share = adkos_crypto::p256_public(ephemeral)?;
     let shared = adkos_crypto::p256_shared(ephemeral, point)?;
-    let salt = hash.digest(
+    let seed = hash.digest(
         &[
             &1u32.to_be_bytes()[..],
             &shared,
-            b"SECRET\0",
+            label,
             &share[..32],
             &point[..32],
         ]
         .concat(),
     );
-    Some((share, salt))
+    Some((share, seed))
 }
 
 /// The handle and the TPM's nonce from a session's start.
@@ -1768,6 +1800,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
 }
 
+pub mod endorsement;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;
