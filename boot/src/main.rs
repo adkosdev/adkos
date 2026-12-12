@@ -413,7 +413,9 @@ fn check(
     record.copy_from_slice(image.release);
     for (hash, part) in
         hashes
-            .chunks_exact_mut(HASH)
+            .as_chunks_mut::<HASH>()
+            .0
+            .iter_mut()
             .zip([image.kernel, image.initrd, image.loader])
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));

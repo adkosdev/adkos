@@ -167,15 +167,15 @@ const fn queue_word(base: u64, word: u64) -> u64 {
 fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Option<[u64; N]> {
     let bytes = user.read(address, size_of::<[u64; N]>())?;
     let mut words = [0; N];
-    for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
-        *word = u64::from_le_bytes(chunk.try_into().ok()?);
+    for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(*chunk);
     }
     (bytes.len() == size_of::<[u64; N]>()).then_some(words)
 }
 
 fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: [u64; N]) -> bool {
     let mut bytes = [0; 64];
-    for (chunk, word) in bytes.chunks_exact_mut(8).zip(words) {
+    for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     bytes

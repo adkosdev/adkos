@@ -123,7 +123,7 @@ impl System {
                 .ok_or(Error::BadAddress)?
         };
         let mut objects = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(8) {
+        for chunk in bytes.as_chunks::<8>().0 {
             let mut handle = [0; 8];
             handle.copy_from_slice(chunk);
             let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;

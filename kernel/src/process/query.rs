@@ -49,7 +49,7 @@ impl System {
             display.format,
         ];
         let mut bytes = [0; adkos_abi::display::FIELDS * 8];
-        for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
+        for (chunk, field) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
             chunk.copy_from_slice(&u64::from(field).to_le_bytes());
         }
         if call.user.write(address, &bytes) {
@@ -170,9 +170,7 @@ impl System {
                     return Err(Error::BadAddress);
                 }
                 let blocked = call.user.blocked_dma(device)?;
-                owned = blocked
-                    .map(|at| at.to_le_bytes().to_vec())
-                    .unwrap_or_default();
+                owned = blocked.map_or_default(|at| at.to_le_bytes().to_vec());
                 &owned
             }
             _ => return Err(Error::WrongObject),

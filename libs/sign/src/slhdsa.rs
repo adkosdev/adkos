@@ -136,7 +136,7 @@ impl Keys<'_> {
 
     fn wots_public(&self, address: &mut Address) -> Node {
         let mut ends = [0; WOTS_SIGNATURE];
-        for (chain, end) in ends.chunks_exact_mut(N).enumerate() {
+        for (chain, end) in ends.as_chunks_mut::<N>().0.iter_mut().enumerate() {
             address.set_chain(chain as u32);
             end.copy_from_slice(&self.chain(self.wots_secret(address, chain), 0, W - 1, address));
         }
@@ -146,7 +146,7 @@ impl Keys<'_> {
     fn wots_sign(&self, message: &Node, address: &mut Address, out: &mut [u8]) {
         for (chain, (steps, part)) in chain_lengths(message)
             .into_iter()
-            .zip(out.chunks_exact_mut(N))
+            .zip(out.as_chunks_mut::<N>().0.iter_mut())
             .enumerate()
         {
             address.set_chain(chain as u32);
@@ -156,7 +156,11 @@ impl Keys<'_> {
 
     fn wots_public_from(&self, signature: &[u8], message: &Node, address: &mut Address) -> Node {
         let mut ends = [0; WOTS_SIGNATURE];
-        let parts = signature.chunks_exact(N).zip(ends.chunks_exact_mut(N));
+        let parts = signature
+            .as_chunks::<N>()
+            .0
+            .iter()
+            .zip(ends.as_chunks_mut::<N>().0.iter_mut());
         for (chain, (steps, (part, end))) in
             chain_lengths(message).into_iter().zip(parts).enumerate()
         {
@@ -182,7 +186,7 @@ impl Keys<'_> {
 
     fn xmss_sign(&self, message: &Node, leaf: u32, address: &mut Address, out: &mut [u8]) {
         let (wots, path) = out.split_at_mut(WOTS_SIGNATURE);
-        for (height, node) in path.chunks_exact_mut(N).enumerate() {
+        for (height, node) in path.as_chunks_mut::<N>().0.iter_mut().enumerate() {
             node.copy_from_slice(&self.xmss_node((leaf >> height) ^ 1, height, address));
         }
         address.set_type(WOTS_HASH);
@@ -215,7 +219,7 @@ impl Keys<'_> {
         base: u32,
         address: &mut Address,
     ) -> Node {
-        for (level, sibling) in path.chunks_exact(N).enumerate() {
+        for (level, sibling) in path.as_chunks::<N>().0.iter().enumerate() {
             let sibling = to_node(sibling);
             address.set_height(base + level as u32 + 1);
             address.set_index(address.index() / 2);
@@ -229,7 +233,12 @@ impl Keys<'_> {
     }
 
     fn hypertree_sign(&self, mut message: Node, mut tree: u64, mut leaf: u32, out: &mut [u8]) {
-        for (layer, part) in out.chunks_exact_mut(XMSS_SIGNATURE).enumerate() {
+        for (layer, part) in out
+            .as_chunks_mut::<XMSS_SIGNATURE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let mut address = Address::default();
             address.set_layer(layer as u32);
             address.set_tree(tree);
@@ -247,7 +256,7 @@ impl Keys<'_> {
         mut leaf: u32,
         signature: &[u8],
     ) -> Node {
-        for (layer, part) in signature.chunks_exact(XMSS_SIGNATURE).enumerate() {
+        for (layer, part) in signature.as_chunks::<XMSS_SIGNATURE>().0.iter().enumerate() {
             let mut address = Address::default();
             address.set_layer(layer as u32);
             address.set_tree(tree);
@@ -279,12 +288,15 @@ impl Keys<'_> {
     }
 
     fn fors_sign(&self, digest: &[u8], address: &mut Address, out: &mut [u8]) {
-        let parts = out.chunks_exact_mut((1 + FORS_HEIGHT) * N);
+        let parts = out
+            .as_chunks_mut::<{ (1 + FORS_HEIGHT) * N }>()
+            .0
+            .iter_mut();
         for (tree, (leaf, part)) in fors_leaves(digest).zip(parts).enumerate() {
             let first = (tree << FORS_HEIGHT) as u32;
             let (secret, path) = part.split_at_mut(N);
             secret.copy_from_slice(&self.fors_secret(address, first + leaf));
-            for (height, node) in path.chunks_exact_mut(N).enumerate() {
+            for (height, node) in path.as_chunks_mut::<N>().0.iter_mut().enumerate() {
                 let index = (first >> height) + ((leaf >> height) ^ 1);
                 node.copy_from_slice(&self.fors_node(index, height, address));
             }
@@ -294,8 +306,10 @@ impl Keys<'_> {
     fn fors_public_from(&self, signature: &[u8], digest: &[u8], address: &mut Address) -> Node {
         let mut roots = [0; FORS_TREES * N];
         let parts = signature
-            .chunks_exact((1 + FORS_HEIGHT) * N)
-            .zip(roots.chunks_exact_mut(N));
+            .as_chunks::<{ (1 + FORS_HEIGHT) * N }>()
+            .0
+            .iter()
+            .zip(roots.as_chunks_mut::<N>().0.iter_mut());
         for (tree, (leaf, (part, root))) in fors_leaves(digest).zip(parts).enumerate() {
             let (secret, path) = part.split_at(N);
             let position = ((tree << FORS_HEIGHT) as u32) + leaf;

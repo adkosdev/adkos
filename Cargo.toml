@@ -55,6 +55,8 @@ expect_used = "deny"
 panic = "deny"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# `assert!(list.is_empty())` reads plainer than the `assert_eq!(list, [] as [T; 0])` it asks for.
+assert_is_empty = "allow"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 indexing_slicing = "deny"

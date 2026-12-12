@@ -388,7 +388,9 @@ fn words(
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)?;
     Ok(bytes
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|chunk| {
             let mut word = [0; 8];
             word.copy_from_slice(chunk);

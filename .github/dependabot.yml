@@ -4,6 +4,9 @@ updates:
     directories: ["/", "/fuzz"]
     schedule:
       interval: weekly
+    # The same wait as `global-min-publish-age` in .cargo/config.toml.
+    cooldown:
+      default-days: 7
     groups:
       cargo:
         patterns: ["*"]

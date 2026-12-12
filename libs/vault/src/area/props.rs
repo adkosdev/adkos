@@ -43,8 +43,10 @@ fn land(area: &mut [u8], first: usize, copy: &[u8; COPY], write: &Write) {
     let mut torn_done = false;
     let place = &mut area[first.checked_mul(SECTOR).unwrap()..][..COPY];
     for (index, (sector, target)) in copy
-        .chunks_exact(SECTOR)
-        .zip(place.chunks_exact_mut(SECTOR))
+        .as_chunks::<SECTOR>()
+        .0
+        .iter()
+        .zip(place.as_chunks_mut::<SECTOR>().0.iter_mut())
         .enumerate()
     {
         if !write.cut || write.landed & 1 << index != 0 {

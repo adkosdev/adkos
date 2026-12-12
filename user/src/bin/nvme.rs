@@ -228,7 +228,7 @@ impl Controller {
         command[2..4].copy_from_slice(&self.next.to_le_bytes());
         command[4..8].copy_from_slice(&namespace.to_le_bytes());
         command[24..32].copy_from_slice(&data.to_le_bytes());
-        for (field, word) in command[40..52].chunks_exact_mut(4).zip(words) {
+        for (field, word) in command[40..52].as_chunks_mut::<4>().0.iter_mut().zip(words) {
             field.copy_from_slice(&word.to_le_bytes());
         }
         command

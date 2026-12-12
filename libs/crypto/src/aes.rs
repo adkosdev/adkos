@@ -208,7 +208,7 @@ impl<const KEYS: usize> Schedule<KEYS> {
         const { assert!(4 * KEYS <= 60 && (N == 16 || N == 32)) };
         let length = N / 4;
         let mut words = [[0u8; 4]; 60];
-        for (word, bytes) in words.iter_mut().zip(key.chunks_exact(4)) {
+        for (word, bytes) in words.iter_mut().zip(key.as_chunks::<4>().0) {
             word.copy_from_slice(bytes);
         }
         let mut constant = 1u8;
@@ -238,13 +238,13 @@ impl<const KEYS: usize> Schedule<KEYS> {
     fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
         let rounds = KEYS - 1;
         let mut state = add(block, &self.keys[0]);
-        for round in 1..=rounds {
+        for (round, key) in self.keys.iter().enumerate().skip(1) {
             state = substitute(state);
             state = shift(&state, 1);
             if round != rounds {
                 state = mix(&state, [2, 3, 1, 1]);
             }
-            state = add(&state, &self.keys[round]);
+            state = add(&state, key);
         }
         state
     }
@@ -348,7 +348,7 @@ impl Xts {
         let mut number = [0; 16];
         number[..8].copy_from_slice(&unit.to_le_bytes());
         let mut tweak = self.tweak.encrypt(&number);
-        for chunk in data.chunks_exact_mut(16) {
+        for chunk in data.as_chunks_mut::<16>().0 {
             let mut block = [0; 16];
             block.copy_from_slice(chunk);
             let input = add(&block, &tweak);

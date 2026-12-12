@@ -32,7 +32,7 @@ fn launch_options_and_start_words_round_trip() {
         },
     };
     let mut bytes = [0; Launch::SIZE];
-    for (chunk, word) in bytes.chunks_exact_mut(8).zip(launch.words()) {
+    for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(launch.words()) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     assert_eq!(Launch::decode(&bytes), Some(launch));

@@ -150,7 +150,11 @@ fn is_zero(value: Field) -> bool {
 
 fn encode(value: Field) -> [u8; 32] {
     let mut bytes = [0; 32];
-    for (limb, chunk) in value.iter().rev().zip(bytes.chunks_exact_mut(8)) {
+    for (limb, chunk) in value
+        .iter()
+        .rev()
+        .zip(bytes.as_chunks_mut::<8>().0.iter_mut())
+    {
         chunk.copy_from_slice(&limb.to_be_bytes());
     }
     bytes

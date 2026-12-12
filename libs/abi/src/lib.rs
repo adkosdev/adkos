@@ -166,9 +166,8 @@ pub mod process {
         #[must_use]
         pub fn decode(bytes: &[u8]) -> Option<Self> {
             let word = |index: usize| {
-                Some(u64::from_le_bytes(
-                    bytes.chunks_exact(8).nth(index)?.try_into().ok()?,
-                ))
+                let words = bytes.as_chunks::<8>().0;
+                words.get(index).copied().map(u64::from_le_bytes)
             };
             Some(Self {
                 arguments: (word(0)?, word(1)?),

@@ -24,3 +24,8 @@ rustflags = ["--cfg", 'chacha20_backend="soft"']
 [env]
 LIBCRUX_DISABLE_SIMD256 = { value = "1", force = true }
 CARGO_CFG_CURVE25519_DALEK_BACKEND = { value = "serial", force = true }
+
+# A crate version is chosen only once it has been on crates.io for seven
+# days, so a hijacked release is usually yanked before it can reach us.
+[registry]
+global-min-publish-age = "7 days"

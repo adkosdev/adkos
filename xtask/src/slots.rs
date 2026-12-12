@@ -323,12 +323,7 @@ impl Disk for Sparse {
 
 pub fn states(path: &Path) -> Result<Vec<Slot>> {
     let bytes = fs::read(path)?;
-    let mut disk = File(
-        bytes
-            .chunks_exact(BLOCK)
-            .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-            .collect(),
-    );
+    let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).ok_or("invalid slot table")?;
     Ok(table
@@ -339,12 +334,7 @@ pub fn states(path: &Path) -> Result<Vec<Slot>> {
 
 pub fn set(path: &Path, index: usize, slot: Slot) -> Result {
     let bytes = fs::read(path)?;
-    let mut disk = File(
-        bytes
-            .chunks_exact(BLOCK)
-            .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-            .collect(),
-    );
+    let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
     let mut buffer = vec![0; TABLE_BUFFER];
     let mut table = Table::load(&mut disk, &mut buffer).ok_or("invalid slot table")?;
     let partition = table.partition(index).ok_or("no such slot")?;
@@ -394,12 +384,7 @@ mod tests {
 
         fn table(&self) -> Result<(Vec<u8>, Vec<Partition>)> {
             let bytes = fs::read(self.disk())?;
-            let mut disk = File(
-                bytes
-                    .chunks_exact(BLOCK)
-                    .map(|chunk| chunk.try_into().unwrap_or([0; BLOCK]))
-                    .collect(),
-            );
+            let mut disk = File(bytes.as_chunks::<BLOCK>().0.to_vec());
             let mut buffer = vec![0; TABLE_BUFFER];
             let table = Table::load(&mut disk, &mut buffer).ok_or("invalid table")?;
             let partitions = (0..5).filter_map(|index| table.partition(index)).collect();
