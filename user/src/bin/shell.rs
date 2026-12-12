@@ -23,6 +23,7 @@ use adkos_user::{
     clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
     sleep, socket, spawn, wait, wait_any, write,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 adkos_user::entry!(main);
 
@@ -41,6 +42,17 @@ const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
 const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
+
+/// A buffer for a line typed at a secret prompt, wiped when dropped.
+fn secret_line() -> Zeroizing<[u8; LINE]> {
+    Zeroizing::new([0; LINE])
+}
+
+/// A buffer for a reply that may carry a secret (a recovery key, a code or
+/// an item's text), wiped when dropped.
+fn wiped_reply() -> Zeroizing<[u8; MAX_MESSAGE]> {
+    Zeroizing::new([0; MAX_MESSAGE])
+}
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -80,17 +92,22 @@ impl Console {
         }
     }
 
+    /// Writes the line to the log and the screen, then wipes it: it may
+    /// hold a recovery key, a code or an item's text.
     fn end_line(&mut self) -> fmt::Result {
         #[expect(
             clippy::indexing_slicing,
             reason = "len only grows through push, so it stays within the line"
         )]
         let line = &self.line[..self.len];
-        write(CONSOLE, line).map_err(|_| fmt::Error)?;
-        self.screen = self.screen && show(line);
+        let written = write(CONSOLE, line).map_err(|_| fmt::Error);
+        if written.is_ok() {
+            self.screen = self.screen && show(line);
+        }
+        self.line.zeroize();
         self.len = 0;
         self.cut = false;
-        Ok(())
+        written.map(drop)
     }
 }
 
@@ -102,7 +119,9 @@ fn show(line: &[u8]) -> bool {
     let mut text = [0; 2 * LINE + 1];
     text[..line.len()].copy_from_slice(line);
     text[line.len()] = b'\n';
-    screen::text(SCREEN, &text[..=line.len()]).is_ok()
+    let shown = screen::text(SCREEN, &text[..=line.len()]).is_ok();
+    text.zeroize();
+    shown
 }
 
 /// The records of `ls disk`, one per disk, which `install` answers in
@@ -827,7 +846,7 @@ fn user(
     } else {
         USERS
     };
-    let (mut old, mut new, mut again) = ([0; LINE], [0; LINE], [0; LINE]);
+    let (mut old, mut new, mut again) = (secret_line(), secret_line(), secret_line());
     let old = match request.action {
         Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
         Account::Password => {
@@ -886,7 +905,7 @@ fn first_unlock(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    let (mut new, mut again) = ([0; LINE], [0; LINE]);
+    let (mut new, mut again) = (secret_line(), secret_line());
     let asked = format_args!("first unlock: your own password for {name}:");
     let Some(password) = ask_new(console, asked, &mut new, &mut again)? else {
         return writeln!(console, "error: passwords differ");
@@ -1058,7 +1077,7 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
     if name.is_empty() {
         return writeln!(console, "error: type a name");
     }
-    let (mut password, mut again) = ([0; LINE], [0; LINE]);
+    let (mut password, mut again) = (secret_line(), secret_line());
     let asked = format_args!("password for {name}, which also opens the disk:");
     let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
         return writeln!(console, "error: passwords differ");
@@ -1068,7 +1087,7 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
             .with_name(Text(name))
             .with_password(Text(password)),
     );
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let (mut reply, mut slot) = (wiped_reply(), 0);
     match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
         Ok(set) => {
             if set.account.0.is_empty() {
@@ -1086,11 +1105,11 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
 /// recovery code.
 fn start_disk(console: &mut Console) -> fmt::Result {
     writeln!(console, "disk locked: type its password or recovery code")?;
-    let mut line = [0; LINE];
+    let mut line = secret_line();
     let secret = ask_line(&mut line, false)?;
     let request =
         accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let (mut reply, mut slot) = (wiped_reply(), 0);
     match accounts::call::<accounts::StartResponse>(USERS, &request, &mut reply, &mut slot) {
         Ok(_) => writeln!(console, "disk open"),
         Err(accounts::Fault::Failed(accounts::Failure::Reseal)) => reseal_disk(console),
@@ -1101,7 +1120,7 @@ fn start_disk(console: &mut Console) -> fmt::Result {
 /// Opens a disk whose TPM no longer releases its secret with the recovery
 /// code and seals it to this machine again, with a new disk password.
 fn reseal_disk(console: &mut Console) -> fmt::Result {
-    let mut code = [0; LINE];
+    let mut code = secret_line();
     let code = ask_secret(
         console,
         format_args!(
@@ -1109,7 +1128,7 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
         ),
         &mut code,
     )?;
-    let (mut password, mut again) = ([0; LINE], [0; LINE]);
+    let (mut password, mut again) = (secret_line(), secret_line());
     let asked = format_args!("new disk password:");
     let Some(password) = ask_new(console, asked, &mut password, &mut again)? else {
         return writeln!(console, "error: passwords differ");
@@ -1122,7 +1141,7 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
             .with_code(Text(code))
             .with_password(Text(password)),
     );
-    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    let (mut reply, mut slot) = (wiped_reply(), 0);
     match accounts::call::<accounts::ResealResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
         Ok(_) => writeln!(console, "disk open and sealed again"),
         Err(fault) => refused(fault, console),
@@ -1251,13 +1270,13 @@ fn main(mode: u64) -> u64 {
         let text = core::str::from_utf8(copied).unwrap_or_default();
         let echo = format!("{}", Echo(text));
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
-        if text.trim().is_empty() {
-            continue;
-        }
-        if log(format_args!("> {echo}"))
-            .and_then(|()| execute(text, &mut session, &mut reply, &mut console))
-            .is_err()
-        {
+        let executed = text.trim().is_empty()
+            || log(format_args!("> {echo}"))
+                .and_then(|()| execute(text, &mut session, &mut reply, &mut console))
+                .is_ok();
+        line.zeroize();
+        reply.zeroize();
+        if !executed {
             return 3;
         }
     }
@@ -1273,13 +1292,18 @@ fn log(line: fmt::Arguments<'_>) -> fmt::Result {
 }
 
 /// Waits for a line typed into `editor`, echoed on the screen when `shown`.
-/// A hidden line only moves the screen to the next row when it ends.
+/// A hidden line only moves the screen to the next row when it ends, and
+/// its echo is never kept.
 fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
-    let mut echo = Vec::new();
+    let mut echo = Zeroizing::new(Vec::with_capacity(4 * LINE));
     loop {
         let key = input::receive(INPUT).ok()?;
         echo.clear();
-        let done = editor.key(key, &mut |bytes| echo.extend_from_slice(bytes));
+        let done = editor.key(key, &mut |bytes| {
+            if shown {
+                echo.extend_from_slice(bytes);
+            }
+        });
         if shown {
             let _ = screen::text(SCREEN, &echo);
         } else if done {

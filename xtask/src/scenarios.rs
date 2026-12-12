@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 40] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -188,6 +188,10 @@ const SCENARIOS: [(&str, Check); 39] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "forgets_what_was_typed_as_a_secret",
+        forgets_what_was_typed_as_a_secret,
     ),
     (
         "throttles_passwords_on_a_full_volume",
@@ -2510,6 +2514,68 @@ fn physical_window(tlb: &str) -> Result<String> {
                 .then(|| format!("window={virtual_address:#x}"))
         })
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
+}
+
+/// A user's sealed text, a new password, a wrong password and the password
+/// at an unlock, typed in the shell, never reach the serial port, and once
+/// the user is locked no part of them is left in the guest's memory: not in
+/// the shell's line editor and history, nor in a message buffer of the
+/// shell, `users` or the kernel.
+fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
+    let secrets = [
+        "CANARY-ITEM-7f3a1c",
+        "CANARY-PASS-9b2e4d",
+        "CANARY-MISS-5d8a0f",
+    ];
+    let [item, password, wrong] = secrets;
+    session.type_serial(&format!(
+        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+    ))?;
+    for line in [
+        "stored notes sealed=",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "locked ana",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.reject("CANARY-")?;
+    let left = parts_left(&session.memory()?, &secrets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("after the lock the guest's memory still holds {left:?}").into())
+    }
+}
+
+/// The first and the last 8 bytes of each of `secrets` that are still in
+/// `memory`, so that a copy cut at either end, or split across two pages,
+/// is still found.
+fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+    let parts: Vec<&[u8]> = secrets
+        .iter()
+        .map(|secret| secret.as_bytes())
+        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
+        .flatten()
+        .collect();
+    let left: std::collections::BTreeSet<String> = memory
+        .windows(8)
+        .filter_map(|window| parts.iter().find(|part| **part == window))
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    left.into_iter().collect()
 }
 
 /// The first word of `line` that starts with `name`.

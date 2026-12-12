@@ -213,6 +213,39 @@ fn the_editor_keeps_a_bounded_line_and_history() {
     assert_eq!(editor.line().len(), super::MAX_LINE);
 }
 
+/// Whether `editor` holds `secret` anywhere, past the end of its lines too.
+fn holds(editor: &super::Editor, secret: &[u8]) -> bool {
+    editor
+        .held()
+        .any(|bytes| bytes.windows(secret.len()).any(|window| window == secret))
+}
+
+#[test]
+fn a_line_left_out_of_the_history_leaves_nothing_behind() {
+    let mut editor = super::Editor::new();
+    type_keys(&mut editor, b"CANARY-SECRET\n", 40);
+    editor.finish(false);
+    type_keys(&mut editor, b"ls\n", 40);
+    editor.finish(true);
+    assert!(!holds(&editor, b"SECRET"));
+}
+
+#[test]
+fn deleted_keys_leave_nothing_past_the_line() {
+    let mut editor = super::Editor::new();
+    type_keys(&mut editor, b"SECRET\x08\x08\x08\x1b[H\x1b[3~\x1b[3~", 40);
+    assert_eq!(editor.line(), b"C");
+    assert!(!holds(&editor, b"SE"));
+    assert!(!holds(&editor, b"RET"));
+    assert_eq!(
+        editor
+            .held()
+            .next()
+            .map(|bytes| bytes[1..].iter().all(|&byte| byte == 0)),
+        Some(true)
+    );
+}
+
 #[test]
 fn other_sequences_are_ignored_whole() {
     let mut editor = super::Editor::new();

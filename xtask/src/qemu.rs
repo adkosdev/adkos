@@ -884,6 +884,17 @@ impl Session {
         read_to_prompt(&mut monitor)
     }
 
+    /// The guest's physical memory, as an ELF core that QEMU's
+    /// `dump-guest-memory` writes and returns from once complete.
+    pub fn memory(&self) -> Result<Vec<u8>> {
+        let path = self.monitor.with_extension("memory");
+        let _ = fs::remove_file(&path);
+        let reply = self.monitor(&format!("dump-guest-memory {}", monitor_argument(&path)))?;
+        let memory = fs::read(&path);
+        let _ = fs::remove_file(&path);
+        memory.map_err(|error| format!("no memory dump ({error}): {reply}").into())
+    }
+
     pub fn screen(&self) -> Result<Screen> {
         let path = self.monitor.with_extension("ppm");
         let _ = fs::remove_file(&path);

@@ -256,6 +256,25 @@ the shared check once instead of every scenario.
   `libs/vault/src/tests.rs::the_user_key_needs_the_password_the_machine_secret_and_the_name`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario keeps_users_sealed_with_a_crb_tpm`.
+- The text of a `set` on a user, a new password, a wrong password and the
+  password at an unlock, typed in the shell, never reach the serial port,
+  and once the user is locked no copy of their text is left in the
+  guest's memory (copies kept in other forms are a row of
+  [Known debt](debt.md#known-debt)): `scenario forgets_what_was_typed_as_a_secret`.
+  The shell wipes a line, its replies and what it printed once they are
+  done, and the line editor leaves nothing past a line's end; a program
+  wipes each message it encoded once it is sent, `users` wipes each request
+  it served, and the kernel wipes each message, and the bytes it reads from
+  a program to queue or write them, when it frees them:
+  `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
+  `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
+  Unlocking frees neither Argon2id's work area nor the stretched password
+  with the machine secret, which would open the account without the
+  password, before wiping them:
+  `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
+  A line with a user's text is kept out of the log and the history:
+  `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
+  `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
 - The machine secret is sealed to the loader, the Secure Boot state, the
   boot options, the root key and the release index, so another loader or
   options cannot release it:

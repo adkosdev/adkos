@@ -129,6 +129,7 @@ adkos-shell.workspace = true
 adkos-tpm.workspace = true
 adkos-vault.workspace = true
 adkos-wire.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

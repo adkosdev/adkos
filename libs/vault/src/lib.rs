@@ -10,6 +10,7 @@ pub mod volume;
 use alloc::vec::Vec;
 
 use adkos_crypto::{Cost, TAG, argon2id, derive, open, seal};
+use zeroize::Zeroizing;
 
 pub const SALT: usize = 16;
 pub const NONCE: usize = 16;
@@ -30,10 +31,21 @@ pub const RECOVERY: usize = 20;
 
 pub type Key = [u8; KEY];
 
-fn wrapping(name: &str, password: &[u8], machine: &[u8], salt: &[u8], cost: Cost) -> Option<Key> {
-    let mut stretched = [0; 32];
-    argon2id(password, salt, cost, &mut stretched)
-        .then(|| derive(&[&stretched[..], machine].concat(), salt, name.as_bytes()))
+/// The key that wraps a user key, wiped when dropped like the stretched
+/// password and the machine secret it comes from.
+fn wrapping(
+    name: &str,
+    password: &[u8],
+    machine: &[u8],
+    salt: &[u8],
+    cost: Cost,
+) -> Option<Zeroizing<Key>> {
+    let mut stretched = Zeroizing::new([0; 32]);
+    if !argon2id(password, salt, cost, &mut *stretched) {
+        return None;
+    }
+    let secret = Zeroizing::new([&stretched[..], machine].concat());
+    Some(Zeroizing::new(derive(&secret, salt, name.as_bytes())))
 }
 
 fn split<const N: usize>(bytes: &[u8]) -> Option<([u8; N], &[u8])> {

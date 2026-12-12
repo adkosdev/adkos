@@ -23,6 +23,7 @@ use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
 };
 use adkos_wire::{self as wire, Kind, status};
+use zeroize::Zeroize;
 
 adkos_user::entry!(main);
 
@@ -3299,6 +3300,8 @@ fn main(tpm: u64) -> u64 {
 
 /// Serves the shell's channel and every open session until the shell's
 /// channel fails. A session whose peer closed it ends, which locks its account.
+/// The buffer is wiped after each message, which may carry a password or
+/// an item's text.
 fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut shell = protocol::Session::default();
@@ -3310,7 +3313,9 @@ fn serve(service: &mut Service) -> u64 {
             return 0;
         };
         let Some(index) = ready.checked_sub(1) else {
-            if serve_one(service, SHELL, &mut shell, None, &mut buffer).is_err() {
+            let served = serve_one(service, SHELL, &mut shell, None, &mut buffer);
+            buffer.zeroize();
+            if served.is_err() {
                 return 0;
             }
             continue;
@@ -3319,7 +3324,9 @@ fn serve(service: &mut Service) -> u64 {
             continue;
         };
         let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
-        if serve_one(service, channel, &mut wire, Some(&name), &mut buffer).is_err() {
+        let served = serve_one(service, channel, &mut wire, Some(&name), &mut buffer);
+        buffer.zeroize();
+        if served.is_err() {
             service.end_session(channel);
         } else if let Some(session) = service.sessions.iter_mut().find(|s| s.channel == channel) {
             session.wire = wire;
