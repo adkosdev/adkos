@@ -596,3 +596,15 @@ fn registers_span_the_iotlb_and_every_fault_record() {
     let mut fake = Fake::new(records_past_the_first_page, 0);
     assert_eq!(Iommu::register_bytes(&mut fake), 2 * 4096);
 }
+
+#[test]
+fn the_span_comes_from_the_values_the_driver_keeps() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let measured = Iommu::register_bytes(&mut fake);
+    let records_on_the_fifth_page = 0x3ff << 24 | 0xff << 40;
+    fake.registers
+        .insert(CAPABILITY, CAPABILITIES | records_on_the_fifth_page);
+    let iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(measured, 4096);
+    assert_eq!(iommu.span(), 5 * 4096);
+}

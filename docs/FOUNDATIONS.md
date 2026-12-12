@@ -183,6 +183,7 @@ In [architecture.md](architecture.md).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
 - **Dependencies**: `no_std`; the kernel's trusted core written in-house, other parts on the crates of [audited code](dependencies.md); toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
+- **Register fields**: a field the kernel or a driver reads from a device register is decoded by a named `const fn` in a library, tested over every value the specification allows, maxima included (exhaustively when the field is narrow), so that a value no test machine reports is still handled; the values a driver keeps are the ones it checked. The model is `libs/iommu/src/registers.rs`. Fields still decoded inline or tested at a few points are listed in [Known debt](debt.md).
 
 ## Repository layout
 
