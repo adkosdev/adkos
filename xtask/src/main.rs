@@ -6,6 +6,7 @@
 )]
 
 mod build;
+mod configurations;
 mod fat;
 mod guarantees;
 mod idl;
@@ -287,6 +288,7 @@ fn portable_packages() -> Vec<&'static str> {
 }
 
 fn lint() -> Result {
+    configurations::check(&build::workspace())?;
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
@@ -305,6 +307,10 @@ fn lint() -> Result {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
             .arg("clippy")
+            .args(package_and_target)
+            .args(["--", "-D", "warnings"]))?;
+        run(build::cargo()
+            .args(["clippy", "--all-features"])
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
         run(documentation().args(package_and_target))?;
