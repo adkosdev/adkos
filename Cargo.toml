@@ -42,6 +42,7 @@ libcrux-sha3 = { version = "=0.0.12", default-features = false }
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 libcrux-sha2 = { version = "=0.0.10", default-features = false, features = ["expose-hacl"] }
 libcrux-blake2 = { version = "=0.0.10", default-features = false }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"

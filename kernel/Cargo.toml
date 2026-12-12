@@ -15,6 +15,7 @@ adkos-protocols.workspace = true
 adkos-report.workspace = true
 adkos-wire.workspace = true
 chacha20.workspace = true
+zeroize.workspace = true
 
 [features]
 # A build for the boot scenarios: the serial port is a full console and the

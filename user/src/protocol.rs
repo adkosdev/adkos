@@ -4,6 +4,7 @@
 pub use adkos_wire::control::Session;
 use adkos_wire::control::{Accepted, Welcome};
 use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
+use zeroize::Zeroize;
 
 use super::lane::{self, Lane};
 use super::{Error, close, send, wait_past_arguments};
@@ -11,16 +12,25 @@ use super::{Error, close, send, wait_past_arguments};
 /// The transaction of the calls a program makes one at a time.
 pub const CALL: u32 = 1;
 
-/// Sends what `encode` writes into a message buffer and a handle list.
+/// Sends what `encode` writes into a message buffer and a handle list. What
+/// was written is wiped once sent, as a message may carry a secret: the
+/// message, or the whole buffer when encoding failed.
 pub fn send_with(
     channel: u64,
     encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
 ) -> Result<u64, Error> {
     let mut bytes = [0; MAX_MESSAGE];
     let mut handles = [0; 1];
-    let (len, count) = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
-    let message = bytes.get(..len).ok_or(Error::BadCall)?;
-    send(channel, message, (count == 1).then_some(handles[0]))
+    let encoded = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall);
+    let written = encoded.map_or(MAX_MESSAGE, |(len, _)| len.min(MAX_MESSAGE));
+    let sent = encoded.and_then(|(len, count)| {
+        let message = bytes.get(..len).ok_or(Error::BadCall)?;
+        send(channel, message, (count == 1).then_some(handles[0]))
+    });
+    if let Some(used) = bytes.get_mut(..written) {
+        used.zeroize();
+    }
+    sent
 }
 
 /// Sends like [`send_with`] on a one-way channel, waiting while it is full.

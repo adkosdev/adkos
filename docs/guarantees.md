@@ -258,11 +258,14 @@ the shared check once instead of every scenario.
   `scenario keeps_users_sealed_with_a_crb_tpm`.
 - The text of a `set` on a user, a new password, a wrong password and the
   password at an unlock, typed in the shell, never reach the serial port,
-  and once the user is locked and the shell has read enough lines to
-  overwrite its line buffers (which keep a secret until then, a row of
-  [Known debt](debt.md#known-debt)), no part of them is left anywhere in the
-  guest's memory: `scenario forgets_what_was_typed_as_a_secret`. A line
-  with a user's text is kept out of the log and the history:
+  and once the user is locked no part of them is left anywhere in the
+  guest's memory: `scenario forgets_what_was_typed_as_a_secret`. The shell
+  wipes a line once it is done and the line editor leaves nothing past a
+  line's end, `users` wipes each request it served, and the kernel wipes
+  each message and each copy of a program's bytes when it frees them:
+  `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
+  `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
+  A line with a user's text is kept out of the log and the history:
   `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
   `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
 - The machine secret is sealed to the loader, the Secure Boot state, the

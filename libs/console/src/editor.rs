@@ -8,6 +8,8 @@
 //! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. The echo uses
 //! only the sequences that [`Grid`](crate::Grid) reads.
 
+use zeroize::Zeroize;
+
 /// The longest line an [`Editor`] holds; longer input is dropped.
 pub const MAX_LINE: usize = 160;
 /// How many past lines an [`Editor`] remembers.
@@ -64,12 +66,16 @@ impl Line {
         true
     }
 
-    /// Removes the byte at `at`; refuses when there is none.
+    /// Removes the byte at `at`, leaving a zero where the last byte was;
+    /// refuses when there is none.
     fn remove(&mut self, at: usize) -> bool {
         let Some(rest @ [_, ..]) = self.bytes.get_mut(at..self.len) else {
             return false;
         };
         rest.rotate_left(1);
+        if let Some(last) = rest.last_mut() {
+            *last = 0;
+        }
         self.len = self.len.saturating_sub(1);
         true
     }
@@ -114,6 +120,16 @@ pub struct Editor {
     changed: Option<usize>,
 }
 
+/// Wipes the line being typed and every past line, which may hold a secret.
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.line.bytes.zeroize();
+        for line in &mut self.history.lines {
+            line.bytes.zeroize();
+        }
+    }
+}
+
 impl Default for Editor {
     fn default() -> Self {
         Self::new()
@@ -140,6 +156,15 @@ impl Editor {
     #[must_use]
     pub fn line(&self) -> &[u8] {
         self.line.text()
+    }
+
+    /// Every byte the editor holds: the line being typed, then each past
+    /// line, in full.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> impl Iterator<Item = &[u8]> {
+        core::iter::once(&self.line)
+            .chain(&self.history.lines)
+            .map(|line| &line.bytes[..])
     }
 
     /// Reads one key and passes to `echo` the bytes that show its effect at
@@ -179,11 +204,12 @@ impl Editor {
     }
 
     /// Ends the line: keeps it in the history when `remember` is set, and
-    /// starts an empty one.
+    /// starts an empty one, its bytes wiped.
     pub fn finish(&mut self, remember: bool) {
         if remember {
             self.history.push(&self.line);
         }
+        self.line.bytes.zeroize();
         self.line.len = 0;
         (self.cursor, self.back, self.keys) = (0, 0, Keys::Text);
     }

@@ -297,10 +297,6 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
-/// Process lists that [`overwrites_the_shells_lines`] shows: each is 10
-/// lines, so 5 scroll a screen of 34 rows. Repeats of one line take a single
-/// place in the history.
-const SCROLLING_LISTS: usize = 5;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -2522,10 +2518,9 @@ fn physical_window(tlb: &str) -> Result<String> {
 
 /// A user's sealed text, a new password, a wrong password and the password
 /// at an unlock, typed in the shell, never reach the serial port, and once
-/// the user is locked no part of them is left in the guest's memory. The
-/// shell keeps a secret in its line buffers until they are overwritten (a
-/// row of Known debt), so full lines are typed at its prompt and its secret
-/// prompts first, and enough output to scroll the screen.
+/// the user is locked no part of them is left in the guest's memory: not in
+/// the shell's line editor and history, nor in a message buffer of the
+/// shell, `users` or the kernel.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -2556,7 +2551,6 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
-    overwrites_the_shells_lines(&mut session)?;
     session.reject("CANARY-")?;
     let left = parts_left(&session.memory()?, &secrets);
     if left.is_empty() {
@@ -2564,25 +2558,6 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     } else {
         Err(format!("after the lock the guest's memory still holds {left:?}").into())
     }
-}
-
-/// Types a full line at the shell's prompt and at each of its secret
-/// prompts, then lists the processes often enough to scroll the screen, and
-/// waits for the last list, when the shell is idle again.
-fn overwrites_the_shells_lines(session: &mut Session) -> Result {
-    let filler = "x".repeat(adkos_console::MAX_LINE);
-    session.type_serial(&format!(
-        "{filler}\rdo /user/ana password\r{filler}\r{filler}\r{filler}\rdo /user/ana unlock\r{filler}\r"
-    ))?;
-    for _ in 0..2 {
-        session.expect("adkos: process 9 says error: too long")?;
-    }
-    for _ in 0..SCROLLING_LISTS {
-        session.type_serial("ls /proc\r")?;
-        session.expect("adkos: process 9 says > ls /proc")?;
-        session.expect("adkos: process 9 says id=18")?;
-    }
-    Ok(())
 }
 
 /// The first and the last 8 bytes of each of `secrets` that are still in
