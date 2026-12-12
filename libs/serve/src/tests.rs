@@ -8,7 +8,7 @@ use std::vec::Vec;
 use adkos_abi::Error;
 use adkos_fs::{BLOCK, Device, Fs, Kind};
 use adkos_net::{FRAME, Limit, Stack};
-use adkos_proto::{block, file, socket};
+use adkos_protocols::{block, file, socket};
 use adkos_wire::{Bytes, Handle, Header, Text, decode};
 
 use crate::block::{Answer, Disk, MAX_BYTES, Page};

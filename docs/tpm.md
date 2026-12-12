@@ -160,7 +160,8 @@ sealed from now on, as far as the TPM allows:
    nothing without the disk secret, and each wrong guess counts towards the
    TPM's dictionary-attack lockout, so it cannot be guessed offline. When it
    seals, `users` sets the lockout limits and gives the lockout hierarchy a
-   random auth value that it forgets, so that no one can reset the count.
+   random auth value that it forgets, so that no one can reset the count
+   (until the final volume keeps it, item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
    still opens the disk, without releasing the secret that boot. A disk
    sealed before seals had an auth value is refused and installed again
@@ -244,3 +245,8 @@ closes in item 11 in two steps:
 6. The endorsement key's certificate checked against its manufacturer's CA
    ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
    nothing against a device that answers for the whole TPM.
+7. The lockout hierarchy's auth value kept in the final volume's header,
+   so `users` resets the count after a right disk secret and the owner can
+   clear the TPM from the shell
+   ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
+   final volume.

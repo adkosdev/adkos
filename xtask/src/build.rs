@@ -22,7 +22,7 @@ pub const HOST_PACKAGES: [&str; 27] = [
     "adkos-kernel",
     "adkos-keys",
     "adkos-net",
-    "adkos-proto",
+    "adkos-protocols",
     "adkos-report",
     "adkos-ring",
     "adkos-secure-boot",

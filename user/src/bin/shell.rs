@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
-use adkos_proto::file::Request as FileRequest;
-use adkos_proto::install;
+use adkos_protocols::file::Request as FileRequest;
+use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
@@ -40,7 +40,7 @@ const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
-const SECTOR: u64 = adkos_proto::block::SECTOR as u64;
+const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 struct Console {
     line: [u8; 2 * LINE],

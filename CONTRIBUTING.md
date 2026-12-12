@@ -78,4 +78,5 @@ reads them in full.
 - A pull request whose checks still fail a week after it was opened is closed.
 
 By contributing you agree that your work is released under the
-[Apache License, Version 2.0](LICENSE).
+[Apache License, Version 2.0](LICENSE), and, in the crates for developers that
+declare `MIT OR Apache-2.0` in their `Cargo.toml`, under both licences.

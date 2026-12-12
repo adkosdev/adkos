@@ -222,7 +222,7 @@ built yet ([Known debt](debt.md#known-debt)).
 ## Disks
 
 Disks are named by their bus and order: `nvme0`, `sata0`, `usb0`,
-`virtio0`, the same on x86-64 and AArch64. The order can change between
+`virtio0`, the same on x86-64 and, once it is built, AArch64. The order can change between
 boots, so a name is good for reading, and an irreversible step on a disk
 asks for the end of its serial number, which belongs to the disk itself.
 `ls disk` shows a disk's model, size, free space and the end of its

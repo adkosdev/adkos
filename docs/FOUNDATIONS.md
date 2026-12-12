@@ -61,8 +61,9 @@ closes it.
 **Easy to build on, in service of the pillars.** Building on adkos should be
 easy for any developer, from someone who writes their own system by hand in
 Rust to a team that makes a desktop or a system for phones or devices. That
-is why the base offers stable interfaces (the IDL and the ABI), the `cargo adkos`
-tool, a clear API, documentation and examples. This serves the four pillars
+is why the base is to offer stable interfaces (the IDL and the ABI, at the
+unstable level 0 until the first release), the `cargo adkos` tool (not built
+yet: roadmap items 14 and 24), a clear API, documentation and examples. This serves the four pillars
 and never ranks above them.
 
 **Design for the finished base.** Every decision is taken for the base as it
@@ -191,7 +192,7 @@ adkos/
 ├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
 ├── user/     user runtime library and every user-space program: drivers, services, shell
-├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, serve, ...)
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, protocols, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
 └── docs/
@@ -228,7 +229,7 @@ adkos/
 adkos is a minimal, solid base in Rust; building native software on it must be easy and safe, for desktop and mobile alike.
 
 - **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android ([names and versions](naming.md)). An app built today keeps running years later, and there are no shared system libraries to break.
-- **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly programs built for WASI will run unchanged in an official reference capsule, outside the base, each program confined like any other app and compiled ahead of time by a service of the base, never just in time (planned: roadmap stage 3).
+- **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly programs built for WASI will run unchanged on an official reference runtime, outside the base, each program an ordinary capsule (`runtime: wasm`) confined like any other app and compiled ahead of time by a service of the base, never just in time (planned: roadmap stage 3).
 - **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which system capsules run, which sources may be added and what each capsule may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **Surfaces and input, not a toolkit.** The base defines the protocols for surfaces, input, touch, accessibility and localization, and the compositor isolates windows: no app sees another's screen contents or input. UI toolkits are built on top of those protocols by others, as capsules or libraries an app links; the base ships none.
@@ -278,6 +279,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
 | `cargo xtask guarantees` | `ci-fast` | every bullet of the security model links to its entry in [guarantees](guarantees.md), every test named there exists, and every claim names a test or says why it has none | whether those tests check the claim well |
+| Conflict marker check | `ci-fast` | no text file the repository tracks keeps a line git writes for a merge conflict (`<<<<<<< `, `=======`, `>>>>>>> `) | binary files, and a conflict resolved wrongly once its markers are gone |
 | `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace, and on the kernel again as KASAN builds it so code behind `cfg(kasan)` is linted too; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Clippy for `aarch64-unknown-none` | `ci-fast` | the kernel logic and the libraries build for a second architecture, so code that only `x86_64` can build stays in its own layer | the loader, the hardware layer and the user runtime, which have no `aarch64` port yet; nothing runs |

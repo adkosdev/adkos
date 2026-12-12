@@ -50,7 +50,8 @@ Pieces that make this safe and fast:
   looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
-  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)).
+  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)); `users` is
+  never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
   starts a clean driver. The class layer re-submits requests that were in flight
@@ -73,7 +74,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
-- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
+- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it or hold more than 16 handles, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
 
 ## Three levels with minimal interfaces
 
@@ -97,7 +98,9 @@ QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
 the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
-- **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
+- **Assume nothing optional exists** (the aim: the PIT fallback, COM1 at its
+  fixed port and the PS/2 controller are still used, see
+  [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback. The CMOS real-time clock is never read: the loader
   takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)).

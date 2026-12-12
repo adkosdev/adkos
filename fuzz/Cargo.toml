@@ -19,7 +19,7 @@ adkos-fs = { path = "../libs/fs" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
-adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
+adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
