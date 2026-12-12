@@ -556,16 +556,23 @@ const fn rank(kind: MemoryKind) -> (u8, u32) {
     (rank, kind as u32)
 }
 
+/// The most descriptors that overlap one another, directly or through
+/// others, that are split exactly; real firmware overlaps two or three.
+const MOST_OVERLAPPING: usize = 8;
+
 /// Splits overlapping regions among the sorted and merged `regions[..len]`,
 /// on whole pages, until none overlap: where two do, the shared pages take
 /// the kind that is not free (reserved over loader memory over ACPI
 /// reclaimable over usable). A firmware map should have no overlaps, but one
-/// that does must never make memory it reserves look free. Each split may
-/// need a free slot after `len`; without one, the higher rank keeps the rest
-/// of the two regions too, which wastes memory but frees nothing reserved.
-/// After a split it looks again at the pair before, which a merge may have
-/// changed. Returns the new length, sorted and merged.
-fn separate(regions: &mut [MemoryRegion], mut len: usize) -> usize {
+/// that does must never make memory it reserves look free. A group of more
+/// than [`MOST_OVERLAPPING`] becomes one region first (see [`collapse`]), so
+/// each group takes a bounded number of splits and the work grows at most
+/// with the square of the descriptors, not their cube. Each split may need a free slot
+/// after `len`; without one, the higher rank keeps the rest of the two
+/// regions too, which wastes memory but frees nothing reserved. Returns the
+/// new length, sorted and merged.
+fn separate(regions: &mut [MemoryRegion], len: usize) -> usize {
+    let mut len = collapse(regions, len);
     let mut index = 0;
     while let Some(&[first, second]) = regions.get(index..len).and_then(<[_]>::first_chunk) {
         if first.end() <= second.start {
@@ -574,21 +581,64 @@ fn separate(regions: &mut [MemoryRegion], mut len: usize) -> usize {
         }
         let [before, mut shared, after] = split(first, second);
         if after.pages > 0 {
-            match regions.get_mut(len) {
-                Some(slot) => {
-                    *slot = after;
-                    len = len.saturating_add(1);
-                }
-                None => shared = piece(shared.start, after.end(), shared.kind),
+            if len < regions.len() {
+                insert_sorted(regions, len, after);
+                len = len.saturating_add(1);
+            } else {
+                shared = piece(shared.start, after.end(), shared.kind);
             }
         }
         if let Some(pair) = regions.get_mut(index..index.saturating_add(2)) {
             pair.copy_from_slice(&[before, shared]);
         }
-        len = normalize(regions.get_mut(..len).unwrap_or_default());
-        index = index.saturating_sub(1);
     }
-    len
+    normalize(regions.get_mut(..len).unwrap_or_default())
+}
+
+/// Puts `region` among the sorted `regions[..len]`, after every region that
+/// starts no later, using the slot at `len`.
+fn insert_sorted(regions: &mut [MemoryRegion], len: usize, region: MemoryRegion) {
+    let sorted = regions.get(..len).unwrap_or_default();
+    let at = sorted.partition_point(|other| other.start <= region.start);
+    if let Some(moved) = regions.get_mut(at..=len) {
+        moved.rotate_right(1);
+        if let Some(slot) = moved.first_mut() {
+            *slot = region;
+        }
+    }
+}
+
+/// Turns each group of more than [`MOST_OVERLAPPING`] regions among the
+/// sorted `regions[..len]` that overlap one another into one region of the
+/// highest [`rank`] among them, which wastes memory but frees nothing
+/// reserved. Returns the new length, sorted and merged.
+fn collapse(regions: &mut [MemoryRegion], len: usize) -> usize {
+    let mut first = 0;
+    while let Some(&head) = regions.get(first).filter(|_| first < len) {
+        let (mut end, mut kind, mut last) = (head.end(), head.kind, first);
+        while let Some(next) = regions
+            .get(last.saturating_add(1))
+            .filter(|next| last.saturating_add(1) < len && next.start < end)
+        {
+            end = end.max(next.end());
+            kind = if rank(next.kind) > rank(kind) {
+                next.kind
+            } else {
+                kind
+            };
+            last = last.saturating_add(1);
+        }
+        if last.saturating_sub(first) >= MOST_OVERLAPPING
+            && let Some(group) = regions.get_mut(first..=last)
+        {
+            group.fill(piece(0, 0, kind));
+            if let Some(slot) = group.first_mut() {
+                *slot = piece(head.start, end, kind);
+            }
+        }
+        first = last.saturating_add(1);
+    }
+    normalize(regions.get_mut(..len).unwrap_or_default())
 }
 
 /// The pages of `first` before `second`, the pages they share, which the
@@ -878,6 +928,28 @@ mod tests {
             [
                 region(LAST_PAGE - 0x2000, 1, MemoryKind::Usable),
                 region(LAST_PAGE - 0x1000, 1, MemoryKind::Reserved),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 400];
+        for (index, slot) in regions.iter_mut().take(200).enumerate() {
+            let kind = if index % 2 == 0 {
+                MemoryKind::Usable
+            } else {
+                MemoryKind::AcpiReclaimable
+            };
+            *slot = region(0x10_0000 + index as u64 * 0x1000, 200, kind);
+        }
+        regions[200] = region(0x1000, 1, MemoryKind::Usable);
+        let len = kernel_map(&mut regions, 201, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x1000, 1, MemoryKind::Usable),
+                region(0x10_0000, 399, MemoryKind::AcpiReclaimable),
             ]
         );
     }
