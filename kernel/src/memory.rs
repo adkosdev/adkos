@@ -233,13 +233,9 @@ fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
     regions
         .iter()
         .filter(|region| region.kind == MemoryKind::Usable)
-        .map(|region| {
-            let start = region
-                .start
-                .max(LOW_MEMORY)
-                .checked_next_multiple_of(PAGE_SIZE);
-            let end = region.end();
-            start.unwrap_or(end)..end.saturating_sub(end % PAGE_SIZE)
+        .map(|region| (region.start.max(LOW_MEMORY), region.end()))
+        .map(|(start, end)| {
+            start.checked_next_multiple_of(PAGE_SIZE).unwrap_or(end)..end & !(PAGE_SIZE - 1)
         })
         .filter(|range| range.start < range.end)
 }
