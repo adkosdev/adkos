@@ -307,6 +307,9 @@ impl Drop for Message {
 struct Channel {
     inbox: [Inbox; 2],
     references: [usize; 2],
+    /// The processes waiting on each end, each once, so a message wakes
+    /// them without looking at any other waiter.
+    waiters: [Vec<u32>; 2],
 }
 
 /// Puts `value` in the first empty slot of `slots`, or in a new one, and
@@ -343,6 +346,10 @@ impl Channel {
     /// The handles that still name `end`.
     fn references(&mut self, end: usize) -> &mut usize {
         &mut self.references[end]
+    }
+
+    fn waiters_mut(&mut self, end: usize) -> &mut Vec<u32> {
+        &mut self.waiters[end]
     }
 
     /// Whether no handle names the end that sends to `end`.
@@ -594,7 +601,7 @@ impl<L: Locks> System<L> {
     }
 
     pub fn remove(&mut self, id: u32) {
-        self.waiting.remove(&id);
+        self.stop_waiting(id);
         if let Some(process) = self.processes.remove(id) {
             let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
@@ -881,6 +888,7 @@ impl<L: Locks> System<L> {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
+        let mut affected = Vec::new();
         for (id, process) in self.processes.iter_mut() {
             let revoked = process
                 .mapped
@@ -892,12 +900,15 @@ impl<L: Locks> System<L> {
                 let detail = format_args!("handles expired: {}", objects.len());
                 audit::audit(call.user, quiet, self.testing, "had handles expire", detail);
             }
-            if (!objects.is_empty() || !process.revoked.is_empty())
-                && self.waiting.remove(&id).is_some()
-            {
-                self.wakes.push(id);
+            if !objects.is_empty() || !process.revoked.is_empty() {
+                affected.push(id);
             }
             expired.extend(objects);
+        }
+        for id in affected {
+            if self.stop_waiting(id) {
+                self.wakes.push(id);
+            }
         }
         let inboxes = self
             .channels
