@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-acpi = { path = "../libs/acpi" }
 adkos-fs = { path = "../libs/fs" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
@@ -88,6 +89,13 @@ bench = false
 [[bin]]
 name = "serve_socket"
 path = "fuzz_targets/serve_socket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi_tables"
+path = "fuzz_targets/acpi_tables.rs"
 test = false
 doc = false
 bench = false
