@@ -68,14 +68,52 @@ impl<S: Source> Heap<S> {
             unsafe { block.cast::<*mut u8>().write_unaligned(*head) };
             *head = block;
         } else if !self.give_back(block, layout) {
-            // SAFETY: the caller hands back a page-aligned run of whole pages, large enough for one `Run`.
-            unsafe {
-                block.cast::<Run>().write_unaligned(Run {
-                    next: self.runs,
-                    pages: layout.size().div_ceil(PAGE),
-                });
+            // SAFETY: the caller hands back a page-aligned run of whole pages, which this heap now owns.
+            unsafe { self.keep(block, layout.size().div_ceil(PAGE)) };
+        }
+    }
+
+    /// Lists the free run of `pages` pages at `block`, in address order,
+    /// merged with the free runs right before and after it, so that runs
+    /// freed in pieces serve larger blocks again.
+    ///
+    /// # Safety
+    /// `block` must be a run of `pages` whole pages this heap owns and no
+    /// one uses, not already listed.
+    unsafe fn keep(&mut self, block: *mut u8, pages: usize) {
+        let end = |at: *mut u8, pages: usize| at.addr().saturating_add(pages.saturating_mul(PAGE));
+        // SAFETY: every listed run is a free run of whole pages owned by this heap, in address
+        // order, starting with its `Run`; the caller hands over `block`, large enough for one.
+        unsafe {
+            let (mut previous, mut next) = (ptr::null_mut::<u8>(), self.runs);
+            while !next.is_null() && next.addr() < block.addr() {
+                previous = next;
+                next = next.cast::<Run>().read_unaligned().next;
             }
-            self.runs = block;
+            let mut run = Run { next, pages };
+            if !next.is_null() && end(block, pages) == next.addr() {
+                let after = next.cast::<Run>().read_unaligned();
+                run = Run {
+                    next: after.next,
+                    pages: pages.saturating_add(after.pages),
+                };
+            }
+            if previous.is_null() {
+                self.runs = block;
+            } else {
+                let before = previous.cast::<Run>().read_unaligned();
+                if end(previous, before.pages) == block.addr() {
+                    let pages = before.pages.saturating_add(run.pages);
+                    let merged = Run {
+                        next: run.next,
+                        pages,
+                    };
+                    previous.cast::<Run>().write_unaligned(merged);
+                    return;
+                }
+                previous.cast::<*mut u8>().write_unaligned(block);
+            }
+            block.cast::<Run>().write_unaligned(run);
         }
     }
 

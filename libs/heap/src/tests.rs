@@ -134,3 +134,50 @@ fn large_blocks_go_back_to_the_source_when_it_takes_them() {
     let smaller = Layout::from_size_align((RETURN_PAGES - 1) * PAGE, 8).unwrap();
     assert_eq!(heap.allocate(smaller), front);
 }
+
+/// Hands back a block taken from `heap` with `layout`.
+fn give(heap: &mut Heap<Pages>, block: *mut u8, layout: Layout) {
+    // SAFETY: the tests below hand back each block once, with the layout they took it with.
+    unsafe { heap.release(block, layout) };
+}
+
+#[test]
+fn runs_freed_in_pieces_serve_larger_blocks_forever() {
+    let mut heap = heap(64);
+    let layout = |pages: usize| Layout::from_size_align(pages * PAGE, 8).unwrap();
+    let round = |heap: &mut Heap<Pages>| {
+        for pages in [2, 1, 3, 2, 1] {
+            let block = heap.allocate(layout(pages));
+            assert!(!block.is_null());
+            give(heap, block, layout(pages));
+        }
+        let held: Vec<_> = [1, 2, 1]
+            .map(|pages| (heap.allocate(layout(pages)), pages))
+            .into();
+        for &(block, pages) in held.iter().rev() {
+            give(heap, block, layout(pages));
+        }
+    };
+    round(&mut heap);
+    let first = heap.source.given.clone();
+    for _ in 0..1000 {
+        round(&mut heap);
+    }
+    assert_eq!(heap.source.given, first);
+}
+
+#[test]
+fn runs_freed_out_of_order_merge_into_one() {
+    let mut heap = heap(8);
+    let page = Layout::from_size_align(PAGE, 8).unwrap();
+    let whole = Layout::from_size_align(4 * PAGE, 8).unwrap();
+    let block = heap.allocate(whole);
+    give(&mut heap, block, whole);
+    let pieces = [0; 4].map(|_| heap.allocate(page));
+    assert_eq!(pieces[0], block);
+    for at in [2, 0, 3, 1] {
+        give(&mut heap, pieces[at], page);
+    }
+    assert_eq!(heap.allocate(whole), block);
+    assert_eq!(heap.source.given.len(), 1);
+}
