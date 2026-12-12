@@ -302,7 +302,7 @@ impl block::Disk for Port {
 /// An ATA string in reading order: ATA stores two characters in each
 /// little-endian word, the first in the high byte.
 fn ata_string<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
-    for pair in bytes.chunks_exact_mut(2) {
+    for pair in bytes.as_chunks_mut::<2>().0 {
         pair.swap(0, 1);
     }
     bytes

@@ -225,8 +225,8 @@ fn queue_address(word: u64) -> u64 {
 fn words<const N: usize>(user: &User, address: u64) -> [u64; N] {
     let mut words = [0; N];
     if let Some(bytes) = user.memory.get(&address) {
-        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
-            *word = u64::from_le_bytes(chunk.try_into().unwrap());
+        for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            *word = u64::from_le_bytes(*chunk);
         }
     }
     words

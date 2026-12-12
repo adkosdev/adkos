@@ -214,7 +214,12 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
         }
     }
     let mut last = [0; BLOCK];
-    for (chunk, word) in last.chunks_exact_mut(8).zip(memory[blocks - 1]) {
+    for (chunk, word) in last
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(memory[blocks - 1])
+    {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     long_hash(out, &[&last]);

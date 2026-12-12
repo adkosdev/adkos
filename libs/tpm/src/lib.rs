@@ -1490,7 +1490,7 @@ fn created_primary(response: &[u8], template: &[u8], hash: Hash) -> Result<Prima
     let area = reader.sized().ok_or(MALFORMED)?;
     let mut unique = Reader(area.strip_prefix(template).ok_or(MALFORMED)?);
     let mut point = [0; 64];
-    for half in point.chunks_exact_mut(32) {
+    for half in point.as_chunks_mut::<32>().0 {
         let coordinate = unique.sized().filter(|x| x.len() <= 32).ok_or(MALFORMED)?;
         for (to, from) in half.iter_mut().rev().zip(coordinate.iter().rev()) {
             *to = *from;

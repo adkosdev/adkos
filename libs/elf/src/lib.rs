@@ -171,7 +171,9 @@ impl<'a> Executable<'a> {
 
     pub fn relocations(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.relocations
-            .chunks_exact(RELOCATION_SIZE)
+            .as_chunks::<RELOCATION_SIZE>()
+            .0
+            .iter()
             .filter_map(|entry| Some((u64_at(entry, 0).ok()?, u64_at(entry, 16).ok()?)))
     }
 
@@ -188,7 +190,7 @@ impl<'a> Executable<'a> {
             .and_then(|end| self.data.get(offset..end))
             .ok_or(Error::SegmentOutsideFile)?;
         let (mut address, mut size, mut entry_size) = (0, 0, RELOCATION_SIZE as u64);
-        for entry in entries.chunks_exact(DYNAMIC_ENTRY_SIZE) {
+        for entry in entries.as_chunks::<DYNAMIC_ENTRY_SIZE>().0 {
             let (tag, value) = (u64_at(entry, 0)?, u64_at(entry, 8)?);
             match tag {
                 TAG_END => break,
@@ -208,18 +210,22 @@ impl<'a> Executable<'a> {
             .file_bytes(address, size)
             .ok_or(Error::SegmentOutsideFile)?;
         let valid = relocations.len() % RELOCATION_SIZE == 0
-            && relocations.chunks_exact(RELOCATION_SIZE).all(|entry| {
-                u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
-                    && u64_at(entry, 0).is_ok_and(|target| {
-                        self.segments().any(|segment| {
-                            segment.writable
-                                && segment.contains(target)
-                                && target
-                                    .checked_add(8)
-                                    .is_some_and(|end| end <= segment.end())
+            && relocations
+                .as_chunks::<RELOCATION_SIZE>()
+                .0
+                .iter()
+                .all(|entry| {
+                    u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
+                        && u64_at(entry, 0).is_ok_and(|target| {
+                            self.segments().any(|segment| {
+                                segment.writable
+                                    && segment.contains(target)
+                                    && target
+                                        .checked_add(8)
+                                        .is_some_and(|end| end <= segment.end())
+                            })
                         })
-                    })
-            });
+                });
         if valid {
             Ok(relocations)
         } else {

@@ -224,7 +224,9 @@ pub fn seal(disk: &mut impl Disk, entries: &[u8; TABLE], guid: [u8; 16]) -> Opti
 /// Whether every partition in `entries` ends at or before `last_usable`.
 fn fits(entries: &[u8; TABLE], last_usable: u64) -> bool {
     entries
-        .chunks_exact(ENTRY)
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
         .all(|entry| crate::long(entry, 40).is_some_and(|last| last <= last_usable))
 }
 

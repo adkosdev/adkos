@@ -65,8 +65,10 @@ impl<'a> List<'a> {
 
     pub fn keys(&self, purpose: u8) -> impl Iterator<Item = &'a Key> + '_ {
         self.entries
-            .chunks_exact(ENTRY)
-            .filter_map(<[u8]>::split_first)
+            .as_chunks::<ENTRY>()
+            .0
+            .iter()
+            .filter_map(|entry| entry.split_first())
             .filter(move |(flags, _)| *flags & purpose != 0)
             .filter_map(|(_, key)| <&Key>::try_from(key).ok())
             .filter(|key| !self.revokes(key))
@@ -76,8 +78,9 @@ impl<'a> List<'a> {
     pub fn revokes(&self, key: &Key) -> bool {
         let fingerprint = adkos_sign::sha512(key);
         self.revoked
-            .chunks_exact(FINGERPRINT)
-            .any(|revoked| revoked == fingerprint)
+            .as_chunks::<FINGERPRINT>()
+            .0
+            .contains(&fingerprint)
     }
 
     #[must_use]

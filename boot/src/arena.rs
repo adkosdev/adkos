@@ -29,7 +29,7 @@ unsafe impl GlobalAlloc for Arena {
         let mut found = core::ptr::null_mut();
         let _ = self
             .used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 found = core::ptr::null_mut();
                 let start = (base.addr().checked_add(used)?)
                     .checked_next_multiple_of(layout.align())?
