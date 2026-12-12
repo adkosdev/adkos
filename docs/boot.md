@@ -1980,7 +1980,9 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
+`new-recovery` (a new recovery key, proved by the password, replacing the old one)
+and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system

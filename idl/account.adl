@@ -113,4 +113,10 @@ protocol account = 8 @since(0) {
     /// code, shown once to the user alone.
     @17 claim(name: string<MAX_NAME>, code: string<MAX_CODE>, password: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
+    /// Replaces the recovery code of account `name`, proved by its
+    /// `password`, and answers the new one, shown once: the old code no
+    /// longer recovers the account. A wrong password counts as a failed
+    /// unlock.
+    @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+        -> (recovery: string<MAX_CODE>) ! Failure;
 }
