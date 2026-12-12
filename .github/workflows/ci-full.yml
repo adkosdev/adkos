@@ -61,6 +61,24 @@ jobs:
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
+  loaded:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-scenarios-debug
+          save-cache: "false"
+          qemu: "true"
+          tools: ""
+      - run: nproc; time cargo xtask scenarios
+        env:
+          ADKOS_LOADED_HOST: "1"
+
   # Pull requests and the merge queue run the same command in ci-fast; here it
   # runs only to save the cache that ci-fast reads.
   checks:

@@ -301,6 +301,14 @@ pub fn run_all(profile: Profile) -> Result {
     let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
     let quiet = keeps_the_serial_port_quiet(&shipped);
     let esp = build::system(profile, true)?;
+    let loaded = env::var_os("ADKOS_LOADED_HOST").is_some();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if loaded {
+        for _ in 0..thread::available_parallelism().map_or(1, usize::from) {
+            let stop = std::sync::Arc::clone(&stop);
+            thread::spawn(move || while !stop.load(Ordering::Relaxed) { std::hint::spin_loop(); });
+        }
+    }
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
     let workers = thread::available_parallelism().map_or(1, usize::from);

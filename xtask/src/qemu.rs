@@ -608,7 +608,7 @@ fn host_has_branch_controls() -> bool {
 }
 
 fn accelerator() -> &'static str {
-    if Path::new("/dev/kvm").exists() {
+    if Path::new("/dev/kvm").exists() && env::var_os("ADKOS_LOADED_HOST").is_none() {
         "kvm"
     } else {
         "tcg"
