@@ -51,7 +51,7 @@ impl<P> Processes<P> {
         };
         if index >= self.slots.len() {
             let more = index.saturating_add(1).saturating_sub(self.slots.len());
-            if self.slots.try_reserve(more).is_err() {
+            if self.slots.try_reserve_exact(more).is_err() {
                 return Err(process);
             }
             self.slots.resize_with(index.saturating_add(1), || None);

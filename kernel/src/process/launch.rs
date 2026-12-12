@@ -181,6 +181,7 @@ impl System {
             return Err(Error::NoMemory);
         }
         let Some((caller, child)) = self.processes.pair_mut(call.id, id) else {
+            self.processes.remove(id);
             return Err(Error::BadHandle);
         };
         for &handle in &moved {
