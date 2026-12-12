@@ -143,9 +143,9 @@ the shared check once instead of every scenario.
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
 
-- Planned: a device plugged in while the session is locked stays in a
-  blocked domain with no driver until the session is unlocked, a row of
-  [Known debt](debt.md#known-debt).
+- Planned: with hot plug, a device plugged in while the session is locked
+  stays in a blocked domain with no driver until the session is unlocked, a
+  row of [Known debt](debt.md#known-debt).
 - Planned: page tables and IOMMU tables in a physical zone of their own,
   with guard rows against user memory, and memory encryption where the
   firmware offers it, a row of [Known debt](debt.md#known-debt).
@@ -169,10 +169,8 @@ the shared check once instead of every scenario.
   `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
   `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
 
-- Planned: interrupts stay off between each entry's barriers and the
-  kernel's first indirect branch, NMIs included, and IBPB runs when a core
-  switches between capsules or users, rows of
-  [Known debt](debt.md#known-debt).
+- Planned: an NMI or machine check that lands inside another entry repeats
+  its barriers, a row of [Known debt](debt.md#known-debt).
 
 ## Hardware control-flow protection
 
@@ -261,8 +259,8 @@ the shared check once instead of every scenario.
 - The loader measures its root key and the release index into the TPM:
   `scenario keeps_users_encrypted_with_a_tpm`.
 
-- Planned: the seal also covers the firmware's PCRs 0 and 2, predicted from
-  the event log across a firmware update, a row of
+- Planned: the seal also covers the firmware's PCRs 0 and 2 through signed
+  policies, so a firmware update keeps it, a row of
   [Known debt](debt.md#known-debt).
 
 ## Encrypted users and disks
