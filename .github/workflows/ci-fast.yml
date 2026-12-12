@@ -51,3 +51,7 @@ jobs:
         run: cargo xtask semver --since "origin/$BASE"
         env:
           BASE: ${{ github.base_ref }}
+      - if: github.event_name == 'pull_request'
+        run: cargo xtask age --since "origin/$BASE"
+        env:
+          BASE: ${{ github.base_ref }}
