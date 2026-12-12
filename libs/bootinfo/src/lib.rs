@@ -492,6 +492,93 @@ const fn piece(start: u64, end: u64, kind: MemoryKind) -> MemoryRegion {
     }
 }
 
+/// The memory map the kernel gets from the firmware's `regions[..len]`:
+/// sorted, merged and without overlaps (see [`separate`]), with the loader's
+/// memory in each `(start, pages)` of `kept` marked as the kernel's.
+/// `regions` needs `len` free slots after `len` for the pieces overlaps
+/// split off, and two more for each kept range, for the loader's pieces it
+/// splits off. Returns the new length.
+pub fn kernel_map(
+    regions: &mut [MemoryRegion],
+    len: usize,
+    kept: impl IntoIterator<Item = (u64, u64)>,
+) -> usize {
+    let len = normalize(regions.get_mut(..len).unwrap_or_default());
+    let len = separate(regions, len);
+    let len = kept
+        .into_iter()
+        .fold(len, |len, (start, pages)| claim(regions, len, start, pages));
+    normalize(regions.get_mut(..len).unwrap_or_default())
+}
+
+/// How much a region of `kind` keeps others out where two overlap: memory
+/// is free only where every descriptor says so, and the loader's memory is
+/// not free while the kernel may still use it.
+const fn rank(kind: MemoryKind) -> (u8, u32) {
+    let rank = match kind {
+        MemoryKind::Usable => 0,
+        MemoryKind::Bootloader => 1,
+        MemoryKind::AcpiReclaimable => 2,
+        _ => 3,
+    };
+    (rank, kind as u32)
+}
+
+/// Splits overlapping regions among the sorted and merged `regions[..len]`
+/// until none overlap: where two do, the shared pages take the kind that is
+/// not free (reserved over loader memory over ACPI reclaimable over usable). A firmware map should have no overlaps, but one that does
+/// must never make memory it reserves look free. Each split may need a free
+/// slot after `len`; without one, the higher rank keeps the rest of the two
+/// regions too, which wastes memory but frees nothing reserved. Returns the
+/// new length, sorted and merged.
+pub fn separate(regions: &mut [MemoryRegion], mut len: usize) -> usize {
+    let mut index = 0;
+    while let Some(&[first, second]) = regions.get(index..len).and_then(<[_]>::first_chunk) {
+        if second.start >= first.end() {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let [before, mut shared, after] = split(first, second);
+        if after.pages > 0 {
+            match regions.get_mut(len) {
+                Some(slot) => {
+                    *slot = after;
+                    len = len.saturating_add(1);
+                }
+                None => shared = piece(shared.start, after.end(), shared.kind),
+            }
+        }
+        if let Some(pair) = regions.get_mut(index..index.saturating_add(2)) {
+            pair.copy_from_slice(&[before, shared]);
+        }
+        len = normalize(regions.get_mut(..len).unwrap_or_default());
+        index = index.saturating_sub(1);
+    }
+    len
+}
+
+/// The pages of `first` before `second`, the pages they share, which the
+/// higher [`rank`] keeps, and the pages of the longer one after the shorter
+/// ends; any may be empty.
+fn split(first: MemoryRegion, second: MemoryRegion) -> [MemoryRegion; 3] {
+    let winner = if rank(second.kind) > rank(first.kind) {
+        second.kind
+    } else {
+        first.kind
+    };
+    let shared_end = first.end().min(second.end());
+    let longer = if first.end() > second.end() {
+        first
+    } else {
+        second
+    };
+    [
+        piece(first.start, second.start, first.kind),
+        piece(second.start, shared_end, winner),
+        piece(shared_end, longer.end(), longer.kind),
+    ]
+}
+
 pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     regions.sort_unstable_by_key(|region| region.start);
     let mut len: usize = 0;
@@ -648,6 +735,62 @@ mod tests {
             [
                 region(0x0000, 2, MemoryKind::Usable),
                 region(0x2000, 2, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlapping_regions_give_the_shared_pages_to_the_one_that_is_not_free() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Reserved),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x4000, 4, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlaps_without_room_give_the_rest_to_the_one_that_is_not_free() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Bootloader),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 6, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 8];
+        regions[..3].copy_from_slice(&[
+            region(0x0000, 16, MemoryKind::Usable),
+            region(0x4000, 4, MemoryKind::Bootloader),
+            region(0x0000, 1, MemoryKind::AcpiNonVolatile),
+        ]);
+        let len = kernel_map(&mut regions, 3, [(0x5000, 2)]);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 1, MemoryKind::AcpiNonVolatile),
+                region(0x1000, 3, MemoryKind::Usable),
+                region(0x4000, 1, MemoryKind::Bootloader),
+                region(0x5000, 2, MemoryKind::Kernel),
+                region(0x7000, 1, MemoryKind::Bootloader),
+                region(0x8000, 8, MemoryKind::Usable),
             ]
         );
     }
