@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod markers;
 mod power_cuts;
 mod qemu;
 mod report;
@@ -72,7 +73,8 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+  ci-fast    conflict markers, idl --check, size, guarantees, power cuts, lint,
+             deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
@@ -172,6 +174,7 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
+    markers::check(&build::workspace())?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
@@ -183,6 +186,8 @@ fn ci_fast() -> Result {
     host_tests()
 }
 
+/// Runs the host unit tests, and the kernel's again as built for the boot
+/// scenarios, so that what that build changes is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
@@ -190,7 +195,16 @@ fn host_tests() -> Result {
             .iter()
             .flat_map(|package| ["--package", package]),
     );
-    run(&mut host)
+    run(&mut host)?;
+    let mut scenario_kernel = build::cargo();
+    scenario_kernel.args([
+        "test",
+        "--package",
+        "adkos-kernel",
+        "--features",
+        "scenarios",
+    ]);
+    run(&mut scenario_kernel)
 }
 
 fn test(profile: Profile) -> Result {

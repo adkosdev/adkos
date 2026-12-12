@@ -528,6 +528,20 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// The address of the 4-byte device register at `offset` from `base`,
+/// unless it reaches `limit` or shares a byte with any of `listed`.
+pub fn unlisted_register(
+    base: u64,
+    offset: u64,
+    mut listed: impl Iterator<Item = Range<u64>>,
+    limit: u64,
+) -> Option<u64> {
+    let address = base.checked_add(offset)?;
+    let end = address.checked_add(4).filter(|&end| end <= limit)?;
+    let shared = |range: Range<u64>| range.start.max(address) < range.end.min(end);
+    (!listed.any(shared)).then_some(address)
+}
+
 #[must_use]
 pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     let (Some(value), Some(steps)) = (random, room.checked_div(align)) else {
@@ -1025,6 +1039,25 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn an_unlisted_register_shares_no_byte_with_the_list_and_stays_below_the_limit() {
+        let listed = [0x1000..0x2000, 0x4000..0x5000];
+        let limit = 1 << 46;
+        let register =
+            |base: u64, offset| unlisted_register(base, offset, listed.iter().cloned(), limit);
+        assert_eq!(register(0xffc, 0), Some(0xffc));
+        assert_eq!(register(0x2000, 0x10), Some(0x2010));
+        assert_eq!(register(0x3ffc, 0), Some(0x3ffc));
+        assert_eq!(register(0xffe, 0), None, "straddles the start of a region");
+        assert_eq!(register(0x1ffc, 0), None, "the last register of a region");
+        assert_eq!(register(0x3000, 0x1000), None, "an offset into a region");
+        assert_eq!(register(limit - 4, 0), Some(limit - 4));
+        assert_eq!(register(limit - 2, 0), None, "reaches the limit");
+        assert_eq!(register(0xffff_0000_0000_0000, 0x10), None, "non-canonical");
+        assert_eq!(register(u64::MAX - 3, 0), None);
+        assert_eq!(register(u64::MAX - 0xf, 0x10), None);
     }
 
     #[test]

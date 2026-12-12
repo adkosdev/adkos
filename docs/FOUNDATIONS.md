@@ -279,6 +279,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
 | `cargo xtask guarantees` | `ci-fast` | every bullet of the security model links to its entry in [guarantees](guarantees.md), every test named there exists, and every claim names a test or says why it has none | whether those tests check the claim well |
+| Conflict marker check | `ci-fast` | no text file the repository tracks keeps a line git writes for a merge conflict (`<<<<<<< `, `=======`, `>>>>>>> `) | binary files, and a conflict resolved wrongly once its markers are gone |
 | `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace, and on the kernel again as KASAN builds it so code behind `cfg(kasan)` is linted too; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Clippy for `aarch64-unknown-none` | `ci-fast` | the kernel logic and the libraries build for a second architecture, so code that only `x86_64` can build stays in its own layer | the loader, the hardware layer and the user runtime, which have no `aarch64` port yet; nothing runs |
