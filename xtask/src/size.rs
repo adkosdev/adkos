@@ -108,7 +108,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites(source: &str) -> usize {
+pub fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)
