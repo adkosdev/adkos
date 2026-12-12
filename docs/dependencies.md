@@ -41,6 +41,35 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Sources archive
+
+Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
+has named in any commit of `main` is kept outside git, so that any commit of
+`main` still builds if crates.io withdraws a version. On each change of a
+lock file in `main`, the `sources` workflow downloads the original `.crate`
+of each package not yet kept, checks it against the SHA-256 in the lock file,
+and uploads it to the release `sources-<year>` (then `sources-<year>-2` and
+so on, past GitHub's 1000 assets a release). The lock file's checksum vouches
+for every byte, so the archive needs no signature of its own.
+
+To build without crates.io, `.github/scripts/restore-sources.sh <directory>`
+downloads from those releases every package the checkout's lock files name,
+checks each against its lock file's SHA-256, and unpacks it. Then point Cargo
+at that directory and pass `--offline` (or set `net.offline = true`):
+
+```toml
+# $CARGO_HOME/config.toml
+[source.crates-io]
+replace-with = "archive"
+
+[source.archive]
+directory = "/path/to/that/directory"
+```
+
+The KASAN build and Miri also compile the standard library with
+`-Zbuild-std`, whose own crates.io dependencies (from the toolchain's
+`library/Cargo.lock`) the archive does not keep yet.
+
 ## Inventory
 
 Every part that does cryptography or parses untrusted input, and the other
