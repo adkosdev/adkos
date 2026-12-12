@@ -20,7 +20,8 @@ the nightly pass.
   a table nor under [Not limits](#not-limits);
 - a listed constant does not exist;
 - a named test does not exist, does not use its constant, or none of a
-  row's tests reaches a type's `MAX`;
+  row's tests reaches an absurd value: a type's `MAX`, or a count in
+  millions written as `1_000_000`;
 - the number of rows marked `Not tested yet` is not the number written in
   `xtask/src/limits.rs`, which may only fall.
 

@@ -51,7 +51,8 @@ commands:
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
   limits     fail if a limit of the base is missing from docs/limits.md, or a
-             limit's tests do not exist, name it or reach a type's MAX
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
