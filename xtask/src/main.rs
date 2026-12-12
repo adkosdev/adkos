@@ -57,8 +57,8 @@ commands:
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
              exemption in supply-chain/ (needs cargo-vet and the network)
-  build-time fail if an external crate with a build script or procedural macro
-             is missing from supply-chain/build-time.txt at its exact version
+  build-time fail if an external crate whose code runs while building is
+             missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
@@ -79,8 +79,8 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet, build-time and host
-             unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet,
+             build-time and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge

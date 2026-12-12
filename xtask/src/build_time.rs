@@ -1,8 +1,10 @@
-//! Every external crate whose code runs on the build host, a build script or
-//! a procedural macro, is listed at its exact version in `LIST`, so a new one
-//! cannot arrive unseen in a lock file update.
+//! Every external crate whose code runs on the build host (a build script, a
+//! procedural macro, a build dependency, or what those depend on) is listed at
+//! its exact version in `LIST`, so a new one cannot arrive unseen in a lock
+//! file update. Git sources, whose code can change under the same version,
+//! are refused by `cargo deny`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::Value;
@@ -55,28 +57,38 @@ fn metadata(workspace: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-/// The packages from outside the repository (those with a `source`) that
-/// have a build script or are a procedural macro.
+/// The packages from outside the repository (those with a `source`) whose
+/// code runs on the build host: those with a build script, procedural macros,
+/// build dependencies, and everything those two depend on.
 fn runs_at_build_time(metadata: &Value) -> BTreeSet<Crate> {
-    let packages = metadata["packages"].as_array().into_iter().flatten();
-    packages
+    let packages: BTreeMap<&str, &Value> = list(&metadata["packages"])
+        .filter_map(|package| Some((package["id"].as_str()?, package)))
+        .collect();
+    let nodes: BTreeMap<&str, &Value> = list(&metadata["resolve"]["nodes"])
+        .filter_map(|node| Some((node["id"].as_str()?, node)))
+        .collect();
+    let mut on_host: Vec<&str> = packages
+        .iter()
+        .filter(|(_, package)| has_target(package, "proc-macro"))
+        .map(|(id, _)| *id)
+        .chain(nodes.values().flat_map(|node| build_dependencies(node)))
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = on_host.pop() {
+        if seen.insert(id)
+            && let Some(node) = nodes.get(id)
+        {
+            on_host.extend(list(&node["deps"]).filter_map(|dep| dep["pkg"].as_str()));
+        }
+    }
+    let with_build_script = packages
+        .iter()
+        .filter(|(_, package)| has_target(package, "custom-build"))
+        .map(|(id, _)| *id);
+    seen.into_iter()
+        .chain(with_build_script)
+        .filter_map(|id| packages.get(id))
         .filter(|package| !package["source"].is_null())
-        .filter(|package| {
-            let kinds = package["targets"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|target| {
-                    target["kind"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                });
-            kinds
-                .into_iter()
-                .any(|kind| kind == "custom-build" || kind == "proc-macro")
-        })
         .filter_map(|package| {
             Some((
                 package["name"].as_str()?.to_owned(),
@@ -84,6 +96,22 @@ fn runs_at_build_time(metadata: &Value) -> BTreeSet<Crate> {
             ))
         })
         .collect()
+}
+
+/// The packages `node` uses as build dependencies.
+fn build_dependencies(node: &Value) -> impl Iterator<Item = &str> {
+    list(&node["deps"])
+        .filter(|dep| list(&dep["dep_kinds"]).any(|kind| kind["kind"] == "build"))
+        .filter_map(|dep| dep["pkg"].as_str())
+}
+
+fn has_target(package: &Value, kind: &str) -> bool {
+    list(&package["targets"]).any(|target| list(&target["kind"]).any(|each| each == kind))
+}
+
+/// The items of a JSON array, or none.
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
 }
 
 /// The crates in `text`, skipping blank lines and `#` comments; every line
@@ -95,27 +123,23 @@ fn listed(text: &str) -> Result<BTreeSet<Crate>> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        let entry = line.split_once(':').and_then(|(id, why)| {
-            let mut words = id.split_whitespace();
-            match (
-                words.next(),
-                words.next(),
-                words.next(),
-                why.trim().is_empty(),
-            ) {
-                (Some(name), Some(version), None, false) => {
-                    Some((name.to_owned(), version.to_owned()))
-                }
-                _ => None,
-            }
-        });
-        let entry =
-            entry.ok_or_else(|| format!("{LIST}: expected `name version: why`, found `{line}`"))?;
+        let entry = entry(line)
+            .ok_or_else(|| format!("{LIST}: expected `name version: why`, found `{line}`"))?;
         if !crates.insert(entry) {
             return Err(format!("{LIST}: `{line}` is listed twice").into());
         }
     }
     Ok(crates)
+}
+
+/// The crate of one `name version: why` line, if it has that shape.
+fn entry(line: &str) -> Option<Crate> {
+    let (id, why) = line.split_once(':')?;
+    let words: Vec<&str> = id.split_whitespace().collect();
+    let [name, version] = words[..] else {
+        return None;
+    };
+    (!why.trim().is_empty()).then(|| (name.to_owned(), version.to_owned()))
 }
 
 fn differences(found: &BTreeSet<Crate>, listed: &BTreeSet<Crate>) -> Vec<String> {
@@ -139,18 +163,32 @@ mod tests {
     }
 
     #[test]
-    fn finds_build_scripts_and_macros_from_outside_only() {
-        let metadata = serde_json::json!({"packages": [
-            {"name": "plain", "version": "1.0.0", "source": "registry", "targets": [{"kind": ["lib"]}]},
-            {"name": "script", "version": "1.0.0", "source": "registry",
-             "targets": [{"kind": ["lib"]}, {"kind": ["custom-build"]}]},
-            {"name": "derive", "version": "2.0.0", "source": "registry", "targets": [{"kind": ["proc-macro"]}]},
-            {"name": "ours", "version": "0.1.0", "source": null, "targets": [{"kind": ["custom-build"]}]},
-        ]});
-        assert_eq!(
-            runs_at_build_time(&metadata),
-            crates(&[("derive", "2.0.0"), ("script", "1.0.0")])
-        );
+    fn finds_what_runs_on_the_host_from_outside_only() {
+        let package = |name: &str, source: Option<&str>, kind: &str| {
+            serde_json::json!({"id": name, "name": name, "version": "1.0.0", "source": source,
+                               "targets": [{"kind": [kind]}]})
+        };
+        let dep = |name: &str, kind: Option<&str>| serde_json::json!({"pkg": name, "dep_kinds": [{"kind": kind}]});
+        let metadata = serde_json::json!({
+            "packages": [
+                package("plain", Some("registry"), "lib"),
+                package("script", Some("registry"), "custom-build"),
+                package("derive", Some("registry"), "proc-macro"),
+                package("parser", Some("registry"), "lib"),
+                package("compiler", Some("registry"), "lib"),
+                package("ours", None, "custom-build"),
+            ],
+            "resolve": {"nodes": [
+                {"id": "ours", "deps": [dep("plain", None), dep("compiler", Some("build")), dep("derive", None)]},
+                {"id": "derive", "deps": [dep("parser", None)]},
+                {"id": "script", "deps": [dep("plain", None)]},
+            ]},
+        });
+        let found: Vec<String> = runs_at_build_time(&metadata)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(found, ["compiler", "derive", "parser", "script"]);
     }
 
     #[test]
