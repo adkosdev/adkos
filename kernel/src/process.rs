@@ -5,6 +5,7 @@
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
@@ -65,6 +66,12 @@ const LAUNCH_SHARE: u64 = 4;
 /// sender's message quota, the sender's other channels keep working, and a
 /// sender that floods an end shared with others leaves them their own room.
 const CHANNEL_DEPTH: usize = 16;
+/// The most audit lines one process makes the kernel write at once, so
+/// that refused calls in a loop cannot flood the console and the log. It
+/// regains one line every `AUDIT_REFILL` milliseconds, and the lines it
+/// loses meanwhile are counted in the next one written.
+const MAX_AUDIT_LINES: u64 = 16;
+const AUDIT_REFILL: u64 = 100;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
@@ -355,9 +362,53 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+    audits: Cell<AuditBudget>,
+}
+
+/// The audit lines a process has spent of `MAX_AUDIT_LINES`, since when,
+/// and how many it lost for want of budget.
+#[derive(Debug, Default, Clone, Copy)]
+struct AuditBudget {
+    spent: u64,
+    since: u64,
+    lost: u64,
+}
+
+impl AuditBudget {
+    /// Spends one line at `now` if the budget has one; otherwise counts it
+    /// as lost.
+    fn spend(&mut self, now: u64) -> bool {
+        self.since = self.since.min(now);
+        let regained = now.saturating_sub(self.since) / AUDIT_REFILL;
+        if regained > 0 {
+            self.spent = self.spent.saturating_sub(regained);
+            self.since = now;
+        }
+        if self.spent >= MAX_AUDIT_LINES {
+            self.lost = self.lost.saturating_add(1);
+            return false;
+        }
+        self.spent = self.spent.saturating_add(1);
+        true
+    }
 }
 
 impl Process {
+    /// Writes an audit line `event` about this process `id`, within its
+    /// budget of `MAX_AUDIT_LINES`; the first line after some were lost
+    /// says how many.
+    fn audit(&self, id: u32, user: &mut impl UserAccess, event: fmt::Arguments<'_>) {
+        let mut budget = self.audits.get();
+        if budget.spend(user.clock()) {
+            if budget.lost > 0 {
+                let lost = core::mem::take(&mut budget.lost);
+                user.audit(format_args!("process {id} lost {lost} audit lines"));
+            }
+            user.audit(event);
+        }
+        self.audits.set(budget);
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -511,6 +562,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
+                audits: Cell::default(),
             },
         );
         true
@@ -746,15 +798,48 @@ impl System {
             .ok_or(Error::BadHandle)
             .and_then(|process| process.handles.check(handle, needed));
         match checked {
-            Err(Error::AccessDenied) => call.user.audit(format_args!(
-                "process {id} denied {operation} on handle {handle}"
-            )),
-            Err(_) => call.user.audit(format_args!(
-                "process {id} used bad handle {handle} to {operation}"
-            )),
+            Err(Error::AccessDenied) => self.audit(
+                call,
+                format_args!("process {id} denied {operation} on handle {handle}"),
+            ),
+            Err(_) => self.audit(
+                call,
+                format_args!("process {id} used bad handle {handle} to {operation}"),
+            ),
             Ok(_) => {}
         }
         checked
+    }
+
+    /// Writes an audit line `event` that the calling process caused, within
+    /// its budget (`Process::audit`).
+    fn audit(&self, call: &mut Call<'_, impl UserAccess>, event: fmt::Arguments<'_>) {
+        self.audit_for(call.id, call.user, event);
+    }
+
+    /// Writes an audit line about process `id` within the budget of the
+    /// first process of its line (`first_launcher`), which its launched
+    /// programs share, so that launching programs in a loop gains nothing.
+    fn audit_for(&self, id: u32, user: &mut impl UserAccess, event: fmt::Arguments<'_>) {
+        match self.processes.get(&self.first_launcher(id)) {
+            Some(process) => process.audit(id, user, event),
+            None => user.audit(event),
+        }
+    }
+
+    /// The process that started the line `id` belongs to: `id` itself when
+    /// the base created it, otherwise the first launcher up the chain of
+    /// parents still running. A parent counts only while its serial is the
+    /// one recorded at launch, and serials only grow, so the walk ends.
+    fn first_launcher(&self, id: u32) -> u32 {
+        let mut current = id;
+        while let Some(&(parent, serial)) = self.launched.get(&current).map(|run| &run.parent) {
+            if self.processes.get(&parent).map(|process| process.serial) != Some(serial) {
+                break;
+            }
+            current = parent;
+        }
+        current
     }
 
     /// Writes `len` bytes at `address` to the console, or with an `offset`
@@ -795,8 +880,10 @@ impl System {
         let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
             let id = call.id;
-            call.user
-                .audit(format_args!("process {id} denied widening handle {handle}"));
+            self.audit(
+                call,
+                format_args!("process {id} denied widening handle {handle}"),
+            );
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
@@ -808,6 +895,7 @@ impl System {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
+        let mut expired_counts = Vec::new();
         for (&id, process) in &mut self.processes {
             let revoked = process
                 .mapped
@@ -815,9 +903,7 @@ impl System {
             process.revoked.extend(revoked);
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
-                let count = objects.len();
-                call.user
-                    .audit(format_args!("process {id} handles expired: {count}"));
+                expired_counts.push((id, objects.len()));
             }
             if (!objects.is_empty() || !process.revoked.is_empty())
                 && self.waiting.remove(&id).is_some()
@@ -825,6 +911,13 @@ impl System {
                 self.wakes.push(id);
             }
             expired.extend(objects);
+        }
+        for (id, count) in expired_counts {
+            self.audit_for(
+                id,
+                call.user,
+                format_args!("process {id} handles expired: {count}"),
+            );
         }
         let inboxes = self
             .channels
