@@ -3509,7 +3509,7 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
 #[test]
 fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     let slot = size_of::<Option<handles::Entry<Object>>>();
-    let waiting = size_of::<Object>();
+    let waiting = size_of::<Object>() + size_of::<u32>();
     let shares = size_of::<Option<Channel>>() + size_of::<Option<Exit>>();
     assert!((4 * (slot + waiting) + shares) as u64 <= HANDLE_BYTES);
     let node = size_of::<Message>() + 2 * size_of::<usize>();
@@ -3807,4 +3807,136 @@ fn a_wait_list_crossing_an_unreadable_page_is_refused_before_any_handle_is_check
         Outcome::Return(Error::BadAddress.code())
     );
     assert!(user.audit.is_empty());
+}
+
+/// Whether each channel end lists exactly the processes whose wait names
+/// it, each once.
+pub(super) fn waiters_match(system: &System) -> bool {
+    let listed = |id: usize, end: usize| {
+        system
+            .channels
+            .get(id)
+            .and_then(Option::as_ref)
+            .map_or(&[][..], |channel| &channel.waiters[end])
+    };
+    let every_wait_is_listed_once = system.waiting.iter().all(|(&waiter, objects)| {
+        objects.iter().all(|&object| match object {
+            Object::Channel { id, end } => {
+                listed(id, end)
+                    .iter()
+                    .filter(|&&listed| listed == waiter)
+                    .count()
+                    == 1
+            }
+            _ => true,
+        })
+    });
+    let every_listed_waits = system.channels.iter().enumerate().all(|(id, channel)| {
+        channel.iter().all(|channel| {
+            (0..2).all(|end| {
+                channel.waiters[end].iter().all(|waiter| {
+                    system
+                        .waiting
+                        .get(waiter)
+                        .is_some_and(|objects| objects.contains(&Object::Channel { id, end }))
+                })
+            })
+        })
+    });
+    every_wait_is_listed_once && every_listed_waits
+}
+
+#[test]
+fn a_message_wakes_the_waiters_of_its_end_and_takes_them_off_every_other() {
+    let (mut system, mut user) = connected();
+    let [mine, theirs] = system.channel();
+    let other = system.grant(A, mine, Rights::READ).unwrap();
+    let sender = system.grant(B, theirs, Rights::WRITE).unwrap();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1, other, 1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[0], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert!(waiters_match(&system));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [sender, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes(), [A]);
+    assert!(waiters_match(&system));
+    assert!(system.waiting.contains_key(&B));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+    assert!(waiters_match(&system));
+}
+
+#[test]
+fn a_process_that_ends_while_waiting_is_listed_nowhere() {
+    let (mut system, mut user) = connected();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    system.finish(A, crate::UserRun::default());
+    assert!(waiters_match(&system));
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
+fn a_channel_end_keeps_no_room_for_waiters_that_left() {
+    let (mut system, mut user) = connected();
+    let waiters = 20..84;
+    for id in waiters.clone() {
+        assert!(system.create(id, QUOTA));
+        let handle = system.grant(id, Object::Channel { id: 0, end: 0 }, Rights::READ);
+        assert_eq!(handle, Some(0));
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Block(100)
+        );
+    }
+    user.now = 100;
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Return(Error::TimedOut.code())
+        );
+    }
+    let room = |system: &System| system.channels[0].as_ref().unwrap().waiters[0].capacity();
+    assert!(room(&system) <= 4);
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], FOREVER),
+            Outcome::Block(FOREVER)
+        );
+    }
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes().len(), waiters.len());
+    assert_eq!(room(&system), 0);
+    assert!(waiters_match(&system));
 }

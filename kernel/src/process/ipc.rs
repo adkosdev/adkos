@@ -137,17 +137,16 @@ impl<L: Locks> System<L> {
                 objects.push(self.waitable(call, *handle)?);
             }
         }
+        self.stop_waiting(call.id);
         for (index, &object) in objects.iter().enumerate() {
             if self.ready(call, object) {
-                self.waiting.remove(&call.id);
                 return Ok(Some(index as u64));
             }
         }
         if deadline != FOREVER && call.user.clock() >= deadline {
-            self.waiting.remove(&call.id);
             return Err(Error::TimedOut);
         }
-        self.waiting.insert(call.id, objects);
+        self.start_waiting(call.id, objects);
         if self
             .processes
             .get(call.id)
@@ -191,7 +190,20 @@ impl<L: Locks> System<L> {
         }
     }
 
+    /// Wakes the processes waiting on `object`. A channel end lists its
+    /// own waiters; the rarer objects are looked for among all of them.
     pub(super) fn notify(&mut self, object: Object) {
+        if let Object::Channel { id, end } = object {
+            let Some(channel) = self.channel_at_mut(id) else {
+                return;
+            };
+            for waiter in core::mem::take(channel.waiters_mut(end)) {
+                if self.stop_waiting(waiter) {
+                    self.wakes.push(waiter);
+                }
+            }
+            return;
+        }
         let woken = self
             .waiting
             .iter()
@@ -199,9 +211,48 @@ impl<L: Locks> System<L> {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
+    }
+
+    /// Records that `id` waits on `objects`, and lists it once on each
+    /// channel end among them. `id` was listed nowhere, so on an end it was
+    /// already listed on in this call it is the last.
+    fn start_waiting(&mut self, id: u32, objects: Vec<Object>) {
+        for &object in &objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channel_at_mut(channel)
+            {
+                let waiters = channel.waiters_mut(end);
+                if waiters.last() != Some(&id) {
+                    waiters.push(id);
+                }
+            }
+        }
+        self.waiting.insert(id, objects);
+    }
+
+    /// Ends the wait of `id`, if it waits, and takes it off every channel
+    /// end it is listed on; whether it was waiting. A list keeps room for at
+    /// most four times the waiters it holds, so room left by waiters that
+    /// went is not kept without a handle paying for it.
+    pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
+        let Some(objects) = self.waiting.remove(&id) else {
+            return false;
+        };
+        for object in objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channel_at_mut(channel)
+            {
+                let waiters = channel.waiters_mut(end);
+                waiters.retain(|&waiter| waiter != id);
+                if waiters.len().saturating_mul(4) < waiters.capacity() {
+                    waiters.shrink_to(waiters.len().saturating_mul(2));
+                }
+            }
+        }
+        true
     }
 
     pub(super) fn receive(

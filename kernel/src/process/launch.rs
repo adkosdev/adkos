@@ -278,7 +278,7 @@ impl<L: Locks> System<L> {
         };
         if let Some(child) = self.exit(id).and_then(|exit| exit.child) {
             self.doomed.insert(child);
-            self.waiting.remove(&child);
+            self.stop_waiting(child);
             self.wakes.push(child);
         }
         Ok(0)
