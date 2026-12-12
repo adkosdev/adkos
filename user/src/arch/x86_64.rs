@@ -38,6 +38,13 @@ pub fn privileged() {
     unsafe { asm!("cli", options(nomem, nostack)) };
 }
 
+/// Reads the first performance counter, which kills this process: the
+/// kernel keeps counters and energy readings out of reach of programs.
+pub fn read_counter() {
+    // SAFETY: `rdpmc` faults in user mode while CR4.PCE is clear, as the kernel keeps it; the kernel kills this process instead.
+    unsafe { asm!("rdpmc", in("ecx") 0, out("eax") _, out("edx") _, options(nomem, nostack)) };
+}
+
 /// Writes to this process's own code, which kills it.
 pub fn write_code() {
     // SAFETY: the write targets this process's own read-only code on purpose; the kernel kills it instead.

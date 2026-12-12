@@ -68,6 +68,11 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::boots_with`,
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
+  program that runs `rdpmc`:
+  `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
+  `xtask/src/scenarios.rs::boots_with`.
 - A handle is used only with the rights it holds, a copy never widens them
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,

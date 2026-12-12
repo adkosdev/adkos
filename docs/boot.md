@@ -486,7 +486,8 @@ the verdict and the fixes on the screen. `[proofs]` says how this boot checked e
 `attack:`, `computed:`, `read:` or `untested:` followed by what it covers
 (`adkos_report::proofs`): `memory` is an attack when the kernel's own
 `user-mode` check passed, as its `fault` programs try to read the kernel,
-run a privileged instruction and write their own code, and its
+run a privileged instruction, write their own code and read a performance
+counter, and its
 `page-tables` check passed too; `dma`
 counts the USB controllers whose driver saw the IOMMU block the DMA it was
 told to make outside its memory, the only driver that tries one yet;
@@ -998,10 +999,14 @@ kernel stack of the next thread on every switch.
   a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
   which user code cannot change.
 
-The kernel checks it at boot by starting six processes from the initrd at the
-same time: `hello` exercises every handle rule and must exit with 0; three
-`fault` runs read kernel memory, run a privileged instruction and write their
-own code, and must each be killed with the right fault; `ping` lends `pong` a
+The kernel checks it at boot by starting seven processes from the initrd at the
+same time: `hello` exercises every handle rule and must exit with 0; four
+`fault` runs read kernel memory, run a privileged instruction, write their
+own code and read a performance counter, and must each be killed with the
+right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so
+`rdpmc` faults in user mode; model-specific registers, which hold the
+energy counters, cannot be read outside the kernel at all, and no system call
+reads an energy or performance-counter register for a program); `ping` lends `pong` a
 console handle over a channel and trades three messages with it, and both must
 exit with 0. Every process must free as many frames as it used, no process or
 channel may be left over, and all must get different code and stack

@@ -6,7 +6,7 @@
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::{NAME, cycles, enter, privileged, read_kernel, write_code};
+pub use x86_64::{NAME, cycles, enter, privileged, read_counter, read_kernel, write_code};
 
 /// No cycle counter is read on this architecture yet, so test mode leaves
 /// its measurements out.
