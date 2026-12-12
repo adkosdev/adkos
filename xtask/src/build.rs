@@ -41,6 +41,16 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
     (USER_PACKAGE, KERNEL.target),
 ];
 
+/// The cfgs that make `chacha20` and `sha2` build only their portable code:
+/// at run time they would otherwise pick SSE2, AVX2 or SHA-NI code, and
+/// neither the kernel nor user programs save vector state.
+/// `.cargo/config.toml` repeats them for the builds xtask does not flag.
+macro_rules! portable_cfgs {
+    () => {
+        "--cfg chacha20_backend=\"soft\" --cfg sha2_backend=\"soft\""
+    };
+}
+
 const USER_PACKAGE: &str = "adkos-user";
 const USER_PROGRAMS: [&str; 20] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
@@ -48,8 +58,10 @@ const USER_PROGRAMS: [&str; 20] = [
 ];
 /// Programs only the boot scenarios run, left out of an image that ships.
 const SCENARIO_PROGRAMS: [&str; 2] = ["shout", "fetch"];
-const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
-    --cfg chacha20_backend=\"soft\"";
+const USER_FLAGS: &str = concat!(
+    "-C relocation-model=pie -C code-model=small -C strip=debuginfo ",
+    portable_cfgs!()
+);
 
 struct Artifact {
     package: &'static str,
@@ -122,12 +134,15 @@ impl Profile {
 /// Outline checks, so the runtime can skip addresses without shadow; stack
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
-const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg kasan \
-    --cfg chacha20_backend=\"soft\" --cfg no_io_statics \
+const KASAN_FLAGS: &str = concat!(
+    "-C relocation-model=pie -C code-model=kernel --cfg kasan ",
+    portable_cfgs!(),
+    " --cfg no_io_statics \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
-    -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes";
+    -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes"
+);
 
 /// Clippy over the kernel as KASAN builds it, so code behind `cfg(kasan)`
 /// meets the same lints. The pinned toolchain lints it: the unstable
@@ -138,7 +153,7 @@ pub fn kasan_lint() -> Command {
         .env("RUSTC_BOOTSTRAP", "1")
         .env(
             "RUSTFLAGS",
-            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics",
+            concat!("--cfg kasan ", portable_cfgs!(), " --cfg no_io_statics"),
         )
         .args([
             "clippy",
@@ -451,4 +466,26 @@ pub fn install(source: &Path, destination: &Path) -> Result {
     }
     fs::copy(source, destination)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bare_metal_target_builds_only_portable_code() {
+        let config = fs::read_to_string(workspace().join(".cargo/config.toml")).unwrap();
+        for target in ["x86_64-unknown-none", "aarch64-unknown-none"] {
+            let header = format!("[target.{target}]");
+            let section = config.split(&header).nth(1).unwrap();
+            let rustflags = section.split("\n[").next().unwrap();
+            for cfg in portable_cfgs!().split(" --cfg ") {
+                let name = cfg.trim_start_matches("--cfg ").replace('\\', "");
+                assert!(
+                    rustflags.contains(&format!("'{name}'")),
+                    "{target} in .cargo/config.toml lacks --cfg {name}"
+                );
+            }
+        }
+    }
 }

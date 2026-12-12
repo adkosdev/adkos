@@ -1,8 +1,8 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 
-# chacha20 picks SSE2 or AVX2 at run time on x86_64 unless this cfg selects
-# its portable backend; neither the kernel nor user programs save vector
+# chacha20 and sha2 pick SSE2, AVX2 or SHA-NI at run time on x86_64 unless
+# these cfgs select their portable backends; neither the kernel nor user programs save vector
 # state, and the kernel refuses to build without it. xtask passes the same
 # cfg where it sets RUSTFLAGS itself.
 [target.x86_64-unknown-none]
@@ -10,13 +10,14 @@ rustflags = [
     "-C", "relocation-model=pie",
     "-C", "code-model=kernel",
     "--cfg", 'chacha20_backend="soft"',
+    "--cfg", 'sha2_backend="soft"',
 ]
 
 # No aarch64 image is built yet: `cargo xtask lint` checks the kernel logic
 # and the libraries for this target, so code that only x86_64 can build stays
 # in its own layer.
 [target.aarch64-unknown-none]
-rustflags = ["--cfg", 'chacha20_backend="soft"']
+rustflags = ["--cfg", 'chacha20_backend="soft"', "--cfg", 'sha2_backend="soft"']
 
 # libcrux and curve25519-dalek turn on their AVX2 code on every x86_64
 # build; the images are built without SSE, so only their portable code is
