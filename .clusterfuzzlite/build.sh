@@ -17,6 +17,6 @@ for source in fuzz/fuzz_targets/*.rs; do
         fi
     done
     if [ ${#inputs[@]} -gt 0 ]; then
-        find "${inputs[@]}" -type f -print0 | xargs -0 zip -q -j "$OUT/${target}_seed_corpus.zip"
+        zip -q -j -r "$OUT/${target}_seed_corpus.zip" "${inputs[@]}"
     fi
 done
