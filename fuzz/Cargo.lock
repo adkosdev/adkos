@@ -17,6 +17,7 @@ dependencies = [
  "adkos-sign",
  "libcrux-blake2",
  "libcrux-sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -128,6 +129,7 @@ name = "adkos-vault"
 version = "0.1.0"
 dependencies = [
  "adkos-crypto",
+ "zeroize",
 ]
 
 [[package]]

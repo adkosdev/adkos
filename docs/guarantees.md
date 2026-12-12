@@ -268,6 +268,10 @@ the shared check once instead of every scenario.
   a program to queue or write them, when it frees them:
   `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
   `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
+  Unlocking frees neither Argon2id's work area nor the stretched password
+  with the machine secret, which would open the account without the
+  password, before wiping them:
+  `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
   A line with a user's text is kept out of the log and the history:
   `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
   `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.

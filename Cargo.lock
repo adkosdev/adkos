@@ -55,6 +55,7 @@ dependencies = [
  "adkos-sign",
  "libcrux-blake2",
  "libcrux-sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -204,6 +205,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-crypto",
  "proptest",
+ "zeroize",
 ]
 
 [[package]]
