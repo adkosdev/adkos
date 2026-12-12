@@ -18,6 +18,10 @@ const USER_END: u64 = 1 << 47;
 const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
+/// The caching bits only a mapping of device registers or a framebuffer has.
+/// The kernel never copies through those pages: the physical window may not
+/// reach them, and it maps them write-back.
+const DEVICE_CACHING: u64 = UNCACHED | WRITE_COMBINING;
 
 /// How the CPU caches a physical mapping.
 #[derive(Debug, Clone, Copy)]
@@ -376,7 +380,7 @@ impl AddressSpace {
             let mut cursor = address;
             while cursor < end {
                 let entry = translate(self.root, cursor)?;
-                if entry & needed != needed {
+                if entry & needed != needed || entry & DEVICE_CACHING != 0 {
                     return None;
                 }
                 let offset = cursor % PAGE;
