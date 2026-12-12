@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod grammar;
+pub mod records;
 pub mod units;
 
 use core::cmp::Ordering;

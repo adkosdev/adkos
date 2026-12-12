@@ -730,7 +730,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 14] = [
+const FUZZ_TARGETS: [&str; 15] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -741,6 +741,7 @@ const FUZZ_TARGETS: [&str; 14] = [
     "serve_file",
     "serve_socket",
     "shell_line",
+    "shell_records",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",
