@@ -1,6 +1,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod xhci;
+
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;

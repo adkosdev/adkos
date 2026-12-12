@@ -119,3 +119,10 @@ path = "fuzz_targets/tpm_responses.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xhci_controller"
+path = "fuzz_targets/xhci_controller.rs"
+test = false
+doc = false
+bench = false
