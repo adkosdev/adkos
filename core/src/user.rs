@@ -33,38 +33,23 @@ pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
     TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
 }
 
-/// Where a timed call stood when it asked for [`SYSTEM`]: its CPU, the
-/// heap allocations made on that CPU and the cycle counter. Interrupts stay
-/// off from here until [`CallStart::count`], so the call stays on its CPU
-/// and only it allocates there.
-struct CallStart {
-    cpu: usize,
-    allocations: u64,
-    asked: u64,
+/// Where a timed call stands as it asks for [`SYSTEM`]: its CPU, the heap
+/// allocations made there and the cycle counter. Interrupts stay off until
+/// [`count_call`], so the call stays on its CPU and only it allocates there.
+fn call_start() -> (usize, u64, u64) {
+    let cpu = arch::cpu();
+    (cpu, crate::heap::allocations(cpu), arch::timestamp())
 }
 
-impl CallStart {
-    fn now() -> Self {
-        let cpu = arch::cpu();
-        let allocations = crate::heap::allocations(cpu);
-        Self {
-            cpu,
-            allocations,
-            asked: arch::timestamp(),
-        }
-    }
-
-    /// Adds the call, which got the lock at `got` and let it go at
-    /// `released`, in cycles, with the allocations made on its CPU since
-    /// it started.
-    fn count(self, got: u64, released: u64) {
-        let allocations = crate::heap::allocations(self.cpu).wrapping_sub(self.allocations);
-        LOCK_TIMES.count(
-            got.wrapping_sub(self.asked),
-            released.wrapping_sub(got),
-            allocations,
-        );
-    }
+/// Adds a call that started at `start`, got the lock at `got` and let it
+/// go at `released`, in cycles, with the allocations made since `start`.
+fn count_call((cpu, allocations, asked): (usize, u64, u64), got: u64, released: u64) {
+    let allocations = crate::heap::allocations(cpu).wrapping_sub(allocations);
+    LOCK_TIMES.count(
+        got.wrapping_sub(asked),
+        released.wrapping_sub(got),
+        allocations,
+    );
 }
 
 struct Access<'a> {
@@ -570,7 +555,7 @@ pub extern "sysv64" fn dispatch(
         output: String::new(),
     };
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(CallStart::now);
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, wakes, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
@@ -593,7 +578,7 @@ pub extern "sysv64" fn dispatch(
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
         }
         if let Some(start) = start {
-            start.count(got, released);
+            count_call(start, got, released);
         }
         return match outcome {
             Outcome::Return(value) => value,
