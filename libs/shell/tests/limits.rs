@@ -25,9 +25,9 @@ fn render(line: &str, records: &str) -> Result<String, Error> {
 
 #[test]
 fn the_shell_lists_max_records_and_refuses_more() {
-    let all = render("ls /proc", &records(MAX_RECORDS)).unwrap();
-    assert_eq!(all.lines().count(), MAX_RECORDS);
-    let counted = render("ls /proc | count", &records(MAX_RECORDS)).unwrap();
+    let all = records(MAX_RECORDS);
+    assert_eq!(render("ls /proc", &all).unwrap(), all);
+    let counted = render("ls /proc | count", &all).unwrap();
     assert_eq!(counted, format!("count={MAX_RECORDS}\n"));
     for count in [MAX_RECORDS + 1, 10 * MAX_RECORDS, 1_000_000] {
         let listed = records(count);
