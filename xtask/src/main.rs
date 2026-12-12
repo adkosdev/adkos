@@ -15,6 +15,8 @@ mod report;
 mod scenarios;
 mod size;
 mod slots;
+#[cfg(test)]
+mod workflows;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
