@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! The wire format of every system protocol, as `docs/wire.md` specifies it.
 //!
 //! A message is a [`Header`] followed by a body. The body is the fields of the
