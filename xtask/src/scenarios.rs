@@ -281,6 +281,7 @@ fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
+const QUIET_SERIAL_PORT: &str = "keeps_the_serial_port_quiet";
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -318,7 +319,7 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
+    let shipped_result = [(QUIET_SERIAL_PORT, quiet)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -334,9 +335,32 @@ pub fn run_all(profile: Profile) -> Result {
         })
         .chain(shipped_result)
         .collect();
+    report(&results)
+}
+
+/// Runs the scenario called `name` alone.
+pub fn run_one(profile: Profile, name: &str) -> Result {
+    let result = if name == QUIET_SERIAL_PORT {
+        build::system(profile, false)
+            .and_then(|esp| prepare(&esp, "shipped"))
+            .and_then(|shipped| keeps_the_serial_port_quiet(&shipped))
+    } else {
+        let (_, check) = SCENARIOS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .ok_or_else(|| format!("no scenario is called {name}"))?;
+        build::system(profile, true)
+            .and_then(|esp| prepare(&esp, name))
+            .and_then(|copy| check(&copy))
+    };
+    report(&[(name, result)])
+}
+
+/// Prints how each scenario ended and the totals; fails if one failed.
+fn report(results: &[(&str, Result)]) -> Result {
     let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
-    for (name, result) in &results {
+    for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
             Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
@@ -2531,6 +2555,12 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_no_scenario_has_is_refused() {
+        let error = run_one(Profile::from_flag(false), "boots_on_the_moon").unwrap_err();
+        assert_eq!(error.to_string(), "no scenario is called boots_on_the_moon");
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {
