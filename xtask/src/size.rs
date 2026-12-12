@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -57,7 +57,7 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
-fn is_test_file(path: &Path) -> bool {
+pub fn is_test_file(path: &Path) -> bool {
     let is_test = |name: &std::ffi::OsStr| TEST_MODULES.iter().any(|module| name == *module);
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
@@ -65,13 +65,22 @@ fn is_test_file(path: &Path) -> bool {
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
 fn code_lines(source: &str) -> usize {
+    production_lines(source)
+        .into_iter()
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .count()
+}
+
+/// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
+/// modules.
+pub fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().map(str::trim).peekable();
-    let mut count = 0;
+    let mut kept = Vec::new();
     while let Some(line) = lines.next() {
         let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
-        let mut attributes = 0;
-        while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
-            attributes += 1;
+        let mut attributes = Vec::new();
+        while gated && let Some(attribute) = lines.next_if(|next| next.starts_with("#[")) {
+            attributes.push(attribute);
         }
         if gated
             && lines
@@ -81,12 +90,10 @@ fn code_lines(source: &str) -> usize {
             skip_block(&mut lines);
             continue;
         }
-        count += attributes;
-        if !line.is_empty() && !line.starts_with("//") {
-            count += 1;
-        }
+        kept.push(line);
+        kept.extend(attributes);
     }
-    count
+    kept
 }
 
 fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
