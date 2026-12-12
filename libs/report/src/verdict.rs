@@ -11,7 +11,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::records::{self, DmaOnlyInTestMode, Function, Iommu, Remapping};
+use crate::records::{self, DmaOnlyInTestMode, Function, Iommu, Remapping, Tpm, TpmInterface};
 
 mod text;
 
@@ -92,10 +92,11 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>) -> Verdict {
 /// What the machine misses for its TPM: an interface the kernel kept, which
 /// answered that the firmware started it.
 fn tpm_miss(log: &str, started: Option<bool>) -> Option<Miss> {
-    match (crate::tpm_interface(log).as_deref(), started) {
-        (None | Some("none"), _) => Some(Miss::NoTpm),
-        (_, Some(true)) => None,
-        (_, Some(false)) => Some(Miss::TpmNotStarted),
-        (_, None) => Some(Miss::TpmSilent),
+    let kept = records::last::<Tpm>(log).is_some_and(|tpm| tpm.interface != TpmInterface::None);
+    match (kept, started) {
+        (false, _) => Some(Miss::NoTpm),
+        (true, Some(true)) => None,
+        (true, Some(false)) => Some(Miss::TpmNotStarted),
+        (true, None) => Some(Miss::TpmSilent),
     }
 }

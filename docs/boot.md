@@ -472,11 +472,12 @@ turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
 from the kernel's records and whether the TPM answered that the firmware
 started it. A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
-changes both sides: `adkos: iommu`, `adkos: interrupt remapping` and
-`adkos: dma only-in-test-mode`, read by field name and only in a log
+changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
+`adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
 holding `adkos: records version=1`, which the kernel writes as soon as it
 keeps the log and before any record. A log without that version has no
-records, and the verdict then counts the IOMMU as not started. These are settings the kernel reports, not proof that they protect:
+records, and the verdict then counts the IOMMU as not started and the TPM
+as missing; so does a last TPM line that does not read as a record. These are settings the kernel reports, not proof that they protect:
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode

@@ -191,6 +191,17 @@ impl fmt::Display for Status<'_> {
     }
 }
 
+/// The TPM's line in the boot log, a record that `adkos_report::records`
+/// reads back as [`adkos_report::records::Tpm`].
+#[derive(Debug)]
+pub struct Line<'a>(pub &'a Result<Tpm, Missing>);
+
+impl fmt::Display for Line<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        write!(out, "adkos: tpm {}", Status(self.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +292,38 @@ mod tests {
         assert_eq!((fifo.buffers, fifo.argument()), (None, 1));
         let shown = alloc::format!("{}", Status(&Ok(fifo)));
         assert_eq!(shown, "interface=fifo control=0xfed40000");
+    }
+
+    #[test]
+    fn the_report_reads_back_the_interface_of_every_tpm_line() {
+        use adkos_report::records::{self, Record, TpmInterface};
+        let unread = |_| unreachable!();
+        let tpm = |interface| Tpm::new(0xfed4_0040, interface, &MEMORY, unread);
+        let read = control(RESERVED, RESERVED + 0x4000, 0xf80);
+        let amd = Tpm::new(0xfd21_0510, Interface::AcpiStart, &MEMORY, read);
+        let missing = [
+            Missing::NoTable,
+            Missing::Unreadable,
+            Missing::Refused("registers"),
+            Missing::Unsupported {
+                start_method: 2,
+                control: 1,
+            },
+        ];
+        let lines = [
+            (Ok(tpm(Interface::Fifo).unwrap()), TpmInterface::Fifo),
+            (Ok(tpm(Interface::Crb).unwrap()), TpmInterface::Crb),
+            (Ok(amd.unwrap()), TpmInterface::CrbAcpi),
+        ]
+        .into_iter()
+        .chain(missing.map(|missing| (Err(missing), TpmInterface::None)));
+        for (status, interface) in lines {
+            let line = alloc::format!("{}", Line(&status));
+            assert_eq!(
+                records::Tpm::read(&line),
+                Some(records::Tpm { interface }),
+                "{line}"
+            );
+        }
     }
 }
