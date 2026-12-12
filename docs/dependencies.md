@@ -79,6 +79,7 @@ that guards the most, or faces the most hostile input, first.
 | FAT32 image writer (`xtask/src/fat.rs`) | a host tool that writes the ESP image from our own build tree and parses nothing; `fatfs`, the common crate, would need its own review under `cargo vet` for about 400 lines that only write |
 | TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
+| NVMe capabilities, completions and `IDENTIFY`, ATA `IDENTIFY DEVICE` (`libs/disk`) | no `no_std` crate reads them apart from a whole driver, and the base ships only its own drivers |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
 | Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
 | Shell and terminal | not a parser of hostile input beyond the VT sequences above |

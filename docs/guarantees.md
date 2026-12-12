@@ -444,6 +444,18 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a hostile NVMe controller or SATA disk reports never panics the
+  readers of `nvme` and `ahci`: queues get 2 to 16 entries whatever the
+  controller's maximum, including 0xffff, a command completes only in its
+  own phase with its own identifier and status 0, queue positions stay
+  inside their queue, and a disk is taken only with 512-byte sectors, over
+  NVMe without metadata and over AHCI with 48-bit addresses and fewer than 2^48 of them:
+  `libs/disk/src/nvme/tests.rs::every_reported_queue_maximum_fits`,
+  `libs/disk/src/nvme/tests.rs::a_completion_counts_only_in_its_phase_and_for_its_command`,
+  `libs/disk/src/ahci/tests.rs::every_sector_count_bit_below_48_is_taken_and_none_above`,
+  `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
+  `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
+  `fuzz nvme_answers`, `fuzz ahci_answers`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is

@@ -2,12 +2,15 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_disk::nvme::{
+    COMPLETION, Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors,
+};
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
-    nvme, pause,
+    pause,
 };
 
 adkos_user::entry!(main);
@@ -28,10 +31,8 @@ const ENABLE: u32 = 1;
 const READY: u32 = 1;
 const FATAL: u32 = 1 << 1;
 const ENTRY_SIZES: u32 = 6 << 16 | 4 << 20;
-const NVM_COMMANDS: u64 = 1 << 37;
 const DEPTH: u16 = 16;
 const COMMAND: usize = 64;
-const COMPLETION: usize = 16;
 const PAGE: usize = 4096;
 const ADMIN_SUBMISSION_AT: usize = 0;
 const ADMIN_COMPLETION_AT: usize = PAGE;
@@ -52,8 +53,6 @@ const READ: u8 = 0x02;
 const NAMESPACE: u32 = 1;
 const CONTIGUOUS: u32 = 1;
 const INTERRUPTS_ON: u32 = 1 << 1;
-const SECTOR_SHIFT: u32 = 9;
-const MIN_TIMEOUT: u64 = 500;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
 const FLUSH_LIMIT: u64 = 60_000;
@@ -65,8 +64,7 @@ struct Queue {
     submissions: usize,
     completions: usize,
     tail: u16,
-    head: u16,
-    phase: bool,
+    head: Position,
 }
 
 impl Queue {
@@ -76,8 +74,7 @@ impl Queue {
             submissions,
             completions,
             tail: 0,
-            head: 0,
-            phase: true,
+            head: Position::new(),
         }
     }
 }
@@ -103,15 +100,13 @@ impl Controller {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
         let capabilities = u64::from(registers.read(CAPABILITIES))
             | u64::from(registers.read(CAPABILITIES + 4)) << 32;
-        if capabilities & NVM_COMMANDS == 0 || (capabilities >> 48) & 0xf != 0 {
-            return Err(Error::WrongObject).step("capabilities");
-        }
-        let depth = nvme::queue_depth(capabilities, DEPTH)
+        let Capabilities {
+            depth,
+            timeout,
+            stride,
+        } = Capabilities::read(capabilities, DEPTH)
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
-        let timeout = timeout.max(MIN_TIMEOUT);
-        let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
             memory.bus(ADMIN_SUBMISSION_AT).step("memory")?,
@@ -148,30 +143,17 @@ impl Controller {
         Ok(controller)
     }
 
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "the format is four bits, and the depth is at least 2"
-    )]
     fn start(&mut self) -> Result<(), Error> {
         if let Ok(identity) = self.identify_controller() {
             self.identity = identity;
         }
         let data = self.address(DATA)?;
         self.admin(IDENTIFY, NAMESPACE, data, [0, 0])?;
-        let sectors = self.memory.read::<8>(DATA).map(u64::from_le_bytes);
-        let format = self
+        let identify = self
             .memory
-            .read::<1>(DATA + 26)
-            .map(|[format]| format & 0xf);
-        let layout = format
-            .and_then(|format| self.memory.read::<4>(DATA + 128 + 4 * usize::from(format)))
-            .map(u32::from_le_bytes);
-        match (sectors, layout) {
-            (Some(sectors), Some(layout)) if sectors > 0 && layout >> 16 & 0xff == SECTOR_SHIFT => {
-                self.sectors = sectors;
-            }
-            _ => return Err(Error::WrongObject),
-        }
+            .read::<NAMESPACE_FIELDS>(DATA)
+            .ok_or(Error::BadAddress)?;
+        self.sectors = namespace_sectors(&identify).ok_or(Error::WrongObject)?;
         let depths = u32::from(self.depth.saturating_sub(1)) << 16 | 1;
         let interrupts = if self.line.is_some() {
             INTERRUPTS_ON
@@ -256,21 +238,18 @@ impl Controller {
         self.registers.write(doorbell, u32::from(queue.tail));
         let limit = deadline(wait);
         while clock() < limit {
-            let entry = queue.completions + usize::from(queue.head) * COMPLETION;
-            let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
-            if (status >> 16 & 1 == 1) != queue.phase {
+            let entry = queue.completions + usize::from(queue.head.index) * COMPLETION;
+            let word = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
+            let completion = Completion::read(word, queue.head.phase, self.next);
+            if completion == Completion::Pending {
                 pause(self.line, PAUSE);
                 continue;
             }
             barrier();
-            queue.head = (queue.head + 1) % depth;
-            if queue.head == 0 {
-                queue.phase = !queue.phase;
-            }
+            queue.head.advance(depth);
             self.registers
-                .write(doorbell + stride, u32::from(queue.head));
-            let same = status & 0xffff == u32::from(self.next);
-            return if same && status >> 17 == 0 {
+                .write(doorbell + stride, u32::from(queue.head.index));
+            return if completion == Completion::Done {
                 Ok(())
             } else {
                 Err(Error::BadAddress)
