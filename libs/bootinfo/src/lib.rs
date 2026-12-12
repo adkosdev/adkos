@@ -528,10 +528,18 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
-/// Whether `wanted` shares a byte with any of `ranges`.
-pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
-    let shared = |range: Range<u64>| range.start.max(wanted.start) < range.end.min(wanted.end);
-    ranges.any(shared)
+/// The address of the 4-byte device register at `offset` from `base`,
+/// unless it reaches `limit` or shares a byte with any of `listed`.
+pub fn unlisted_register(
+    base: u64,
+    offset: u64,
+    mut listed: impl Iterator<Item = Range<u64>>,
+    limit: u64,
+) -> Option<u64> {
+    let address = base.checked_add(offset)?;
+    let end = address.checked_add(4).filter(|&end| end <= limit)?;
+    let shared = |range: Range<u64>| range.start.max(address) < range.end.min(end);
+    (!listed.any(shared)).then_some(address)
 }
 
 #[must_use]
@@ -1034,16 +1042,22 @@ mod tests {
     }
 
     #[test]
-    fn overlaps_needs_a_shared_byte() {
-        let ranges = [0x1000..0x2000, 0x4000..0x5000];
-        let overlaps = |wanted: core::ops::Range<u64>| overlaps(ranges.iter().cloned(), &wanted);
-        assert!(overlaps(0x1fff..0x2000));
-        assert!(overlaps(0..0x1001));
-        assert!(overlaps(0x3000..0x6000));
-        assert!(!overlaps(0x2000..0x4000));
-        assert!(!overlaps(0..0x1000));
-        assert!(!overlaps(0x1800..0x1800));
-        assert!(!overlaps(u64::MAX - 4..u64::MAX));
+    fn an_unlisted_register_shares_no_byte_with_the_list_and_stays_below_the_limit() {
+        let listed = [0x1000..0x2000, 0x4000..0x5000];
+        let limit = 1 << 46;
+        let register =
+            |base: u64, offset| unlisted_register(base, offset, listed.iter().cloned(), limit);
+        assert_eq!(register(0xffc, 0), Some(0xffc));
+        assert_eq!(register(0x2000, 0x10), Some(0x2010));
+        assert_eq!(register(0x3ffc, 0), Some(0x3ffc));
+        assert_eq!(register(0xffe, 0), None, "straddles the start of a region");
+        assert_eq!(register(0x1ffc, 0), None, "the last register of a region");
+        assert_eq!(register(0x3000, 0x1000), None, "an offset into a region");
+        assert_eq!(register(limit - 4, 0), Some(limit - 4));
+        assert_eq!(register(limit - 2, 0), None, "reaches the limit");
+        assert_eq!(register(0xffff_0000_0000_0000, 0x10), None, "non-canonical");
+        assert_eq!(register(u64::MAX - 3, 0), None);
+        assert_eq!(register(u64::MAX - 0xf, 0x10), None);
     }
 
     #[test]

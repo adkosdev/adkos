@@ -1144,10 +1144,11 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
   blocked unit refuses, and the machine would stop. It reads and writes a
-  controller's registers only where the firmware's memory map lists nothing,
-  so a device that declares its registers on memory, the kernel's image
-  among it, cannot make the loader write there; it skips a register it
-  refuses as one that does not answer.
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its

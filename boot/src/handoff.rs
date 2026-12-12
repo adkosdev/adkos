@@ -111,7 +111,12 @@ pub fn prepare(
     let huge = {
         let ram = map
             .descriptors()
-            .filter(|descriptor| descriptor.kind != MemoryType::Other)
+            .filter(|descriptor| {
+                !matches!(
+                    descriptor.kind,
+                    MemoryType::Other | MemoryType::DeviceRegisters
+                )
+            })
             .map(|descriptor| descriptor.start..end_of(&descriptor));
         map_physical_memory(
             &mut address_space,
@@ -357,6 +362,6 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::FirmwareRuntime
         }
         MemoryType::Unusable => MemoryKind::Defective,
-        MemoryType::Other => MemoryKind::Reserved,
+        MemoryType::Other | MemoryType::DeviceRegisters => MemoryKind::Reserved,
     }
 }
