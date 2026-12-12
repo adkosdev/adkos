@@ -297,7 +297,11 @@ impl Machine {
             None => None,
         };
         let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
+        let resets = reset_log(&socket(&self.esp, "monitor")?);
+        let _ = fs::remove_file(&resets);
         let mut child = command
+            .args(["-d", "cpu_reset", "-D"])
+            .arg(resets)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -420,6 +424,7 @@ impl Machine {
                     escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
+
             .args([
                 "-drive",
                 &format!(
@@ -823,7 +828,8 @@ impl Session {
                 }
                 Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.failure(pattern, "QEMU exited"));
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
                 }
             }
         }
@@ -917,6 +923,17 @@ impl Session {
         }
     }
 
+    /// Why QEMU ended: its exit code or the signal that killed it, and
+    /// whether the guest triple faulted first.
+    fn exit_reason(&mut self) -> String {
+        let status = match self.child.wait() {
+            Ok(status) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        let resets = fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default();
+        describe_exit(&status, &resets)
+    }
+
     fn failure(&self, pattern: &str, reason: &str) -> Box<dyn std::error::Error + Send + Sync> {
         format!("{reason} waiting for {pattern:?}\n{}", self.log()).into()
     }
@@ -929,6 +946,25 @@ impl Session {
     }
 }
 
+/// Where a session's QEMU logs its CPU resets, beside its monitor socket.
+fn reset_log(monitor: &Path) -> PathBuf {
+    monitor.with_extension("log")
+}
+
+/// With `-no-reboot` a triple fault ends QEMU with code 0 and no message.
+/// Under TCG the log of CPU resets names it; under KVM nothing does, so a
+/// clean exit there says that it may be one.
+fn describe_exit(status: &str, resets: &str) -> String {
+    let cause = if resets.contains("Triple fault") {
+        ", after a triple fault of the guest"
+    } else if status == "exit status: 0" && accelerator() == "kvm" {
+        ", as after a triple fault of the guest, which KVM does not log"
+    } else {
+        ""
+    };
+    format!("QEMU exited ({status}{cause})")
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -939,6 +975,7 @@ impl Drop for Session {
         }
         for path in [
             self.monitor.with_extension("ppm"),
+            reset_log(&self.monitor),
             self.monitor.with_extension("tpm.sock"),
             self.monitor.clone(),
         ] {
@@ -1175,6 +1212,18 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert!(path.as_os_str().len() < 108, "{}", path.display());
         assert_ne!(path, other);
+    }
+
+    #[test]
+    fn an_exit_names_its_status_and_a_triple_fault() {
+        assert_eq!(
+            describe_exit("signal: 9 (SIGKILL)", ""),
+            "QEMU exited (signal: 9 (SIGKILL))"
+        );
+        assert_eq!(
+            describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
+            "QEMU exited (exit status: 0, after a triple fault of the guest)"
+        );
     }
 
     #[test]
