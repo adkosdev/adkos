@@ -5,6 +5,8 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 
 use crate::process::Pci;
 
+mod fields;
+
 const ENABLE: u32 = 1 << 31;
 const ID: u8 = 0x00;
 const COMMAND: u8 = 0x04;
@@ -44,7 +46,7 @@ const PREFETCH_WINDOW: u8 = 0x24;
 const PREFETCH_BASE_HIGH: u8 = 0x28;
 const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
 const WIDE_PREFETCH: u32 = 1;
-const WIDE_IO: u64 = 1;
+const WIDE_IO: u32 = 1;
 const IO_WINDOW_HIGH: u8 = 0x30;
 const BRIDGE_CONTROL: u8 = 0x3c;
 const ISA_ENABLE: u32 = 1 << 18;
@@ -434,40 +436,27 @@ fn windows(platform: &mut impl Config, bridge: &Pci, space: Space) -> [(u64, u64
         return [NOTHING; 2];
     }
     if space == Space::Io {
-        let word = u64::from(read(platform, bridge, IO_WINDOW));
+        let word = read(platform, bridge, IO_WINDOW);
         let high = if word & 0xf == WIDE_IO {
-            u64::from(read(platform, bridge, IO_WINDOW_HIGH))
+            read(platform, bridge, IO_WINDOW_HIGH)
         } else {
             0
         };
-        return [
-            (
-                (high & 0xffff) << 16 | (word & 0xf0) << 8,
-                (high >> 16) << 16 | (word >> 8 & 0xf0) << 8 | 0xfff,
-            ),
-            NOTHING,
-        ];
+        return [fields::io_window(word, high), NOTHING];
     }
-    let memory = u64::from(read(platform, bridge, MEMORY_WINDOW));
+    let memory = read(platform, bridge, MEMORY_WINDOW);
     let prefetch = read(platform, bridge, PREFETCH_WINDOW);
     let mut high = |offset| {
         if prefetch & 0xf == WIDE_PREFETCH {
-            u64::from(read(platform, bridge, offset)) << 32
+            read(platform, bridge, offset)
         } else {
             0
         }
     };
     let (base_high, limit_high) = (high(PREFETCH_BASE_HIGH), high(PREFETCH_LIMIT_HIGH));
-    let prefetch = u64::from(prefetch);
     [
-        (
-            (memory & 0xfff0) << 16,
-            (memory >> 16 & 0xfff0) << 16 | 0xf_ffff,
-        ),
-        (
-            base_high | (prefetch & 0xfff0) << 16,
-            limit_high | (prefetch >> 16 & 0xfff0) << 16 | 0xf_ffff,
-        ),
+        fields::memory_window(memory),
+        fields::prefetch_window(prefetch, base_high, limit_high),
     ]
 }
 
@@ -522,16 +511,16 @@ fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Opti
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
-    let mut at = (read(platform, pci, CAPABILITY_POINTER) & 0xfc) as u8;
+    let mut at = fields::first_capability(read(platform, pci, CAPABILITY_POINTER));
     for _ in 0..MAX_CAPABILITIES {
         if at < 0x40 {
             return None;
         }
         let header = read(platform, pci, at);
-        if header & 0xff == id {
+        if fields::capability_id(header) == id {
             return (u16::from(at).saturating_add(size) <= CONFIG_SIZE).then_some((at, header));
         }
-        at = ((header >> 8) & 0xfc) as u8;
+        at = fields::next_capability(header);
     }
     None
 }
@@ -541,22 +530,38 @@ fn capability(platform: &mut impl Config, pci: &Pci, id: u32, size: u16) -> Opti
 pub fn message_table(platform: &mut impl Config, pci: &Pci) -> Option<(u8, u64)> {
     let (at, _) = capability(platform, pci, MSIX, 12)?;
     let location = read(platform, pci, at.saturating_add(4));
-    let bar = BAR0.saturating_add(((location & 7) as u8).saturating_mul(4));
-    if bar > BAR0 + 20 {
+    let bar = BAR0.saturating_add(fields::table_bir(location).saturating_mul(4));
+    if bar > LAST_BAR || !starts_a_bar(platform, pci, bar) {
         return None;
     }
     let low = Bar(read(platform, pci, bar));
-    if low.is_io() {
+    if low.is_io() || low.is_wide() && bar == LAST_BAR {
         return None;
     }
-    let high = if low.is_wide() && bar < BAR0 + 20 {
+    let high = if low.is_wide() {
         read(platform, pci, bar.saturating_add(4))
     } else {
         0
     };
     let base = low.memory(high);
-    let table = base.checked_add(u64::from(location & !7))?;
+    let table = base.checked_add(fields::table_offset(location))?;
     (base != 0).then_some((at, table))
+}
+
+/// Whether the register at `bar` starts a BAR, rather than holding the high
+/// dword of a 64-bit memory BAR before it.
+fn starts_a_bar(platform: &mut impl Config, pci: &Pci, bar: u8) -> bool {
+    let mut at = BAR0;
+    while at < bar {
+        let current = Bar(read(platform, pci, at));
+        let size = if !current.is_io() && current.is_wide() {
+            8
+        } else {
+            4
+        };
+        at = at.saturating_add(size);
+    }
+    at == bar
 }
 
 /// Turns on the memory decoding of `pci` and its MSI-X capability at `at`,

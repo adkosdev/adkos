@@ -211,6 +211,13 @@ fn message_interrupts_need_a_memory_table() {
         &[(0x40, 0x0011), (0x44, 0x0000), (0x10, 0)],
         &[(0x40, 0x0009)],
         &[(0x40, 0x4009)],
+        &[
+            (0x40, 0x0011),
+            (0x44, 0x0001),
+            (0x10, 0xfebd_1004),
+            (0x14, 0xfec0_0000),
+        ],
+        &[(0x40, 0x0011), (0x44, 0x0005), (0x24, 0xfebd_1004)],
     ] {
         assert_eq!(walk(registers), (None, 0x0010_0000), "{registers:x?}");
     }
