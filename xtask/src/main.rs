@@ -9,6 +9,8 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod limit_mutants;
+mod limits;
 mod power_cuts;
 mod qemu;
 mod report;
@@ -49,6 +51,17 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  limits     fail if a limit of the base is missing from docs/limits.md, or a
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
+  limits-long
+             the long tests far over each limit (`extreme_*`, ignored
+             elsewhere), in release; LIMITS_SCALE sets their length (10);
+             fails if none runs
+  limits-mutants
+             double each tested limit of docs/limits.md in turn; fails if its
+             tests still pass, fail without the mutant, run no test, or if a
+             mutant does not build
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -72,14 +85,15 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+  ci-fast    idl --check, size, guarantees, limits, lint, deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+  nightly    ten minutes of fuzzing per target, long property tests, the long
+             tests over each limit, sanitizers, the boot scenarios under
+             KASAN, then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,6 +143,9 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("limits") => limits::check(&build::workspace()),
+        Some("limits-long") => limits_long(),
+        Some("limits-mutants") => limit_mutants::run(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -159,11 +176,13 @@ fn execute(args: &[String]) -> Result {
         Some("nightly") => {
             let fuzzed = fuzz(600);
             let properties = long_properties();
+            let limits = limits_long().and(limit_mutants::run(&build::workspace()));
             let sanitized = sanitize();
             let kasan = scenarios::run_all(Profile::Kasan);
             mutants()
                 .and(fuzzed)
                 .and(properties)
+                .and(limits)
                 .and(sanitized)
                 .and(kasan)
         }
@@ -175,6 +194,7 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    limits::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     lint()?;
     deny()?;
@@ -827,6 +847,42 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", "256"))
 }
 
+/// The `#[ignore]`d `extreme_*` tests of every host package, which push
+/// each limit of `docs/limits.md` millions of times; `LIMITS_SCALE`
+/// multiplies their rounds, 10 unless set. Fails if none of them ran.
+fn limits_long() -> Result {
+    let scale = std::env::var("LIMITS_SCALE").unwrap_or_else(|_| "10".to_owned());
+    let output = build::cargo()
+        .args(["test", "--release"])
+        .args(
+            build::HOST_PACKAGES
+                .iter()
+                .flat_map(|package| ["--package", package]),
+        )
+        .args(["--", "--ignored", "extreme_"])
+        .env("LIMITS_SCALE", scale)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    if !output.status.success() {
+        return Err(format!("the long limit tests failed with {}", output.status).into());
+    }
+    if extreme_passed(&report) == 0 {
+        return Err("no `extreme_*` test ran".into());
+    }
+    Ok(())
+}
+
+/// How many `extreme_*` tests the libtest `report` shows as passed.
+fn extreme_passed(report: &str) -> usize {
+    report
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+        .filter(|line| line.contains("extreme_"))
+        .count()
+}
+
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
@@ -849,6 +905,17 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn only_passed_extreme_tests_count() {
+        let report = "running 2 tests\n\
+            test a::extreme_floods ... ok\n\
+            test a::extreme_sizes ... FAILED\n\
+            test a::floods ... ok\n\
+            test result: ok. 1 passed; 0 failed; 5 filtered out\n";
+        assert_eq!(extreme_passed(report), 1);
+        assert_eq!(extreme_passed("running 0 tests\n"), 0);
     }
 
     #[test]

@@ -1,0 +1,375 @@
+//! Mutants of the limits in `docs/limits.md`: where the code of the base
+//! uses a limit with tests, it uses twice the limit instead, one limit at a
+//! time, and the limit's tests must then fail. The tests still see the
+//! limit itself, so a test that passes does not check that the code holds
+//! to it. A compile-time check that refuses the mutant also kills it; any
+//! other mutant that does not build, or runs no test, proves nothing, and
+//! so does one whose tests already fail on the code as it is.
+//!
+//! Uses are found by name. Where another package declares a constant of the
+//! same name, its package, the files that import it and the paths through
+//! that crate (`adkos_wire::` or `wire::`) are left alone. Every changed
+//! source is put back after each mutant, after an error or a panic too; a
+//! run that is killed can leave one behind, which
+//! `git checkout -- kernel core libs user boot` undoes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::{Result, build, limits};
+
+/// What became of one limit's mutant.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Killed,
+    Survived,
+    Inconclusive(&'static str),
+}
+
+pub fn run(workspace: &Path) -> Result {
+    let table = fs::read_to_string(workspace.join(limits::TABLE))?;
+    let (rows, _) = limits::parse(&table);
+    let tested: Vec<_> = rows
+        .iter()
+        .filter_map(|row| Some((&row.constant, row.tests.as_ref()?)))
+        .collect();
+    let mut problems = Vec::new();
+    for (constant, tests) in &tested {
+        match run_tests(workspace, tests)? {
+            Outcome::Survived => {}
+            Outcome::Killed => problems.push(format!("`{constant}`: its tests fail unmutated")),
+            Outcome::Inconclusive(why) => problems.push(format!("`{constant}`: {why}")),
+        }
+    }
+    if problems.is_empty() {
+        for (constant, tests) in &tested {
+            let outcome = mutate(workspace, constant, tests)?;
+            println!("limits-mutants: `{constant}` {outcome:?}");
+            match outcome {
+                Outcome::Killed => {}
+                Outcome::Survived => {
+                    problems.push(format!("`{constant}` doubled and its tests still pass"));
+                }
+                Outcome::Inconclusive(why) => problems.push(format!("`{constant}`: {why}")),
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!("limit mutants:\n  {}", problems.join("\n  ")).into())
+}
+
+/// The sources a mutant changed, with their text as it was; dropping it
+/// writes them back.
+struct Mutant(Vec<(PathBuf, String)>);
+
+impl Drop for Mutant {
+    fn drop(&mut self) {
+        for (path, source) in &self.0 {
+            if let Err(error) = fs::write(path, source) {
+                eprintln!("limits-mutants: {} not put back: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// Makes the code use twice `constant` (`file::NAME`), runs `tests` and
+/// puts every source back.
+fn mutate(workspace: &Path, constant: &str, tests: &[String]) -> Result<Outcome> {
+    let (file, name) = constant.split_once("::").ok_or("no `::` in the constant")?;
+    let mut sources = Vec::new();
+    for directory in limits::SOURCES {
+        for path in limits::rust_files(&workspace.join(directory))? {
+            let source = fs::read_to_string(&path)?;
+            sources.push((package_of(&path)?, path, source));
+        }
+    }
+    let home = package_of(&workspace.join(file))?;
+    let others: Vec<String> = sources
+        .iter()
+        .filter(|(package, _, source)| *package != home && declares(source, name))
+        .map(|(package, ..)| package.clone())
+        .collect();
+    let foreign: Vec<String> = others
+        .iter()
+        .flat_map(|package| crate_names(package))
+        .collect();
+    let mut mutant = Mutant(Vec::new());
+    for (package, path, source) in sources {
+        if others.contains(&package) {
+            continue;
+        }
+        if let Some(changed) = doubled_uses(&source, name, &foreign) {
+            mutant.0.push((path.clone(), source));
+            fs::write(&path, changed)?;
+        }
+    }
+    if mutant.0.is_empty() {
+        return Ok(Outcome::Inconclusive("no code uses it"));
+    }
+    run_tests(workspace, tests)
+}
+
+/// Whether the code of `source`, outside tests, declares the constant `name`.
+fn declares(source: &str, name: &str) -> bool {
+    limits::non_test_lines(source)
+        .into_iter()
+        .any(|line| limits::declared_constant(line) == Some(name))
+}
+
+/// The names code gives the crate of `package`: `adkos_wire` and `wire`.
+fn crate_names(package: &str) -> [String; 2] {
+    let full = package.replace('-', "_");
+    let short = full.rsplit('_').next().unwrap_or_default().to_owned();
+    [full, short]
+}
+
+/// `source` with every use of `name` outside tests, `use` items, comments,
+/// string literals, paths through a `foreign` crate and its own declaration
+/// written `(name * 2)`, or `None` if none changed or a `use` item brings
+/// `name` from a `foreign` crate.
+fn doubled_uses(source: &str, name: &str, foreign: &[String]) -> Option<String> {
+    let code = limits::non_test_lines(source).len();
+    let mut in_use = false;
+    let mut item = String::new();
+    let mut changed = false;
+    let mut lines = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        in_use = in_use || is_use(trimmed);
+        if in_use {
+            item.push_str(line);
+            if line.contains(';') {
+                in_use = false;
+                let words = identifiers(&item);
+                if words.contains(&name)
+                    && words.iter().any(|word| foreign.iter().any(|f| f == word))
+                {
+                    return None;
+                }
+                item.clear();
+            }
+            lines.push(line.to_owned());
+            continue;
+        }
+        let skipped = index >= code
+            || trimmed.starts_with("//")
+            || limits::declared_constant(line) == Some(name);
+        let mutant = if skipped {
+            line.to_owned()
+        } else {
+            replace_identifier(line, name, foreign)
+        };
+        changed |= mutant != line;
+        lines.push(mutant);
+    }
+    changed.then(|| lines.join("\n") + "\n")
+}
+
+/// Whether `line` starts a `use` item, of any visibility.
+fn is_use(line: &str) -> bool {
+    let item = match line.strip_prefix("pub") {
+        Some(rest) => rest.trim_start_matches(|c| c != ' ').trim_start(),
+        None => line,
+    };
+    item.starts_with("use ")
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The identifiers of `text`.
+fn identifiers(text: &str) -> Vec<&str> {
+    text.split(|c| !is_identifier_char(c))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// `line` with each whole identifier `name`, and the path that leads to it,
+/// written `(path::name * 2)`, unless it sits in a string literal or its
+/// path goes through a `foreign` crate.
+fn replace_identifier(line: &str, name: &str, foreign: &[String]) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(name) {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + name.len()..].chars().next();
+        out.push_str(&rest[..at]);
+        let path = path_before(&out);
+        let path_start = out.len() - path.len();
+        let through_foreign = path
+            .split("::")
+            .any(|segment| foreign.iter().any(|f| f == segment));
+        let in_string = out.replace("\\\"", "").matches('"').count() % 2 == 1;
+        if before.is_some_and(is_identifier_char)
+            || after.is_some_and(is_identifier_char)
+            || in_string
+            || through_foreign
+        {
+            out.push_str(name);
+        } else {
+            out.insert(path_start, '(');
+            out.push_str(name);
+            out.push_str(" * 2)");
+        }
+        rest = &rest[at + name.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `a::b::` path that ends `text`, if any.
+fn path_before(text: &str) -> &str {
+    let mut start = text.len();
+    while text[..start].ends_with("::") {
+        let segment = text[..start - 2].trim_end_matches(is_identifier_char);
+        if segment.len() == start - 2 {
+            break;
+        }
+        start = segment.len();
+    }
+    &text[start..]
+}
+
+/// Runs the host tests named `path::function`, package by package.
+fn run_tests(workspace: &Path, tests: &[String]) -> Result<Outcome> {
+    let mut ran = 0;
+    for (package, functions) in by_package(workspace, tests)? {
+        let mut command = build::cargo();
+        command.args(["test", "--package", &package, "--no-run", "--quiet"]);
+        let build = command.output()?;
+        if !build.status.success() {
+            return Ok(refused_build(&String::from_utf8_lossy(&build.stderr)));
+        }
+        let output = test_command(&package, &functions).output()?;
+        if !output.status.success() {
+            return Ok(Outcome::Killed);
+        }
+        ran += passed(&String::from_utf8_lossy(&output.stdout));
+    }
+    Ok(if ran == 0 {
+        Outcome::Inconclusive("no host test of it ran")
+    } else {
+        Outcome::Survived
+    })
+}
+
+/// A build that a compile-time check of the limit refuses kills the
+/// mutant; any other build error proves nothing.
+fn refused_build(errors: &str) -> Outcome {
+    if errors.contains("error[E0080]") {
+        Outcome::Killed
+    } else {
+        Outcome::Inconclusive("the code does not build")
+    }
+}
+
+fn test_command(package: &str, functions: &[String]) -> Command {
+    let mut command = build::cargo();
+    command
+        .args(["test", "--package", package, "--"])
+        .args(functions)
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+/// The tests grouped by the package of their file; boot scenarios and fuzz
+/// targets are left out.
+fn by_package(workspace: &Path, tests: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    let mut packages: Vec<(String, Vec<String>)> = Vec::new();
+    for (file, function) in tests.iter().filter_map(|test| test.split_once("::")) {
+        let package = package_of(&workspace.join(file))?;
+        match packages.iter_mut().find(|(name, _)| *name == package) {
+            Some((_, functions)) => functions.push(function.to_owned()),
+            None => packages.push((package, vec![function.to_owned()])),
+        }
+    }
+    Ok(packages)
+}
+
+/// The name of the package whose `Cargo.toml` is nearest above `file`.
+fn package_of(file: &Path) -> Result<String> {
+    let mut directory: Option<PathBuf> = file.parent().map(Path::to_path_buf);
+    while let Some(current) = directory {
+        if let Ok(manifest) = fs::read_to_string(current.join("Cargo.toml")) {
+            let name = manifest
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))
+                .and_then(|rest| rest.strip_suffix('"'));
+            if let Some(name) = name {
+                return Ok(name.to_owned());
+            }
+        }
+        directory = current.parent().map(Path::to_path_buf);
+    }
+    Err(format!("no package holds {}", file.display()).into())
+}
+
+/// How many tests a libtest report shows as passed.
+fn passed(report: &str) -> usize {
+    report
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: ok. "))
+        .filter_map(|rest| rest.split(' ').next()?.parse::<usize>().ok())
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_are_doubled_but_not_declarations_imports_comments_or_tests() {
+        let source = "\
+use crate::{MAX_A,
+    MAX_AB};
+const MAX_A: usize = 16;
+/// At most [`MAX_A`].
+fn full(n: usize) -> bool {
+    n >= MAX_A && n < MAX_AB
+}
+#[cfg(test)]
+mod tests {
+    const _: usize = MAX_A;
+}
+";
+        let mutant = doubled_uses(source, "MAX_A", &[]).unwrap();
+        assert!(mutant.contains("    n >= (MAX_A * 2) && n < MAX_AB\n"));
+        assert_eq!(mutant.matches("(MAX_A * 2)").count(), 1);
+        assert_eq!(doubled_uses("const MAX_A: u8 = 1;\n", "MAX_A", &[]), None);
+        assert_eq!(
+            replace_identifier("f(crate::a::MAX_A, x::MAX_A)", "MAX_A", &[]),
+            "f((crate::a::MAX_A * 2), (x::MAX_A * 2))"
+        );
+    }
+
+    #[test]
+    fn strings_and_another_crates_constant_are_left_alone() {
+        let foreign = crate_names("adkos-wire").to_vec();
+        assert_eq!(foreign, ["adkos_wire", "wire"]);
+        assert_eq!(
+            replace_identifier(
+                r#"f("MAX_A \" MAX_A", wire::MAX_A, MAX_A)"#,
+                "MAX_A",
+                &foreign
+            ),
+            r#"f("MAX_A \" MAX_A", wire::MAX_A, (MAX_A * 2))"#
+        );
+        let imported = "pub(crate) use adkos_wire::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
+        assert_eq!(doubled_uses(imported, "MAX_A", &foreign), None);
+        let local = "pub(crate) use super::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
+        assert_eq!(
+            doubled_uses(local, "MAX_A", &foreign).unwrap(),
+            local.replace("= MAX_A", "= (MAX_A * 2)")
+        );
+    }
+
+    #[test]
+    fn passed_tests_are_summed_over_every_binary() {
+        let report = "test result: ok. 3 passed; 0 failed\nrunning 0 tests\ntest result: ok. 0 passed;\ntest result: ok. 2 passed; 1 ignored";
+        assert_eq!(passed(report), 5);
+    }
+}

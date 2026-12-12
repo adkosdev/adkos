@@ -58,9 +58,10 @@ the runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
-under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in
+under KASAN, the long `adkfs` property tests, the long limit tests and the
+limit mutants of [limits](limits.md), then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
-report, an undetected mutant or a timeout. Equivalent mutants are excluded by
+report, an undetected mutant (of the code or of a limit) or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run. One run goes at a time: a scheduled
