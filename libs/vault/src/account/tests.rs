@@ -323,9 +323,9 @@ fn the_disk_prompt_waits_after_its_free_tries() {
 
 #[test]
 fn every_record_carries_its_kind() {
-    assert_eq!(wrap_context("ana", Record::Key), "ana/key");
-    assert_eq!(wrap_context("ana", Record::Recovery), "ana/recovery");
-    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending");
+    assert_eq!(wrap_context("ana", Record::Key), "ana/key/1");
+    assert_eq!(wrap_context("ana", Record::Recovery), "ana/recovery/1");
+    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending/1");
 }
 
 #[test]
@@ -336,9 +336,9 @@ fn a_record_starts_with_its_version() {
     assert_eq!(record[0], RECORD_VERSION);
 }
 
-/// An account made before accounts recorded their machine wraps its
-/// recovery code with the machine secret too, the same secrets as its key
-/// record, so only the kind tells the two apart.
+/// An account without a machine tag wraps its recovery code with the
+/// machine secret too, the same secrets as its key record, so only the kind
+/// tells the two apart.
 #[test]
 fn a_recovery_record_put_as_the_key_opens_nothing() {
     let store = Memory::default();
@@ -385,9 +385,13 @@ fn a_record_of_another_version_or_size_is_refused_uncounted() {
         record[0] = version;
         others.push(record);
     }
-    others.push(good[1..].to_vec());
     others.push([good.as_slice(), &[0]].concat());
-    others.extend((0..good.len()).map(|len| good[..len].to_vec()));
+    let older = crate::RECORD;
+    others.extend(
+        (0..good.len())
+            .filter(|&len| len != older)
+            .map(|len| good[..len].to_vec()),
+    );
     let mut waits = Attempts::new(0);
     for record in others {
         store.write(&path("ana", "key"), &record).unwrap();
@@ -402,6 +406,19 @@ fn a_record_of_another_version_or_size_is_refused_uncounted() {
     assert_eq!(store.failures(), None);
 }
 
+/// A record made before records had a version, wrapped under the name
+/// alone, is told apart from a damaged one and opens nothing.
+#[test]
+fn a_record_without_a_version_is_an_older_format() {
+    let store = account();
+    let older = crate::wrap("ana", b"right", &MACHINE, &RANDOM, &KEY_BYTES, CHEAP).unwrap();
+    store.write(&path("ana", "key"), &older).unwrap();
+    let mut waits = Attempts::new(0);
+    let attempt = attempt(b"right", Record::Key);
+    assert_eq!(check(&store, &mut waits, at(0), attempt, CHEAP), Err(OLDER));
+    assert_eq!(store.failures(), None);
+}
+
 proptest::proptest! {
     /// Any bytes read as a record either hold a wrapped key of the right
     /// size after version 1, or are refused.
@@ -413,7 +430,10 @@ proptest::proptest! {
                 proptest::prop_assert_eq!(bytes[0], RECORD_VERSION);
                 proptest::prop_assert_eq!(inner, &bytes[1..]);
             }
-            Err(failure) => proptest::prop_assert_eq!(failure, TAMPERED),
+            Err(failure) => proptest::prop_assert_eq!(
+                failure,
+                if bytes.len() == crate::RECORD { OLDER } else { TAMPERED }
+            ),
         }
     }
 }

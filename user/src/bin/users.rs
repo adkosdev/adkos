@@ -2800,7 +2800,7 @@ fn code(failure: Failure) -> account::Failure {
         "too many unlocked" => Code::TooManyUnlocked,
         "too large" => Code::TooLarge,
         "past the end" => Code::PastTheEnd,
-        "tampered" | "corrupt seal" => Code::Tampered,
+        "tampered" | "corrupt seal" | "older account format" => Code::Tampered,
         "storage" => Code::Storage,
         "storage full" => Code::StorageFull,
         "storage device" => Code::StorageDevice,
