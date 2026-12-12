@@ -108,7 +108,7 @@ mod tests {
         let cycles = times.take();
         assert_eq!(cycles.calls, 2000);
         let wait = cycles.wait.unwrap();
-        assert_eq!((wait.min, wait.max, wait.p99), (50, 968, 1012));
+        assert_eq!((wait.min, wait.max, wait.p99), (50, 972, 1012));
         assert_eq!(cycles.hold.unwrap().mean, 100);
         assert_eq!(times.take(), LockCycles::default());
     }

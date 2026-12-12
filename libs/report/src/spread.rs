@@ -34,22 +34,29 @@ pub struct Spread {
 
 impl Spread {
     /// The spread of `samples`, given in the order they were taken, which
-    /// it sorts; `None` when empty. With fewer than [`REPETITIONS`] tries,
-    /// each try is a repetition.
+    /// it sorts; `None` when empty. The repetitions take consecutive tries
+    /// and differ in size by at most one; with fewer than [`REPETITIONS`]
+    /// tries, each try is a repetition.
     #[must_use]
     pub fn of(samples: &mut [u64]) -> Option<Self> {
+        let tries = samples.len();
+        let repetitions = tries.min(REPETITIONS);
+        let start = |repetition: usize| {
+            repetition
+                .saturating_mul(tries)
+                .checked_div(repetitions)
+                .unwrap_or(0)
+        };
         let mut medians = [0; REPETITIONS];
-        let repetitions = samples.len().min(REPETITIONS);
-        let per_repetition = samples.len().checked_div(repetitions)?;
-        for (median, repetition) in medians.iter_mut().zip(samples.chunks_mut(per_repetition)) {
-            *median = percentile(repetition, 500)?;
+        for (repetition, median) in medians.iter_mut().enumerate().take(repetitions) {
+            let tries = samples.get_mut(start(repetition)..start(repetition.saturating_add(1)))?;
+            *median = percentile(tries, 500)?;
         }
         let medians = medians.get_mut(..repetitions)?;
         let max = percentile(medians, 1000)?;
-        let near_from = max.saturating_sub(max.saturating_mul(NEAR_PERCENT) / 100);
         let near = medians
             .iter()
-            .filter(|&&median| median >= near_from)
+            .filter(|&&median| is_near(median, max))
             .count();
         let slow_above = percentile(samples, 500)?.saturating_mul(SLOW_TIMES);
         let slow = samples
@@ -97,6 +104,13 @@ fn percentile(samples: &mut [u64], per_mille: usize) -> Option<u64> {
     samples.get(last.saturating_mul(per_mille) / 1000).copied()
 }
 
+/// Whether `value` is within [`NEAR_PERCENT`] of `slowest`.
+fn is_near(value: u64, slowest: u64) -> bool {
+    let near_share = 100_u128.saturating_sub(u128::from(NEAR_PERCENT));
+    u128::from(value).saturating_mul(100) >= u128::from(slowest).saturating_mul(near_share)
+}
+
+/// The mean of `samples`; `None` when empty.
 fn mean(samples: &[u64]) -> Option<u64> {
     let total = samples
         .iter()
@@ -106,6 +120,7 @@ fn mean(samples: &[u64]) -> Option<u64> {
     u64::try_from(total.checked_div(count)?).ok()
 }
 
+/// How many per mille of `whole` `part` is; `None` when `whole` is 0.
 fn per_mille(part: usize, whole: usize) -> Option<u64> {
     let part = u64::try_from(part).ok()?;
     part.saturating_mul(1000)
@@ -180,12 +195,26 @@ mod tests {
     }
 
     #[test]
-    fn tries_left_over_after_even_repetitions_count_only_in_the_tail() {
-        let mut samples = alloc::vec![100; 1000];
-        samples.push(900);
+    fn tries_left_over_after_an_even_split_join_the_repetitions() {
+        let mut samples = alloc::vec![100; 10];
+        samples.extend([1000; 9]);
         let found = Spread::of(&mut samples).unwrap();
-        assert_eq!((found.max, found.repetitions), (100, 10));
-        assert_eq!(found.slow_per_mille, 0);
+        assert_eq!((found.max, found.near, found.repetitions), (1000, 4, 10));
+        for tries in 1..40 {
+            let found = Spread::of(&mut alloc::vec![5; tries]).unwrap();
+            assert_eq!((found.min, found.max), (5, 5));
+            assert_eq!(found.near, found.repetitions);
+            assert_eq!(found.slow_per_mille, 0);
+        }
+    }
+
+    #[test]
+    fn the_slowest_repetitions_are_near_even_at_the_largest_values() {
+        let mut samples = alloc::vec![u64::MAX / 100 * 95; 9];
+        samples.push(u64::MAX);
+        assert_eq!(Spread::of(&mut samples).unwrap().near, 10);
+        let found = Spread::of(&mut alloc::vec![u64::MAX; 25]).unwrap();
+        assert_eq!((found.mean, found.near), (u64::MAX, 10));
     }
 
     #[test]
