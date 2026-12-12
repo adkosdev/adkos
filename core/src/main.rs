@@ -399,6 +399,12 @@ fn discover(
             let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
+    if !arch::clock_is_steady() {
+        let _ = writeln!(
+            machine,
+            "adkos: clock may drift: this cpu's counter can slow in power states"
+        );
+    }
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");

@@ -74,7 +74,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    the PIT, rejects implausible results and starts it at 100 Hz. In the same
    window it measures the rate of the time-stamp counter, reading it on both
    sides of each reading of the reference and keeping the closest of 16 tries,
-   so that a pause there does not skew it; the system clock counts with it. It then starts
+   so that a pause there does not skew it; the system clock counts with it. On
+   bare metal, a CPU that does not say its counter is invariant gets the
+   warning `adkos: clock may drift`. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
 

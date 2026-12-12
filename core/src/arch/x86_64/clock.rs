@@ -5,7 +5,15 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::timestamp;
+use core::arch::x86_64::__cpuid;
+
+use super::{HYPERVISOR, timestamp};
+
+const EXTENDED: u32 = 0x8000_0000;
+const POWER_LEAF: u32 = EXTENDED + 7;
+/// CPUID `0x8000_0007` EDX: the counter keeps its rate in every power
+/// state.
+const INVARIANT: u32 = 1 << 8;
 
 static START: AtomicU64 = AtomicU64::new(0);
 /// Milliseconds per time-stamp count, as a fraction of 2^64; zero until
@@ -31,4 +39,14 @@ pub fn milliseconds() -> u64 {
     let counted = u128::from(timestamp().saturating_sub(START.load(Ordering::Relaxed)));
     let now = u64::try_from(counted.saturating_mul(scale) >> 64).unwrap_or(u64::MAX);
     LATEST.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+/// Whether the time-stamp counter keeps its rate: the CPU says it is
+/// invariant, or a hypervisor runs the machine and keeps the counter
+/// steady itself (QEMU hides the flag from machines it may migrate). A CPU
+/// without it, older than the hardware target, may slow the counter in
+/// power states, and the clock with it.
+pub fn steady() -> bool {
+    let invariant = __cpuid(EXTENDED).eax >= POWER_LEAF && __cpuid(POWER_LEAF).edx & INVARIANT != 0;
+    invariant || __cpuid(1).ecx & HYPERVISOR != 0
 }
