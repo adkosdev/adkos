@@ -593,6 +593,9 @@ pub fn edid_native(edid: &[u8]) -> Option<(u32, u32)> {
 mod proofs;
 
 #[cfg(test)]
+mod limits_tests;
+
+#[cfg(test)]
 mod tests {
     extern crate std;
 

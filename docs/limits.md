@@ -67,20 +67,20 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Entries of a staged update's header | `libs/secure-boot/src/staging.rs::MAX_ENTRIES` | Not tested yet |
-| Bytes of a staged payload | `libs/secure-boot/src/staging.rs::MAX_PAYLOAD` | Not tested yet |
-| Bytes of the TPM event log handed to the kernel | `libs/bootinfo/src/lib.rs::MAX_EVENT_LOG` | Not tested yet |
-| Bytes of the loader the kernel accepts | `libs/bootinfo/src/lib.rs::MAX_LOADER` | Not tested yet |
-| Digests in one event log entry | `libs/bootinfo/src/lib.rs::MAX_DIGESTS` | Not tested yet |
+| Entries of a staged update's header | `libs/secure-boot/src/staging.rs::MAX_ENTRIES` | `libs/secure-boot/tests/limits.rs::a_header_holds_max_entries_payloads`, `libs/secure-boot/tests/limits.rs::ten_times_max_entries_payloads_are_not_staged`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u8_max_entries_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_a_million_payloads_are_refused_before_any_is_read` |
+| Bytes of a staged payload | `libs/secure-boot/src/staging.rs::MAX_PAYLOAD` | `libs/secure-boot/tests/limits.rs::a_payload_of_max_payload_bytes_is_staged_and_read_back`, `libs/secure-boot/tests/limits.rs::a_header_claiming_up_to_u32_max_payload_bytes_is_refused`, `libs/secure-boot/tests/limits.rs::extreme_ten_times_max_payload_bytes_are_not_staged` |
+| Bytes of the TPM event log handed to the kernel | `libs/bootinfo/src/lib.rs::MAX_EVENT_LOG` | `libs/bootinfo/tests/limits.rs::an_event_log_entry_of_max_event_log_bytes_is_sized`, `libs/bootinfo/tests/limits.rs::entries_claiming_ten_times_max_event_log_or_u32_max_bytes_are_refused_unread`, `libs/bootinfo/tests/limits.rs::an_event_log_span_beyond_max_event_log_is_not_handed_over` |
+| Bytes of the loader the kernel accepts | `libs/bootinfo/src/lib.rs::MAX_LOADER` | `libs/bootinfo/tests/limits.rs::a_loader_span_beyond_max_loader_is_not_handed_over` |
+| Digests in one event log entry | `libs/bootinfo/src/lib.rs::MAX_DIGESTS` | `libs/bootinfo/src/limits_tests.rs::an_entry_with_max_digests_digests_is_sized`, `libs/bootinfo/src/limits_tests.rs::entries_claiming_ten_times_max_digests_or_u32_max_are_refused_unread` |
 | Bytes of the framebuffer the boot screen maps | `libs/bootinfo/src/lib.rs::MAX_FRAMEBUFFER` | Not tested yet |
 | Bytes of a device path the loader follows | `libs/gpt/src/device_path.rs::MAX_LEN` | Not tested yet |
-| Entries of a partition table | `libs/gpt/src/lib.rs::MAX_ENTRIES` | Not tested yet |
+| Entries of a partition table | `libs/gpt/src/lib.rs::MAX_ENTRIES` | `libs/gpt/tests/limits.rs::a_table_of_max_entries_bytes_parses_and_loads`, `libs/gpt/tests/limits.rs::ten_times_max_entries_bytes_are_neither_sealed_nor_parsed`, `libs/gpt/tests/limits.rs::a_header_claiming_u32_max_entries_is_refused_and_the_backup_loads`, `libs/gpt/tests/limits.rs::a_buffer_short_of_two_tables_of_max_entries_loads_nothing` |
 | Boot slots the loader tries | `boot/src/slots.rs::MAX_SLOTS` | Not tested yet |
 | xHCI capabilities the loader walks | `boot/src/usb.rs::MAX_CAPABILITIES` | Not tested yet |
 | Bytes of the name of an event the loader measures | `boot/src/uefi.rs::MAX_EVENT_NAME` | Not tested yet |
-| I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | Not tested yet |
-| Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | Not tested yet |
-| Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | Not tested yet |
+| I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | `libs/acpi/tests/limits.rs::max_io_apics_are_all_kept`, `libs/acpi/tests/limits.rs::ten_times_max_io_apics_keep_the_first_and_count_them_all`, `libs/acpi/tests/limits.rs::a_madt_claiming_u32_max_bytes_is_unreadable`, `libs/acpi/tests/limits.rs::io_apic_entries_of_u8_max_bytes_are_counted_without_reading_past_them`, `libs/acpi/tests/limits.rs::extreme_a_million_io_apics_keep_the_first_and_count_them_all` |
+| Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | `libs/acpi/src/smbios/limits_tests.rs::a_table_of_max_table_bytes_is_read_whole`, `libs/acpi/src/smbios/limits_tests.rs::ten_times_max_table_bytes_are_read_only_to_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::a_table_claiming_u32_max_bytes_is_read_only_to_max_table`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
+| Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | `libs/acpi/src/smbios/limits_tests.rs::a_name_of_max_name_bytes_is_kept_whole`, `libs/acpi/src/smbios/limits_tests.rs::a_name_of_ten_times_max_name_bytes_is_cut_at_the_limit`, `libs/acpi/src/smbios/limits_tests.rs::names_from_string_u8_max_of_u8_max_long_strings_are_cut_at_max_name` |
 
 ## Secrets and users
 

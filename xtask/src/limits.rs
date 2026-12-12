@@ -19,7 +19,7 @@ const NOT_TESTED: &str = "Not tested yet";
 /// a count in millions written with `_` separators.
 const ABSURD: [&str; 2] = ["::MAX", "_000_000"];
 /// Limits listed without their extreme tests. Lower it as tests land.
-const UNTESTED: usize = 104;
+const UNTESTED: usize = 95;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
