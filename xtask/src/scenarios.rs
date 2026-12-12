@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 40] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -190,6 +190,10 @@ const SCENARIOS: [(&str, Check); 39] = [
         keeps_users_encrypted_with_a_tpm,
     ),
     (
+        "forgets_what_was_typed_as_a_secret",
+        forgets_what_was_typed_as_a_secret,
+    ),
+    (
         "throttles_passwords_on_a_full_volume",
         throttles_passwords_on_a_full_volume,
     ),
@@ -293,6 +297,10 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
+/// Process lists that [`overwrites_the_shells_lines`] shows: each is 10
+/// lines, so 5 scroll a screen of 34 rows. Repeats of one line take a single
+/// place in the history.
+const SCROLLING_LISTS: usize = 5;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -2510,6 +2518,88 @@ fn physical_window(tlb: &str) -> Result<String> {
                 .then(|| format!("window={virtual_address:#x}"))
         })
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
+}
+
+/// A user's sealed text, a new password, a wrong password and the password
+/// at an unlock, typed in the shell, never reach the serial port, and once
+/// the user is locked no part of them is left in the guest's memory. The
+/// shell keeps a secret in its line buffers until they are overwritten (a
+/// row of Known debt), so full lines are typed at its prompt and its secret
+/// prompts first, and enough output to scroll the screen.
+fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
+    let secrets = [
+        "CANARY-ITEM-7f3a1c",
+        "CANARY-PASS-9b2e4d",
+        "CANARY-MISS-5d8a0f",
+    ];
+    let [item, password, wrong] = secrets;
+    session.type_serial(&format!(
+        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+    ))?;
+    for line in [
+        "stored notes sealed=",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "locked ana",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    overwrites_the_shells_lines(&mut session)?;
+    session.reject("CANARY-")?;
+    let left = parts_left(&session.memory()?, &secrets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("after the lock the guest's memory still holds {left:?}").into())
+    }
+}
+
+/// Types a full line at the shell's prompt and at each of its secret
+/// prompts, then lists the processes often enough to scroll the screen, and
+/// waits for the last list, when the shell is idle again.
+fn overwrites_the_shells_lines(session: &mut Session) -> Result {
+    let filler = "x".repeat(adkos_console::MAX_LINE);
+    session.type_serial(&format!(
+        "{filler}\rdo /user/ana password\r{filler}\r{filler}\r{filler}\rdo /user/ana unlock\r{filler}\r"
+    ))?;
+    for _ in 0..2 {
+        session.expect("adkos: process 9 says error: too long")?;
+    }
+    for _ in 0..SCROLLING_LISTS {
+        session.type_serial("ls /proc\r")?;
+        session.expect("adkos: process 9 says > ls /proc")?;
+        session.expect("adkos: process 9 says id=18")?;
+    }
+    Ok(())
+}
+
+/// The first and the last 8 bytes of each of `secrets` that are still in
+/// `memory`, so that a copy cut at either end, or split across two pages,
+/// is still found.
+fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+    let parts: Vec<&[u8]> = secrets
+        .iter()
+        .map(|secret| secret.as_bytes())
+        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
+        .flatten()
+        .collect();
+    memory
+        .windows(8)
+        .filter_map(|window| parts.iter().find(|part| **part == window))
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
 }
 
 /// The first word of `line` that starts with `name`.
