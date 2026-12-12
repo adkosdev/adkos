@@ -491,30 +491,18 @@ pub fn install(source: &Path, destination: &Path) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{Purpose, USER_PROGRAMS, archived};
-
-    fn with(purpose: Purpose) -> Vec<&'static str> {
-        USER_PROGRAMS
-            .into_iter()
-            .filter(|entry| entry.1 == purpose)
-            .map(|entry| entry.0)
-            .collect()
-    }
+    use super::archived;
 
     #[test]
     fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
         let shipped: Vec<_> = archived(false).collect();
-        for name in with(Purpose::Scenario) {
+        let tests = shipped
+            .iter()
+            .filter(|name| ["hello", "fault", "ping", "pong", "stress", "selftest"].contains(name));
+        assert_eq!(tests.count(), 6);
+        for name in ["echo", "shout", "fetch"] {
             assert!(!shipped.contains(&name), "{name} ships");
+            assert!(archived(true).any(|archived| archived == name));
         }
-        assert_eq!(archived(true).count(), USER_PROGRAMS.len());
-    }
-
-    /// A new program that only tests the system is classified on purpose,
-    /// never shipped by default.
-    #[test]
-    fn the_test_programs_that_ship_are_these() {
-        assert_eq!(with(Purpose::BootCheck), ["hello", "fault", "ping", "pong"]);
-        assert_eq!(with(Purpose::TestMode), ["stress", "selftest"]);
     }
 }

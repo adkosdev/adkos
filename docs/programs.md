@@ -68,6 +68,7 @@ To ship a program, add it to `user/Cargo.toml` and `USER_PROGRAMS` in
 `xtask/src/build.rs`, with its purpose: a service, a boot check the kernel
 runs on every boot, a test-mode program, or a program only the boot
 scenarios run, which the image that ships leaves out. Test programs the
-shell launches also need a place in `RUNNABLE` in the kernel. Any other program runs from the file system as
+shell launches also need a place in `RUNNABLE` in the kernel. Any other
+program runs from the file system as
 `run /bin/<name>` once it is signed with the programs key (see
 [boot.md](boot.md#signed-programs)).

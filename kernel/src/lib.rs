@@ -574,8 +574,8 @@ const NO_IOMMU_WARNING: &str =
 /// Shown at the start of a boot whose disk names an unknown install mode.
 const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
-/// network card, while [`testing`]; the boot scenarios set it to test the
-/// network.
+/// network card, in an image built for the boot scenarios ([`serves_echo`]),
+/// which set it to test the network.
 const ECHO_OPTION: &str = "echo";
 /// More processes than a four-CPU machine has CPUs, so that they migrate.
 const STRESS: [(u32, &str, u64, Expected); 6] = [
@@ -843,7 +843,7 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
-    let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
+    let echo = net && serves_echo(boot.command_line);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
@@ -1075,11 +1075,17 @@ fn grant_selftest(
     zones
 }
 
+/// Whether to start `echo`: only an image built for the boot scenarios
+/// carries it, so the image that ships, test mode included, opens no port.
+fn serves_echo(command_line: &str) -> bool {
+    cfg!(feature = "scenarios") && has_option(command_line, ECHO_OPTION)
+}
+
 /// Whether this boot is for testing: test mode, or an image built with the
 /// `scenarios` feature, which boot scenarios drive. Only then is the serial
 /// port a full console, showing what programs write and taking keys, can
 /// the shell run the test programs of the boot archive, and are the test
-/// options (`stress`, `echo`, `fault=`) taken. Otherwise the
+/// options (`stress`, `fault=`) taken. Otherwise the
 /// serial port shows the kernel's own messages alone, so no secret, account
 /// or file a program shows leaves the machine through it, and no one types
 /// through it.
@@ -2546,6 +2552,12 @@ mod tests {
                 .contains("adkos: fault=null-deref needs test mode\n")
         );
         assert!(platform.launched.iter().all(|entry| entry.0 != ECHO));
+    }
+
+    #[test]
+    #[cfg(not(feature = "scenarios"))]
+    fn the_image_that_ships_serves_no_echo_even_in_test_mode() {
+        assert!(!serves_echo("selftest echo"));
     }
 
     #[test]
