@@ -27,8 +27,8 @@ pub(crate) fn keyboard_controller(platform: &mut impl Platform) -> bool {
 /// and the serial port when it is a console, and the shell the keys and the
 /// console. In place of either one `input` does not get, it gets an empty
 /// range of ports, so its handles keep their numbers.
-pub(crate) fn grant(
-    system: &mut process::System,
+pub(crate) fn grant<L: crate::lock::Locks>(
+    system: &mut process::System<L>,
     keys: process::Object,
     reader: process::Object,
     [keyboard, console]: [bool; 2],

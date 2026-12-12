@@ -143,7 +143,9 @@ pub trait Platform: Write + pci::Config {
     }
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
-    fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
+    /// The lock each process's records sit behind.
+    type Locks: lock::Locks;
+    fn system(&mut self, work: &mut dyn FnMut(&mut process::System<Self::Locks>));
     /// Writes the first MSI-X entry at `table`, which the kernel checked is
     /// 16-byte aligned and lies on registers of `pci` that no memory, kernel
     /// register or other device holds, for an interrupt that `owner` waits on.
@@ -795,7 +797,7 @@ fn drivable(
 
 /// Grants the shell the channel on which `selftest` says it is done, and
 /// returns its other end.
-fn shell_waits(system: &mut process::System) -> process::Object {
+fn shell_waits<L: lock::Locks>(system: &mut process::System<L>) -> process::Object {
     let [done, finished] = system.channel();
     system.grant(SHELL, finished, process::Rights::READ);
     done
@@ -878,7 +880,11 @@ fn claim(
 /// Keeps what the boot archive, the loader and the machine tell programs:
 /// the programs and their keys, the release, the Secure Boot state, the
 /// event log, the loader and `machine`.
-fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Machine) {
+fn keep_boot<L: lock::Locks>(
+    system: &mut process::System<L>,
+    boot: &Boot<'_>,
+    machine: process::Machine,
+) {
     let program_keys = adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys);
     system.programs(boot.initrd, program_keys);
     system.keep_release(boot.release);
@@ -996,8 +1002,8 @@ fn start_drivers(
 /// sockets, and the disk drivers serve `files`. In test mode a driver may
 /// also read through its DMA handle the DMA of its device that the IOMMU
 /// blocked, to show that the IOMMU does block it.
-fn grant_hardware(
-    system: &mut process::System,
+fn grant_hardware<L: lock::Locks>(
+    system: &mut process::System<L>,
     hardware: &[Driven],
     keys: process::Object,
     sockets: process::Object,
@@ -1087,7 +1093,10 @@ fn services(
 }
 
 /// Hands the display to `display` and returns the shell's text channel to it.
-fn screen(system: &mut process::System, display: process::Display) -> process::Object {
+fn screen<L: lock::Locks>(
+    system: &mut process::System<L>,
+    display: process::Display,
+) -> process::Object {
     use process::{Object, Rights};
     let [shown, text] = system.channel();
     system.register("display", Object::Display(display));
@@ -1109,8 +1118,8 @@ fn screen(system: &mut process::System, display: process::Display) -> process::O
 /// there is a display, the shell's text channel
 /// to it, in that order. Returns the zones' ends of the channels, one for each
 /// `xhci` to serve, so that no two drivers answer on one channel.
-fn grant_selftest(
-    system: &mut process::System,
+fn grant_selftest<L: lock::Locks>(
+    system: &mut process::System<L>,
     done: process::Object,
     tpm: Option<tpm::Tpm>,
     text: Option<process::Object>,
@@ -1154,8 +1163,8 @@ fn testing(mode: Mode) -> bool {
 /// and the staging partition, which only a machine with a TPM uses. Outside
 /// a normal boot it answers none, so `install`, which runs as [`FILES`],
 /// gets no channel to `users`.
-fn users(
-    system: &mut process::System,
+fn users<L: lock::Locks>(
+    system: &mut process::System<L>,
     tpm: Option<tpm::Tpm>,
     mode: Mode,
 ) -> Option<[process::Object; 2]> {
@@ -1870,7 +1879,7 @@ mod tests {
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
-        system: process::System,
+        system: process::System<lock::host::Host>,
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
         legacy: Vec<(u8, u32)>,
@@ -2096,7 +2105,9 @@ mod tests {
             true
         }
 
-        fn system(&mut self, work: &mut dyn FnMut(&mut process::System)) {
+        type Locks = lock::host::Host;
+
+        fn system(&mut self, work: &mut dyn FnMut(&mut process::System<lock::host::Host>)) {
             work(&mut self.system);
         }
 
@@ -2441,13 +2452,13 @@ mod tests {
         assert_eq!(mode("", false, no_iommu), Mode::Normal);
         let started = services(&[], false, false, Mode::Closed);
         assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         assert!(users(&mut system, None, Mode::Closed).is_none());
     }
 
     #[test]
     fn a_killed_users_is_not_restarted_but_other_services_are() {
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         for id in [USERS, FILES, SHELL] {
             system.create(id, SERVICE);
             system.supervise(id, None, restarts(id));
@@ -2459,7 +2470,7 @@ mod tests {
 
     #[test]
     fn only_a_normal_boot_gives_files_its_channels_to_users() {
-        let mut system = process::System::new();
+        let mut system = process::System::<lock::host::Host>::new();
         assert!(users(&mut system, None, Mode::Normal).is_some());
         assert!(users(&mut system, None, Mode::Install).is_none());
         assert!(users(&mut system, None, Mode::SelfTest).is_none());
@@ -2577,7 +2588,7 @@ mod tests {
     #[test]
     fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
         for [keyboard, console] in [[false, false], [false, true], [true, false], [true, true]] {
-            let mut system = process::System::new();
+            let mut system = process::System::<lock::host::Host>::new();
             assert!(system.create(INPUT, SERVICE));
             assert!(system.create(SHELL, SERVICE));
             let [keys, reader] = system.channel();
