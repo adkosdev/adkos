@@ -67,6 +67,12 @@ report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
 
+`scorecard` runs [OpenSSF Scorecard](https://scorecard.dev) each week and
+after each push to `main`: it rates the supply-chain practices of the
+repository, shows what it finds in code scanning and publishes the score.
+Only that job may write security events and ask for an OIDC token, which the
+Scorecard API needs to know which repository publishes.
+
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the
 Actions tab the morning after a change.
