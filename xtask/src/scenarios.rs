@@ -303,7 +303,8 @@ pub fn run_all(profile: Profile) -> Result {
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
-    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let workers = scenarios_at_once(cores, qemu::has_kvm());
     thread::scope(|scope| {
         for _ in 0..workers.min(SCENARIOS.len()) {
             scope.spawn(|| {
@@ -373,6 +374,14 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
     Ok(())
+}
+
+/// How many scenarios run at once: one per core with KVM. Without it QEMU
+/// emulates each CPU of a guest on a thread of the host and most machines
+/// here have two, so half as many run: a guest that waits for the host
+/// counts the wait as its own work, and [`stays_idle`] fails.
+fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
+    if kvm { cores } else { (cores / 2).max(1) }
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -2531,6 +2540,13 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emulated_guests_run_half_as_many_at_once() {
+        assert_eq!(scenarios_at_once(8, true), 8);
+        assert_eq!(scenarios_at_once(8, false), 4);
+        assert_eq!(scenarios_at_once(1, false), 1);
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {
