@@ -380,7 +380,7 @@ fn discover(
         Ok(None) => Err(tpm::Missing::NoTable),
         Err(_) => Err(tpm::Missing::Unreadable),
     };
-    let _ = writeln!(machine, "adkos: tpm {}", tpm::Status(&tpm));
+    let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
         arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));

@@ -4,7 +4,8 @@
 //!
 //! A record is one line, `adkos: <kind> key=value ...`. Fields are read by
 //! name and unknown ones are ignored, so a record only ever gains fields;
-//! removing one or changing its meaning raises [`VERSION`]. The kernel
+//! removing one, changing its meaning or giving it a new value raises
+//! [`VERSION`]. The kernel
 //! writes [`Version`] before any other record. A log with another version,
 //! or none, has no records a report reads, so what they would show counts
 //! as missing, never guessed. Lines that programs wrote start with
@@ -36,8 +37,23 @@ pub fn all<T: Record>(log: &str) -> impl Iterator<Item = T> {
     kernel_lines(log).filter_map(T::read)
 }
 
+/// The last record of `T`'s kind in `log`, if its records are current, or
+/// `None` when that last line does not read as one: a later line of the
+/// kind overrides an earlier one, even when it cannot be read.
+pub fn last<T: Record>(log: &str) -> Option<T> {
+    let kind = |line: &&str| {
+        line.strip_prefix(PREFIX)
+            .and_then(|rest| rest.strip_prefix(T::KIND))
+            .is_some_and(|rest| rest.starts_with(' '))
+    };
+    kernel_lines(log).filter(kind).last().and_then(T::read)
+}
+
 /// A record: written with [`fmt::Display`] and read back by [`Record::read`].
 pub trait Record: fmt::Display + Sized {
+    /// The word after `adkos: ` that starts the record's line.
+    const KIND: &'static str;
+
     /// The record in `line`, or `None` when `line` is another record or
     /// lacks a field this one needs.
     fn read(line: &str) -> Option<Self>;
@@ -54,6 +70,8 @@ impl fmt::Display for Version {
 }
 
 impl Record for Version {
+    const KIND: &'static str = "records";
+
     fn read(line: &str) -> Option<Self> {
         (field(line, "records", "version")?.parse() == Ok(VERSION)).then_some(Self)
     }
@@ -89,6 +107,8 @@ impl fmt::Display for Iommu {
 }
 
 impl Record for Iommu {
+    const KIND: &'static str = "iommu";
+
     fn read(line: &str) -> Option<Self> {
         let number = |key| field(line, "iommu", key)?.parse().ok();
         let answer = |key| answer(field(line, "iommu", key)?);
@@ -116,9 +136,71 @@ impl fmt::Display for Remapping {
 }
 
 impl Record for Remapping {
+    const KIND: &'static str = "interrupt";
+
     fn read(line: &str) -> Option<Self> {
         let on = answer(field(line, "interrupt", "remapping")?)?;
         Some(Self { on })
+    }
+}
+
+/// The interface of the TPM the kernel hands out, or `none`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TpmInterface {
+    /// The TIS FIFO registers.
+    Fifo,
+    /// A CRB with locality registers.
+    Crb,
+    /// A CRB the firmware starts through ACPI.
+    CrbAcpi,
+    /// No TPM is handed out.
+    None,
+}
+
+impl TpmInterface {
+    pub(crate) const ALL: [Self; 4] = [Self::Fifo, Self::Crb, Self::CrbAcpi, Self::None];
+
+    /// The interface's name: `fifo`, `crb`, `crb-acpi` or `none`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fifo => "fifo",
+            Self::Crb => "crb",
+            Self::CrbAcpi => "crb-acpi",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for TpmInterface {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// The TPM the kernel keeps after checking its registers. The kernel adds
+/// what it found after the record's fields, on the same line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tpm {
+    /// The interface the kernel hands out, or `none`.
+    pub interface: TpmInterface,
+}
+
+impl fmt::Display for Tpm {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{PREFIX}tpm interface={}", self.interface)
+    }
+}
+
+impl Record for Tpm {
+    const KIND: &'static str = "tpm";
+
+    fn read(line: &str) -> Option<Self> {
+        let name = field(line, "tpm", "interface")?;
+        let interface = TpmInterface::ALL
+            .into_iter()
+            .find(|interface| interface.name() == name)?;
+        Some(Self { interface })
     }
 }
 
@@ -187,6 +269,8 @@ impl fmt::Display for DmaOnlyInTestMode {
 }
 
 impl Record for DmaOnlyInTestMode {
+    const KIND: &'static str = "dma";
+
     fn read(line: &str) -> Option<Self> {
         let device = Function::parse(field(line, "dma", "only-in-test-mode")?)?;
         Some(Self { device })
