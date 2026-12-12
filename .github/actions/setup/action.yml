@@ -47,6 +47,8 @@ runs:
     - if: inputs.qemu == 'true'
       shell: bash
       run: |
+        # The image's Microsoft source is not used here and sometimes answers 403.
+        sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
         sudo apt-get update -q
         # Some runner images come without the Ubuntu archive in their apt sources.
         if ! apt-cache policy qemu-system-x86 | grep 'Candidate: [0-9]' > /dev/null; then
