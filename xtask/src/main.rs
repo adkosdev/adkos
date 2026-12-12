@@ -16,6 +16,7 @@ mod report;
 mod scenarios;
 mod size;
 mod slots;
+mod unsafe_ledger;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
@@ -49,6 +50,9 @@ commands:
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
+  unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
+             an entry names no real test, or a crate not allowed unsafe does
+             not forbid it
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
@@ -132,6 +136,7 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("fail-open") => fail_open::check(&build::workspace()),
+        Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
@@ -180,6 +185,7 @@ fn ci_fast() -> Result {
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
+    unsafe_ledger::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     lint()?;
     deny()?;
