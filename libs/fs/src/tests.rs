@@ -932,6 +932,34 @@ fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     }
 }
 
+/// The last line of a volume whose size is not a multiple of eight holds
+/// fewer blocks than the line before it in the same slot; the blocks that
+/// line left behind are never served, before or after a write past the end.
+#[test]
+fn the_short_last_line_serves_only_blocks_of_the_volume() {
+    let blocks = 4093;
+    let mut disk = disk(4101);
+    for (at, block) in disk.blocks.iter_mut().enumerate() {
+        block[..8].copy_from_slice(&u64::try_from(at).unwrap().to_le_bytes());
+    }
+    let mut fs = Fs::new(&mut disk, blocks, 4, 1, None);
+    let last = blocks / 8 * 8;
+    let mut data = [0; BLOCK];
+    fs.blocks = last + 8;
+    fs.raw_get(last - 8 * 64, &mut data).unwrap();
+    fs.blocks = blocks;
+    for _ in 0..2 {
+        for block in last..blocks {
+            assert_eq!(fs.raw_get(block, &mut data), Ok(true));
+            assert_eq!(data, fs.device.blocks[usize::try_from(block).unwrap()]);
+        }
+        for block in blocks..last + 8 {
+            assert_eq!(fs.raw_get(block, &mut data), Err(Error::Device));
+        }
+        assert!(fs.device_write(blocks, &[1; BLOCK]));
+    }
+}
+
 #[test]
 fn a_sealed_volume_too_small_for_its_tree_is_refused() {
     let mut disk = disk(96);
