@@ -11,5 +11,8 @@ pub mod block;
 pub mod file;
 pub mod socket;
 
+/// The wire format fills a message the kernel carries whole, never more.
+const _: () = assert!(adkos_wire::MAX_MESSAGE == adkos_abi::MAX_MESSAGE);
+
 #[cfg(test)]
 mod tests;
