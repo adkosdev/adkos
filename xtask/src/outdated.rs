@@ -40,6 +40,9 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 /// The crates kept below a version on purpose, one per line:
 /// `name below 1.2.3 until 2027-03-01: reason`.
 const HOLDS: &str = "supply-chain/held-back.txt";
+/// The furthest a hold's review day may be, so that every hold is looked at
+/// again at least once a year.
+const MAX_HOLD_DAYS: u64 = 366;
 
 /// A crate kept below `below` until the day `until`, when the decision is
 /// reviewed.
@@ -61,19 +64,12 @@ pub fn check() -> Result {
         if index > 0 {
             thread::sleep(PAUSE);
         }
-        let mut releases = releases(&name)?;
-        if let Some(hold) = holds.iter().find(|hold| hold.name == name) {
-            releases.retain(|release| release.version < hold.below);
-        }
-        if let Some(first) = first_newer(&releases, locked)
-            && today.saturating_sub(first.day) > GRACE_DAYS
-        {
-            let latest = releases.iter().map(|release| release.version).max();
+        let hold = holds.iter().find(|hold| hold.name == name);
+        if let Some((latest, days)) = lag(releases(&name)?, locked, hold, today) {
             behind.push(format!(
-                "{name} {} is behind {} by {} days",
+                "{name} {} is behind {} by {days} days",
                 shown(locked),
-                latest.map_or_else(String::new, shown),
-                today.saturating_sub(first.day)
+                shown(latest)
             ));
         }
     }
@@ -86,6 +82,23 @@ pub fn check() -> Result {
         behind.join("\n  ")
     )
     .into())
+}
+
+/// The newest release that counts and how many days the first newer one has
+/// been out, when that is more than `GRACE_DAYS`; releases at or above a
+/// hold's version do not count.
+fn lag(
+    mut releases: Vec<Release>,
+    locked: Version,
+    hold: Option<&Hold>,
+    today: u64,
+) -> Option<(Version, u64)> {
+    if let Some(hold) = hold {
+        releases.retain(|release| release.version < hold.below);
+    }
+    let days = today.saturating_sub(first_newer(&releases, locked)?.day);
+    let latest = releases.iter().map(|release| release.version).max()?;
+    (days > GRACE_DAYS).then_some((latest, days))
 }
 
 /// The crates.io packages the workspace's packages, other than `TOOLS`,
@@ -138,30 +151,43 @@ fn registry_dependencies(metadata: &Value) -> Vec<(String, Version)> {
 }
 
 /// The holds in the text of [`HOLDS`]; blank lines and lines starting with
-/// `#` are skipped.
+/// `#` are skipped, and a crate may be held only once.
 fn holds(text: &str) -> Result<Vec<Hold>> {
-    text.lines()
+    let mut holds: Vec<Hold> = Vec::new();
+    for line in text
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            hold(line).ok_or_else(|| {
-                format!("{HOLDS}: not `name below 1.2.3 until 2027-03-01: reason`: {line}").into()
-            })
-        })
-        .collect()
+    {
+        let Some(hold) = hold(line) else {
+            return Err(format!(
+                "{HOLDS}: not `name below 1.2.3 until 2027-03-01: reason`: {line}"
+            )
+            .into());
+        };
+        if holds.iter().any(|held| held.name == hold.name) {
+            return Err(format!("{HOLDS}: {} is held more than once", hold.name).into());
+        }
+        holds.push(hold);
+    }
+    Ok(holds)
 }
 
+/// One line of [`HOLDS`]; `None` unless it is exactly
+/// `name below <version> until <YYYY-MM-DD>: <reason>`.
 fn hold(line: &str) -> Option<Hold> {
     let (rule, reason) = line.split_once(':')?;
     let [name, "below", below, "until", until] = rule.split_whitespace().collect::<Vec<_>>()[..]
     else {
         return None;
     };
-    (!reason.trim().is_empty()).then_some(())?;
+    if reason.trim().is_empty() || until.len() != 10 {
+        return None;
+    }
     Some(Hold {
         name: name.to_owned(),
         below: version(below)?,
-        until: day(&format!("{until}T00:00:00Z")).filter(|_| until.len() == 10)?,
+        until: day(until)?,
     })
 }
 
@@ -185,6 +211,10 @@ fn hold_problems(holds: &[Hold], dependencies: &[(String, Version)], today: u64)
                 hold.name,
                 shown(locked),
                 shown(hold.below)
+            )),
+            Some(_) if hold.until > today.saturating_add(MAX_HOLD_DAYS) => problems.push(format!(
+                "the hold on {} is reviewed more than a year ahead: set a review day in {HOLDS} within {MAX_HOLD_DAYS} days",
+                hold.name
             )),
             Some(_) if today >= hold.until => problems.push(format!(
                 "the hold on {} below {} is due for review: renew or remove it in {HOLDS}",
@@ -264,19 +294,34 @@ fn shown((major, minor, patch): Version) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-/// The day of an RFC 3339 time such as `2026-11-30T12:00:00Z`, counted from
-/// 1970-01-01.
+/// The day of an RFC 3339 time such as `2026-11-30T12:00:00Z`, or of a
+/// date such as `2026-11-30`, counted from 1970-01-01.
 fn day(time: &str) -> Option<u64> {
-    let date = time.get(..10)?;
-    let mut parts = date.split('-').map(|part| part.parse::<u64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    days_from_civil(year, month, day)
+    let date = time.get(..10)?.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        date[range].iter().try_fold(0, |number, &byte| {
+            byte.is_ascii_digit()
+                .then(|| number * 10 + u64::from(byte - b'0'))
+        })
+    };
+    if date[4] != b'-' || date[7] != b'-' {
+        return None;
+    }
+    days_from_civil(digits(0..4)?, digits(5..7)?, digits(8..10)?)
 }
 
 /// Days from 1970-01-01 to a date of the Gregorian calendar, by Howard
 /// Hinnant's `days_from_civil`.
 fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 1970 {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) || year < 1970 {
         return None;
     }
     let year = if month <= 2 { year - 1 } else { year };
@@ -358,6 +403,11 @@ mod tests {
             1
         );
         assert_eq!(hold_problems(&holds, &[], 0).len(), 1);
+        assert_eq!(
+            hold_problems(&holds, &locked, review - MAX_HOLD_DAYS - 1).len(),
+            1
+        );
+        assert!(hold_problems(&holds, &locked, review - MAX_HOLD_DAYS).is_empty());
         for bad in [
             "sha2 below 0.11.0 until 2027-03-01",
             "sha2 below 0.11.0 until 2027-03-01:  ",
@@ -400,6 +450,44 @@ mod tests {
         assert_eq!(
             registry_dependencies(&metadata),
             [("sha2".to_owned(), (0, 10, 9))]
+        );
+    }
+
+    #[test]
+    fn holds_refuse_impossible_days_and_a_second_hold_on_a_crate() {
+        for bad in [
+            "sha2 below 0.11.0 until 2027-02-31: reason",
+            "sha2 below 0.11.0 until 2027-+3-01: reason",
+            "sha2 below 0.11.0 until 2027-03-01: a\nsha2 below 0.12.0 until 2028-03-01: b",
+        ] {
+            assert!(super::holds(bad).is_err(), "{bad}");
+        }
+        assert_eq!(day("2028-02-29"), day("2028-03-01").map(|day| day - 1));
+        assert_eq!(day("2027-02-29"), None);
+    }
+
+    #[test]
+    fn a_hold_hides_only_the_releases_at_or_above_its_version() {
+        let release = |version, day| Release { version, day };
+        let releases = || vec![release((2, 3, 0), 100), release((3, 0, 0), 50)];
+        let hold = Hold {
+            name: "ed25519-dalek".to_owned(),
+            below: (3, 0, 0),
+            until: 1_000,
+        };
+        assert_eq!(
+            lag(releases(), (2, 2, 0), None, 200),
+            Some(((3, 0, 0), 150))
+        );
+        assert_eq!(
+            lag(releases(), (2, 2, 0), Some(&hold), 200),
+            Some(((2, 3, 0), 100))
+        );
+        assert_eq!(lag(releases(), (2, 3, 0), Some(&hold), 200), None);
+        assert_eq!(lag(releases(), (2, 2, 0), Some(&hold), 130), None);
+        assert_eq!(
+            lag(releases(), (2, 2, 0), Some(&hold), 131),
+            Some(((2, 3, 0), 31))
         );
     }
 }
