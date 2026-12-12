@@ -207,7 +207,7 @@ fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
     (era * 146_097 + day_of_era).checked_sub(719_468)
 }
 
-pub(crate) fn days_since_epoch(now: SystemTime) -> Result<u64> {
+fn days_since_epoch(now: SystemTime) -> Result<u64> {
     Ok(now.duration_since(SystemTime::UNIX_EPOCH)?.as_secs() / 86_400)
 }
 

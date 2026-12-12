@@ -1,6 +1,7 @@
 //! A crate version enters a lock file only once it has been on crates.io for
-//! `WAIT_DAYS`, the wait `global-min-publish-age` asks of Cargo's resolver,
-//! so a version written into a lock by hand is held to it too. A security fix
+//! `WAIT_DAYS`, the wait Cargo's `global-min-publish-age` applies when it
+//! resolves, so a version kept in or written into a lock by hand is held to
+//! it too. A security fix
 //! may skip the wait with a line in `EXCEPTIONS` naming the `RustSec` advisory
 //! it fixes. Needs git, curl and the network.
 
@@ -9,14 +10,20 @@ use std::process::Command;
 use std::thread;
 use std::time::SystemTime;
 
-use crate::outdated::{CRATES_IO, PAUSE, crates_io, day, days_since_epoch};
+use serde_json::Value;
+
+use crate::outdated::{CRATES_IO, PAUSE, crates_io, day};
 use crate::{Result, build};
 
+/// How long a version must have been published.
 const WAIT_DAYS: u64 = 7;
+const DAY_SECONDS: u64 = 86_400;
 /// One line per crate version let in early: `name version: RUSTSEC-YYYY-NNNN`.
 const EXCEPTIONS: &str = "supply-chain/cooldown-exceptions.txt";
 /// Each workspace's lock file.
 const LOCKS: [&str; 3] = ["Cargo.lock", "fuzz/Cargo.lock", "loom/Cargo.lock"];
+/// The `RustSec` advisory database that `cargo deny` reads, one file per
+/// advisory under its crate.
 const ADVISORIES: &str = "https://raw.githubusercontent.com/rustsec/advisory-db/main/crates";
 
 /// A crate at one exact version.
@@ -29,7 +36,7 @@ pub fn check(since: &str) -> Result {
     let mut added = BTreeSet::new();
     let mut locked = BTreeSet::new();
     for lock in LOCKS {
-        let now = registry_packages(&std::fs::read_to_string(build::workspace().join(lock))?);
+        let now = resolved(lock)?;
         let before =
             registry_packages(&git(&["show", &format!("{base}:{lock}")]).unwrap_or_default());
         added.extend(now.difference(&before).cloned());
@@ -38,7 +45,9 @@ pub fn check(since: &str) -> Result {
     let exceptions = exceptions(&std::fs::read_to_string(
         build::workspace().join(EXCEPTIONS),
     )?)?;
-    let today = days_since_epoch(SystemTime::now())?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_secs();
     let mut problems: Vec<String> = exceptions
         .keys()
         .filter(|krate| !locked.contains(*krate))
@@ -52,7 +61,7 @@ pub fn check(since: &str) -> Result {
         if index > 0 {
             thread::sleep(PAUSE);
         }
-        let age = today.saturating_sub(published(krate)?);
+        let age = now.saturating_sub(published(krate)?) / DAY_SECONDS;
         problems.extend(problem(krate, age, exceptions.get(krate))?);
     }
     if problems.is_empty() {
@@ -69,7 +78,7 @@ pub fn check(since: &str) -> Result {
     .into())
 }
 
-/// What is wrong with `krate`, published `age` days ago, if anything.
+/// What is wrong with `krate`, published `age` whole days ago, if anything.
 fn problem(krate: &Crate, age: u64, advisory: Option<&String>) -> Result<Option<String>> {
     let (name, version) = krate;
     let young = age < WAIT_DAYS;
@@ -87,7 +96,44 @@ fn problem(krate: &Crate, age: u64, advisory: Option<&String>) -> Result<Option<
     })
 }
 
-/// The crates.io packages of a lock file.
+/// The crates.io packages Cargo resolves from `lock`, which fails if the lock
+/// is not exactly what Cargo would write, so no entry can hide from the check.
+fn resolved(lock: &str) -> Result<BTreeSet<Crate>> {
+    let manifest = build::workspace().join(lock).with_file_name("Cargo.toml");
+    let output = build::cargo()
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata --locked failed for {lock}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| package["source"] == CRATES_IO)
+        .filter_map(|package| {
+            Some((
+                package["name"].as_str()?.to_owned(),
+                package["version"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
+/// The crates.io packages of a lock file, read as text: used for the base,
+/// where any entry it misses only makes the check stricter.
 fn registry_packages(lock: &str) -> BTreeSet<Crate> {
     lock.split("[[package]]")
         .filter_map(|block| {
@@ -141,22 +187,34 @@ fn exception(line: &str) -> Option<(Crate, String)> {
     well_formed.then(|| ((name.to_owned(), version.to_owned()), advisory.to_owned()))
 }
 
-/// The day `krate` was published on crates.io.
+/// When `krate` was published on crates.io, in seconds since 1970.
 fn published((name, version): &Crate) -> Result<u64> {
     let answer = crates_io(&format!("{name}/{version}"))?;
     answer["version"]["created_at"]
         .as_str()
-        .and_then(day)
-        .ok_or_else(|| format!("crates.io gives no date for {name} {version}").into())
+        .and_then(seconds)
+        .ok_or_else(|| format!("crates.io gives no time for {name} {version}").into())
 }
 
-/// Whether the `RustSec` database, which `cargo deny` reads, holds `advisory`
-/// under `name`.
+/// The seconds since 1970 of an RFC 3339 UTC time such as
+/// `2026-11-30T12:34:56.789Z`.
+fn seconds(time: &str) -> Option<u64> {
+    let clock = time.get(11..19)?;
+    let mut parts = clock.split(':').map(|part| part.parse::<u64>().ok());
+    let (hours, minutes, seconds) = (parts.next()??, parts.next()??, parts.next()??);
+    let of_day = hours
+        .checked_mul(3600)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
+    day(time)?.checked_mul(DAY_SECONDS)?.checked_add(of_day)
+}
+
+/// Whether the `RustSec` database holds `advisory` under `name`.
 fn advisory_exists(name: &str, advisory: &str) -> Result<bool> {
-    let status = Command::new("curl")
+    let url = format!("{ADVISORIES}/{name}/{advisory}.md");
+    let output = Command::new("curl")
         .args([
             "--silent",
-            "--fail",
             "--retry",
             "3",
             "--max-time",
@@ -164,9 +222,13 @@ fn advisory_exists(name: &str, advisory: &str) -> Result<bool> {
             "--output",
             "/dev/null",
         ])
-        .arg(format!("{ADVISORIES}/{name}/{advisory}.md"))
-        .status()?;
-    Ok(status.success())
+        .args(["--write-out", "%{http_code}", &url])
+        .output()?;
+    match String::from_utf8_lossy(&output.stdout).as_ref() {
+        "200" => Ok(true),
+        "404" => Ok(false),
+        code => Err(format!("could not read {url}: HTTP {code}").into()),
+    }
 }
 
 fn merge_base(since: &str) -> Result<String> {
@@ -192,6 +254,16 @@ mod tests {
 
     fn krate(name: &str, version: &str) -> Crate {
         (name.to_owned(), version.to_owned())
+    }
+
+    #[test]
+    fn times_count_seconds_from_1970() {
+        assert_eq!(seconds("1970-01-02T00:00:01Z"), Some(DAY_SECONDS + 1));
+        assert_eq!(
+            seconds("2026-12-06T02:05:54.642915Z"),
+            seconds("2026-12-06T00:00:00Z").map(|start| start + 7554)
+        );
+        assert_eq!(seconds("2026-12-06"), None);
     }
 
     #[test]

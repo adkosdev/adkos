@@ -60,7 +60,8 @@ commands:
              exemption in supply-chain/ (needs cargo-vet and the network)
   age        fail if a crates.io version the lock files gained since <rev> (default
              origin/main) is less than 7 days old and has no RustSec exception in
-             supply-chain/cooldown-exceptions.txt (needs curl and the network)
+             supply-chain/cooldown-exceptions.txt, or if an exception is no longer
+             needed (needs git, curl and the network)
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
@@ -760,9 +761,6 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-protocols", "libs/protocols"),
 ];
 
-/// Compares the public API with the one at the merge base of HEAD and
-/// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
-/// new minor version of the crate (`0.x` rules).
 /// The revision of `--since <rev>`, origin/main without it.
 fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
     match options {
@@ -772,6 +770,9 @@ fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
     }
 }
 
+/// Compares the public API with the one at the merge base of HEAD and
+/// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
+/// new minor version of the crate (`0.x` rules).
 fn semver(options: &[String]) -> Result {
     let since = since(options, "semver")?;
     let base = Command::new("git")
