@@ -636,6 +636,22 @@ impl System {
         self.program_keys = keys;
     }
 
+    /// The object and rights behind `handle` of process `id`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn handle(&self, id: u32, handle: u64) -> Option<(Object, Rights)> {
+        let (object, rights, _) = self.processes.get(&id)?.handles.entry(handle)?;
+        Some((object, rights))
+    }
+
+    /// The release and machine kept from the boot, and the size of the
+    /// programs.
+    #[cfg(test)]
+    #[must_use]
+    pub fn kept_boot(&self) -> (Option<adkos_bootinfo::Release>, Option<Machine>, usize) {
+        (self.release, self.machine, self.programs.len())
+    }
+
     /// Keeps the key list version and security floor the loader enforced,
     /// which `sys/release` shows.
     pub const fn keep_release(&mut self, release: Option<adkos_bootinfo::Release>) {
