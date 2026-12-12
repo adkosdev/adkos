@@ -1,9 +1,10 @@
-#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod device_path;
 pub mod installed;
+
+use adkos_bytes::Fields;
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
@@ -134,13 +135,13 @@ impl Header {
     #[must_use]
     pub fn partition(&self, entries: &[u8], index: usize) -> Option<Partition> {
         let size = self.entry_size as usize;
-        let entry: &[u8; ENTRY] = entries.get(index.checked_mul(size)?..)?.first_chunk()?;
+        let entry = Fields::new(Fields::new(entries).bytes(index.checked_mul(size)?, ENTRY)?);
         let partition = Partition {
-            kind: entry[..16].try_into().ok()?,
-            unique: entry[16..32].try_into().ok()?,
-            first: long(entry, 32)?,
-            last: long(entry, 40)?,
-            attributes: long(entry, 48)?,
+            kind: entry.array(0)?,
+            unique: entry.array(16)?,
+            first: entry.u64_le(32)?,
+            last: entry.u64_le(40)?,
+            attributes: entry.u64_le(48)?,
         };
         let inside = self.first_usable <= partition.first
             && partition.first <= partition.last
@@ -211,8 +212,8 @@ impl Partition {
     /// Folds the unique partition GUID into a nonzero token of `TOKEN_BITS`.
     #[must_use]
     pub fn token(&self) -> u64 {
-        let [low, high] = [&self.unique[..8], &self.unique[8..]]
-            .map(|half| half.try_into().map_or(0, u64::from_le_bytes));
+        let unique = Fields::new(&self.unique);
+        let [low, high] = [0, 8].map(|at| unique.u64_le(at).unwrap_or(0));
         let token = (low ^ high) & ((1 << TOKEN_BITS) - 1);
         token.max(1)
     }
@@ -597,13 +598,11 @@ fn copy_into(to: &mut [u8], from: &[u8]) {
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u32::from_le_bytes(*bytes))
+    Fields::new(bytes).u32_le(at)
 }
 
 fn long(bytes: &[u8], at: usize) -> Option<u64> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*bytes))
+    Fields::new(bytes).u64_le(at)
 }
 
 #[cfg(test)]

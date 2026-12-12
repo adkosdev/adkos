@@ -19,6 +19,8 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
+use adkos_bytes::Fields;
+
 use super::{BLOCK, Disk, Layout, SLOT, Slot, TABLE_BUFFER, Table, entry, seal, start};
 
 const DISK: u64 = 4096;
@@ -229,8 +231,9 @@ fn image(disk: &mut impl Disk, slot: usize) -> Option<u64> {
         if !disk.read(first + index, &mut block) {
             return None;
         }
-        let found = u64::from_le_bytes(block[..8].try_into().unwrap());
-        let at = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let fields = Fields::new(&block);
+        let found = fields.u64_le(0)?;
+        let at = fields.u64_le(8)?;
         if at != index || found == 0 || version.is_some_and(|v| v != found) {
             return None;
         }

@@ -26,7 +26,7 @@ pub fn node(header: [u8; HEADER]) -> Option<Node> {
     if [kind, subtype] == END_ENTIRE_PATH {
         return Some(Node::End);
     }
-    let len = usize::from(u16::from_le_bytes([low, high]));
+    let len = usize::from(adkos_bytes::le::u16([low, high]));
     (len >= HEADER).then_some(Node::Next(len))
 }
 
