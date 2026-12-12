@@ -1,0 +1,10 @@
+# Crate versions let into a lock file before they have been on crates.io for
+# seven days, each because it fixes the RustSec advisory named. `cargo xtask
+# age` checks that the advisory exists for that crate, and fails once the
+# version is seven days old or gone from every lock file, so a line lives
+# only until the wait would have ended anyway.
+#
+# Taking such a version:
+#   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
+#
+# name version: RUSTSEC-YYYY-NNNN
