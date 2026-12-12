@@ -1411,22 +1411,10 @@ fn authenticated<'r>(
     let hash = session.hash;
     let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
     let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
-    if !same_bytes(&expected, proof) {
+    if !adkos_crypto::same_bytes(&expected, proof) {
         return Err(MALFORMED);
     }
     Ok((parameters, fresh, attributes))
-}
-
-/// Whether `one` and `other` hold the same bytes, compared in constant time
-/// for a given length.
-fn same_bytes(one: &[u8], other: &[u8]) -> bool {
-    let differences = one
-        .iter()
-        .zip(other)
-        .fold(u8::from(one.len() != other.len()), |any, (a, b)| {
-            any | (a ^ b)
-        });
-    differences == 0
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.

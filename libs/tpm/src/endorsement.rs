@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use super::{
     Command, ECC, Hash, MALFORMED, NOBODY, NULL, PASSWORD, POLICY, POLICY_SECRET, Primary, Profile,
     Reader, SESSIONS, SHA256, START_AUTH_SESSION, body, create_primary, created_primary, hmac,
-    kdfa, kdfe, parameters, same_bytes,
+    kdfa, kdfe, parameters,
 };
 
 /// The endorsement hierarchy, whose primary is the EK.
@@ -183,7 +183,7 @@ pub fn activated(response: &[u8], credential: &[u8]) -> Result<bool, u32> {
     if !parameters.0.is_empty() {
         return Err(MALFORMED);
     }
-    Ok(same_bytes(given, credential))
+    Ok(adkos_crypto::same_bytes(given, credential))
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ dependencies = [
  "adkos-sign",
  "libcrux-blake2",
  "libcrux-sha2",
+ "subtle",
 ]
 
 [[package]]
