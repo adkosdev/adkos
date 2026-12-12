@@ -2,7 +2,7 @@ use core::fmt::Write;
 
 use adkos_bootinfo::{
     BootInfo, Clock, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
-    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, claim, covers, normalize, slide,
+    PHYSICAL_WINDOW_AREA, Release, SecureBoot, Span, covers, kernel_map, slide,
 };
 use adkos_gpt::installed::Mode;
 
@@ -87,7 +87,10 @@ pub fn prepare(
         kind: MemoryKind::Reserved,
     };
     let kept = firmware.take_kept();
-    let room = map.capacity().saturating_add(kept.len().saturating_mul(2));
+    let room = map
+        .capacity()
+        .saturating_mul(2)
+        .saturating_add(kept.len().saturating_mul(2));
     let regions = firmware.allocate_array(room, empty)?;
     firmware.read_memory_map(&mut map)?;
     let top = map
@@ -317,8 +320,9 @@ fn virtual_of<T>(offset: u64, pointer: *const T) -> u64 {
 }
 
 /// The memory map for the kernel, with the `kept` pages marked as its own.
-/// `regions` holds two slots per kept range beyond the map's descriptors,
-/// for the loader's pieces a range splits off.
+/// `regions` holds, beyond the map's descriptors, one slot per descriptor
+/// for the pieces overlaps split off and two per kept range, for the
+/// loader's pieces a range splits off.
 fn translate(map: &MemoryMap, kept: &[Kept], regions: &mut [MemoryRegion]) -> usize {
     let mut len = 0usize;
     for (slot, descriptor) in regions.iter_mut().zip(map.descriptors()) {
@@ -329,20 +333,11 @@ fn translate(map: &MemoryMap, kept: &[Kept], regions: &mut [MemoryRegion]) -> us
         };
         len = len.saturating_add(1);
     }
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the zip above stops len at the regions' length"
-    )]
-    let filled = &mut regions[..len];
-    let len = normalize(filled);
-    let len = kept.iter().fold(len, |len, range| {
-        claim(regions, len, range.start, range.pages)
-    });
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "claim never returns more than the regions' length"
-    )]
-    normalize(&mut regions[..len])
+    kernel_map(
+        regions,
+        len,
+        kept.iter().map(|range| (range.start, range.pages)),
+    )
 }
 
 const fn kind(memory: MemoryType) -> MemoryKind {

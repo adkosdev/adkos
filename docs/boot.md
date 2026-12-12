@@ -59,8 +59,15 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    off Execute Disable). It builds the kernel address space (below), reserves
    the boot information and builds blocking tables for each VT-d unit (see
    "DMA at the handover" below). It exits boot services, turns those units
-   on and translates the firmware memory map into adkos memory kinds, sorted
-   and merged.
+   on and translates the firmware memory map into adkos memory kinds, on
+   whole pages, sorted, merged and without overlaps: usable memory shrinks to
+   the pages it covers whole and any other kind grows to every page it
+   touches, and where two descriptors overlap, the shared pages take the kind
+   that is not free (reserved over loader memory over ACPI reclaimable over
+   usable), so a faulty map never frees memory the firmware reserves. A
+   group of more than 8 descriptors that overlap one another becomes one
+   region of the least free kind among them, which wastes memory but keeps
+   the work small.
 5. It enables write protection, loads the new page tables and jumps to the
    kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the

@@ -31,6 +31,7 @@ name = "adkos-fuzz"
 version = "0.0.0"
 dependencies = [
  "adkos-abi",
+ "adkos-bootinfo",
  "adkos-fs",
  "adkos-hid",
  "adkos-kernel",
@@ -61,6 +62,7 @@ dependencies = [
  "adkos-initrd",
  "adkos-keys",
  "adkos-protocols",
+ "adkos-report",
  "adkos-sign",
  "adkos-wire",
  "chacha20",
@@ -83,6 +85,10 @@ version = "0.11.0"
 dependencies = [
  "adkos-wire",
 ]
+
+[[package]]
+name = "adkos-report"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-ring"
