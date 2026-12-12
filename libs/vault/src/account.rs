@@ -5,6 +5,12 @@
 //! one-use code until its first unlock), `machine` (a tag of the machine
 //! secret it was bound to) and `failures` (wrong attempts in a row).
 //!
+//! The three records that wrap the key start with a format version byte,
+//! [`RECORD_VERSION`], then hold the wrapped key ([`crate::RECORD`] bytes).
+//! A record of any other version or size is refused, and one made before
+//! records had a version answers [`OLDER`]: such an account is made again,
+//! as no volume made then holds real data (see docs/naming.md).
+//!
 //! A wrong attempt is counted on disk before the password is tried, so a
 //! guesser who cuts the service off mid-check has still spent the attempt.
 //! The `failures` file is made with the account, so that a full volume
@@ -29,14 +35,21 @@ pub const ROOT: &str = "/users";
 pub const WRONG: Failure = "wrong password";
 /// Too many wrong attempts in a row: the next must wait.
 pub const WAIT: Failure = "too many attempts, wait";
-/// A file that holds a value of the wrong size.
+/// A file that holds a value of the wrong size or version.
 pub const TAMPERED: Failure = "tampered";
+/// A record made before records had a version.
+pub const OLDER: Failure = "older account format";
 /// The account is bound to a machine secret this boot does not release.
 pub const TPM_CHANGED: Failure = "tpm changed";
 /// A name [`valid`] refuses.
 pub const BAD_NAME: Failure = "bad name";
 /// What the store answers for a path that does not exist.
 pub const NOT_FOUND: Failure = "not found";
+
+/// The format of the records that wrap an account's key.
+pub const RECORD_VERSION: u8 = 1;
+/// The size of such a record on disk: its version, then the wrapped key.
+pub const RECORD_SIZE: usize = 1 + crate::RECORD;
 
 const MACHINE_TAG: &[u8] = b"adkos machine tag";
 const MAX_NAME: usize = 32;
@@ -89,14 +102,21 @@ impl Record {
 }
 
 /// What a record of account `name` is wrapped with besides its secret: the
-/// name, and for a pending record its kind too, so that a copy of it put in
-/// place of the key or recovery record opens nothing.
+/// name, the record's kind and the format version, so that a copy of one
+/// record put in place of another, under another account or with another
+/// version byte, opens nothing.
 #[must_use]
 pub fn wrap_context(name: &str, record: Record) -> String {
-    if record == Record::Pending {
-        format!("{name}/pending")
-    } else {
-        String::from(name)
+    format!("{name}/{}/{RECORD_VERSION}", record.file())
+}
+
+/// The wrapped key a record on disk holds: [`OLDER`] for a record made
+/// before records had a version, [`TAMPERED`] for any other version or size.
+pub fn wrapped(record: &[u8]) -> Result<&[u8], Failure> {
+    match record.split_first() {
+        Some((&RECORD_VERSION, wrapped)) if wrapped.len() == crate::RECORD => Ok(wrapped),
+        _ if record.len() == crate::RECORD => Err(OLDER),
+        _ => Err(TAMPERED),
     }
 }
 
@@ -147,7 +167,9 @@ impl core::fmt::Debug for Attempt<'_> {
 }
 
 /// The key `attempt` opens. Refuses before anything else a name that is
-/// not [`valid`], and while the account's wrong attempts must wait; counts
+/// not [`valid`], and while the account's wrong attempts must wait; refuses
+/// uncounted a record of another version or size ([`wrapped`]), on which no
+/// password is tried; counts
 /// the attempt on disk before trying the password, and refuses if it
 /// cannot; clears the count once the password is right. `clock` gives the
 /// time, read again after the password is tried, so a wait starts once the
@@ -179,11 +201,12 @@ pub fn check(
         _ => machine,
     };
     let sealed = store.read(&path(name, record.file()))?;
+    let sealed = wrapped(&sealed)?;
     store
         .write(&counter, &failures.saturating_add(1).to_le_bytes())
         .map_err(|_| WAIT)?;
     let context = wrap_context(name, record);
-    let Some(key) = crate::unlock(&context, password, machine, &sealed, cost) else {
+    let Some(key) = crate::unlock(&context, password, machine, sealed, cost) else {
         waits.failed(name, clock());
         return Err(WRONG);
     };
@@ -222,8 +245,11 @@ pub fn rewrap(
         return Err(BAD_NAME);
     }
     let context = wrap_context(name, record);
-    let wrapped = crate::wrap(&context, password, machine, random, key, cost).ok_or("no memory")?;
-    store.write(&path(name, record.file()), &wrapped)
+    let sealed = crate::wrap(&context, password, machine, random, key, cost).ok_or("no memory")?;
+    let mut data = [0; RECORD_SIZE];
+    data[0] = RECORD_VERSION;
+    data[1..].copy_from_slice(&sealed);
+    store.write(&path(name, record.file()), &data)
 }
 
 /// The wait the disk prompt and the owner's proofs share: wrong attempts in

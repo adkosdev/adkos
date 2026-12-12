@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::{KEY, RECORD};
+use crate::KEY;
 
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
@@ -256,7 +256,7 @@ fn a_record_moved_to_another_name_or_kind_opens_nothing() {
     let pending = attempt(b"one-use", Record::Pending);
     rewrap(&store, pending, &KEY_BYTES, &RANDOM, CHEAP).unwrap();
     let moved = store.read(&path("ana", "pending")).unwrap();
-    assert_eq!(moved.len(), RECORD);
+    assert_eq!(moved.len(), RECORD_SIZE);
     store.write(&path("ana", "key"), &moved).unwrap();
     let mut waits = Attempts::new(0);
     assert_eq!(
@@ -322,10 +322,120 @@ fn the_disk_prompt_waits_after_its_free_tries() {
 }
 
 #[test]
-fn only_a_pending_record_carries_its_kind() {
-    assert_eq!(wrap_context("ana", Record::Key), "ana");
-    assert_eq!(wrap_context("ana", Record::Recovery), "ana");
-    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending");
+fn every_record_carries_its_kind() {
+    assert_eq!(wrap_context("ana", Record::Key), "ana/key/1");
+    assert_eq!(wrap_context("ana", Record::Recovery), "ana/recovery/1");
+    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending/1");
+}
+
+#[test]
+fn a_record_starts_with_its_version() {
+    let store = account();
+    let record = store.read(&path("ana", "key")).unwrap();
+    assert_eq!(record.len(), RECORD_SIZE);
+    assert_eq!(record[0], RECORD_VERSION);
+}
+
+/// An account without a machine tag wraps its recovery code with the
+/// machine secret too, the same secrets as its key record, so only the kind
+/// tells the two apart.
+#[test]
+fn a_recovery_record_put_as_the_key_opens_nothing() {
+    let store = Memory::default();
+    rewrap(
+        &store,
+        attempt(b"code", Record::Recovery),
+        &KEY_BYTES,
+        &RANDOM,
+        CHEAP,
+    )
+    .unwrap();
+    let recovery = store.read(&path("ana", "recovery")).unwrap();
+    store.write(&path("ana", "key"), &recovery).unwrap();
+    let mut waits = Attempts::new(0);
+    let as_key = attempt(b"code", Record::Key);
+    assert_eq!(check(&store, &mut waits, at(0), as_key, CHEAP), Err(WRONG));
+    rewrap(
+        &store,
+        attempt(b"right", Record::Key),
+        &KEY_BYTES,
+        &RANDOM,
+        CHEAP,
+    )
+    .unwrap();
+    let key = store.read(&path("ana", "key")).unwrap();
+    store.write(&path("ana", "recovery"), &key).unwrap();
+    let as_recovery = attempt(b"right", Record::Recovery);
+    assert_eq!(
+        check(&store, &mut waits, at(0), as_recovery, CHEAP),
+        Err(WRONG)
+    );
+}
+
+/// A record of another version, or cut short or grown, as a write cut by a
+/// power loss or an older format leaves it, is refused without trying the
+/// password and without counting an attempt.
+#[test]
+fn a_record_of_another_version_or_size_is_refused_uncounted() {
+    let store = account();
+    let good = store.read(&path("ana", "key")).unwrap();
+    let mut others = Vec::new();
+    for version in [0, 2, 0xff] {
+        let mut record = good.clone();
+        record[0] = version;
+        others.push(record);
+    }
+    others.push([good.as_slice(), &[0]].concat());
+    let older = crate::RECORD;
+    others.extend(
+        (0..good.len())
+            .filter(|&len| len != older)
+            .map(|len| good[..len].to_vec()),
+    );
+    let mut waits = Attempts::new(0);
+    for record in others {
+        store.write(&path("ana", "key"), &record).unwrap();
+        let attempt = attempt(b"right", Record::Key);
+        assert_eq!(
+            check(&store, &mut waits, at(0), attempt, CHEAP),
+            Err(TAMPERED),
+            "{} bytes",
+            record.len()
+        );
+    }
+    assert_eq!(store.failures(), None);
+}
+
+/// A record made before records had a version, wrapped under the name
+/// alone, is told apart from a damaged one and opens nothing.
+#[test]
+fn a_record_without_a_version_is_an_older_format() {
+    let store = account();
+    let older = crate::wrap("ana", b"right", &MACHINE, &RANDOM, &KEY_BYTES, CHEAP).unwrap();
+    store.write(&path("ana", "key"), &older).unwrap();
+    let mut waits = Attempts::new(0);
+    let attempt = attempt(b"right", Record::Key);
+    assert_eq!(check(&store, &mut waits, at(0), attempt, CHEAP), Err(OLDER));
+    assert_eq!(store.failures(), None);
+}
+
+proptest::proptest! {
+    /// Any bytes read as a record either hold a wrapped key of the right
+    /// size after version 1, or are refused.
+    #[test]
+    fn any_bytes_are_a_record_or_refused(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..RECORD_SIZE + 4)) {
+        match wrapped(&bytes) {
+            Ok(inner) => {
+                proptest::prop_assert_eq!(bytes.len(), RECORD_SIZE);
+                proptest::prop_assert_eq!(bytes[0], RECORD_VERSION);
+                proptest::prop_assert_eq!(inner, &bytes[1..]);
+            }
+            Err(failure) => proptest::prop_assert_eq!(
+                failure,
+                if bytes.len() == crate::RECORD { OLDER } else { TAMPERED }
+            ),
+        }
+    }
 }
 
 /// An account made before accounts recorded their machine has its recovery

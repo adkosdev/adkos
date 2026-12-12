@@ -64,7 +64,10 @@ exceptions are a format that breaks a principle, such as the first encrypted
 disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
 disks made before the installer writes real ones (`adkos-crypt2` and
 `adkos-crypt3`): `files` refuses them all, and such a disk is installed
-again.
+again. So are the account records made before they carried a version byte
+(`key`, `recovery` and `pending`, now version 1, bound to their kind):
+`users` answers `older account format` for them, logged as tampered, and
+such an account is made again, since no volume made then holds real data.
 
 ## Capsules
 
