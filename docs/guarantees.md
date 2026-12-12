@@ -456,7 +456,7 @@ the shared check once instead of every scenario.
   `fuzz dns_answer`.
 - Any text typed as a shell line never panics the parser of the
   [shell's grammar](shell.md#grammar), and a line that parses reads back the
-  same from the canonical form the shell writes:
+  same from the canonical form the parser writes:
   `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
   `fuzz shell_line`.
 

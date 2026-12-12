@@ -365,3 +365,48 @@ fn written_back_lines_read_the_same() {
         assert_eq!(Line::parse(&written), Ok(parsed), "{line} -> {written}");
     }
 }
+
+#[test]
+fn the_shells_own_words_never_start_a_program() {
+    for word in [
+        "where", "sort", "pick", "count", "first", "last", "params", "try", "else", "exit", "with",
+        "cat",
+    ] {
+        let line = std::format!("{word} a");
+        assert_eq!(Line::parse(&line), Err(Error::Reserved(word)), "{line}");
+    }
+}
+
+#[test]
+fn a_scheduled_script_lends_its_objects() {
+    let line = parse(
+        "new svc clean script=/srv/clean.ash every=1d at=03:00 dir=/srv/logs with /srv/logs, svc cache",
+    );
+    assert_eq!(line.lent.len(), 2);
+    assert_eq!(Line::parse(&line.to_string()), Ok(line));
+    assert_eq!(
+        Line::parse("new user ana with /a"),
+        Err(Error::NotHere("with"))
+    );
+    assert_eq!(Line::parse("new /a with /b"), Err(Error::NotHere("with")));
+}
+
+#[test]
+fn a_bad_word_is_named_before_a_missing_object() {
+    assert_eq!(Line::parse("rm \"a b"), Err(Error::OpenQuote));
+    assert_eq!(Line::parse("restart a|b"), Err(Error::Glued("a|b")));
+    assert_eq!(Line::parse("rm a\"b\""), Err(Error::StrayQuote("a\"b\"")));
+}
+
+#[test]
+fn a_missing_kind_is_shown_with_one_the_action_takes() {
+    for (action, example) in [
+        ("lock", "lock user <name>"),
+        ("install", "install pkg <name>"),
+        ("erase", "erase disk <name>"),
+        ("restart", "restart svc <name>"),
+    ] {
+        let message = Error::NoKind(action).to_string();
+        assert!(message.contains(example), "{message}");
+    }
+}

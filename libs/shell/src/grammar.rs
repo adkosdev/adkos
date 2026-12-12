@@ -94,6 +94,17 @@ impl Action {
             _ => None,
         }
     }
+
+    /// A kind the action acts on, which an error shows as an example.
+    fn example_kind(self) -> Kind {
+        match self {
+            Self::Start | Self::Stop | Self::Restart => Kind::Svc,
+            Self::Install | Self::Update | Self::Rollback | Self::Search => Kind::Pkg,
+            Self::Lock | Self::Unlock => Kind::User,
+            Self::Erase | Self::Check => Kind::Disk,
+            Self::Ping => Kind::Net,
+        }
+    }
 }
 
 /// The ten kinds of system object.
@@ -156,6 +167,13 @@ const HABITS: [(&str, &str); 8] = [
     ),
     ("reboot", "restart sys"),
     ("poweroff", "stop sys"),
+];
+
+/// Words of the shell that start no command and name no program: the
+/// filters, the script keywords, `with` and the optional alias `cat`.
+const RESERVED: [&str; 12] = [
+    "where", "sort", "pick", "count", "first", "last", "params", "try", "else", "exit", "with",
+    "cat",
 ];
 
 /// What a line starts with.
@@ -371,6 +389,8 @@ pub enum Error<'a> {
         typed: &'a str,
         instead: &'static str,
     },
+    /// A word of the shell that cannot start a line.
+    Reserved(&'a str),
     UnknownOption(&'a str),
     /// An option or `with` that does not belong to this command.
     NotHere(&'a str),
@@ -423,9 +443,13 @@ impl Display for Error<'_> {
             Self::Habit { typed, instead } => {
                 write!(f, "{typed} is not an adkos command; here: {instead}")
             }
+            Self::Reserved(word) => write!(
+                f,
+                "{word} is a word of the shell and cannot start a line; type help"
+            ),
             Self::UnknownOption(word) => write!(
                 f,
-                "--{word} is not an option; the options are --json --all --deep --force --dry --help"
+                "--{word} is not an option; the options are --json --all --deep --force --dry --help, --keep on set and --append with >"
             ),
             Self::NotHere(word) => write!(f, "{word} does not go with this command; type help"),
             Self::BadField(word) => write!(
@@ -437,10 +461,14 @@ impl Display for Error<'_> {
                 "{word} is out of place; write: verb object [word] [field=value] [--option] [with ...] [| filter] [> file]"
             ),
             Self::TooMany(word) => write!(f, "too many parts at {word}"),
-            Self::NoKind(word) => write!(
-                f,
-                "{word} needs its kind, as {word} svc web; type help {word}"
-            ),
+            Self::NoKind(word) => {
+                let kind =
+                    lookup(&ACTIONS, word).map_or("svc", |action| kind_word(action.example_kind()));
+                write!(
+                    f,
+                    "{word} needs its kind, as {word} {kind} <name>; type help {word}"
+                )
+            }
             Self::NoObject(word) => write!(f, "{word} needs an object; type help {word}"),
             Self::Extra(word) => write!(f, "{word} is one word too many; type help"),
             Self::Pattern(word) => write!(f, "{word}: a * is a pattern only in a file name"),
@@ -618,6 +646,9 @@ fn head(word: &str) -> Result<Head<'_>, Error<'_>> {
             instead,
         });
     }
+    if RESERVED.contains(&word) {
+        return Err(Error::Reserved(word));
+    }
     if is_program(word) {
         return Ok(Head::Program(word));
     }
@@ -664,7 +695,7 @@ impl<'a> Line<'a> {
             save: None,
         };
         let mut stage = Stage::Object;
-        while let Some(Ok(Token::Word(word))) = tokens.peek().copied() {
+        while let Some(Token::Word(word)) = tokens.peek().copied().transpose()? {
             tokens.next();
             stage = parsed.argument(word, stage)?;
         }
@@ -776,10 +807,24 @@ impl<'a> Line<'a> {
         Ok(file(word, text))
     }
 
+    /// Starts the `with` list of a program, `run` or `new svc`, which
+    /// creates a scheduled script.
     fn start_with(&self) -> Result<Stage, Error<'a>> {
-        match self.head {
-            Head::Program(_) | Head::Verb(Verb::Run) => Ok(Stage::With),
-            _ => Err(Error::NotHere("with")),
+        let lends = match self.head {
+            Head::Program(_) | Head::Verb(Verb::Run) => true,
+            Head::Verb(Verb::New) => matches!(
+                self.object,
+                Some(Object::System {
+                    kind: Kind::Svc,
+                    ..
+                })
+            ),
+            _ => false,
+        };
+        if lends {
+            Ok(Stage::With)
+        } else {
+            Err(Error::NotHere("with"))
         }
     }
 

@@ -6,14 +6,12 @@
 /// or nothing for bytes.
 #[must_use]
 pub fn size(text: &str) -> Option<u64> {
-    let (digits, shift) = match text.as_bytes().last()? {
-        b'K' => (text.strip_suffix('K')?, 10),
-        b'M' => (text.strip_suffix('M')?, 20),
-        b'G' => (text.strip_suffix('G')?, 30),
-        b'T' => (text.strip_suffix('T')?, 40),
-        _ => (text, 0),
-    };
-    number::<u64>(digits)?.checked_mul(1_u64.checked_shl(shift)?)
+    const UNITS: [(char, u32); 4] = [('K', 10), ('M', 20), ('G', 30), ('T', 40)];
+    let (digits, shift) = UNITS
+        .iter()
+        .find_map(|&(unit, shift)| Some((text.strip_suffix(unit)?, shift)))
+        .unwrap_or((text, 0));
+    number::<u64>(digits)?.checked_mul(1 << shift)
 }
 
 /// A duration in seconds: digits, then `s`, `m`, `h`, `d` or `w`.
