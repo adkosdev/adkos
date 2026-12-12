@@ -449,10 +449,11 @@ the shared check once instead of every scenario.
   controller's maximum, including 0xffff, a command completes only in its
   own phase with its own identifier and status 0, queue positions stay
   inside their queue, and a disk is taken only with 512-byte sectors, over
-  NVMe without metadata and over AHCI with fewer than 2^48 of them:
+  NVMe without metadata and over AHCI with 48-bit addresses and fewer than 2^48 of them:
   `libs/disk/src/nvme/tests.rs::every_reported_queue_maximum_fits`,
   `libs/disk/src/nvme/tests.rs::a_completion_counts_only_in_its_phase_and_for_its_command`,
-  `libs/disk/src/ahci/tests.rs::a_48_bit_disk_gives_words_100_to_103_below_2_to_the_48`,
+  `libs/disk/src/ahci/tests.rs::every_sector_count_bit_below_48_is_taken_and_none_above`,
+  `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
   `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
   `fuzz nvme_answers`, `fuzz ahci_answers`.
 - Whatever a fake TPM or a device on its bus answers never panics the
