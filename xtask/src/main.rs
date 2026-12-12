@@ -643,11 +643,12 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 13] = [
+const FUZZ_TARGETS: [&str; 14] = [
     "dns_answer",
     "fs_image",
     "net_frames",
     "pci_config",
+    "protocol_bytes",
     "protocols",
     "ring_ops",
     "serve_block",
@@ -891,6 +892,48 @@ mod tests {
         for bad in ["libs/nope", "libs/net libs/ring", "--since", "--release"] {
             assert!(verified_crate(&options(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hostile_bytes_reach_every_request_and_event_of_every_protocol() -> Result {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let protocols = workspace.join("libs/protocols/src");
+        let target =
+            std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
+        let (_, call) = target
+            .split_once("requests_then_events!(")
+            .ok_or("no list of messages")?;
+        let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
+        let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
+        for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
+            let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
+            for (index, kind) in ["Request", "Event"].iter().enumerate() {
+                let defined = [" ", "<"]
+                    .iter()
+                    .any(|after| source.contains(&format!("pub enum {kind}{after}")));
+                let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
+                assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
+            }
+        }
+        Ok(())
+    }
+
+    /// The modules of `libs/protocols` outside its tests.
+    fn protocol_modules(lib: &str) -> Vec<&str> {
+        let mut gated = false;
+        let mut modules = Vec::new();
+        for line in lib.lines().map(str::trim) {
+            if let Some(module) = line
+                .strip_prefix("pub mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+            {
+                if !gated {
+                    modules.push(module);
+                }
+            }
+            gated = line.starts_with("#[cfg(test)]");
+        }
+        modules
     }
 
     #[test]
