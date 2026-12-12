@@ -33,6 +33,12 @@ const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
+/// The signature checks of a boot, the key list's and that of the image it
+/// admits, each hardened against a glitch ([`adkos_keys::Verdict`]) and
+/// tallied once it passed, so the end of the checks can tell that none was
+/// skipped. An image refused after its signature passed adds nothing.
+static CHECKS: adkos_keys::Tally = adkos_keys::Tally::new();
+const SIGNATURE_CHECKS: u64 = 2;
 const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
@@ -254,7 +260,8 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let keys = firmware
         .read_file(KEYS_PATH)
         .map_err(BootError::KeysUnreadable)?;
-    let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    let (list, verdict) = List::verified(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    CHECKS.add(verdict);
     let recorded = firmware.key_version(PUBLIC_KEY).unwrap_or(0);
     let lowest = u64::from(recorded).max(index.keys);
     if u64::from(list.version) < lowest {
@@ -278,6 +285,9 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         let floor = check(firmware, &list, &image, index.floor)?;
         (image, floor)
     };
+    if !CHECKS.all_accepted(SIGNATURE_CHECKS) {
+        return Err(BootError::SignatureInvalid);
+    }
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
@@ -418,7 +428,8 @@ fn check(
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));
     }
-    if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
+    let verdict = list.confirms(adkos_keys::BOOT, &message, image.signature);
+    if !verdict.accepted() {
         return Err(BootError::SignatureInvalid);
     }
     let (version, floor) = image.release.split_at(8);
@@ -443,6 +454,7 @@ fn check(
         Console(firmware),
         "adkos-boot: base version={version} floor={in_force}"
     );
+    CHECKS.add(verdict);
     Ok(in_force)
 }
 

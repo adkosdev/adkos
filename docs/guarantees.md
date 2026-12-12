@@ -211,6 +211,14 @@ the shared check once instead of every scenario.
   `libs/keys/src/tests.rs::keys_have_purposes_and_revoked_keys_never_count`,
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
   `scenario rotates_and_revokes_signing_keys`.
+- A glitch that skips a branch or flips a bit of either check does not let
+  an unsigned key list or image through: each verdict is a value built by
+  two branches and compared twice, and the loader checks a tally of them:
+  `libs/keys/src/tests.rs::a_verdict_is_accepted_only_when_both_branches_took_a_pass`,
+  `libs/keys/src/tests.rs::a_flipped_bit_of_an_accepted_verdict_is_not_accepted`,
+  `libs/keys/src/tests.rs::the_tally_needs_every_check_to_have_run_and_accepted`,
+  `libs/keys/src/tests.rs::a_hardened_list_check_agrees_with_the_plain_one`,
+  `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
   index is written only with the machine's writer key (a raise that keeps
   failing leaves the index at the held values, and another system can

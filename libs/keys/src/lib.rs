@@ -1,7 +1,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod verdict;
+
 use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SIGNATURE, SIGNATURE};
+pub use verdict::{Tally, Verdict};
 
 pub const DOMAIN: &[u8] = b"adkos-keys-2\0";
 pub const BOOT: u8 = 1;
@@ -57,10 +60,16 @@ impl<'a> List<'a> {
 
     #[must_use]
     pub fn verify(root: &RootKey, bytes: &'a [u8]) -> Option<Self> {
+        let (list, body, signature) = Self::signed(bytes)?;
+        adkos_sign::root_verify(root, body, signature).then_some(list)
+    }
+
+    /// The list in `bytes`, the bytes its root signature covers and that
+    /// signature.
+    fn signed(bytes: &'a [u8]) -> Option<(Self, &'a [u8], &'a [u8; ROOT_SIGNATURE])> {
         let (list, len) = Self::parse(bytes)?;
         let (body, signature) = bytes.split_at(len);
-        let signature: &[u8; ROOT_SIGNATURE] = signature.try_into().ok()?;
-        adkos_sign::root_verify(root, body, signature).then_some(list)
+        Some((list, body, signature.try_into().ok()?))
     }
 
     pub fn keys(&self, purpose: u8) -> impl Iterator<Item = &'a Key> + '_ {
@@ -84,6 +93,20 @@ impl<'a> List<'a> {
     pub fn accepts(&self, purpose: u8, message: &[u8], signature: &[u8; SIGNATURE]) -> bool {
         self.keys(purpose)
             .any(|key| adkos_sign::verify(key, message, signature))
+    }
+
+    /// [`Self::verify`] hardened against a glitch ([`Verdict`]), with its
+    /// verdict for the end of the boot's checks.
+    #[must_use]
+    pub fn verified(root: &RootKey, bytes: &'a [u8]) -> Option<(Self, Verdict)> {
+        let (list, body, signature) = Self::signed(bytes)?;
+        let verdict = Verdict::of(adkos_sign::root_verify(root, body, signature));
+        verdict.accepted().then_some((list, verdict))
+    }
+
+    /// [`Self::accepts`] hardened against a glitch ([`Verdict`]).
+    pub fn confirms(&self, purpose: u8, message: &[u8], signature: &[u8; SIGNATURE]) -> Verdict {
+        Verdict::of(self.accepts(purpose, message, signature))
     }
 }
 

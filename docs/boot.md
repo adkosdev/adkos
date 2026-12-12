@@ -116,6 +116,15 @@ stored version. The kernel and initrd must then be signed by a boot key in
 the list that is not revoked. The verified list goes to the kernel in the boot
 information, and programs must be signed by one of its program keys.
 
+Both of the loader's checks, the key list's and the image's, are hardened
+against a glitch, a voltage or clock fault that skips a branch or flips a
+bit (`adkos_keys::Verdict`): each answer becomes a 64-bit value built by two
+branches and compared twice, and a tally of the verdicts is checked again
+before the loader reports the image verified, so a check skipped whole stops
+the boot with `release signature is invalid`. Each signature is still
+verified once: a fault inside the verification's own arithmetic is not
+covered (see [debt](debt.md)).
+
 `\adkos\release` is the release record: the version of the base and its
 security floor, two little-endian `u64`, signed with the images. The loader
 refuses a record whose floor is above its version, and a version below the
