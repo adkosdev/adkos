@@ -1,8 +1,8 @@
 //! The locks the kernel's own records take, given by the layer that has
-//! them: `core` lends its spin lock, host tests the standard mutex. The
-//! kernel holds no `unsafe`, so it cannot build a lock itself; it names the
-//! family of locks it is given through [`Locks`] and takes each one through
-//! [`Lock::with`], so that no guard outlives the work done under it.
+//! them: `core` lends its spin lock, host tests and proofs the standard
+//! mutex. The kernel holds no `unsafe`, so it cannot build a lock itself; it
+//! names the family of locks it is given through [`Locks`] and takes each one
+//! through [`Lock::with`], so that no guard outlives the work done under it.
 
 /// A lock around a value of type `T`.
 pub trait Lock<T>: Send + Sync + core::fmt::Debug {
@@ -29,7 +29,7 @@ pub mod host {
 
     use super::{Lock, Locks};
 
-    /// The standard mutex, for host tests.
+    /// The standard mutex, for host tests and Kani proofs.
     pub struct Mutex<T>(std::sync::Mutex<T>);
 
     impl<T> core::fmt::Debug for Mutex<T> {
