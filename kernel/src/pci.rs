@@ -683,3 +683,69 @@ mod proofs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device whose capability list, past its pointer, reads `capability`
+    /// at every offset, counting those reads, except that read number
+    /// `msix_at` finds MSI-X.
+    struct EndlessCapabilities {
+        capability: u32,
+        msix_at: usize,
+        walked: usize,
+    }
+
+    impl Config for EndlessCapabilities {
+        fn pci_read(&mut self, address: u32) -> u32 {
+            match (address & 0xfc) as u8 {
+                COMMAND => CAPABILITIES,
+                CAPABILITY_POINTER => 0x40,
+                _ => {
+                    self.walked = self.walked.saturating_add(1);
+                    if self.walked == self.msix_at {
+                        MSIX
+                    } else {
+                        self.capability
+                    }
+                }
+            }
+        }
+
+        fn pci_write(&mut self, _: u32, _: u32) {
+            panic!("a lookup writes nothing");
+        }
+    }
+
+    #[test]
+    fn a_capability_list_that_loops_is_walked_at_most_its_limit() {
+        let pci = Pci {
+            bus: 0,
+            device: 0,
+            function: 0,
+            vendor: 0x8086,
+            id: 0x1234,
+            class: 0,
+        };
+        for capability in [0x40 << 8 | 0x01, 0xfc << 8 | 0x01, u32::MAX] {
+            let mut device = EndlessCapabilities {
+                capability,
+                msix_at: usize::MAX,
+                walked: 0,
+            };
+            assert_eq!(message_table(&mut device, &pci), None);
+            assert_eq!(device.walked, MAX_CAPABILITIES, "{capability:#x}");
+        }
+        let msix_at = |msix_at| {
+            let mut device = EndlessCapabilities {
+                capability: 0x40 << 8 | 0x01,
+                msix_at,
+                walked: 0,
+            };
+            capability(&mut device, &pci, MSIX, 12)
+        };
+        assert_eq!(msix_at(MAX_CAPABILITIES), Some((0x40, MSIX)));
+        assert_eq!(msix_at(MAX_CAPABILITIES + 1), None);
+    }
+}

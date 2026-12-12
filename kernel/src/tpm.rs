@@ -243,6 +243,23 @@ mod tests {
     }
 
     #[test]
+    fn buffers_far_over_the_largest_are_refused() {
+        let reserved = [MemoryRegion {
+            start: RESERVED,
+            pages: MAX_BUFFER_PAGES * 100,
+            kind: MemoryKind::Reserved,
+        }];
+        let largest = MAX_BUFFER_PAGES * PAGE;
+        assert_eq!(
+            pages(&reserved, RESERVED, largest),
+            Some((RESERVED, largest))
+        );
+        for size in [largest + 1, largest * 10, u64::from(u32::MAX), u64::MAX] {
+            assert_eq!(pages(&reserved, RESERVED, size), None, "{size:#x}");
+        }
+    }
+
+    #[test]
     fn refuses_buffers_in_memory_the_kernel_hands_out_or_too_large() {
         let refused = |command, size| {
             let read = control(command, RESERVED, size);
