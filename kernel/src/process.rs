@@ -375,6 +375,17 @@ struct AuditBudget {
 }
 
 impl AuditBudget {
+    /// A budget with every line spent at `now`, for a launched program: a
+    /// parent that launches programs in a loop then gets at most one line
+    /// from each every `AUDIT_REFILL` milliseconds, however many it starts.
+    fn spent_at(now: u64) -> Self {
+        Self {
+            spent: MAX_AUDIT_LINES,
+            since: now,
+            lost: 0,
+        }
+    }
+
     /// Spends one line at `now` if the budget has one; otherwise counts it
     /// as lost.
     fn spend(&mut self, now: u64) -> bool {
@@ -394,6 +405,21 @@ impl AuditBudget {
 }
 
 impl Process {
+    /// Writes an audit line `event` about this process `id`, within its
+    /// budget of `MAX_AUDIT_LINES`; the first line after some were lost
+    /// says how many.
+    fn audit(&self, id: u32, user: &mut impl UserAccess, event: fmt::Arguments<'_>) {
+        let mut budget = self.audits.get();
+        if budget.spend(user.clock()) {
+            if budget.lost > 0 {
+                let lost = core::mem::take(&mut budget.lost);
+                user.audit(format_args!("process {id} lost {lost} audit lines"));
+            }
+            user.audit(event);
+        }
+        self.audits.set(budget);
+    }
+
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -797,23 +823,12 @@ impl System {
     }
 
     /// Writes an audit line `event` that the calling process caused, within
-    /// its budget of `MAX_AUDIT_LINES`; the first line after some were lost
-    /// says how many.
+    /// its budget (`Process::audit`).
     fn audit(&self, call: &mut Call<'_, impl UserAccess>, event: fmt::Arguments<'_>) {
-        let Some(process) = self.processes.get(&call.id) else {
-            return call.user.audit(event);
-        };
-        let mut budget = process.audits.get();
-        if budget.spend(call.user.clock()) {
-            if budget.lost > 0 {
-                let (id, lost) = (call.id, budget.lost);
-                call.user
-                    .audit(format_args!("process {id} lost {lost} audit lines"));
-                budget.lost = 0;
-            }
-            call.user.audit(event);
+        match self.processes.get(&call.id) {
+            Some(process) => process.audit(call.id, call.user, event),
+            None => call.user.audit(event),
         }
-        process.audits.set(budget);
     }
 
     /// Writes `len` bytes at `address` to the console, or with an `offset`
@@ -877,8 +892,11 @@ impl System {
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
                 let count = objects.len();
-                call.user
-                    .audit(format_args!("process {id} handles expired: {count}"));
+                process.audit(
+                    id,
+                    call.user,
+                    format_args!("process {id} handles expired: {count}"),
+                );
             }
             if (!objects.is_empty() || !process.revoked.is_empty())
                 && self.waiting.remove(&id).is_some()

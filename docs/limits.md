@@ -36,7 +36,7 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | Not tested yet |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
-| Audit lines one process makes the kernel write at once | `kernel/src/process.rs::MAX_AUDIT_LINES` | `kernel/src/process/tests/audit.rs::ten_times_the_audit_burst_writes_only_the_burst`, `kernel/src/process/tests/audit.rs::a_flooding_process_leaves_another_its_audit_lines`, `kernel/src/process/tests/audit.rs::an_absurd_clock_never_overflows_the_budget` |
+| Audit lines one process makes the kernel write at once | `kernel/src/process.rs::MAX_AUDIT_LINES` | `kernel/src/process/tests/audit.rs::ten_times_the_audit_burst_writes_only_the_burst`, `kernel/src/process/tests/audit.rs::a_flooding_process_leaves_another_its_audit_lines`, `kernel/src/process/tests/audit.rs::an_absurd_clock_never_overflows_the_budget`, `kernel/src/process/tests/audit.rs::handles_expiring_in_a_loop_write_only_the_burst` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | Not tested yet |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | Not tested yet |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | Not tested yet |

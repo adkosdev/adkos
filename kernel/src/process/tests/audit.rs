@@ -64,3 +64,40 @@ fn an_absurd_clock_never_overflows_the_budget() {
     }
     assert!(user.audit.len() as u64 <= MAX_AUDIT_LINES * 10);
 }
+
+#[test]
+fn handles_expiring_in_a_loop_write_only_the_burst() {
+    let (mut system, mut user) = system();
+    let all = Rights::ALL.0;
+    for _ in 0..MAX_AUDIT_LINES * 10 {
+        let expires = user.now.saturating_add(1);
+        let lent = call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [0, all, expires, 0],
+        );
+        assert_eq!(lent, 1);
+        user.now = expires;
+        assert_eq!(
+            call(&mut system, &mut user, A, call::VERSION, [0; 4]),
+            VERSION
+        );
+    }
+    assert!(user.audit.len() as u64 <= MAX_AUDIT_LINES * 2);
+}
+
+#[test]
+fn relaunched_children_start_with_their_audit_budget_spent() {
+    let (mut system, mut user, launcher) = launcher();
+    for _ in 0..10 {
+        spawn(&mut system, &mut user, launcher, (0x2000, 5));
+        let child = FIRST_LAUNCHED;
+        for _ in 0..MAX_AUDIT_LINES * 2 {
+            bad_send(&mut system, &mut user, child);
+        }
+        system.finish(child, crate::UserRun::default());
+    }
+    assert!(user.audit.len() as u64 <= MAX_AUDIT_LINES * 2);
+}
