@@ -6,6 +6,8 @@ use std::vec::Vec;
 
 use super::*;
 
+mod limits;
+
 const VALID: u64 = 1;
 const TRANSLATED: u64 = 1 << 1;
 const READ_WRITE: u64 = 3 << 61;

@@ -25,7 +25,7 @@ const fn share(spare: u64, asked: u64) -> u64 {
 }
 
 /// The largest signed program: an image of at most `MAX_IMAGE` bytes and its signature.
-const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
+pub(super) const MAX_SIGNED_IMAGE: u64 = MAX_IMAGE + adkos_sign::SIGNATURE as u64;
 
 impl System {
     pub(super) fn spawn(
