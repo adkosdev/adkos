@@ -4,8 +4,8 @@ Part of the [foundations](FOUNDATIONS.md). The design of the one on-disk
 format that item 8 of the [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)
 freezes in part A of stage 2, before any volume holds real data: the
 encrypted volume's header and key slots, and the `adkfs` blocks inside it.
-Nothing here is built yet; today's format 6 and its header are described in
-[boot](boot.md#pci-and-disks) and their limits in
+Nothing here is built yet; today's format 6 is described in
+[boot](boot.md#file-system), its header in [boot](boot.md#encrypted-users-and-the-tpm) and their limits in
 [Known debt](debt.md#known-debt). One change of format brings everything
 below, so no volume is converted twice.
 
@@ -110,6 +110,43 @@ them, the next re-encryption defines a new index. A factor that works
 without the TPM (the recovery code, a moved disk's password, an escrow) is
 revoked only by a new volume key. The TPM mechanism is reviewed with the
 format in part A.
+
+## The TPM's lockout auth
+
+Of what the system can hold, only the TPM's lockout hierarchy auth value
+resets the dictionary-attack count or clears the TPM (the firmware's own
+prompt clears it too). Today `users` sets a random one and forgets it
+([TPM hardening](tpm.md)); the final header keeps it instead:
+
+- A record of its own kind in the slot area holds the value as a TPM sealed
+  object under the storage primary the seal pins, whose only policy is
+  `PolicyAuthValue` with the seal's auth value, the one derived from the
+  disk secret. It is not bound to PCRs, so a reseal after a changed boot
+  still opens it, but only with the disk secret: never with the volume key
+  alone, so the recovery code, an escrow, a network slot or a compromised
+  `files` cannot reset the count and guess the password without limit, and
+  each wrong try counts towards the same lockout. Its hint byte, group and
+  threshold are zero, and there is at most one record.
+- When `users` first seals to a TPM whose lockout hierarchy has an empty
+  auth value, it sets the limits (with a lockout recovery of one day, never
+  zero), sets this value and seals it, both through a salted session to the
+  primary it proved ([the TPM bus](tpm.md#the-tpm-bus)), so the value never
+  crosses the bus in clear; until the endorsement key's certificate is
+  checked, a device answering for the whole TPM learns it, as it would the
+  machine secret. A TPM whose hierarchy already has another value is left
+  as it is, with no record.
+- After the TPM releases the machine secret to a typed disk secret, `users`
+  unseals the value and resets the count (`TPM2_DictionaryAttackLockReset`,
+  proved by an HMAC), so an owner's earlier typing errors and unclean power
+  offs no longer narrow the tries left. A refused reset is reported and
+  changes nothing else; a device on the bus that makes it fail on purpose
+  only blocks resets and clears for the lockout recovery time.
+- The owner can clear the TPM from the shell with the value, after the
+  trusted confirmation says that every seal on it is lost, those of other
+  systems too, with the release and revocation indexes, and that the next
+  boot needs the recovery code.
+- A new disk secret seals the value again to its auth value; a new or
+  cleared TPM gets a new record.
 
 ## Escrow for an organization
 

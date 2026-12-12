@@ -233,6 +233,10 @@ impl Platform for Machine {
         Some((allowed.is_ok(), blocked.is_ok()))
     }
 
+    fn distrust_iommu(&mut self) {
+        iommu::distrust();
+    }
+
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());

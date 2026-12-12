@@ -418,6 +418,11 @@ impl adkos_gpt::Disk for BlockDisk {
         }
     }
 
+    fn flush(&mut self) -> bool {
+        // SAFETY: `io` is the firmware's block protocol for this disk.
+        unsafe { ((*self.io).flush_blocks)(self.io).result().is_ok() }
+    }
+
     fn last_block(&self) -> u64 {
         self.last
     }

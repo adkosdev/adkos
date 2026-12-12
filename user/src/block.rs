@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-pub use adkos_proto::block::*;
+pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
 
 use super::{
@@ -239,6 +239,10 @@ impl<D: Disk> adkos_gpt::Disk for Sectors<'_, D> {
             }
             self.0.transfer(true, at, &mut sector).is_ok()
         })
+    }
+
+    fn flush(&mut self) -> bool {
+        self.0.flush().is_ok()
     }
 
     fn last_block(&self) -> u64 {

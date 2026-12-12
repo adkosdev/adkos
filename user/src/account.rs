@@ -1,6 +1,6 @@
 //! Calls to the users service over the `account` protocol, at its first level.
 
-pub use adkos_proto::account::*;
+pub use adkos_protocols::account::*;
 use adkos_wire::MAX_MESSAGE;
 
 use super::protocol;
