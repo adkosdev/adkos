@@ -84,7 +84,11 @@ request could run its own code on that machine.
   if a workflow names `secrets` in any form, sets no top-level permissions,
   writes `permissions` in a form it cannot read, or asks for a permission not
   listed there with its reason.
-- `contribution-gate` is the one that writes: it may comment on and close pull
+- `sources` may write releases: on each change of a lock file in `main` it
+  packs every crates.io package the lock files use and uploads the new ones
+  to the `sources-<year>` release (see [dependencies](dependencies.md#sources-archive)).
+  It only downloads; no crate's code runs there.
+- `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
   It does not use `pull_request_target`, which GitHub blocks by default in

@@ -1,0 +1,34 @@
+# Keeps a copy of every crates.io package the lock files use, outside git, as
+# assets of the `sources-<year>` releases, so any commit of main still builds
+# if crates.io withdraws a version. See docs/dependencies.md.
+#
+# It only downloads and packs: no crate's code runs here, which is why this
+# is the one workflow that may write (to releases).
+name: sources
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - fuzz/Cargo.lock
+      - loom/Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sources
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/archive-sources.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

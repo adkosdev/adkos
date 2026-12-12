@@ -41,6 +41,29 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Sources archive
+
+Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
+uses is kept outside git, so that any commit of `main` still builds if
+crates.io withdraws a version. On each change of a lock file in `main`, the
+`sources` workflow packs each package as `cargo vendor --versioned-dirs`
+unpacks it, checksums included, and uploads those not yet kept as
+`<name>-<version>.tar.gz` to the release `sources-<year>`. The checksums in
+`Cargo.lock` vouch for every byte, so the archive needs no signature of its own.
+
+To build from the archive instead of crates.io, unpack the packages a lock
+file names into one directory and point Cargo at it, then build with
+`--offline`:
+
+```toml
+# $CARGO_HOME/config.toml
+[source.crates-io]
+replace-with = "archive"
+
+[source.archive]
+directory = "/path/to/unpacked/packages"
+```
+
 ## Inventory
 
 Every part that does cryptography or parses untrusted input, and the other
