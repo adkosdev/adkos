@@ -6,8 +6,13 @@
 //! more change, after any number of block writes, so the journal is left
 //! half written, then flips bytes anywhere on the disk. The volume is then
 //! mounted, with its seal key when it was made sealed, every directory and
-//! file is read, and a file is created, written and removed. Nothing may
-//! panic.
+//! the start of every file is read, and a file is created, written and
+//! removed. Nothing may panic.
+//!
+//! Input: the low bit of byte 0 picks the sealed volume; bytes 1 and 2, little
+//! endian, are 0 for no cut or n to cut after n - 1 writes; each further four
+//! bytes are a 24-bit offset, taken modulo the disk size, and the mask that
+//! byte is XORed with.
 #![no_main]
 
 use std::sync::LazyLock;
@@ -18,6 +23,8 @@ use libfuzzer_sys::fuzz_target;
 const BLOCKS: u64 = 2048;
 const NAME_KEY: [u8; 16] = [0x17; 16];
 const SEAL: [u8; SEAL_KEY] = [0x5a; SEAL_KEY];
+/// The most paths [`walk`] looks up, so a directory cycle on a damaged
+/// volume cannot keep it going.
 const MAX_VISITS: usize = 256;
 
 /// A disk in memory. Once `writes_left` reaches 0, writes are lost but
@@ -66,7 +73,7 @@ fn populate(fs: &mut Fs<&mut Image>) -> Result<(), Error> {
         ("/docs/old/big", 20_000),
     ] {
         let inode = fs.create(path, Kind::File)?;
-        fs.write(inode, &vec![len as u8; len])?;
+        fs.write(inode, &vec![0xa5; len])?;
     }
     fs.create("/many", Kind::Directory)?;
     for index in 0..40 {
