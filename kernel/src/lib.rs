@@ -1780,6 +1780,13 @@ mod tests {
         /// When set, each look at the free frames finds one fewer.
         frames_lost: Option<std::cell::Cell<usize>>,
         spawned: usize,
+        /// Work spawned since the last yield, which the next yield runs on
+        /// threads of its own and waits for, so a yield is one tick of work.
+        pending: Vec<(Work, usize)>,
+        /// The fewest pieces of work of one yield already started when one
+        /// of them finished.
+        fewest_started: Option<usize>,
+        lock_cycles: Option<LockCycles>,
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
@@ -1906,15 +1913,35 @@ mod tests {
         }
 
         fn spawn(&mut self, work: Work) -> bool {
-            let cpu = self.spawned;
+            self.pending.push((work, self.spawned % 3));
             self.spawned = self.spawned.saturating_add(1);
-            std::thread::spawn(move || work(cpu % 3));
             true
         }
 
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let started = std::sync::Arc::new(AtomicUsize::new(0));
+            let threads: Vec<_> = self
+                .pending
+                .drain(..)
+                .map(|(work, cpu)| {
+                    let started = std::sync::Arc::clone(&started);
+                    std::thread::spawn(move || {
+                        started.fetch_add(1, Ordering::AcqRel);
+                        work(cpu);
+                        started.load(Ordering::Acquire)
+                    })
+                })
+                .collect();
+            for thread in threads {
+                let seen = thread.join().unwrap();
+                self.fewest_started =
+                    Some(self.fewest_started.map_or(seen, |fewest| fewest.min(seen)));
+            }
+        }
+
+        fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+            self.lock_cycles.take()
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {
@@ -2552,10 +2579,16 @@ mod tests {
             "input", "shell", "selftest", "files", "users", "net", "echo",
         ];
         let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
-        let boot = Boot {
+        let boot = bare_boot(command_line, keep(adkos_initrd::archive(&files)));
+        start_drivers(platform, &boot, mode).unwrap();
+    }
+
+    /// A boot with `command_line` and `initrd`, and nothing else known.
+    fn bare_boot<'a>(command_line: &'a str, initrd: &'static [u8]) -> Boot<'a> {
+        Boot {
             memory: &MEMORY,
             command_line,
-            initrd: keep(adkos_initrd::archive(&files)),
+            initrd,
             program_keys: &[],
             base_slot: 0,
             display: None,
@@ -2568,8 +2601,156 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+        }
+    }
+
+    #[test]
+    fn threads_run_together_until_every_online_cpu_took_part() {
+        let mut platform = FakePlatform::new();
+        assert_eq!(check_threads(&mut platform, 3, 20), Ok(3));
+        assert_eq!(
+            platform.spawned, THREADS,
+            "one round reaches all three CPUs"
+        );
+        assert_eq!(
+            platform.fewest_started,
+            Some(THREADS),
+            "none finished before all started"
+        );
+        let mut platform = FakePlatform::new();
+        assert_eq!(
+            check_threads(&mut platform, 3, 0),
+            Ok(3),
+            "a round within the timeout"
+        );
+        let mut platform = FakePlatform::new();
+        assert_eq!(check_threads(&mut platform, 4, 3), Ok(3));
+        assert_eq!(
+            platform.spawned,
+            4 * THREADS,
+            "rounds until past the timeout"
+        );
+    }
+
+    #[test]
+    fn a_hung_program_gets_the_whole_timeout_and_no_more() {
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Hung);
+        let timeout = 10;
+        assert!(matches!(
+            check_user(&mut platform, initrd(), timeout, 0),
+            Err(UserCheckError::TimedOut(PONG))
+        ));
+        assert_eq!(platform.ticks, timeout + 1);
+    }
+
+    #[test]
+    fn the_user_check_waits_ten_seconds_of_ticks() {
+        let ticks = |flaw| {
+            let mut platform = FakePlatform::new();
+            platform.user_flaw = flaw;
+            boot(&mut platform, SELFTEST_OPTION).unwrap();
+            platform.ticks
         };
-        start_drivers(platform, &boot, mode).unwrap();
+        let waited = ticks(Some(UserFlaw::Hung)) - ticks(None);
+        let deadline = u64::from(HARDWARE.timer_hz) * THREAD_CHECK_SECONDS;
+        assert!(waited > deadline, "{waited} ticks");
+    }
+
+    #[test]
+    fn the_boot_log_names_the_secure_boot_state() {
+        for (enabled, shown) in [(1, "on"), (0, "off"), (2, "unknown")] {
+            let mut platform = FakePlatform::new();
+            let boot = Boot {
+                secure_boot: Some(adkos_bootinfo::SecureBoot {
+                    enabled,
+                    setup_mode: 0,
+                }),
+                ..bare_boot("", initrd())
+            };
+            log_origin(&mut platform, &boot).unwrap();
+            let line = std::format!("adkos: secure-boot {shown}\n");
+            assert!(platform.console.ends_with(&line), "{enabled}");
+        }
+    }
+
+    #[test]
+    fn lock_cycles_are_logged_when_the_platform_times_them() {
+        let mut platform = FakePlatform::new();
+        log_lock_cycles(&mut platform, "stress").unwrap();
+        assert!(platform.console.is_empty());
+        platform.lock_cycles = Some(LockCycles::default());
+        log_lock_cycles(&mut platform, "stress").unwrap();
+        assert_eq!(
+            platform.console,
+            "adkos: lock cycles stress calls=0 wait=none hold=none\n"
+        );
+    }
+
+    #[test]
+    fn a_program_meets_its_expectation_only_with_the_exact_fault() {
+        let killed = |fault, code, address| UserRun {
+            code: 0x1000,
+            size: 0x2000,
+            outcome: Some(UserOutcome::Killed {
+                fault,
+                code,
+                address,
+            }),
+            ..UserRun::default()
+        };
+        let fault = Expected::Fault("page-fault", 5, Some(KERNEL_ADDRESS));
+        assert!(fault.matches(&killed("page-fault", 5, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("general-protection", 5, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("page-fault", 7, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("page-fault", 5, None)));
+        let write = Expected::CodeWrite;
+        let user_write = PAGE_FAULT_USER_WRITE;
+        assert!(write.matches(&killed("page-fault", user_write, Some(0x1800))));
+        assert!(!write.matches(&killed("general-protection", user_write, Some(0x1800))));
+        assert!(!write.matches(&killed("page-fault", PAGE_FAULT_USER_READ, Some(0x1800))));
+        assert!(!write.matches(&killed("page-fault", user_write, Some(0x3000))));
+    }
+
+    #[test]
+    fn drivers_are_named_by_class_then_by_their_process() {
+        let pci = |class| process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class,
+        };
+        assert_eq!(driver(BLOCK, &pci(NVME_CLASS)), "nvme");
+        assert_eq!(driver(BLOCK, &pci(AHCI_CLASS)), "ahci");
+        assert_eq!(driver(NET, &pci(0x0200)), "net");
+        assert_eq!(driver(USB, &pci(0x0c03)), "xhci");
+        assert_eq!(driver(BLOCK, &pci(0x0100)), "block");
+    }
+
+    #[test]
+    fn test_mode_sets_its_bit_above_a_driver_interrupt_count() {
+        assert_eq!(driver_argument(3, Mode::SelfTest), 3 + 256);
+        assert_eq!(driver_argument(3, Mode::Normal), 3);
+    }
+
+    #[test]
+    fn users_gets_the_tpm_and_the_staging_channel_only_in_normal_mode() {
+        let tpm = tpm::Tpm {
+            control: 0xfd21_0510,
+            interface: tpm::Interface::AcpiStart,
+            buffers: None,
+        };
+        for (mode, handles, files) in [(Mode::Normal, 8, true), (Mode::Install, 3, false)] {
+            let mut system = process::System::new();
+            for id in [USERS, SHELL] {
+                system.create(id, SERVICE);
+            }
+            let ends = users(&mut system, Some(tpm), mode);
+            let next = system.grant(USERS, process::Object::Console, process::Rights::READ);
+            assert_eq!((next, ends.is_some()), (Some(handles), files), "{mode:?}");
+        }
     }
 
     #[test]
