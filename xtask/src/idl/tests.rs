@@ -252,3 +252,27 @@ fn a_lane_lists_calls_without_handles() {
         "2:1: a lane needs at least one method"
     );
 }
+
+#[test]
+fn every_message_without_text_or_long_lists_gets_a_kani_proof() {
+    let source = wrap(
+        "struct Named { label: string<4>; }\nunion Either { @1 n: Named; @2 x: u8; }\n\
+         @1 go(x: u8, data: bytes<4>) -> (name: Named);\n\
+         @2 pick(e: Either) -> (all: vec<u16, 2>?);\n\
+         @3 event changed(label: string<4>);\n\
+         @4 event moved(at: u64);\n\
+         @5 many() -> (all: vec<u8, 5>);",
+    );
+    let (_, code, _) = compile(&source, "test", false).unwrap();
+    let proofs: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("fn "))
+        .filter_map(|line| line.strip_suffix("() {"))
+        .filter(|name| code.contains(&format!("#[kani::unwind(34)]\n    fn {name}()")))
+        .collect();
+    assert_eq!(
+        proofs,
+        ["go_request", "pick_response", "moved_event", "many_request"]
+    );
+    assert!(code.contains("wire::decodes_back!(GoRequest, 32);"));
+}

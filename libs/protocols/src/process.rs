@@ -303,3 +303,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn exited_event() {
+        wire::decodes_back!(ExitedEvent, 32);
+    }
+}
