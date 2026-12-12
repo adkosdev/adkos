@@ -183,6 +183,10 @@ impl UserAccess for Access<'_> {
         }
     }
 
+    fn idle_each(&mut self) -> Vec<u64> {
+        arch::idle_each().collect()
+    }
+
     fn clock(&mut self) -> u64 {
         crate::clock()
     }
