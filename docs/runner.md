@@ -79,8 +79,12 @@ request could run its own code on that machine.
 - **Settings → Actions → General** requires approval before running workflows
   from outside collaborators and from pull requests from forks.
 - The workflows only read the repository (`permissions: contents: read`), keep
-  no credentials in the checkout and use no secrets.
-- `contribution-gate` is the one exception: it may comment on and close pull
+  no credentials in the checkout and use no secrets. `ci-fast` may also read
+  issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
+  if a workflow names `secrets` in any form, sets no top-level permissions,
+  writes `permissions` in a form it cannot read, or asks for a permission not
+  listed there with its reason.
+- `contribution-gate` is the one that writes: it may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
   It does not use `pull_request_target`, which GitHub blocks by default in
