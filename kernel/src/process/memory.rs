@@ -31,6 +31,7 @@ impl System {
                     .ok_or(Error::NoMemory)
             }
             Object::Registers { base, size } => {
+                writable_result(call, physical)?;
                 self.charge(call, 0, tables_for(size.div_ceil(PAGE_BYTES)))?;
                 let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &size.to_le_bytes()) {
@@ -40,6 +41,7 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
+                writable_result(call, physical)?;
                 self.charge(call, pages, tables_for(pages).saturating_mul(2))?;
                 let mapped = call.user.map_memory(pages, self.device(call.id));
                 if mapped.is_ok() || mapped == Err(true) {
@@ -388,5 +390,15 @@ impl System {
         if let Some(process) = self.processes.get_mut(&id) {
             process.used = process.used.saturating_sub(pages);
         }
+    }
+}
+
+/// Fails before anything is charged or mapped when the caller's result word
+/// at `address` cannot be written, so a refused call leaves nothing behind.
+fn writable_result(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<(), Error> {
+    if call.user.write(address, &0_u64.to_le_bytes()) {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
     }
 }
