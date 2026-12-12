@@ -295,7 +295,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let mut events = Events::EMPTY;
+            let mut events = Events::borrow();
             let restart = {
                 let mut system = SYSTEM.lock();
                 let restart = system.restart(id, killed);
@@ -318,6 +318,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 );
                 continue;
             }
+            events = Events::borrow();
             let finished = {
                 let mut system = SYSTEM.lock();
                 let finished = system.finish(id, run);
@@ -619,6 +620,10 @@ struct Events {
     output: String,
 }
 
+/// How many entries, or output bytes, each of a CPU's lists keeps room for
+/// between calls, so that one large exit does not hold memory until reboot.
+const KEPT_EVENTS: usize = 256;
+
 static EVENTS: [SpinLock<Events>; MAX_CPUS] = [const { SpinLock::new(Events::EMPTY) }; MAX_CPUS];
 
 impl Events {
@@ -629,8 +634,9 @@ impl Events {
     };
 
     /// This CPU's lists, empty, taken out of [`EVENTS`] until
-    /// [`Self::apply`] gives them back; the caller keeps interrupts off in
-    /// between, so it stays on this CPU.
+    /// [`Self::apply`] gives them back. The slot only ever holds empty
+    /// lists, so a borrow that finds it taken, or a give-back on another
+    /// CPU, only loses room, never an event.
     fn borrow() -> Self {
         EVENTS.get(arch::cpu()).map_or(Self::EMPTY, |events| {
             core::mem::replace(&mut *events.lock(), Self::EMPTY)
@@ -659,6 +665,9 @@ impl Events {
             let _ = Serial::attach().write_str(&self.output);
             self.output.clear();
         }
+        self.wakes.shrink_to(KEPT_EVENTS);
+        self.freed.shrink_to(KEPT_EVENTS);
+        self.output.shrink_to(KEPT_EVENTS);
         if let Some(events) = EVENTS.get(arch::cpu()) {
             *events.lock() = core::mem::replace(self, Self::EMPTY);
         }

@@ -165,6 +165,7 @@ const fn queue_word(base: u64, word: u64) -> u64 {
 }
 
 fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Option<[u64; N]> {
+    const { assert!(N <= 8) };
     let mut bytes = [0; 64];
     let bytes = bytes.get_mut(..size_of::<[u64; N]>())?;
     if !user.read_into(address, bytes) {
