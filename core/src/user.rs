@@ -34,30 +34,30 @@ pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
 }
 
 /// Where a timed call stood when it asked for [`SYSTEM`]: its CPU, the
-/// cycle counter and the heap allocations made on that CPU.
+/// heap allocations made on that CPU and the cycle counter. Interrupts stay
+/// off from here until [`CallStart::count`], so the call stays on its CPU
+/// and only it allocates there.
 struct CallStart {
     cpu: usize,
-    asked: u64,
     allocations: u64,
+    asked: u64,
 }
 
 impl CallStart {
     fn now() -> Self {
         let cpu = arch::cpu();
+        let allocations = crate::heap::allocations(cpu);
         Self {
             cpu,
+            allocations,
             asked: arch::timestamp(),
-            allocations: crate::heap::allocations(cpu),
         }
     }
 
     /// Adds the call, which got the lock at `got` and let it go at
     /// `released`, in cycles, with the allocations made on its CPU since
-    /// it started; one that ended on another CPU is left out.
+    /// it started.
     fn count(self, got: u64, released: u64) {
-        if arch::cpu() != self.cpu {
-            return;
-        }
         let allocations = crate::heap::allocations(self.cpu).wrapping_sub(self.allocations);
         LOCK_TIMES.count(
             got.wrapping_sub(self.asked),

@@ -37,6 +37,16 @@ fn drain(memory: u64, console: u64) -> u64 {
     0
 }
 
+/// Says how many times `pong` entered the kernel, on average, for each of
+/// the `answers` timed pings it answered; true if it said nothing.
+fn say_entries(console: u64, entries: u64, answers: u64) -> bool {
+    if answers == 0 {
+        return true;
+    }
+    let line = format!("pong entries={}", measure::average(entries, answers));
+    write(console, line.as_bytes()).is_ok()
+}
+
 /// Answers the first message, which must be `hello`, with the level to use.
 fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
     let (header, body, None) = protocol::wait_message(CHANNEL, buffer).ok()? else {
@@ -83,7 +93,7 @@ fn next<'a>(
     Some((header, request))
 }
 
-fn main(_: u64) -> u64 {
+fn main(timed: u64) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let Some(level) = hello(&mut buffer) else {
         return 9;
@@ -103,8 +113,8 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     let mut rounds = 0;
-    let first_entry = kernel_entries();
-    let mut answered_at = first_entry;
+    let mut timed_from = 0_u64;
+    let mut answered_at = 0_u64;
     loop {
         let (header, round) = match next(&mut buffer, &mut [0], level) {
             Some((header, Request::Ping(ping))) => (header, ping.round),
@@ -116,9 +126,8 @@ fn main(_: u64) -> u64 {
                     ..
                 }),
             )) if rounds >= ROUNDS => {
-                let entries = answered_at.saturating_sub(first_entry);
-                let line = format!("pong entries={}", measure::average(entries, rounds));
-                if write(console, line.as_bytes()).is_err() {
+                let entries = answered_at.saturating_sub(timed_from);
+                if timed > 0 && !say_entries(console, entries, rounds.saturating_sub(ROUNDS)) {
                     return 10;
                 }
                 return drain(memory, console);
@@ -143,5 +152,8 @@ fn main(_: u64) -> u64 {
             return 4;
         }
         answered_at = kernel_entries();
+        if rounds == ROUNDS {
+            timed_from = answered_at;
+        }
     }
 }

@@ -1343,9 +1343,10 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
-        && field("timing", "ipc-ping-entries").is_some_and(|entries| entries.contains('.'))
-        && field("timing", "ipc-pong-entries").is_some_and(|entries| entries.contains('.'))
+        && field("timing", "ipc-ping-entries").is_some_and(entered)
+        && field("timing", "ipc-pong-entries").is_some_and(entered)
         && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
+        && field("timing", "stress-allocations").is_some_and(ten_repetitions)
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
@@ -1359,6 +1360,11 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
+}
+
+/// Whether an average count of kernel entries shows at least one entry.
+fn entered(entries: &str) -> bool {
+    entries.contains('.') && entries != "0.00"
 }
 
 /// Whether a timing shows the spread of ten repetitions.

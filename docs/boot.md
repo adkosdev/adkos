@@ -519,11 +519,13 @@ it again when it wakes) and how the cycles each time waited for and held
 it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
-allocations each call made, from asking for the lock to returning, on its
-CPU (`user-mode-allocations`, `stress-allocations`; a call that ends on
-another CPU than it started on is left out). The kernel counts these only
-in a `selftest` boot, and keeps the figures of the first 1,024 calls of
-each check. It then gives what `selftest` measures with
+allocations each call made, from asking for the lock until its wakes and
+output are done, with interrupts off so that only the call allocates on
+its CPU (`user-mode-allocations`, `stress-allocations`). The kernel counts
+these only in a `selftest` boot, and keeps the figures of the first 1,024
+calls of each check; counting adds a counter read and an atomic increment
+to each kernel allocation in that boot, so these timings are only compared
+between versions that both count. It then gives what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
@@ -543,8 +545,9 @@ share of tries that took more than twice their median (each time at most
 time 1,000 more round trips through their channel, each an encoded `echo`
 request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
 with how many times it entered the kernel for each round trip on average
-(`ipc-ping-entries`, such as `2.00`); `pong` says the same for each ping it
-answered as `pong entries=...` (`ipc-pong-entries`), so a round trip
+(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+the same for each timed ping it answered as `pong entries=...`
+(`ipc-pong-entries`), so a round trip
 enters the kernel their sum of times. These are the only program lines
 `[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
 figures compare versions on one machine, and are rough on a CPU without

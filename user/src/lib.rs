@@ -52,7 +52,8 @@ static PLACED: AtomicBool = AtomicBool::new(false);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
 
 /// How many times this process entered the kernel through a system call,
-/// which test mode's measurements read.
+/// which test mode's measurements read. A process has one thread, so the
+/// count is kept without a locked instruction.
 #[must_use]
 pub fn kernel_entries() -> u64 {
     ENTRIES.load(Ordering::Relaxed)
@@ -60,7 +61,10 @@ pub fn kernel_entries() -> u64 {
 
 /// Enters the kernel with system call `number`, counting the entry.
 fn enter(number: u64, arguments: [u64; 4]) -> u64 {
-    ENTRIES.fetch_add(1, Ordering::Relaxed);
+    ENTRIES.store(
+        ENTRIES.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
     arch::enter(number, arguments)
 }
 

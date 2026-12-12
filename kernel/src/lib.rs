@@ -1553,7 +1553,11 @@ fn check_user(
         system.set_testing(true);
     });
     let processes = PROCESSES.map(|(id, name, argument, expected)| {
-        let argument = if id == PING { timed } else { argument };
+        let argument = if id == PING || id == PONG {
+            timed
+        } else {
+            argument
+        };
         (id, name, argument, expected)
     });
     let runs = run_user(platform, &processes, images, timeout)?;
