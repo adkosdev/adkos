@@ -43,6 +43,9 @@ dependency-criteria = { crabgrind = [], hax-lib = [] }
 [policy."libcrux-sha3:0.0.12"]
 dependency-criteria = { hax-lib = [] }
 
+[policy.xtask]
+criteria = "safe-to-run"
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-run"

@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod outdated;
 mod power_cuts;
 mod qemu;
 mod report;
@@ -55,6 +56,9 @@ commands:
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
              exemption in supply-chain/ (needs cargo-vet and the network)
+  outdated   fail if a crates.io crate the system uses as a normal dependency
+             has had a newer stable release for more than 30 days (needs curl and the
+             network; weekly)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -133,6 +137,7 @@ fn execute(args: &[String]) -> Result {
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
         Some("vet") => vet(),
+        Some("outdated") => outdated::check(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
