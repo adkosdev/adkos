@@ -419,9 +419,9 @@ physical ones, and behind an IOMMU without interrupt remapping; and every
 device of a group the hardware cannot split is isolated, each in a domain of
 its own, though they may reach each other without the IOMMU, unless a bridge
 alias of it already belongs to another device's domain. Each device that
-gets DMA only through this is logged as `adkos: dma only in test mode for
-<bus>:<device>.<function>`, so the report shows what a normal boot would
-refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
+gets DMA only through this is logged as the record `adkos: dma
+only-in-test-mode=<bus>:<device>.<function>`, so the report shows what a
+normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
@@ -468,10 +468,15 @@ them, never from a line a program wrote. `[checks]` gives each check as
 [minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
 (`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
-turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
-the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
-`adkos: tpm` lines, and whether the TPM answered that the firmware started
-it. These are settings the kernel reports, not proof that they protect:
+turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
+from the kernel's records and whether the TPM answered that the firmware
+started it. A record (`adkos_report::records`) is a kernel line that the
+kernel writes and the report reads through the same type, so rewording it
+changes both sides: `adkos: iommu`, `adkos: interrupt remapping` and
+`adkos: dma only-in-test-mode`, read by field name and only in a log
+holding `adkos: records version=1`, which the kernel writes as soon as it
+keeps the log and before any record. A log without that version has no
+records, and the verdict then counts the IOMMU as not started. These are settings the kernel reports, not proof that they protect:
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode

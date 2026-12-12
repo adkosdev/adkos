@@ -2,8 +2,10 @@
 //! base offers for those it did not drive.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+
+use crate::records::{self, DmaOnlyInTestMode};
 
 /// A PCI function as the kernel's log lines describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,20 +174,21 @@ pub fn devices(log: &str) -> Vec<Device<'_>> {
             device.off = isolated.is_none();
             device.isolated = isolated;
         }
-        for (prefix, dma) in [
-            ("adkos: dma only in test mode for ", "test-only"),
-            ("adkos: dma refused for ", "refused"),
-        ] {
-            let address = line.strip_prefix(prefix);
-            if let Some(device) = found
-                .iter_mut()
-                .find(|device| Some(device.address) == address)
-            {
-                device.dma = Some(dma);
-            }
+        if let Some(address) = line.strip_prefix("adkos: dma refused for ") {
+            mark_dma(&mut found, address, "refused");
         }
     }
+    for record in records::all::<DmaOnlyInTestMode>(log) {
+        mark_dma(&mut found, &record.device.to_string(), "test-only");
+    }
     found
+}
+
+/// Gives the device at `address`, if listed, its `dma`.
+fn mark_dma(found: &mut [Device<'_>], address: &str, dma: &'static str) {
+    if let Some(device) = found.iter_mut().find(|device| device.address == address) {
+        device.dma = Some(dma);
+    }
 }
 
 /// The device an `adkos: pci <address> <ids> class=<class>` line lists.
