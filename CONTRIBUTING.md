@@ -36,7 +36,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   and no needless tricks. Comments only for documentation (`///`, `//!`) and
   `// SAFETY:`.
 - `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
-- Tests for every change. A new parser of untrusted input brings its fuzz
+- Tests for every change. All new code that reads outside input or writes to
+  disk lands with an automatic attack, named in its row of
+  `xtask/src/attack_map.rs`: the fuzz target and the power-cut test are
+  written with the first line of the piece. A new parser of untrusted input brings its fuzz
   target in `fuzz/fuzz_targets/` and some seeds in `fuzz/seeds/<target>/`;
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.

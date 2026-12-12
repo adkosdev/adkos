@@ -103,7 +103,7 @@ pub fn check(workspace: &Path) -> Result {
 }
 
 /// The names in backticks in the first paragraph of the formats section.
-fn listed_formats(naming: &str) -> Vec<&str> {
+pub(crate) fn listed_formats(naming: &str) -> Vec<&str> {
     let Some((_, section)) = naming.split_once(SECTION) else {
         return Vec::new();
     };
