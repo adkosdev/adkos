@@ -907,9 +907,13 @@ mod tests {
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
         for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
-            let kinds = ["pub enum Request", "pub enum Event", "pub fn reply_again"];
-            for (index, kind) in kinds.iter().enumerate() {
-                let defined = [" ", "<", "("]
+            let kinds: [(&str, &[&str]); 3] = [
+                ("pub enum Request", &[" ", "<"]),
+                ("pub enum Event", &[" ", "<"]),
+                ("pub fn reply_again", &["("]),
+            ];
+            for (index, (kind, endings)) in kinds.iter().enumerate() {
+                let defined = endings
                     .iter()
                     .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));

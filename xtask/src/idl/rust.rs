@@ -610,18 +610,21 @@ impl Writer<'_> {
     /// names and encodes what was decoded again, so the reply decoders meet
     /// the same hostile bytes as the request decoders.
     fn reply_again(&mut self, calls: &[&Method]) {
-        let replied: Vec<&&Method> = calls
-            .iter()
-            .filter(|method| method.reply.is_some())
-            .collect();
-        if replied.is_empty() {
+        if !calls.iter().any(|method| method.reply.is_some()) {
             return;
         }
+        self.out.push_str(
+            "/// Decodes `body` as the reply to the call `header` names and encodes the\n\
+             /// value or error code again into `bytes` and `sent`; `None` when\n\
+             /// `body` is no such reply. Fuzz targets check that the second encoding\n\
+             /// is the first.\n\
+             #[cfg(feature = \"arbitrary\")]\n",
+        );
         let _ = writeln!(
             self.out,
-            "/// Decodes `body` as the reply to the call `header` names and encodes the\n/// value or error code again into `bytes` and `handles`; `None` when\n/// `body` is no such reply. Fuzz targets check that the second encoding\n/// is the first.\n#[cfg(feature = \"arbitrary\")]\npub fn reply_again(header: &wire::Header, body: &[u8], handles: &[u64], level: u32, bytes: &mut [u8], sent: &mut [u64]) -> Option<Result<(usize, usize), wire::Error>> {{\n    match header.method {{"
+            "pub fn reply_again(header: &wire::Header, body: &[u8], handles: &[u64], level: u32, bytes: &mut [u8], sent: &mut [u64]) -> Option<Result<(usize, usize), wire::Error>> {{\n    match header.method {{"
         );
-        for method in replied {
+        for method in calls.iter().filter(|method| method.reply.is_some()) {
             let guard = self
                 .later(method.since)
                 .map(|level| format!(" if level >= {level}"))

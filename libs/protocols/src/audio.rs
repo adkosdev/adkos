@@ -643,7 +643,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 }
 
 /// Decodes `body` as the reply to the call `header` names and encodes the
-/// value or error code again into `bytes` and `handles`; `None` when
+/// value or error code again into `bytes` and `sent`; `None` when
 /// `body` is no such reply. Fuzz targets check that the second encoding
 /// is the first.
 #[cfg(feature = "arbitrary")]
