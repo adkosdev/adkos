@@ -67,6 +67,12 @@ report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
 
+`cflite` builds the fuzz targets each week the way OSS-Fuzz does, in the
+image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
+nightly, each target starting from its seeds and saved regressions), and runs
+OSS-Fuzz's bad build checks, so those files are ready the day the project
+applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
+
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the
 Actions tab the morning after a change.
