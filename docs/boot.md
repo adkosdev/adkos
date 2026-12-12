@@ -884,6 +884,13 @@ kernel stack of the next thread on every switch.
   vendor and no `IA32_ARCH_CAPABILITIES` to run it. Against
   Spectre v1, call numbers and handle indices from user mode are masked to
   their bound without a branch before they select code or a table entry.
+  The kernel is built with `-C jump-tables=no`, so a `match` on such a
+  number compiles to compares and direct branches, never to an indirect
+  jump through a table that a program's value indexes and that would let
+  it steer the CPU's indirect branch predictor from the kernel (Training
+  Solo); every xtask build of the kernel reads its machine code and fails
+  if any function outside four of the precompiled `core` jumps through a
+  table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
