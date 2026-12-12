@@ -183,16 +183,6 @@ fn hub_descriptors_and_port_speeds_are_read() {
 }
 
 #[test]
-fn scratchpad_count_puts_the_high_bits_above_the_low_ones() {
-    assert_eq!(scratchpad_pages(0), 0);
-    assert_eq!(scratchpad_pages(2 << 27), 2);
-    assert_eq!(scratchpad_pages(1 << 21), 32);
-    assert_eq!(scratchpad_pages(1 << 21 | 4 << 27), 36);
-    assert_eq!(scratchpad_pages(u32::MAX), 1023);
-    assert_eq!(scratchpad_pages(!(0x1f << 21 | 0x1f << 27)), 0);
-}
-
-#[test]
 fn names_each_interface_class_within_the_total_length() {
     assert_eq!(interface_class(&QEMU_KEYBOARD, 0), Some([3, 1, 1]));
     assert_eq!(interface_class(&QEMU_KEYBOARD, 1), None);

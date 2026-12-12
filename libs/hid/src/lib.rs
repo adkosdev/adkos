@@ -1,6 +1,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod xhci;
+
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
@@ -356,13 +358,6 @@ pub const fn speed_name(speed: u32) -> &'static str {
         5 => "super-plus",
         _ => "other",
     }
-}
-
-/// The scratchpad pages an xHCI controller asks for, from its HCSPARAMS2
-/// register: Max Scratchpad Buffers Hi (bits 25:21) above Lo (bits 31:27).
-#[must_use]
-pub const fn scratchpad_pages(parameters: u32) -> usize {
-    ((parameters >> 21 & 0x1f) << 5 | parameters >> 27) as usize
 }
 
 #[cfg(test)]

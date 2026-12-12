@@ -14,8 +14,7 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, interface_class, port_speed, pressed, read_command, scratchpad_pages, speed_name,
-    write_command,
+    hub_ports, interface_class, port_speed, pressed, read_command, speed_name, write_command, xhci,
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -85,7 +84,6 @@ const CHANGES: u32 = 0x7f << 17;
 const LEGACY: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
-const WIDE_CONTEXTS: u32 = 1 << 2;
 const PAGE: usize = 4096;
 const SLOTS_AT: usize = 0;
 const COMMANDS_AT: usize = PAGE;
@@ -420,12 +418,13 @@ fn deadline(milliseconds: u64) -> u64 {
 impl Controller {
     fn open(interrupts: bool, test_mode: bool) -> Result<Self, Failure> {
         let mut registers = Registers::map(REGISTERS).step("registers")?;
-        let operational = (registers.read(0) & 0xff) as usize;
+        let first = registers.read(0);
+        let operational = xhci::operational_offset(first);
         let structure = registers.read(STRUCTURE);
         let features = registers.read(FEATURES);
-        let scratch = scratchpad_pages(registers.read(SCRATCHPADS));
-        let version = registers.read(0) >> 16;
-        let extended = ((features >> 16) as usize).saturating_mul(4);
+        let scratch = xhci::scratchpad_pages(registers.read(SCRATCHPADS));
+        let version = xhci::interface_version(first);
+        let extended = xhci::extended_capabilities_offset(features);
         if extended != 0 {
             take_ownership(&mut registers, extended).step("firmware handoff")?;
         }
@@ -434,14 +433,10 @@ impl Controller {
         let buffers = scratchpad(scratch, sizes).step("scratchpad")?;
         let mut controller = Self {
             operational,
-            runtime: (registers.read(RUNTIME) & !0x1f) as usize,
-            doorbells: (registers.read(DOORBELLS) & !0x3) as usize,
-            stride: if features & WIDE_CONTEXTS == 0 {
-                32
-            } else {
-                64
-            },
-            ports: (structure >> 24) as usize,
+            runtime: xhci::runtime_offset(registers.read(RUNTIME)),
+            doorbells: xhci::doorbell_offset(registers.read(DOORBELLS)),
+            stride: xhci::context_size(features),
+            ports: xhci::root_ports(structure),
             registers,
             memory,
             scratch: Vec::new(),
@@ -459,7 +454,7 @@ impl Controller {
             controller.prove_blocked_dma();
         }
         controller
-            .start((structure & 0xff).min(MAX_DEVICES), &buffers)
+            .start(xhci::device_slots(structure).min(MAX_DEVICES), &buffers)
             .step("controller start")?;
         controller.scratch = buffers;
         Ok(controller)
