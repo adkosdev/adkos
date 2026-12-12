@@ -290,10 +290,11 @@ impl System {
         if used.saturating_add(tables) > process.budget
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
-            call.user.audit(format_args!(
-                "process {} exceeded its memory budget",
-                call.id
-            ));
+            let id = call.id;
+            self.audit(
+                call,
+                format_args!("process {id} exceeded its memory budget"),
+            );
             return Err(Error::NoMemory);
         }
         process.used = used;

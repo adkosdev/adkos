@@ -86,10 +86,11 @@ impl System {
             .program_keys
             .is_some_and(|keys| keys.accepts(adkos_keys::PROGRAMS, &message, signature));
         if !signed {
-            call.user.audit(format_args!(
-                "process {} loaded an unsigned program",
-                call.id
-            ));
+            let id = call.id;
+            self.audit(
+                call,
+                format_args!("process {id} loaded an unsigned program"),
+            );
             return Err(Error::AccessDenied);
         }
         self.launch(call, Image::Loaded(Arc::from(image)), options)
@@ -141,8 +142,8 @@ impl System {
             || quota.messages > caller.messages
             || quota.programs >= caller.programs
         {
-            call.user
-                .audit(format_args!("process {} exceeded its quota", call.id));
+            let id = call.id;
+            self.audit(call, format_args!("process {id} exceeded its quota"));
             return Err(Error::NoMemory);
         }
         Ok(quota)

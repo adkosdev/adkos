@@ -1,0 +1,66 @@
+//! A process cannot flood the kernel's console and log with audit lines:
+//! each process writes at most `MAX_AUDIT_LINES` at once, regains one every
+//! `AUDIT_REFILL` milliseconds, and the lines it loses are counted.
+
+use super::*;
+
+fn bad_send(system: &mut System, user: &mut User, id: u32) -> u64 {
+    call(
+        system,
+        user,
+        id,
+        call::SEND,
+        [u64::from(u32::MAX), 0x2000, 1, NO_HANDLE],
+    )
+}
+
+#[test]
+fn ten_times_the_audit_burst_writes_only_the_burst() {
+    let (mut system, mut user) = system();
+    for _ in 0..MAX_AUDIT_LINES * 10 {
+        assert_eq!(bad_send(&mut system, &mut user, A), Error::BadHandle.code());
+    }
+    assert_eq!(user.audit.len() as u64, MAX_AUDIT_LINES);
+}
+
+#[test]
+fn a_flooding_process_leaves_another_its_audit_lines() {
+    let (mut system, mut user) = connected();
+    for _ in 0..1_000_000 {
+        bad_send(&mut system, &mut user, A);
+    }
+    bad_send(&mut system, &mut user, B);
+    assert_eq!(user.audit.len() as u64, MAX_AUDIT_LINES + 1);
+    assert!(
+        user.audit
+            .last()
+            .unwrap()
+            .starts_with("process 8 used bad handle")
+    );
+}
+
+#[test]
+fn lost_audit_lines_are_counted_once_the_budget_refills() {
+    let (mut system, mut user) = system();
+    for _ in 0..MAX_AUDIT_LINES + 5 {
+        bad_send(&mut system, &mut user, A);
+    }
+    user.now = user.now.saturating_add(AUDIT_REFILL);
+    bad_send(&mut system, &mut user, A);
+    let written = &user.audit[usize::try_from(MAX_AUDIT_LINES).unwrap()..];
+    assert_eq!(written[0], "process 7 lost 5 audit lines");
+    assert!(written[1].starts_with("process 7 used bad handle"));
+    assert_eq!(written.len(), 2);
+}
+
+#[test]
+fn an_absurd_clock_never_overflows_the_budget() {
+    let (mut system, mut user) = system();
+    for now in [0, u64::MAX, 0, u64::MAX / 2, u64::MAX] {
+        user.now = now;
+        for _ in 0..MAX_AUDIT_LINES * 10 {
+            bad_send(&mut system, &mut user, A);
+        }
+    }
+    assert!(user.audit.len() as u64 <= MAX_AUDIT_LINES * 10);
+}

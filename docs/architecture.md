@@ -82,7 +82,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Each boundary is a small, typed and verifiable interface: `core` exposes the `Platform` trait to `kernel`, `kernel` exposes versioned system calls on handles to user space. Nothing crosses a level except through these interfaces.
 - Operations that commute are specified so they can be served without shared state: an interface never promises an order or a choice nobody needs, such as the lowest free handle or a global counter, because any operations that commute have an implementation that scales across cores ([the scalable commutativity rule](https://people.csail.mit.edu/nickolai/papers/clements-sc.pdf)). New system calls and IDL protocols are reviewed against it.
 - Interfaces between services are versioned: every IPC protocol carries a version, and a service states which versions it speaks, so components can be updated independently.
-- Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process.
+- Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process. A process makes the kernel write at most 16 audit lines at once and regains one every 100 ms; the next line it writes says how many it lost, so refused calls in a loop cannot flood the console or the log.
 
 ## Architectures and boot
 

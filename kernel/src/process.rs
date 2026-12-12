@@ -5,6 +5,7 @@
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt;
 
 use adkos_abi::process::{Launch, Start};
@@ -65,6 +66,12 @@ const LAUNCH_SHARE: u64 = 4;
 /// sender's message quota, the sender's other channels keep working, and a
 /// sender that floods an end shared with others leaves them their own room.
 const CHANNEL_DEPTH: usize = 16;
+/// The most audit lines one process makes the kernel write at once, so
+/// that refused calls in a loop cannot flood the console and the log. It
+/// regains one line every `AUDIT_REFILL` milliseconds, and the lines it
+/// loses meanwhile are counted in the next one written.
+const MAX_AUDIT_LINES: u64 = 16;
+const AUDIT_REFILL: u64 = 100;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
@@ -355,6 +362,35 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+    audits: Cell<AuditBudget>,
+}
+
+/// The audit lines a process has spent of `MAX_AUDIT_LINES`, since when,
+/// and how many it lost for want of budget.
+#[derive(Debug, Default, Clone, Copy)]
+struct AuditBudget {
+    spent: u64,
+    since: u64,
+    lost: u64,
+}
+
+impl AuditBudget {
+    /// Spends one line at `now` if the budget has one; otherwise counts it
+    /// as lost.
+    fn spend(&mut self, now: u64) -> bool {
+        self.since = self.since.min(now);
+        let regained = now.saturating_sub(self.since) / AUDIT_REFILL;
+        if regained > 0 {
+            self.spent = self.spent.saturating_sub(regained);
+            self.since = now;
+        }
+        if self.spent >= MAX_AUDIT_LINES {
+            self.lost = self.lost.saturating_add(1);
+            return false;
+        }
+        self.spent = self.spent.saturating_add(1);
+        true
+    }
 }
 
 impl Process {
@@ -511,6 +547,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
+                audits: Cell::default(),
             },
         );
         true
@@ -746,15 +783,37 @@ impl System {
             .ok_or(Error::BadHandle)
             .and_then(|process| process.handles.check(handle, needed));
         match checked {
-            Err(Error::AccessDenied) => call.user.audit(format_args!(
-                "process {id} denied {operation} on handle {handle}"
-            )),
-            Err(_) => call.user.audit(format_args!(
-                "process {id} used bad handle {handle} to {operation}"
-            )),
+            Err(Error::AccessDenied) => self.audit(
+                call,
+                format_args!("process {id} denied {operation} on handle {handle}"),
+            ),
+            Err(_) => self.audit(
+                call,
+                format_args!("process {id} used bad handle {handle} to {operation}"),
+            ),
             Ok(_) => {}
         }
         checked
+    }
+
+    /// Writes an audit line `event` that the calling process caused, within
+    /// its budget of `MAX_AUDIT_LINES`; the first line after some were lost
+    /// says how many.
+    fn audit(&self, call: &mut Call<'_, impl UserAccess>, event: fmt::Arguments<'_>) {
+        let Some(process) = self.processes.get(&call.id) else {
+            return call.user.audit(event);
+        };
+        let mut budget = process.audits.get();
+        if budget.spend(call.user.clock()) {
+            if budget.lost > 0 {
+                let (id, lost) = (call.id, budget.lost);
+                call.user
+                    .audit(format_args!("process {id} lost {lost} audit lines"));
+                budget.lost = 0;
+            }
+            call.user.audit(event);
+        }
+        process.audits.set(budget);
     }
 
     /// Writes `len` bytes at `address` to the console, or with an `offset`
@@ -795,8 +854,10 @@ impl System {
         let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
             let id = call.id;
-            call.user
-                .audit(format_args!("process {id} denied widening handle {handle}"));
+            self.audit(
+                call,
+                format_args!("process {id} denied widening handle {handle}"),
+            );
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
