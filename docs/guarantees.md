@@ -450,12 +450,17 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
-- A firmware memory map with overlapping, repeated or touching descriptors
-  never makes reserved or loader memory free: the kernel's map has no
-  overlaps, and its frame allocator never hands out a frame twice, below
-  1 MiB, inside its own free map or in memory any descriptor reserves:
+- A firmware memory map with overlapping, repeated, touching or unaligned
+  descriptors, or ones that run past the end of the address space, never
+  makes reserved or loader memory free: the kernel's map has no overlaps and
+  leaves none of the kernel's own pages free or reclaimable, and its frame
+  allocator never hands out a frame twice, below 1 MiB, inside its own free
+  map or in memory any descriptor reserves:
   `libs/bootinfo/src/lib.rs::overlapping_regions_give_the_shared_pages_to_the_one_that_is_not_free`,
   `libs/bootinfo/src/lib.rs::the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages`,
+  `libs/bootinfo/src/lib.rs::kernel_pages_the_firmware_also_calls_acpi_reclaimable_stay_the_kernels`,
+  `libs/bootinfo/src/lib.rs::unaligned_regions_round_so_that_usable_memory_never_grows`,
+  `libs/bootinfo/src/lib.rs::regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page`,
   `fuzz boot_handoff`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,

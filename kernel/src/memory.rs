@@ -227,11 +227,20 @@ fn words_for(regions: &[MemoryRegion]) -> u64 {
     (end / PAGE_SIZE).div_ceil(BITS)
 }
 
+/// The whole pages of each usable region, from 1 MiB: the loader already
+/// rounds them, and a part page never holds the free map or a frame.
 fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
     regions
         .iter()
         .filter(|region| region.kind == MemoryKind::Usable)
-        .map(|region| region.start.max(LOW_MEMORY)..region.end())
+        .map(|region| {
+            let start = region
+                .start
+                .max(LOW_MEMORY)
+                .checked_next_multiple_of(PAGE_SIZE);
+            let end = region.end();
+            start.unwrap_or(end)..end.saturating_sub(end % PAGE_SIZE)
+        })
         .filter(|range| range.start < range.end)
 }
 

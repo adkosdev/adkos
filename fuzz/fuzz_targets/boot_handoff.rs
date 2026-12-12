@@ -1,18 +1,21 @@
 //! A hostile firmware memory map, as the loader hands it to the kernel: any
-//! number of descriptors of any kind, which may overlap, touch, repeat or
-//! run past the end of memory, and any pages the loader keeps for the
-//! kernel. The loader turns it into the kernel's map (`kernel_map`), and the
-//! kernel builds its frame allocator from that and hands frames out and
-//! takes them back. Nothing may panic, the kernel's map must be sorted,
-//! merged and without overlaps, the free map must lie in free memory, and no frame may be handed out twice, below 1 MiB, inside the
+//! number of descriptors of any kind, which may overlap, touch or repeat,
+//! and any pages the loader keeps for the kernel, which the firmware lists
+//! as loader memory like every page the loader allocates. The loader turns
+//! it into the kernel's map (`kernel_map`), and the kernel builds its frame
+//! allocator from that and hands frames out and takes them back. Nothing may
+//! panic; the kernel's map must be sorted, merged and without overlaps, and
+//! leave no kept page free or reclaimable; the free map must lie in free
+//! memory; and no frame may be handed out twice, below 1 MiB, inside the
 //! allocator's own free map or inside memory that any descriptor says is not
-//! free. The kept pages are the loader's, so the firmware lists them as
-//! loader memory, which is never free either.
+//! free.
 //!
 //! The input is a header byte (the number of descriptors), then 6 bytes per
-//! descriptor (start page as 3 bytes, page count as 2 bytes, kind), then 5
-//! bytes per kept range (start page as 3 bytes, page count as 2 bytes) up to
-//! a zero count, then one byte per allocator step.
+//! descriptor (start page as 3 bytes, page count as 2 bytes, then a byte
+//! whose low 3 bits give the kind and whose others how many 128-byte steps
+//! the start lies past its page), then 5 bytes per kept range (start page as
+//! 3 bytes, page count as 2 bytes) up to a zero count, then one byte per
+//! allocator step.
 #![no_main]
 
 use std::collections::BTreeSet;
@@ -46,18 +49,15 @@ fn take<const N: usize>(data: &mut &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(wide))
 }
 
-fn pages(start: u64, count: u64) -> Range<u64> {
-    start * PAGE_SIZE..(start + count) * PAGE_SIZE
-}
-
-/// The firmware's descriptors and the kept ranges, as page ranges.
+/// The firmware's descriptors, which list each kept range as loader memory,
+/// and the kept ranges as `(start address, pages)`.
 fn read_maps(data: &mut &[u8]) -> Option<(Vec<MemoryRegion>, Vec<(u64, u64)>)> {
     let count = take::<1>(data)?;
     let mut firmware = Vec::new();
     for _ in 0..count {
         let (start, pages, kind) = (take::<3>(data)?, take::<2>(data)?, take::<1>(data)?);
         firmware.push(MemoryRegion {
-            start: start * PAGE_SIZE,
+            start: start * PAGE_SIZE + (kind >> 3) * 128,
             pages,
             kind: KINDS[kind as usize % KINDS.len()],
         });
@@ -67,6 +67,12 @@ fn read_maps(data: &mut &[u8]) -> Option<(Vec<MemoryRegion>, Vec<(u64, u64)>)> {
         if pages == 0 {
             break;
         }
+        let start = start * PAGE_SIZE;
+        firmware.push(MemoryRegion {
+            start,
+            pages,
+            kind: MemoryKind::Bootloader,
+        });
         kept.push((start, pages));
     }
     Some((firmware, kept))
@@ -86,18 +92,39 @@ fn check_sorted_apart_and_merged(map: &[MemoryRegion]) {
     assert!(map.iter().all(|region| region.pages > 0));
 }
 
+/// The kernel's pages are never free, nor memory the kernel may reclaim.
+fn check_kept(map: &[MemoryRegion], kept: &[(u64, u64)]) {
+    let reclaimable = [
+        MemoryKind::Usable,
+        MemoryKind::Bootloader,
+        MemoryKind::AcpiReclaimable,
+    ];
+    for &(start, pages) in kept {
+        let end = start + pages * PAGE_SIZE;
+        for region in map
+            .iter()
+            .filter(|region| reclaimable.contains(&region.kind))
+        {
+            assert!(
+                region.end() <= start || end <= region.start,
+                "kept {start:#x}..{end:#x} left in {region:?}"
+            );
+        }
+    }
+}
+
 /// Whether the frame at `address` may be handed out: inside memory the
 /// firmware called free, and outside everything else.
 fn allowed(address: u64, firmware: &[MemoryRegion], forbidden: &[Range<u64>]) -> bool {
     let frame = address..address + PAGE_SIZE;
-    let inside = |range: &Range<u64>| range.start < frame.end && frame.start < range.end;
+    let overlaps = |range: &Range<u64>| range.start < frame.end && frame.start < range.end;
     address >= LOW_MEMORY
         && firmware.iter().any(|region| {
             region.kind == MemoryKind::Usable
                 && region.start <= frame.start
                 && frame.end <= region.end()
         })
-        && !forbidden.iter().any(inside)
+        && !forbidden.iter().any(overlaps)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -117,6 +144,7 @@ fuzz_target!(|data: &[u8]| {
     let len = kernel_map(&mut regions, firmware.len(), kept.iter().copied());
     let map = &regions[..len];
     check_sorted_apart_and_merged(map);
+    check_kept(map, &kept);
 
     let Some(storage) = FrameAllocator::storage(map) else {
         return;
@@ -128,16 +156,6 @@ fuzz_target!(|data: &[u8]| {
         .filter(|region| region.kind != MemoryKind::Usable)
         .map(|region| region.start..region.end())
         .collect();
-    for &(start, count) in &kept {
-        let kept = pages(start, count);
-        forbidden.extend(
-            firmware
-                .iter()
-                .filter(|region| region.kind == MemoryKind::Bootloader)
-                .map(|region| kept.start.max(region.start)..kept.end.min(region.end()))
-                .filter(|range| range.start < range.end),
-        );
-    }
     for page in storage.clone().step_by(PAGE_SIZE as usize) {
         assert!(
             allowed(page, &firmware, &forbidden),

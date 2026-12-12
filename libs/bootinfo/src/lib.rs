@@ -454,7 +454,7 @@ impl MemoryRegion {
 /// splits puts the loader's pieces left over in the slots after `len`; when
 /// they run out, the whole region becomes the kernel's, which wastes memory
 /// but never lets the kernel reuse its own pages.
-pub fn claim(regions: &mut [MemoryRegion], len: usize, start: u64, pages: u64) -> usize {
+fn claim(regions: &mut [MemoryRegion], len: usize, start: u64, pages: u64) -> usize {
     let end = start.saturating_add(pages.saturating_mul(PAGE_SIZE));
     let (room, mut grown) = (regions.len(), len);
     for index in 0..len {
@@ -493,17 +493,22 @@ const fn piece(start: u64, end: u64, kind: MemoryKind) -> MemoryRegion {
 }
 
 /// The memory map the kernel gets from the firmware's `regions[..len]`:
-/// sorted, merged and without overlaps (see [`separate`]), with the loader's
-/// memory in each `(start, pages)` of `kept` marked as the kernel's.
-/// `regions` needs `len` free slots after `len` for the pieces overlaps
-/// split off, and two more for each kept range, for the loader's pieces it
-/// splits off. Returns the new length.
+/// on whole pages, sorted, merged and without overlaps, where the shared
+/// pages of two regions take the kind that is not free, with the loader's
+/// memory in each page-aligned `(start, pages)` of `kept` marked as the
+/// kernel's. `regions` needs `len` free slots after `len` for the pieces
+/// overlaps split off, and two more for each kept range, for the loader's
+/// pieces it splits off. Returns the new length.
 pub fn kernel_map(
     regions: &mut [MemoryRegion],
     len: usize,
     kept: impl IntoIterator<Item = (u64, u64)>,
 ) -> usize {
-    let len = normalize(regions.get_mut(..len).unwrap_or_default());
+    let firmware = regions.get_mut(..len).unwrap_or_default();
+    for region in firmware.iter_mut() {
+        *region = whole_pages(*region);
+    }
+    let len = normalize(firmware);
     let len = separate(regions, len);
     let len = kept
         .into_iter()
@@ -511,30 +516,59 @@ pub fn kernel_map(
     normalize(regions.get_mut(..len).unwrap_or_default())
 }
 
+/// The start of the last page: no region reaches past it, since that page's
+/// end does not fit in a `u64`.
+const LAST_PAGE: u64 = u64::MAX - (PAGE_SIZE - 1);
+
+/// `region` on whole pages below [`LAST_PAGE`]. Usable memory shrinks to the
+/// pages it covers whole; any other grows to every page it touches, so that
+/// rounding never frees a byte a descriptor keeps.
+fn whole_pages(region: MemoryRegion) -> MemoryRegion {
+    let end = region.end().min(LAST_PAGE);
+    let (start, end) = if region.kind == MemoryKind::Usable {
+        (
+            region
+                .start
+                .checked_next_multiple_of(PAGE_SIZE)
+                .unwrap_or(LAST_PAGE),
+            end.saturating_sub(end % PAGE_SIZE),
+        )
+    } else {
+        (
+            region.start.saturating_sub(region.start % PAGE_SIZE),
+            end.checked_next_multiple_of(PAGE_SIZE).unwrap_or(LAST_PAGE),
+        )
+    };
+    piece(start, end, region.kind)
+}
+
 /// How much a region of `kind` keeps others out where two overlap: memory
-/// is free only where every descriptor says so, and the loader's memory is
-/// not free while the kernel may still use it.
+/// is free only where every descriptor says so, the loader's memory holds
+/// the kernel's pages, and ACPI's is freed once its tables are read. Ties
+/// go by the kind's number, so the order of the descriptors does not matter.
 const fn rank(kind: MemoryKind) -> (u8, u32) {
     let rank = match kind {
         MemoryKind::Usable => 0,
-        MemoryKind::Bootloader => 1,
-        MemoryKind::AcpiReclaimable => 2,
+        MemoryKind::AcpiReclaimable => 1,
+        MemoryKind::Bootloader => 2,
         _ => 3,
     };
     (rank, kind as u32)
 }
 
-/// Splits overlapping regions among the sorted and merged `regions[..len]`
-/// until none overlap: where two do, the shared pages take the kind that is
-/// not free (reserved over loader memory over ACPI reclaimable over usable). A firmware map should have no overlaps, but one that does
-/// must never make memory it reserves look free. Each split may need a free
-/// slot after `len`; without one, the higher rank keeps the rest of the two
-/// regions too, which wastes memory but frees nothing reserved. Returns the
-/// new length, sorted and merged.
-pub fn separate(regions: &mut [MemoryRegion], mut len: usize) -> usize {
+/// Splits overlapping regions among the sorted and merged `regions[..len]`,
+/// on whole pages, until none overlap: where two do, the shared pages take
+/// the kind that is not free (reserved over loader memory over ACPI
+/// reclaimable over usable). A firmware map should have no overlaps, but one
+/// that does must never make memory it reserves look free. Each split may
+/// need a free slot after `len`; without one, the higher rank keeps the rest
+/// of the two regions too, which wastes memory but frees nothing reserved.
+/// After a split it looks again at the pair before, which a merge may have
+/// changed. Returns the new length, sorted and merged.
+fn separate(regions: &mut [MemoryRegion], mut len: usize) -> usize {
     let mut index = 0;
     while let Some(&[first, second]) = regions.get(index..len).and_then(<[_]>::first_chunk) {
-        if second.start >= first.end() {
+        if first.end() <= second.start {
             index = index.saturating_add(1);
             continue;
         }
@@ -579,7 +613,7 @@ fn split(first: MemoryRegion, second: MemoryRegion) -> [MemoryRegion; 3] {
     ]
 }
 
-pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
+fn normalize(regions: &mut [MemoryRegion]) -> usize {
     regions.sort_unstable_by_key(|region| region.start);
     let mut len: usize = 0;
     for index in 0..regions.len() {
@@ -791,6 +825,59 @@ mod tests {
                 region(0x5000, 2, MemoryKind::Kernel),
                 region(0x7000, 1, MemoryKind::Bootloader),
                 region(0x8000, 8, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn kernel_pages_the_firmware_also_calls_acpi_reclaimable_stay_the_kernels() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 6];
+        regions[..2].copy_from_slice(&[
+            region(0x0000, 4, MemoryKind::AcpiReclaimable),
+            region(0x1000, 2, MemoryKind::Bootloader),
+        ]);
+        let len = kernel_map(&mut regions, 2, [(0x1000, 2)]);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 1, MemoryKind::AcpiReclaimable),
+                region(0x1000, 2, MemoryKind::Kernel),
+                region(0x3000, 1, MemoryKind::AcpiReclaimable),
+            ]
+        );
+    }
+
+    #[test]
+    fn unaligned_regions_round_so_that_usable_memory_never_grows() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 4];
+        regions[..2].copy_from_slice(&[
+            region(0x0800, 8, MemoryKind::Usable),
+            region(0x2800, 1, MemoryKind::Reserved),
+        ]);
+        let len = kernel_map(&mut regions, 2, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x1000, 1, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x4000, 4, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 4];
+        regions[..2].copy_from_slice(&[
+            region(LAST_PAGE - 0x2000, 5, MemoryKind::Usable),
+            region(LAST_PAGE - 0x1000, 4, MemoryKind::Reserved),
+        ]);
+        let len = kernel_map(&mut regions, 2, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(LAST_PAGE - 0x2000, 1, MemoryKind::Usable),
+                region(LAST_PAGE - 0x1000, 1, MemoryKind::Reserved),
             ]
         );
     }
