@@ -607,7 +607,7 @@ fn host_has_branch_controls() -> bool {
     })
 }
 
-fn accelerator() -> &'static str {
+pub fn accelerator() -> &'static str {
     if Path::new("/dev/kvm").exists() {
         "kvm"
     } else {

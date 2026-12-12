@@ -859,42 +859,84 @@ fn no_echo(session: &Session) -> Result {
     Ok(())
 }
 
-/// The CPUs settle: within a few windows of 2 seconds, one is at least
-/// `MIN_IDLE_PERCENT` idle. Several windows, because the display may still be
+/// The CPUs settle: within a few windows of 2 seconds, they are at least
+/// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
+/// stretches with a loaded host, so there the busy ticks need only stay under
+/// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
+/// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
     session.type_serial("get /sys/release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
     session.type_serial("get /sys/secureboot\r")?;
     session.expect("says name=secureboot enabled=0 setup=")?;
-    let mut usage = || -> Result<(u64, u64)> {
+    let emulated = qemu::accelerator() != "kvm";
+    let mut usage = || -> Result<CpuUsage> {
         session.type_serial("get /sys/cpu\r")?;
         let line = session.expect("says name=cpu busy=")?;
-        let mut fields = line
-            .split(' ')
-            .filter_map(|field| field.split_once('='))
-            .filter_map(|(_, value)| value.trim().parse::<u64>().ok());
-        match (fields.next(), fields.next()) {
-            (Some(busy), Some(idle)) => Ok((busy, idle)),
-            _ => Err(format!("unreadable cpu line {line:?}").into()),
-        }
+        CpuUsage::parse(&line).ok_or_else(|| format!("unreadable cpu line {line:?}").into())
     };
-    let (mut busy, mut idle) = usage()?;
+    let mut before = usage()?;
     let mut windows = Vec::new();
     for _ in 0..IDLE_WINDOWS {
         std::thread::sleep(Duration::from_secs(2));
-        let (later_busy, later_idle) = usage()?;
-        let window = (later_busy - busy, later_idle - idle);
-        if window.1 * 100 >= (window.0 + window.1) * MIN_IDLE_PERCENT {
+        let after = usage()?;
+        let window = after.since(&before);
+        if window.settled(emulated) {
             if !windows.is_empty() {
                 println!("cpus idle after busy windows {windows:?}");
             }
             return Ok(());
         }
         windows.push(window);
-        (busy, idle) = (later_busy, later_idle);
+        before = after;
     }
-    Err(format!("cpus stayed busy: (busy, idle) ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+}
+
+/// Busy and idle ticks of the CPUs that tick, and how many they are.
+#[derive(Debug, PartialEq, Eq)]
+struct CpuUsage {
+    busy: u64,
+    idle: u64,
+    cpus: u64,
+}
+
+impl CpuUsage {
+    /// Reads `name=cpu busy=B idle=I cpus=N`.
+    fn parse(line: &str) -> Option<Self> {
+        let field = |name: &str| {
+            line.split(' ')
+                .find_map(|field| field.trim().strip_prefix(name)?.strip_prefix('='))?
+                .parse()
+                .ok()
+        };
+        Some(Self {
+            busy: field("busy")?,
+            idle: field("idle")?,
+            cpus: field("cpus")?,
+        })
+    }
+
+    /// The ticks counted after `before`.
+    fn since(&self, before: &Self) -> Self {
+        Self {
+            busy: self.busy.saturating_sub(before.busy),
+            idle: self.idle.saturating_sub(before.idle),
+            cpus: self.cpus,
+        }
+    }
+
+    /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
+    /// under emulation busy for less than three quarters of one CPU.
+    fn settled(&self, emulated: bool) -> bool {
+        let ticks = self.busy + self.idle;
+        if emulated {
+            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+        } else {
+            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+        }
+    }
 }
 
 fn streams(session: &mut Session) -> Result {
@@ -2531,6 +2573,37 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
+        let usage = |line| CpuUsage::parse(line).unwrap();
+        let before = usage("adkos: process 9 says name=cpu busy=10 idle=10 cpus=2");
+        assert_eq!(before.cpus, 2);
+        let loaded = usage("name=cpu busy=60 idle=300 cpus=2").since(&before);
+        assert_eq!(
+            loaded,
+            CpuUsage {
+                busy: 50,
+                idle: 290,
+                cpus: 2
+            }
+        );
+        assert!(loaded.settled(true));
+        assert!(!loaded.settled(false));
+        let quiet = usage("name=cpu busy=20 idle=200 cpus=2").since(&before);
+        assert!(quiet.settled(false));
+        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2"), None);
+        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2 cpus="), None);
+        assert!(!usage("name=cpu busy=0 idle=9 cpus=0").settled(true));
+    }
+
+    #[test]
+    fn a_busy_loop_that_moves_between_cpus_does_not_settle() {
+        let spinning = |line| CpuUsage::parse(line).unwrap().settled(true);
+        assert!(!spinning("name=cpu busy=200 idle=200 cpus=2"));
+        assert!(!spinning("name=cpu busy=210 idle=590 cpus=4"));
+        assert!(!spinning("name=cpu busy=200 idle=0 cpus=1"));
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {

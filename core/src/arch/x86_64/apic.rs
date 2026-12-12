@@ -112,6 +112,14 @@ pub fn usage() -> (u64, u64) {
         })
 }
 
+/// How many CPUs have ticked.
+pub fn ticking_cpus() -> u64 {
+    TICKS
+        .iter()
+        .filter(|ticks| ticks.load(Ordering::Relaxed) > 0)
+        .count() as u64
+}
+
 pub fn end_of_interrupt() {
     write(END_OF_INTERRUPT, 0);
 }

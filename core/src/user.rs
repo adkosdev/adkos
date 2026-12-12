@@ -180,6 +180,7 @@ impl UserAccess for Access<'_> {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
             ticks: arch::ticks(),
             usage: arch::usage(),
+            cpus: arch::ticking_cpus(),
         }
     }
 

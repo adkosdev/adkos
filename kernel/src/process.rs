@@ -164,6 +164,8 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
+    /// The CPUs whose ticks `usage` counts.
+    pub cpus: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
