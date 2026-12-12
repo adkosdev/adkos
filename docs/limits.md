@@ -36,13 +36,13 @@ counts in [Known debt](debt.md#known-debt).
 | Limit | Constant | Tests |
 | --- | --- | --- |
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | Not tested yet |
-| A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
+| A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | `kernel/src/process/tests/launch_limits.rs::a_launcher_in_a_loop_takes_no_more_than_its_share`, `kernel/src/process/tests/launch_limits.rs::quotas_one_over_ten_times_over_or_of_u64_max_are_refused`, `kernel/src/process/tests/launch_limits.rs::children_relaunched_ten_times_the_program_quota_leave_the_launcher_whole`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_launches_take_no_more_than_the_share`, `kernel/src/process/tests/launch_limits.rs::extreme_a_million_children_relaunched_leave_the_launcher_whole` |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | Not tested yet |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | Not tested yet |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | Not tested yet |
 | Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | Not tested yet |
-| Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
-| Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
+| Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::a_signed_image_one_byte_over_max_image_is_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
+| Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | `kernel/src/process/tests/launch_limits.rs::a_signed_image_of_max_image_bytes_launches`, `kernel/src/process/tests/launch_limits.rs::signed_images_past_max_signed_image_are_refused_unread`, `kernel/src/process/tests/launch_limits.rs::images_ten_times_max_image_and_of_u64_max_bytes_are_refused_unread` |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | Not tested yet |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | Not tested yet |
@@ -51,7 +51,7 @@ counts in [Known debt](debt.md#known-debt).
 | PCI capabilities walked in one device's list | `kernel/src/pci.rs::MAX_CAPABILITIES` | Not tested yet |
 | PCI capabilities walked to read a switch's topology | `kernel/src/topology.rs::MAX_CAPABILITIES` | Not tested yet |
 | PCI Express extended capabilities walked | `kernel/src/topology.rs::MAX_EXTENDED` | Not tested yet |
-| Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | Not tested yet |
+| Highest device address an AMD IOMMU domain maps | `libs/iommu/src/amd.rs::LIMIT` | `libs/iommu/src/amd/tests/limits.rs::a_mapping_may_end_at_the_limit_but_not_pass_it`, `libs/iommu/src/amd/tests/limits.rs::mappings_ten_times_past_the_limit_or_wrapping_are_refused` |
 
 ## Kernel: channels and messages
 
@@ -59,9 +59,9 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | Not tested yet |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | Not tested yet |
-| Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
-| Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
-| Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |
+| Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
+| Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | `libs/wire/tests/limits.rs::a_body_fills_max_body_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::bodies_ten_times_max_body_do_not_decode`, `libs/wire/tests/limits.rs::lengths_and_counts_of_u32_max_in_a_body_are_refused_without_reading_them` |
+| Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
 
 ## Boot and trust
 
