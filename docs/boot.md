@@ -1996,6 +1996,13 @@ key, wraps it under that password and a new recovery key, removes the
 `pending` record and unlocks. The shell prints that recovery key once, to
 the user alone, so the owner who created the account can neither open it
 nor read what it seals, and the one-use code opens nothing afterwards.
+Each of the three records that wrap an account's key (`key`, `recovery`,
+`pending`) starts with a format version byte (1), and its wrapping key is
+derived from the account's name and the record's kind
+(`<name>/<kind>`), so a copy of one record put in place of another, or
+under another account, opens nothing; a record of another version or size,
+as a cut write leaves it, answers `tampered` before any password is tried
+and counts no attempt (`adkos_vault::account`).
 `recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
