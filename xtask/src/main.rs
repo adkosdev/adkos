@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod limit_mutants;
 mod limits;
 mod power_cuts;
 mod qemu;
@@ -51,11 +52,15 @@ commands:
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
   limits     fail if a limit of the base is missing from docs/limits.md, or a
-             limit's tests do not exist, name it or reach a type's MAX
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   limits-long
              the long tests far over each limit (`extreme_*`, ignored
              elsewhere), in release; LIMITS_SCALE sets their length (10);
              fails if none runs
+  limits-mutants
+             double each tested limit of docs/limits.md in turn; fails if its
+             tests still pass, or if a mutant does not build or runs no test
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -139,6 +144,7 @@ fn execute(args: &[String]) -> Result {
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("limits") => limits::check(&build::workspace()),
         Some("limits-long") => limits_long(),
+        Some("limits-mutants") => limit_mutants::run(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -169,7 +175,7 @@ fn execute(args: &[String]) -> Result {
         Some("nightly") => {
             let fuzzed = fuzz(600);
             let properties = long_properties();
-            let limits = limits_long();
+            let limits = limits_long().and(limit_mutants::run(&build::workspace()));
             let sanitized = sanitize();
             let kasan = scenarios::run_all(Profile::Kasan);
             mutants()
