@@ -17,7 +17,10 @@ use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
     volume, wait_any, write,
 };
-use adkos_vault::attempts::{self, Attempts};
+use adkos_vault::account::{
+    self as records, Attempt, DiskAttempts, Record, Store, machine_tag, path, recovery_tie, valid,
+};
+use adkos_vault::attempts::Attempts;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
@@ -46,9 +49,8 @@ const STAGING: u64 = 7;
 /// TPM after the staging partition.
 const COMMAND_BUFFER: u64 = 8;
 const RESPONSE_BUFFER: u64 = 9;
-const ROOT: &str = "/users";
+const ROOT: &str = records::ROOT;
 const RELEASED: &[u8] = b"adkos users released the machine secret";
-const MACHINE_TAG: &[u8] = b"adkos machine tag";
 /// The label the Secure Boot key's auth value is derived with, from the
 /// volume key, so the volume stores no secret for it.
 const SIGNING_AUTH: &[u8] = b"adkos secure boot";
@@ -102,7 +104,6 @@ const FORGIVE_AFTER: u32 = 600;
 /// Seconds the lockout hierarchy waits after a wrong auth value of its own.
 const LOCKOUT_RECOVERY: u32 = 86_400;
 const MAX_UNLOCKED: usize = 8;
-const MAX_NAME: usize = 32;
 const LARGEST: usize = 1 << 16;
 /// The largest item in clear, so that GET can always answer it.
 const ITEM: usize = 256;
@@ -1149,6 +1150,16 @@ impl Files {
     }
 }
 
+impl Store for Files {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        Self::read(self, path)
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        Self::write(self, path, data)
+    }
+}
+
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
 /// of `files` until the shell gives a disk secret, and `Open` keeps the
 /// volume header, whose slots prove the machine's owner.
@@ -1273,7 +1284,7 @@ struct Service {
     release_lags: bool,
     disk: Disk,
     /// Wrong disk secrets since the last right one, and when the last came.
-    disk_attempts: (u32, u64),
+    disk_attempts: DiskAttempts,
     unlocked: Vec<(String, Key)>,
     kept: Vec<(String, Key)>,
     attempts: Attempts,
@@ -1921,17 +1932,17 @@ impl Service {
     /// `header`, as `typed`; wrong attempts are delayed as at the disk
     /// prompt.
     fn open_by_code(&mut self, header: &[u8], typed: &str) -> Result<Opened, Failure> {
-        if waiting(self.disk_attempts) {
+        if self.disk_attempts.waiting(clock()) {
             return Err("too many attempts, wait");
         }
         let opened = slots::parse_code(typed.as_bytes()).and_then(|code| {
             slots::open(header, Factor::Recovery, &code, &[], COST).map(|key| Opened { key, code })
         });
         let Some(opened) = opened else {
-            self.disk_attempts = (self.disk_attempts.0.saturating_add(1), clock());
+            self.disk_attempts.failed(clock());
             return Err("wrong password");
         };
-        self.disk_attempts = (0, 0);
+        self.disk_attempts.succeeded();
         Ok(opened)
     }
 
@@ -1960,26 +1971,25 @@ impl Service {
                 return Err("bad request");
             }
         };
-        let (failures, _) = self.disk_attempts;
         if locked.resealable {
             self.disk = Disk::Locked(locked);
             return Err("reseal");
         }
-        if waiting(self.disk_attempts) {
+        if self.disk_attempts.waiting(clock()) {
             self.disk = Disk::Locked(locked);
             return Err("too many attempts, wait");
         }
         let auth = seal_auth(&typed_pin(typed));
         if let Err(failure) = self.release_typed(&mut locked, typed, &auth) {
             if failure == "wrong password" {
-                self.disk_attempts = (failures.saturating_add(1), clock());
+                self.disk_attempts.failed(clock());
             }
             self.disk = Disk::Locked(locked);
             return Err(failure);
         }
         match unlock_volume(&locked, typed) {
             Ok(key) => {
-                self.disk_attempts = (0, 0);
+                self.disk_attempts.succeeded();
                 if locked.machine == Err(PENDING) {
                     locked.machine = Err("opened by recovery code");
                 }
@@ -1987,7 +1997,7 @@ impl Service {
             }
             Err(failure) => {
                 if failure == "wrong password" {
-                    self.disk_attempts = (failures.saturating_add(1), clock());
+                    self.disk_attempts.failed(clock());
                 }
                 self.disk = Disk::Locked(locked);
                 Err(failure)
@@ -2315,47 +2325,15 @@ impl Service {
         name: &str,
         password: &str,
         machine: &[u8],
-        record: &str,
+        record: Record,
     ) -> Result<Key, Failure> {
-        let counter = failures_path(name);
-        let failures = match self.files.read(&counter) {
-            Ok(bytes) => u32::from_le_bytes(bytes.try_into().map_err(|_| "tampered")?),
-            Err("not found") => 0,
-            Err(failure) => return Err(failure),
+        let attempt = Attempt {
+            name,
+            record,
+            password: password.as_bytes(),
+            machine,
         };
-        if self.attempts.waiting(name, failures, clock()) {
-            return Err("too many attempts, wait");
-        }
-        let machine = match (self.bound_to(name, machine)?, record) {
-            (Some(false), "key" | "pending") => return Err("tpm changed"),
-            (bound, "recovery") => recovery_tie(bound, machine),
-            _ => machine,
-        };
-        let context = wrap_context(name, record);
-        let sealed = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
-        self.files
-            .write(&counter, &failures.saturating_add(1).to_le_bytes())
-            .map_err(|_| "too many attempts, wait")?;
-        if let Some(key) =
-            adkos_vault::unlock(&context, password.as_bytes(), machine, &sealed, COST)
-        {
-            let _ = self.files.write(&counter, &0u32.to_le_bytes());
-            self.attempts.forget(name);
-            return Ok(key);
-        }
-        self.attempts.failed(name, clock());
-        Err("wrong password")
-    }
-
-    /// Whether account `name` is bound to `machine`, or `None` for an
-    /// account made before accounts recorded their machine, whose recovery
-    /// code is bound to it too.
-    fn bound_to(&self, name: &str, machine: &[u8]) -> Result<Option<bool>, Failure> {
-        match self.files.read(&machine_path(name)) {
-            Ok(tag) => Ok(Some(tag == machine_tag(machine))),
-            Err("not found") => Ok(None),
-            Err(failure) => Err(failure),
-        }
+        records::check(&self.files, &mut self.attempts, clock, attempt, COST)
     }
 
     /// Wraps `key` under `password` with `machine` and under the recovery
@@ -2372,9 +2350,9 @@ impl Service {
         key: &Key,
     ) -> Result<(), Failure> {
         self.files
-            .write(&machine_path(name), &machine_tag(machine))?;
-        self.rewrap(name, code, &[], key, "recovery")?;
-        self.rewrap(name, password, machine, key, "key")
+            .write(&path(name, "machine"), &machine_tag(machine))?;
+        self.rewrap(name, code, &[], key, Record::Recovery)?;
+        self.rewrap(name, password, machine, key, Record::Key)
     }
 
     fn rewrap(
@@ -2383,20 +2361,16 @@ impl Service {
         password: &str,
         machine: &[u8],
         key: &Key,
-        record: &str,
+        record: Record,
     ) -> Result<(), Failure> {
         let random = self.random::<WRAP_RANDOM>()?;
-        let wrapped = adkos_vault::wrap(
-            &wrap_context(name, record),
-            password.as_bytes(),
+        let attempt = Attempt {
+            name,
+            record,
+            password: password.as_bytes(),
             machine,
-            &random,
-            key,
-            COST,
-        )
-        .ok_or("no memory")?;
-        self.files
-            .write(&alloc::format!("{ROOT}/{name}/{record}"), &wrapped)
+        };
+        records::rewrap(&self.files, attempt, key, &random, COST)
     }
 
     fn class_key(&self, name: &str, class: u8) -> Result<Key, Failure> {
@@ -2511,9 +2485,9 @@ impl Service {
         self.make_home(name)?;
         let code = self.new_code()?;
         self.files
-            .write(&machine_path(name), &machine_tag(machine))?;
+            .write(&path(name, "machine"), &machine_tag(machine))?;
         let throwaway = self.random::<KEY>()?;
-        self.rewrap(name, &code, machine, &throwaway, "pending")?;
+        self.rewrap(name, &code, machine, &throwaway, Record::Pending)?;
         Ok(code)
     }
 
@@ -2534,11 +2508,10 @@ impl Service {
                 "not found"
             });
         }
-        self.check(name, code, machine, "pending")?;
+        self.check(name, code, machine, Record::Pending)?;
         self.room_to_unlock(name)?;
         let claimed = self.new_key(name, password, machine)?;
-        self.files
-            .remove(&alloc::format!("{ROOT}/{name}/pending"))?;
+        self.files.remove(&path(name, Record::Pending.file()))?;
         Ok(claimed)
     }
 
@@ -2550,7 +2523,8 @@ impl Service {
         self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
         self.files
             .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-        self.files.write(&failures_path(name), &0u32.to_le_bytes())
+        self.files
+            .write(&path(name, "failures"), &0u32.to_le_bytes())
     }
 
     /// Gives account `name` a new random key, bound to `password` and
@@ -2576,17 +2550,17 @@ impl Service {
 
     /// Whether account `name` has a key or waits for its first unlock.
     fn exists(&self, name: &str) -> Result<bool, Failure> {
-        Ok(self.has_record(name, "key")? || self.has_record(name, "pending")?)
+        Ok(self.has_record(name, Record::Key)? || self.has_record(name, Record::Pending)?)
     }
 
     /// Whether account `name` waits for its first unlock. A `pending` record
     /// left beside a key, by a `claim` cut short, no longer counts.
     fn is_pending(&self, name: &str) -> Result<bool, Failure> {
-        Ok(!self.has_record(name, "key")? && self.has_record(name, "pending")?)
+        Ok(!self.has_record(name, Record::Key)? && self.has_record(name, Record::Pending)?)
     }
 
-    fn has_record(&self, name: &str, record: &str) -> Result<bool, Failure> {
-        match self.files.read(&alloc::format!("{ROOT}/{name}/{record}")) {
+    fn has_record(&self, name: &str, record: Record) -> Result<bool, Failure> {
+        match self.files.read(&path(name, record.file())) {
             Ok(_) => Ok(true),
             Err("not found") => Ok(false),
             Err(failure) => Err(failure),
@@ -2600,16 +2574,16 @@ impl Service {
         let Disk::Open(header) = &self.disk else {
             return Err("no storage");
         };
-        if waiting(self.disk_attempts) {
+        if self.disk_attempts.waiting(clock()) {
             return Err("too many attempts, wait");
         }
         let (_, sealed, slots) = slots::unpack(header).ok_or("tampered")?;
         let machine = (!sealed.is_empty()).then_some(machine);
         if !slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
-            self.disk_attempts = (self.disk_attempts.0.saturating_add(1), clock());
+            self.disk_attempts.failed(clock());
             return Err("wrong password");
         }
-        self.disk_attempts = (0, 0);
+        self.disk_attempts.succeeded();
         Ok(())
     }
 
@@ -2623,7 +2597,7 @@ impl Service {
         typed: &str,
         machine: &[u8],
     ) -> Result<(), Failure> {
-        match self.check(name, typed, machine, "key") {
+        match self.check(name, typed, machine, Record::Key) {
             Ok(_) => Ok(()),
             Err("wrong password" | "too many attempts, wait" | "tpm changed" | "not found") => {
                 self.prove_owner(typed, machine)
@@ -2654,11 +2628,11 @@ impl Service {
                 self.create_pending(name, &machine).map(Answer::Pending)
             }
             Request::Unlock(unlock) if self.is_pending(name)? => {
-                self.check(name, unlock.password.0, &machine, "pending")?;
+                self.check(name, unlock.password.0, &machine, Record::Pending)?;
                 Err("first unlock")
             }
             Request::Unlock(unlock) => {
-                let key = self.check(name, unlock.password.0, &machine, "key")?;
+                let key = self.check(name, unlock.password.0, &machine, Record::Key)?;
                 self.open_session(name, key).map(Answer::Session)
             }
             Request::Claim(claim) if !claim.password.0.is_empty() => {
@@ -2667,19 +2641,19 @@ impl Service {
                 Ok(Answer::Claimed(code, session))
             }
             Request::Password(change) if !change.new.0.is_empty() => {
-                let key = self.check(name, change.old.0, &machine, "key")?;
-                self.rewrap(name, change.new.0, &machine, &key, "key")?;
+                let key = self.check(name, change.old.0, &machine, Record::Key)?;
+                self.rewrap(name, change.new.0, &machine, &key, Record::Key)?;
                 Ok(Answer::Done)
             }
             Request::RenewRecovery(renew) => {
-                let key = self.check(name, renew.password.0, &machine, "key")?;
+                let key = self.check(name, renew.password.0, &machine, Record::Key)?;
                 let code = self.new_code()?;
-                let tie = recovery_tie(self.bound_to(name, &machine)?, &machine);
-                self.rewrap(name, &code, tie, &key, "recovery")?;
+                let tie = recovery_tie(records::bound_to(&self.files, name, &machine)?, &machine);
+                self.rewrap(name, &code, tie, &key, Record::Recovery)?;
                 Ok(Answer::Renewed(code))
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
-                let key = self.check(name, recover.code.0, &machine, "recovery")?;
+                let key = self.check(name, recover.code.0, &machine, Record::Recovery)?;
                 self.room_to_unlock(name)?;
                 self.bind(name, recover.new.0, recover.code.0, &machine, &key)?;
                 self.open_session(name, key).map(Answer::Session)
@@ -2907,13 +2881,6 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
     }
 }
 
-/// The machine secret a `recovery` record is wrapped with: none for an
-/// account that records its machine (see `bound_to`), so the code outlives a
-/// TPM change, and `machine` for an older account that does not.
-fn recovery_tie(bound: Option<bool>, machine: &[u8]) -> &[u8] {
-    if bound.is_some() { &[] } else { machine }
-}
-
 /// The code the shell gets for a failure; the detailed reason stays here.
 fn code(failure: Failure) -> account::Failure {
     use account::Failure as Code;
@@ -2975,28 +2942,6 @@ fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
         core::hint::black_box(&entry.1);
     }
     keys.retain(|entry| entry.0 != name);
-}
-
-/// What a record of account `name` is wrapped with besides its secret: the
-/// name, and for a `pending` record its kind too, so that a copy of it put
-/// in place of `key` or `recovery` opens nothing. Names hold no `/`.
-fn wrap_context(name: &str, record: &str) -> String {
-    if record == "pending" {
-        alloc::format!("{name}/pending")
-    } else {
-        String::from(name)
-    }
-}
-
-fn machine_path(name: &str) -> String {
-    alloc::format!("{ROOT}/{name}/machine")
-}
-
-/// A tag that names a machine secret without revealing it.
-fn machine_tag(machine: &[u8]) -> [u8; 32] {
-    let mut tag = [0; 32];
-    tag.copy_from_slice(&adkos_crypto::derive(machine, MACHINE_TAG, b"")[..32]);
-    tag
 }
 
 /// The Secure Boot key's auth value, derived from the volume key.
@@ -3247,24 +3192,6 @@ fn fingerprint(modulus: &[u8; MODULUS]) -> Text<16> {
     text
 }
 
-/// Created with the user, so that a full volume cannot stop failures being counted.
-fn failures_path(name: &str) -> String {
-    alloc::format!("{ROOT}/{name}/failures")
-}
-
-/// Whether attempts that failed `failures` times, the last at `last`, must
-/// still wait before the next.
-fn waiting((failures, last): (u32, u64)) -> bool {
-    clock() < last.saturating_add(attempts::delay(failures))
-}
-
-fn valid(name: &str) -> bool {
-    (1..=MAX_NAME).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
 fn report(text: &str) {
     let _ = write(CONSOLE, text.as_bytes());
 }
@@ -3297,7 +3224,7 @@ fn main(tpm: u64) -> u64 {
         raise: None,
         release_lags: false,
         disk: Disk::Failed,
-        disk_attempts: (0, 0),
+        disk_attempts: DiskAttempts::default(),
         unlocked: Vec::new(),
         kept: Vec::new(),
         attempts: Attempts::new(clock()),

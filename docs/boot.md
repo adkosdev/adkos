@@ -2046,7 +2046,9 @@ volume and still expects the attempt limit, and the right password afterwards.
 The time of the last failure is kept in memory for the last eight accounts
 that failed. Every other account waits from the latest time dropped from
 that list, or from the start of `users`, so failing on other accounts or
-restarting `users` never cuts a wait short (`adkos_vault::attempts`).
+restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
+order lives in `adkos_vault::account`, apart from the service's system
+calls, so host tests check it on files in memory.
 
 ### Sessions, the powerbox and confirmations
 
