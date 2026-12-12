@@ -6,10 +6,15 @@
 
 /// A lock around a value of type `T`.
 pub trait Lock<T>: Send + Sync {
+    /// A free lock around `value`.
     fn new(value: T) -> Self;
 
     /// Runs `work` on the value while holding the lock, and returns what
     /// `work` returns.
+    ///
+    /// The lock is not reentrant: `work` must not take the same lock again,
+    /// which waits forever. In the kernel the lock is a spin lock held with
+    /// interrupts off, so `work` should be short and must not wait.
     fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R;
 }
 
