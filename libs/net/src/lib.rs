@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+use adkos_bytes::{Fields, be};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -157,11 +158,15 @@ fn open(ports: &[(u16, Owner)], port: u16) -> bool {
 }
 
 fn be16(data: &[u8], at: usize) -> Option<u16> {
-    take(data, at).map(u16::from_be_bytes)
+    Fields::new(data).u16_be(at)
+}
+
+fn be32(data: &[u8], at: usize) -> Option<u32> {
+    Fields::new(data).u32_be(at)
 }
 
 fn take<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
-    data.get(at..)?.first_chunk().copied()
+    Fields::new(data).array(at)
 }
 
 /// Adds two ones' complement numbers, carrying around the end. A carry
@@ -175,14 +180,14 @@ fn add(a: u16, b: u16) -> u16 {
 /// words, the last one padded with zero.
 fn sum(data: &[u8], initial: u32) -> u16 {
     let [a, b, c, d] = initial.to_be_bytes();
-    let start = add(u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
+    let start = add(be::u16([a, b]), be::u16([c, d]));
     let (pairs, last) = data.as_chunks::<2>();
     let odd = last.first().map(|&byte| [byte, 0]);
     pairs
         .iter()
         .copied()
         .chain(odd)
-        .fold(start, |total, pair| add(total, u16::from_be_bytes(pair)))
+        .fold(start, |total, pair| add(total, be::u16(pair)))
 }
 
 #[must_use]
@@ -209,11 +214,12 @@ struct Ipv4<'a> {
 fn parse_ipv4(packet: &[u8]) -> Option<Ipv4<'_>> {
     let fixed: &[u8; IP] = packet.first_chunk()?;
     let header_len = usize::from(fixed[0] & 0x0f).checked_mul(4)?;
-    let total = usize::from(u16::from_be_bytes([fixed[2], fixed[3]]));
+    let [_, _, total_high, total_low, _, _, flags_high, flags_low, ..] = *fixed;
+    let total = usize::from(be::u16([total_high, total_low]));
     let (header, payload) = packet.get(..total)?.split_at_checked(header_len)?;
     let whole = fixed[0] >> 4 == 4
         && header_len >= IP
-        && u16::from_be_bytes([fixed[6], fixed[7]]).trailing_zeros() >= 14
+        && be::u16([flags_high, flags_low]).trailing_zeros() >= 14
         && checksum(header, 0) == 0;
     whole.then_some(Ipv4 {
         source: take(fixed, 12)?,
@@ -349,7 +355,7 @@ impl Stack {
             return (0, None);
         };
         let [_, _, _, _, _, _, source @ .., high, low] = *header;
-        match u16::from_be_bytes([high, low]) {
+        match be::u16([high, low]) {
             ARP => self.on_arp(payload, out),
             IPV4 => {
                 parse_ipv4(payload).map_or((0, None), |packet| self.on_ipv4(source, &packet, out))
@@ -572,7 +578,7 @@ impl Stack {
         if !request {
             return None;
         }
-        let initial = u32::from(u16::from_be_bytes([ECHO_REPLY, code]));
+        let initial = u32::from(be::u16([ECHO_REPLY, code]));
         let [high, low] = checksum(body, initial).to_be_bytes();
         place(out, &[ECHO_REPLY, code, high, low], body);
         ethernet(out, source, self.mac, IPV4);
