@@ -2,8 +2,8 @@
 //! the tests. Every constant of the base whose name marks it as a limit is
 //! listed there, as a limit or as no limit at all. Each limit names the
 //! tests that drive it to the limit, ten times over it and to the largest
-//! value of its type, and each of those tests names the constant and a
-//! type's `MAX`. Limits without such tests yet are marked `Not tested yet`,
+//! value of its type; each of those tests names the constant, and one of
+//! them a type's `MAX`. Limits without such tests yet are marked `Not tested yet`,
 //! and their count may only fall.
 
 use std::fs;
@@ -143,16 +143,11 @@ fn tests_problems(workspace: &Path, name: &str, tests: &[String]) -> Vec<String>
 fn test_body(workspace: &Path, test: &str) -> Option<String> {
     let (file, function) = test.split_once("::")?;
     let source = fs::read_to_string(workspace.join(file)).ok()?;
-    let start = source.lines().position(|line| {
-        let line = line.trim_start();
-        let line = line.strip_prefix("pub ").unwrap_or(line);
-        line.strip_prefix("fn ")
-            .and_then(|rest| rest.strip_prefix(function))
-            .is_some_and(|rest| rest.starts_with(['(', '<']))
-    })?;
+    let lines: Vec<&str> = source.lines().collect();
+    let start = guarantees::definitions(&lines, function).next()?;
     let mut depth = 0_i32;
     let mut body = Vec::new();
-    for line in source.lines().skip(start) {
+    for &line in &lines[start..] {
         body.push(line);
         depth += braces(line);
         if depth <= 0 && line.contains('}') {
@@ -193,16 +188,35 @@ fn limit_constants(workspace: &Path) -> Result<Vec<String>> {
                 .to_string_lossy()
                 .replace('\\', "/");
             constants.extend(
-                source
-                    .lines()
-                    .take_while(|line| !line.starts_with("#[cfg(test)]"))
-                    .filter_map(declared_constant)
+                non_test_lines(&source)
+                    .iter()
+                    .filter_map(|line| declared_constant(line))
                     .filter(|name| is_limit_name(name))
                     .map(|name| format!("{path}::{name}")),
             );
         }
     }
     Ok(constants)
+}
+
+/// The lines of `source` before its inline test module: a `mod … {` at
+/// column 0 whose attributes hold `#[cfg(test)]`.
+fn non_test_lines(source: &str) -> Vec<&str> {
+    let lines: Vec<&str> = source.lines().collect();
+    let end = (0..lines.len())
+        .find(|&index| {
+            let line = lines[index];
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.starts_with("mod ")
+                && line.ends_with('{')
+                && lines[..index]
+                    .iter()
+                    .rev()
+                    .take_while(|line| !line.is_empty() && !line.ends_with(['}', ';']))
+                    .any(|line| line.starts_with("#[cfg(test)]"))
+        })
+        .unwrap_or(lines.len());
+    lines[..end].to_vec()
 }
 
 /// The `.rs` files under `directory`, leaving out test files and folders.
@@ -325,6 +339,16 @@ mod tests {
         assert!(mentions("wire::MAX_A + 1", "MAX_A"));
         assert!(!mentions("MAX_AB", "MAX_A"));
         assert!(!mentions("SOME_MAX_A", "MAX_A"));
+    }
+
+    #[test]
+    fn only_the_inline_test_module_is_left_out() {
+        let source = "#[cfg(test)]\nmod tests;\nconst MAX_A: u8 = 1;\n#[cfg(test)]\n#[expect(x)]\nmod tests {\n    const MAX_B: u8 = 1;\n}\n";
+        let constants: Vec<&str> = non_test_lines(source)
+            .into_iter()
+            .filter_map(declared_constant)
+            .collect();
+        assert_eq!(constants, ["MAX_A"]);
     }
 
     #[test]

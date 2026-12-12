@@ -126,6 +126,7 @@ counts in [Known debt](debt.md#known-debt).
 | Transfer events kept while waiting for a command | `user/src/bin/xhci.rs::MAX_STASHED` | Not tested yet |
 | Ports of a USB hub | `libs/hid/src/lib.rs::MAX_HUB_PORTS` | Not tested yet |
 | Bytes of a USB port's key in a report | `libs/report/src/usb.rs::MAX_PORT` | Not tested yet |
+| Bytes a report field keeps | `libs/report/src/lib.rs::MAX_VALUE` | Not tested yet |
 
 ## Services, shell and reports
 
@@ -167,7 +168,6 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of one datagram | `libs/protocols/src/socket.rs::MAX_DATAGRAM` | Not tested yet |
 | Bytes of a host name | `libs/protocols/src/socket.rs::MAX_NAME` | Not tested yet |
 | Bytes of a sample name | `libs/protocols/src/sample.rs::MAX_NAME` | Not tested yet |
-| Items in a sample answer | `libs/protocols/src/sample.rs::MAX_ITEMS` | Not tested yet |
 | Disks the installer offers | `libs/protocols/src/install.rs::MAX_DISKS` | Not tested yet |
 | Bytes of a disk's name for the installer | `libs/protocols/src/install.rs::MAX_NAME` | Not tested yet |
 | Bytes of a disk's kind for the installer | `libs/protocols/src/install.rs::MAX_KIND` | Not tested yet |
@@ -185,3 +185,4 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
+- `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
