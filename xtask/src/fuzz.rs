@@ -4,8 +4,9 @@
 //! hours and finds nothing; two checks catch that:
 //! - the seeds and saved regressions of each target must reach at least the
 //!   code they reached when its floor was set ([`Target::seed_coverage`]);
-//! - a run of [`NIGHTLY_SECONDS`] that adds nothing to a target's corpus is
-//!   reported, as that target is likely stuck.
+//! - a run of [`NIGHTLY_SECONDS`] or more after which the corpus reaches no
+//!   more code than before prints a warning, as that target may be stuck
+//!   (or saturated).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -14,13 +15,22 @@ use std::thread;
 
 use crate::{Result, build, nightly_cargo, nightly_toolchain, run};
 
-/// A fuzz target and the code edges its seeds and regressions reached,
-/// less a fifth for changes of toolchain, when the floor was last set.
-/// Raise a floor when a target goes deeper; lower one only with the reason
-/// in the pull request.
+/// A fuzz target and the code edges its seeds and regressions reached when
+/// they were last measured. The floor is that less [`SLACK_PERCENT`]: a
+/// target that builds its inputs once (a formatted volume, say) reaches much
+/// of its code before any input is read, so a wider slack would let a target
+/// whose inputs stop at the first check pass. Measure again when a target
+/// goes deeper or the pinned toolchain changes; lower a value only with the
+/// reason in the pull request.
 pub struct Target {
     pub name: &'static str,
     pub seed_coverage: u32,
+}
+
+impl Target {
+    const fn floor(&self) -> u32 {
+        self.seed_coverage - self.seed_coverage * SLACK_PERCENT / 100
+    }
 }
 
 const fn target(name: &'static str, seed_coverage: u32) -> Target {
@@ -30,20 +40,23 @@ const fn target(name: &'static str, seed_coverage: u32) -> Target {
     }
 }
 
+/// How much below its measured coverage a target may fall.
+const SLACK_PERCENT: u32 = 5;
+
 const TARGETS: [Target; 13] = [
-    target("dns_answer", 104),
-    target("fs_image", 1098),
-    target("net_frames", 77),
-    target("pci_config", 295),
-    target("protocols", 483),
-    target("ring_ops", 107),
-    target("serve_block", 156),
-    target("serve_file", 685),
-    target("serve_socket", 508),
-    target("tpm_responses", 685),
-    target("usb_descriptors", 115),
-    target("vault_header", 368),
-    target("wire_echo", 97),
+    target("dns_answer", 131),
+    target("fs_image", 1373),
+    target("net_frames", 97),
+    target("pci_config", 369),
+    target("protocols", 604),
+    target("ring_ops", 134),
+    target("serve_block", 195),
+    target("serve_file", 857),
+    target("serve_socket", 635),
+    target("tpm_responses", 857),
+    target("usb_descriptors", 144),
+    target("vault_header", 461),
+    target("wire_echo", 122),
 ];
 
 /// How long ci-full fuzzes each target.
@@ -98,17 +111,28 @@ fn targets_from(next: &AtomicUsize, toolchain: &str, host: &str, seconds: u32) -
             host,
             name: target.name,
         };
-        fuzz.check_seeds(target.seed_coverage)?;
-        let before = fuzz.corpus_size()?;
+        fuzz.check_seeds(target.floor())?;
+        if seconds < NIGHTLY_SECONDS {
+            fuzz.run(seconds)?;
+            continue;
+        }
+        let before = fuzz.coverage(&fuzz.everything()?)?;
         fuzz.run(seconds)?;
-        if seconds >= NIGHTLY_SECONDS && fuzz.corpus_size()? == before {
-            println!(
-                "::warning title=fuzz {name} is stuck::{name} added nothing to its corpus in {seconds} s; its inputs likely stop at an early check",
-                name = target.name
-            );
+        if fuzz.coverage(&fuzz.everything()?)? <= before {
+            warn_stuck(target.name, seconds);
         }
     }
     Ok(())
+}
+
+/// A GitHub Actions warning that `name` reached no new code in `seconds`.
+/// The corpus is replayed before and after rather than its files counted,
+/// because libFuzzer also writes a file when it only shrinks an input. A target whose corpus is already saturated looks the same, so
+/// this is a hint to look, not a failure.
+fn warn_stuck(name: &str, seconds: u32) {
+    println!(
+        "::warning title=fuzz {name} may be stuck::{name} reached no new code in {seconds} s; its inputs may stop at an early check, or its corpus is saturated"
+    );
 }
 
 /// One target, fuzzed with one toolchain for one host.
@@ -136,25 +160,34 @@ impl Fuzz<'_> {
         Ok(corpus)
     }
 
-    /// The hand-made seeds and saved regressions in the repository.
-    fn kept(&self) -> Vec<PathBuf> {
-        ["seeds", "regressions"]
-            .map(|kind| Self::fuzz_dir().join(kind).join(self.name))
+    /// The hand-made seeds and saved regressions in the repository. The
+    /// seeds must exist: without any folder cargo-fuzz would read the corpus
+    /// instead.
+    fn kept(&self) -> Result<Vec<PathBuf>> {
+        let seeds = Self::fuzz_dir().join("seeds").join(self.name);
+        if !seeds.is_dir() {
+            return Err(format!("{}: {} is missing", self.name, seeds.display()).into());
+        }
+        let regressions = Self::fuzz_dir().join("regressions").join(self.name);
+        Ok([seeds]
             .into_iter()
-            .filter(|folder| folder.is_dir())
-            .collect()
+            .chain(Some(regressions).filter(|folder| folder.is_dir()))
+            .collect())
     }
 
-    fn corpus_size(&self) -> Result<usize> {
-        Ok(std::fs::read_dir(self.corpus()?)?.count())
+    /// The corpus first, as libFuzzer writes new inputs to the first folder,
+    /// then the seeds and regressions.
+    fn everything(&self) -> Result<Vec<PathBuf>> {
+        let mut folders = vec![self.corpus()?];
+        folders.extend(self.kept()?);
+        Ok(folders)
     }
 
     /// Fuzzes from the corpus, the seeds and the regressions, which every
     /// run replays first.
     fn run(&self, seconds: u32) -> Result {
         let mut fuzz = self.command();
-        fuzz.arg(self.corpus()?)
-            .args(self.kept())
+        fuzz.args(self.everything()?)
             .arg("--")
             .arg(format!("-max_total_time={seconds}"));
         run(&mut fuzz).map_err(|error| with_hint(&error.to_string(), self.toolchain).into())
@@ -163,14 +196,7 @@ impl Fuzz<'_> {
     /// Fails when the seeds and regressions reach fewer code edges than
     /// `floor`.
     fn check_seeds(&self, floor: u32) -> Result {
-        let output = self
-            .command()
-            .args(self.kept())
-            .args(["--", "-runs=0"])
-            .output()?;
-        let log = String::from_utf8_lossy(&output.stderr);
-        let reached = initial_coverage(&log)
-            .ok_or_else(|| format!("{}: libFuzzer reported no coverage\n{log}", self.name))?;
+        let reached = self.coverage(&self.kept()?)?;
         if reached >= floor {
             Ok(())
         } else {
@@ -180,6 +206,32 @@ impl Fuzz<'_> {
             )
             .into())
         }
+    }
+
+    /// The code edges the inputs in `folders` reach, replayed without
+    /// fuzzing.
+    fn coverage(&self, folders: &[PathBuf]) -> Result<u32> {
+        let output = self
+            .command()
+            .args(folders)
+            .args(["--", "-runs=0"])
+            .output()
+            .map_err(|error| with_hint(&error.to_string(), self.toolchain))?;
+        let log = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            return Err(format!(
+                "{}: replaying its inputs failed with {}\n{log}",
+                self.name, output.status
+            )
+            .into());
+        }
+        initial_coverage(&log).ok_or_else(|| {
+            format!(
+                "{}: libFuzzer printed no INITED cov: line\n{log}",
+                self.name
+            )
+            .into()
+        })
     }
 }
 
@@ -222,6 +274,8 @@ mod tests {
         let log = "INFO: seed corpus: files: 48\n#50\tINITED cov: 1373 ft: 3973 corp: 48/1914b exec/s: 0\n#50\tDONE   cov: 1400 ft: 4000\n";
         assert_eq!(initial_coverage(log), Some(1373));
         assert_eq!(initial_coverage("#2\tDONE cov: 19\n"), None);
+        assert_eq!(initial_coverage("#2\tINITED cov: \n"), None);
+        assert_eq!(initial_coverage(""), None);
     }
 
     #[test]
