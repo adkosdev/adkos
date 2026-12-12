@@ -535,6 +535,7 @@ fn ephemeral() -> [u8; 32] {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "P-256 ECDH takes many minutes under Miri")]
 fn the_salt_session_key_and_mask_match_the_specification() {
     for model in &MODELS {
         let hash = model.hash;

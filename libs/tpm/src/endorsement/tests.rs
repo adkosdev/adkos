@@ -91,6 +91,7 @@ fn the_endorsement_key_is_created_from_template_l_2_and_named() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "P-256 ECDH takes many minutes under Miri")]
 fn a_credential_is_made_as_the_specification_makes_it() {
     let ephemeral: [u8; 32] = hex(EPHEMERAL).try_into().unwrap();
     let (id_object, secret) =

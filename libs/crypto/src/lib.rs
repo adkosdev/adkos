@@ -19,14 +19,17 @@ extern crate alloc;
 mod aes;
 mod argon2;
 mod blake2b;
+mod ec;
 mod p256;
+mod p384;
 mod sha256;
 
 pub use adkos_sign::sha384;
 pub use aes::{Aes128, Aes256, Xts};
 pub use argon2::{Cost, argon2id};
 pub use blake2b::blake2b;
-pub use p256::{p256_public, p256_shared};
+pub use p256::{p256_public, p256_shared, p256_verify};
+pub use p384::p384_verify;
 pub use sha256::{Sha256, sha256};
 
 pub const KEY: usize = 32;

@@ -320,7 +320,23 @@ the shared check once instead of every scenario.
   `libs/crypto/src/tests.rs::aes_256_matches_openssl_and_decrypts`,
   `libs/crypto/src/tests.rs::argon2id_matches_the_reference_implementation`,
   `libs/crypto/src/p256/tests.rs::agrees_with_rfc_5903`,
+  `libs/crypto/src/ec/tests.rs::p384_multiples_of_the_generator`,
   `libs/crypto/src/aes/tests.rs::the_circuit_matches_the_standard_boxes_for_every_byte`.
+- ECDSA verification on P-256 with SHA-256 and P-384 with SHA-384 accepts
+  the valid NIST, RFC 6979 and Wycheproof signatures and rejects the invalid
+  ones (`r` or `s` of zero or out of range, keys off the curve, sums at
+  infinity, any changed bit) without panicking:
+  `libs/crypto/src/ec/tests.rs::p256_matches_the_nist_vectors`,
+  `libs/crypto/src/ec/tests.rs::p384_matches_the_nist_vectors`,
+  `libs/crypto/src/ec/tests.rs::verifies_the_rfc_6979_signatures`,
+  `libs/crypto/src/ec/tests.rs::p256_matches_the_wycheproof_edge_cases`,
+  `libs/crypto/src/ec/tests.rs::p384_matches_the_wycheproof_edge_cases`,
+  `libs/crypto/src/ec/tests.rs::p384_rejects_every_changed_bit`,
+  `libs/crypto/src/ec/tests.rs::p256_rejects_every_changed_bit`,
+  `libs/crypto/src/ec/tests.rs::p256_verifies_a_digest_above_the_order`,
+  `libs/crypto/src/ec/tests.rs::montgomery_constants_are_right_for_both_curves`,
+  `libs/crypto/src/ec/tests.rs::p384_derives_the_rfc_6979_public_key`,
+  `libs/crypto/src/ec/tests.rs::rejects_malformed_keys_and_signatures`.
 - AES, the sealing AEAD, tag comparison, HMAC, the hashes, P-256 and
   Ed25519 signing take the same time for every secret input:
   `libs/crypto/tests/timing.rs::the_key_schedule_takes_the_same_time_for_every_key`,
