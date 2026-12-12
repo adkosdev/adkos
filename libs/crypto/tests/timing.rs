@@ -106,6 +106,9 @@ fn t_over<const N: usize>(
 /// Fails when the operation's times differ between the classes. Interrupts and frequency changes on
 /// a shared runner can push one measurement past the limit, so a measurement past it is repeated
 /// with other random inputs, and only a difference that shows in both fails: a real leak does.
+/// Each repeat prints a `retried` warning, on a line of its own, which GitHub Actions keeps as an
+/// annotation on the run (ten per step at most; the log keeps them all), so repeats can be counted
+/// and one that keeps coming back gets looked into.
 fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
     let t = measure(1);
     println!("{name}: t = {t:.2}");
@@ -113,7 +116,7 @@ fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
         return;
     }
     let again = measure(2);
-    println!("{name}: t = {again:.2} on a second measurement");
+    println!("\n::warning title=retried::{name}: t = {t:.2}, then {again:.2} (limit {LIMIT})");
     assert!(
         again.abs() < LIMIT,
         "{name} leaks timing: t = {t:.2}, then {again:.2}"
