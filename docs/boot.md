@@ -829,9 +829,11 @@ kernel stack of the next thread on every switch.
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
-  placed at random pages (ASLR), from `RDRAND` when the CPU has a
-  working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
-  overflow or a stray pointer faults.
+  placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
+  which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
+  refreshes. A CPU with none of them starts no program
+  (`adkos: process N no randomness for its layout`). Nothing else is mapped,
+  so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
   and boot prints which ones are active (`adkos: protections ...`). The kernel
   never reads user memory through user addresses: it checks each page in the

@@ -15,6 +15,10 @@ const JITTER_SAMPLES: u32 = if cfg!(miri) { 16 * 16 } else { 256 * 16 };
 const FIRST_SAMPLES: usize = if cfg!(miri) { 64 } else { 1024 };
 const TOPUP_SAMPLES: usize = 64;
 const HARDWARE_WORDS: usize = 4;
+/// Harvests a [`Pool::word`] takes at most while the pool is unseeded: four
+/// first batches of jitter stand for 256 bits when every sample passes the
+/// stuck test, so sixteen leave room for a counter that jitters less.
+const SEEDING_ROUNDS: usize = 16;
 
 /// Where the randomness comes from. The kernel asks for it on every
 /// `entropy` call; the CPU's generators may be missing or fail.
@@ -114,6 +118,20 @@ impl Pool {
         true
     }
 
+    /// A word for address layout, harvesting `sources` while the pool is
+    /// unseeded, or `None` when sixteen harvests do not seed it: a CPU
+    /// without `RDSEED` and `RDRAND` whose counter does not jitter.
+    pub fn word(&mut self, sources: &mut impl Sources) -> Option<u64> {
+        let mut bytes = [0; 8];
+        for _ in 0..SEEDING_ROUNDS {
+            if self.fill(&mut bytes) {
+                return Some(u64::from_le_bytes(bytes));
+            }
+            self.harvest(sources);
+        }
+        self.fill(&mut bytes).then(|| u64::from_le_bytes(bytes))
+    }
+
     fn add_strong(&mut self, source: Source, value: u64) {
         add(&mut self.hardware, source, value);
         self.strong = true;
@@ -155,7 +173,7 @@ fn add(pool: &mut Sha512, source: Source, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST_SAMPLES, JITTER_SAMPLES, Pool, Sources};
+    use super::{FIRST_SAMPLES, JITTER_SAMPLES, Pool, SEEDING_ROUNDS, Sources};
     use chacha20::ChaCha20Rng;
     use chacha20::rand_core::{Rng, SeedableRng};
 
@@ -304,5 +322,56 @@ mod tests {
             draw(&mut plain, &mut known),
             draw(&mut jittered, &mut other)
         );
+    }
+
+    /// Layout words drawn from `sources`, as many as `count`.
+    fn words(sources: &mut impl Sources, count: usize) -> alloc::vec::Vec<u64> {
+        let mut pool = Pool::new();
+        (0..count).map(|_| pool.word(sources).unwrap()).collect()
+    }
+
+    fn all_distinct(words: &mut [u64]) -> bool {
+        words.sort_unstable();
+        words.windows(2).all(|pair| pair[0] != pair[1])
+    }
+
+    /// The class of the `SameLayout` failure: two programs got the same code
+    /// address from a hash of the time stamp counter on a CPU without
+    /// `RDRAND`. Every source mix must give distinct words.
+    #[test]
+    fn layout_words_never_repeat_with_or_without_cpu_generators() {
+        const COUNT: usize = if cfg!(miri) { 64 } else { 20_000 };
+        for mut sources in [cpu(Some(1), Some(1)), cpu(None, Some(1)), jitter_only(1)] {
+            assert!(all_distinct(&mut words(&mut sources, COUNT)));
+        }
+    }
+
+    #[test]
+    fn jitter_alone_seeds_a_layout_word_within_its_rounds() {
+        let rounds = JITTER_SAMPLES as usize / FIRST_SAMPLES;
+        assert!(rounds < SEEDING_ROUNDS);
+        assert!(Pool::new().word(&mut jitter_only(7)).is_some());
+    }
+
+    /// A counter that moves by a fixed step, or not at all, is no source:
+    /// layout fails closed instead of using it.
+    #[test]
+    fn a_counter_without_jitter_gives_no_layout_word() {
+        struct Steady(u64);
+        impl Sources for Steady {
+            fn seed(&mut self) -> Option<u64> {
+                None
+            }
+            fn random(&mut self) -> Option<u64> {
+                None
+            }
+            fn jitter(&mut self) -> u64 {
+                self.0
+            }
+        }
+        for step in [0, 1, 37, u64::MAX] {
+            assert_eq!(Pool::new().word(&mut Steady(step)), None);
+        }
+        assert_eq!(Pool::new().word(&mut jitter_only(0)), None);
     }
 }

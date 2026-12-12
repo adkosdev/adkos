@@ -46,6 +46,11 @@ the shared check once instead of every scenario.
   inside their room:
   `libs/bootinfo/src/lib.rs::slides_are_aligned_and_stay_inside_the_room`,
   `libs/bootinfo/src/proofs.rs::slides_are_aligned_and_stay_inside_the_room`.
+- Layout randomness comes from the kernel's `ChaCha20` pool, seeded by
+  `RDSEED`, `RDRAND` or credited counter jitter, never by a counter alone;
+  without any of them no program starts:
+  `kernel/src/random.rs::layout_words_never_repeat_with_or_without_cpu_generators`,
+  `kernel/src/random.rs::a_counter_without_jitter_gives_no_layout_word`.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.

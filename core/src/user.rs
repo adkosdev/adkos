@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
-use adkos_kernel::random::{Pool, Sources};
+use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
@@ -43,22 +43,6 @@ struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
     output: String,
-}
-
-struct Cpu;
-
-impl Sources for Cpu {
-    fn seed(&mut self) -> Option<u64> {
-        arch::hardware_seed()
-    }
-
-    fn random(&mut self) -> Option<u64> {
-        arch::hardware_random()
-    }
-
-    fn jitter(&mut self) -> u64 {
-        arch::jitter()
-    }
 }
 
 impl Access<'_> {
@@ -122,7 +106,8 @@ impl UserAccess for Access<'_> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
         let (start, end) = (0..8)
-            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find_map(|start| {
                 let end = start.checked_add(size)?;
                 self.space.free(start, end).then_some((start, end))
@@ -209,10 +194,12 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_shared(address, frames, writable, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_shared(address, frames, writable, crate::allocate_frame)
+            })
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
@@ -237,7 +224,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut Cpu);
+        pool.harvest(&mut crate::entropy::Cpu);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
@@ -247,10 +234,12 @@ impl UserAccess for Access<'_> {
 
 impl Access<'_> {
     fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_physical(address, physical, size, kind, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+            })
     }
 }
 
@@ -261,9 +250,10 @@ struct Session<'a> {
     outcome: Option<UserOutcome>,
 }
 
-fn random_page(start: u64) -> u64 {
-    let page = arch::random() % REGION_PAGES;
-    start.saturating_add(page.saturating_mul(PAGE))
+/// A random page of the region from `start`, or `None` without randomness.
+fn random_page(start: u64) -> Option<u64> {
+    let page = crate::entropy::layout_word()? % REGION_PAGES;
+    Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -334,7 +324,23 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let (code, stack) = (random_page(CODE_START), random_page(STACK_START));
+    crate::entropy::refresh();
+    let (Some(code), Some(stack)) = (random_page(CODE_START), random_page(STACK_START)) else {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} no randomness for its layout"
+        );
+        let run = UserRun {
+            code: 0,
+            size: 0,
+            stack: 0,
+            outcome: None,
+            frames: 0,
+            released: 0,
+        };
+        return (run, true);
+    };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
         code,
