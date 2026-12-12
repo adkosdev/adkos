@@ -71,4 +71,6 @@ impl Attempts {
 }
 
 #[cfg(test)]
+mod limits;
+#[cfg(test)]
 mod tests;
