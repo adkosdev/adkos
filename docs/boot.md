@@ -1006,7 +1006,7 @@ own code and read a performance counter, and must each be killed with the
 right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so
 `rdpmc` faults in user mode; model-specific registers, which hold the
 energy counters, cannot be read outside the kernel at all, and no system call
-reads one for a program); `ping` lends `pong` a
+reads an energy or performance-counter register for a program); `ping` lends `pong` a
 console handle over a channel and trades three messages with it, and both must
 exit with 0. Every process must free as many frames as it used, no process or
 channel may be left over, and all must get different code and stack

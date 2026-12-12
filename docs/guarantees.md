@@ -68,9 +68,8 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::boots_with`,
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
-- A program cannot read the CPU's performance counters, and so neither the
-  timing of other programs they would reveal: the kernel clears `CR4.PCE`
-  on every CPU, whatever the firmware left, and the boot check kills a
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
   program that runs `rdpmc`:
   `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
   `xtask/src/scenarios.rs::boots_with`.

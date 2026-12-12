@@ -116,17 +116,21 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses; clearing PCE, which firmware may leave set, only makes `rdpmc` fault in user mode.
-    unsafe {
-        asm!("mov {scratch}, cr4", "and {scratch}, {kept}", "or {scratch}, {wanted}", "mov cr4, {scratch}", kept = in(reg) !CR4_PCE, wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
-    }
+    let cr4 = (control_register_4() & !CR4_PCE) | wanted;
+    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, and a clear PCE only makes `rdpmc` fault in user mode.
+    unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags)) };
     speculation::apply()
 }
 
-pub fn protections() -> [(&'static str, bool); 4] {
+fn control_register_4() -> u64 {
     let cr4: u64;
     // SAFETY: reading CR4 has no side effects.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4
+}
+
+pub fn protections() -> [(&'static str, bool); 4] {
+    let cr4 = control_register_4();
     [
         ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
