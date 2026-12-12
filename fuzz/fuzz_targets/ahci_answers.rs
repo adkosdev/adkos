@@ -1,9 +1,8 @@
 //! What a hostile SATA disk answers the `ahci` driver's `IDENTIFY DEVICE`:
-//! reading it must not panic, and a disk is taken only with as many sectors
-//! as ATA allows (below 2^28 in words 60 and 61, below 2^48 in words 100 to
-//! 103), so every sector number fits a 48-bit command, and 512-byte
-//! logical sectors,
-//! whatever words 60, 61, 83, 100 to 103, 106, 117 and 118 say.
+//! reading it must not panic, and a disk is taken only when a valid word 83
+//! says it takes 48-bit addresses, with as many sectors as ATA allows (below
+//! 2^48 in words 100 to 103) and 512-byte logical sectors, whatever words
+//! 83, 100 to 103, 106, 117 and 118 say.
 #![no_main]
 
 use adkos_disk::ahci::{MAX_SECTORS, ata_string, sectors};
@@ -19,15 +18,10 @@ fn word(data: &[u8], index: usize) -> u64 {
 fuzz_target!(|data: &[u8]| {
     if let Some(sectors) = sectors(data) {
         assert!((1..=MAX_SECTORS).contains(&sectors));
-        let reported = if word(data, 83) & 1 << 10 != 0 {
-            (100..104)
-                .rev()
-                .fold(0, |total, index| total << 16 | word(data, index))
-        } else {
-            let narrow = word(data, 61) << 16 | word(data, 60);
-            assert!(narrow < 1 << 28);
-            narrow
-        };
+        assert_eq!(word(data, 83) & 0xc400, 0x4400);
+        let reported = (100..104)
+            .rev()
+            .fold(0, |total, index| total << 16 | word(data, index));
         assert_eq!(sectors, reported);
         let layout = word(data, 106);
         if layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0 {
