@@ -1,0 +1,43 @@
+# Every external crate whose code runs on the build host: a build script
+# (build.rs) or a procedural macro. Such code can read and write anything the
+# build can, so a new one, or a new version, is added here by hand and checked
+# by `cargo xtask build-time`. Its review is the crate's `cargo vet` audit.
+# Covers the lock files of the workspace, fuzz/ and loom/.
+#
+# name version: what its build-time code does, and what brings it in
+
+bindgen 0.73.2: build script; generates Rust bindings from C headers, for crabgrind's Valgrind headers (libcrux-secrets)
+clang-sys 1.9.1: build script; finds libclang for bindgen
+crabgrind 0.4.0: build script; runs bindgen over Valgrind's headers (libcrux-secrets)
+curve25519-dalek 4.1.3: build script; picks the field arithmetic backend for the target (ed25519-dalek)
+curve25519-dalek-derive 0.1.1: procedural macro; generates the SIMD backend's per-target functions (curve25519-dalek)
+generic-array 0.14.7: build script; probes the compiler version (digest, through ed25519-dalek)
+getrandom 0.4.3: build script; probes the compiler version (hax-lib-macros-types, through libcrux)
+hax-lib 0.3.7: build script; sets the cfgs of the hax verification annotations (libcrux-intrinsics)
+hax-lib 0.4.2: build script; sets the cfgs of the hax verification annotations (libcrux-ml-dsa)
+hax-lib-macros 0.3.7: procedural macro; the hax verification annotations, empty in a normal build (hax-lib)
+hax-lib-macros 0.4.2: procedural macro; the hax verification annotations, empty in a normal build (hax-lib)
+libc 0.2.191: build script; probes the compiler version and target (clang-sys, host tools)
+libcrux-intrinsics 0.0.10: build script; picks the SIMD features to build (libcrux)
+libcrux-macros 0.0.4: procedural macro; generates repetitive hash code (libcrux-blake2, libcrux-sha2)
+libcrux-ml-dsa 0.0.12: build script; picks the SIMD backends to build (adkos-sign)
+libcrux-sha3 0.0.12: build script; picks the SIMD backends to build (libcrux-ml-dsa)
+libfuzzer-sys 0.4.13: build script; compiles libFuzzer's C++ sources (fuzz/ only)
+num-traits 0.2.19: build script; probes the compiler for i128 support (hax-lib)
+pastey 0.2.3: procedural macro; pastes identifiers together (libcrux)
+prettyplease 0.3.0: build script; probes the compiler version (bindgen)
+proc-macro-error-attr2 2.0.0: procedural macro; error reporting for other macros (hax-lib-macros)
+proc-macro2 1.0.107: build script; probes the compiler's proc-macro features (every procedural macro)
+quote 1.0.47: build script; probes the compiler version (every procedural macro)
+rustversion 1.0.23: build script and procedural macro; compiles code by compiler version (crabgrind)
+serde 1.0.229: build script; probes the compiler version (hax-lib-macros-types, host tools)
+serde_core 1.0.229: build script; probes the compiler version (serde)
+serde_derive 1.0.229: procedural macro; derives serialization (hax-lib-macros-types, host tools)
+serde_json 1.0.157: build script; probes the target's pointer width (hax-lib-macros-types, xtask)
+valuable 0.1.1: build script; probes the compiler version (tracing, through loom/ only)
+wasm-bindgen 0.2.130: build script; probes the target (getrandom on wasm, never built here)
+wasm-bindgen-macro 0.2.130: procedural macro; JavaScript bindings (getrandom on wasm, never built here)
+wasm-bindgen-shared 0.2.130: build script; records the schema version (getrandom on wasm, never built here)
+windows-implement 0.100.0: procedural macro; implements COM interfaces (Windows only, through loom/)
+windows-interface 0.100.0: procedural macro; declares COM interfaces (Windows only, through loom/)
+zmij 1.0.23: build script; probes the compiler version (serde_json)
