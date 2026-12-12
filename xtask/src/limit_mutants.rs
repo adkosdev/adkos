@@ -3,7 +3,15 @@
 //! time, and the limit's tests must then fail. The tests still see the
 //! limit itself, so a test that passes does not check that the code holds
 //! to it. A compile-time check that refuses the mutant also kills it; any
-//! other mutant that does not build, or runs no test, proves nothing.
+//! other mutant that does not build, or runs no test, proves nothing, and
+//! so does one whose tests already fail on the code as it is.
+//!
+//! Uses are found by name. Where another package declares a constant of the
+//! same name, its package, the files that import it and the paths through
+//! that crate (`adkos_wire::` or `wire::`) are left alone. Every changed
+//! source is put back after each mutant, after an error or a panic too; a
+//! run that is killed can leave one behind, which
+//! `git checkout -- kernel core libs user boot` undoes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,18 +30,29 @@ enum Outcome {
 pub fn run(workspace: &Path) -> Result {
     let table = fs::read_to_string(workspace.join(limits::TABLE))?;
     let (rows, _) = limits::parse(&table);
+    let tested: Vec<_> = rows
+        .iter()
+        .filter_map(|row| Some((&row.constant, row.tests.as_ref()?)))
+        .collect();
     let mut problems = Vec::new();
-    for row in &rows {
-        let Some(tests) = &row.tests else { continue };
-        let outcome = mutate(workspace, &row.constant, tests)?;
-        println!("limits-mutants: `{}` {outcome:?}", row.constant);
-        match outcome {
-            Outcome::Killed => {}
-            Outcome::Survived => problems.push(format!(
-                "`{}` doubled and its tests still pass",
-                row.constant
-            )),
-            Outcome::Inconclusive(why) => problems.push(format!("`{}`: {why}", row.constant)),
+    for (constant, tests) in &tested {
+        match run_tests(workspace, tests)? {
+            Outcome::Survived => {}
+            Outcome::Killed => problems.push(format!("`{constant}`: its tests fail unmutated")),
+            Outcome::Inconclusive(why) => problems.push(format!("`{constant}`: {why}")),
+        }
+    }
+    if problems.is_empty() {
+        for (constant, tests) in &tested {
+            let outcome = mutate(workspace, constant, tests)?;
+            println!("limits-mutants: `{constant}` {outcome:?}");
+            match outcome {
+                Outcome::Killed => {}
+                Outcome::Survived => {
+                    problems.push(format!("`{constant}` doubled and its tests still pass"));
+                }
+                Outcome::Inconclusive(why) => problems.push(format!("`{constant}`: {why}")),
+            }
         }
     }
     if problems.is_empty() {
@@ -42,53 +61,106 @@ pub fn run(workspace: &Path) -> Result {
     Err(format!("limit mutants:\n  {}", problems.join("\n  ")).into())
 }
 
-/// Makes the code use twice `constant` (`path::NAME`), runs `tests` and
-/// puts every source back.
-fn mutate(workspace: &Path, constant: &str, tests: &[String]) -> Result<Outcome> {
-    let (_, name) = constant.split_once("::").ok_or("no `::` in the constant")?;
-    let mut originals = Vec::new();
-    for directory in limits::SOURCES {
-        for path in limits::rust_files(&workspace.join(directory))? {
-            let is_test = path.to_string_lossy().ends_with("tests.rs");
-            let source = fs::read_to_string(&path)?;
-            if let Some(mutant) = doubled_uses(&source, name).filter(|_| !is_test) {
-                fs::write(&path, mutant)?;
-                originals.push((path, source));
+/// The sources a mutant changed, with their text as it was; dropping it
+/// writes them back.
+struct Mutant(Vec<(PathBuf, String)>);
+
+impl Drop for Mutant {
+    fn drop(&mut self) {
+        for (path, source) in &self.0 {
+            if let Err(error) = fs::write(path, source) {
+                eprintln!("limits-mutants: {} not put back: {error}", path.display());
             }
         }
     }
-    let outcome = if originals.is_empty() {
-        Ok(Outcome::Inconclusive("no code uses it"))
-    } else {
-        run_tests(workspace, tests)
-    };
-    for (path, source) in originals {
-        fs::write(path, source)?;
-    }
-    outcome
 }
 
-/// `source` with every use of `name` outside tests, `use` items, comments
-/// and its own declaration written `(name * 2)`, or `None` if none changed.
-fn doubled_uses(source: &str, name: &str) -> Option<String> {
+/// Makes the code use twice `constant` (`file::NAME`), runs `tests` and
+/// puts every source back.
+fn mutate(workspace: &Path, constant: &str, tests: &[String]) -> Result<Outcome> {
+    let (file, name) = constant.split_once("::").ok_or("no `::` in the constant")?;
+    let mut sources = Vec::new();
+    for directory in limits::SOURCES {
+        for path in limits::rust_files(&workspace.join(directory))? {
+            let source = fs::read_to_string(&path)?;
+            sources.push((package_of(&path)?, path, source));
+        }
+    }
+    let home = package_of(&workspace.join(file))?;
+    let others: Vec<String> = sources
+        .iter()
+        .filter(|(package, _, source)| *package != home && declares(source, name))
+        .map(|(package, ..)| package.clone())
+        .collect();
+    let foreign: Vec<String> = others
+        .iter()
+        .flat_map(|package| crate_names(package))
+        .collect();
+    let mut mutant = Mutant(Vec::new());
+    for (package, path, source) in sources {
+        if others.contains(&package) {
+            continue;
+        }
+        if let Some(changed) = doubled_uses(&source, name, &foreign) {
+            mutant.0.push((path.clone(), source));
+            fs::write(&path, changed)?;
+        }
+    }
+    if mutant.0.is_empty() {
+        return Ok(Outcome::Inconclusive("no code uses it"));
+    }
+    run_tests(workspace, tests)
+}
+
+/// Whether the code of `source`, outside tests, declares the constant `name`.
+fn declares(source: &str, name: &str) -> bool {
+    limits::non_test_lines(source)
+        .into_iter()
+        .any(|line| limits::declared_constant(line) == Some(name))
+}
+
+/// The names code gives the crate of `package`: `adkos_wire` and `wire`.
+fn crate_names(package: &str) -> [String; 2] {
+    let full = package.replace('-', "_");
+    let short = full.rsplit('_').next().unwrap_or_default().to_owned();
+    [full, short]
+}
+
+/// `source` with every use of `name` outside tests, `use` items, comments,
+/// string literals, paths through a `foreign` crate and its own declaration
+/// written `(name * 2)`, or `None` if none changed or a `use` item brings
+/// `name` from a `foreign` crate.
+fn doubled_uses(source: &str, name: &str, foreign: &[String]) -> Option<String> {
     let code = limits::non_test_lines(source).len();
     let mut in_use = false;
+    let mut item = String::new();
     let mut changed = false;
     let mut lines = Vec::new();
     for (index, line) in source.lines().enumerate() {
         let trimmed = line.trim_start();
-        in_use = in_use || trimmed.starts_with("use ") || trimmed.starts_with("pub use ");
+        in_use = in_use || is_use(trimmed);
+        if in_use {
+            item.push_str(line);
+            if line.contains(';') {
+                in_use = false;
+                let words = identifiers(&item);
+                if words.contains(&name)
+                    && words.iter().any(|word| foreign.iter().any(|f| f == word))
+                {
+                    return None;
+                }
+                item.clear();
+            }
+            lines.push(line.to_owned());
+            continue;
+        }
         let skipped = index >= code
-            || in_use
             || trimmed.starts_with("//")
             || limits::declared_constant(line) == Some(name);
-        if in_use && line.contains(';') {
-            in_use = false;
-        }
         let mutant = if skipped {
             line.to_owned()
         } else {
-            replace_identifier(line, name)
+            replace_identifier(line, name, foreign)
         };
         changed |= mutant != line;
         lines.push(mutant);
@@ -96,20 +168,50 @@ fn doubled_uses(source: &str, name: &str) -> Option<String> {
     changed.then(|| lines.join("\n") + "\n")
 }
 
-/// `line` with each whole identifier `name` written `(name * 2)`.
-fn replace_identifier(line: &str, name: &str) -> String {
-    let is_identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+/// Whether `line` starts a `use` item, of any visibility.
+fn is_use(line: &str) -> bool {
+    let item = match line.strip_prefix("pub") {
+        Some(rest) => rest.trim_start_matches(|c| c != ' ').trim_start(),
+        None => line,
+    };
+    item.starts_with("use ")
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The identifiers of `text`.
+fn identifiers(text: &str) -> Vec<&str> {
+    text.split(|c| !is_identifier_char(c))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// `line` with each whole identifier `name`, and the path that leads to it,
+/// written `(path::name * 2)`, unless it sits in a string literal or its
+/// path goes through a `foreign` crate.
+fn replace_identifier(line: &str, name: &str, foreign: &[String]) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(at) = rest.find(name) {
         let before = rest[..at].chars().next_back();
         let after = rest[at + name.len()..].chars().next();
         out.push_str(&rest[..at]);
-        if before.is_some_and(is_identifier) || after.is_some_and(is_identifier) {
+        let path = path_before(&out);
+        let path_start = out.len() - path.len();
+        let through_foreign = path
+            .split("::")
+            .any(|segment| foreign.iter().any(|f| f == segment));
+        let in_string = out.replace("\\\"", "").matches('"').count() % 2 == 1;
+        if before.is_some_and(is_identifier_char)
+            || after.is_some_and(is_identifier_char)
+            || in_string
+            || through_foreign
+        {
             out.push_str(name);
         } else {
-            let path = out.len() - path_before(&out).len();
-            out.insert(path, '(');
+            out.insert(path_start, '(');
             out.push_str(name);
             out.push_str(" * 2)");
         }
@@ -123,8 +225,7 @@ fn replace_identifier(line: &str, name: &str) -> String {
 fn path_before(text: &str) -> &str {
     let mut start = text.len();
     while text[..start].ends_with("::") {
-        let segment =
-            text[..start - 2].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        let segment = text[..start - 2].trim_end_matches(is_identifier_char);
         if segment.len() == start - 2 {
             break;
         }
@@ -162,7 +263,7 @@ fn refused_build(errors: &str) -> Outcome {
     if errors.contains("error[E0080]") {
         Outcome::Killed
     } else {
-        Outcome::Inconclusive("the mutant does not build")
+        Outcome::Inconclusive("the code does not build")
     }
 }
 
@@ -235,13 +336,34 @@ mod tests {
     const _: usize = MAX_A;
 }
 ";
-        let mutant = doubled_uses(source, "MAX_A").unwrap();
+        let mutant = doubled_uses(source, "MAX_A", &[]).unwrap();
         assert!(mutant.contains("    n >= (MAX_A * 2) && n < MAX_AB\n"));
         assert_eq!(mutant.matches("(MAX_A * 2)").count(), 1);
-        assert_eq!(doubled_uses("const MAX_A: u8 = 1;\n", "MAX_A"), None);
+        assert_eq!(doubled_uses("const MAX_A: u8 = 1;\n", "MAX_A", &[]), None);
         assert_eq!(
-            replace_identifier("f(crate::a::MAX_A, x::MAX_A)", "MAX_A"),
+            replace_identifier("f(crate::a::MAX_A, x::MAX_A)", "MAX_A", &[]),
             "f((crate::a::MAX_A * 2), (x::MAX_A * 2))"
+        );
+    }
+
+    #[test]
+    fn strings_and_another_crates_constant_are_left_alone() {
+        let foreign = crate_names("adkos-wire").to_vec();
+        assert_eq!(foreign, ["adkos_wire", "wire"]);
+        assert_eq!(
+            replace_identifier(
+                r#"f("MAX_A \" MAX_A", wire::MAX_A, MAX_A)"#,
+                "MAX_A",
+                &foreign
+            ),
+            r#"f("MAX_A \" MAX_A", wire::MAX_A, (MAX_A * 2))"#
+        );
+        let imported = "pub(crate) use adkos_wire::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
+        assert_eq!(doubled_uses(imported, "MAX_A", &foreign), None);
+        let local = "pub(crate) use super::{\n    MAX_A,\n};\nconst B: usize = MAX_A;\n";
+        assert_eq!(
+            doubled_uses(local, "MAX_A", &foreign).unwrap(),
+            local.replace("= MAX_A", "= (MAX_A * 2)")
         );
     }
 

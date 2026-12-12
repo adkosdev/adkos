@@ -52,15 +52,15 @@ commands:
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
   limits     fail if a limit of the base is missing from docs/limits.md, or a
-             limit's tests do not exist, name it or reach a type's MAX or
-             millions
+             limit's tests do not exist, name it or reach a type's MAX
   limits-long
              the long tests far over each limit (`extreme_*`, ignored
              elsewhere), in release; LIMITS_SCALE sets their length (10);
              fails if none runs
   limits-mutants
              double each tested limit of docs/limits.md in turn; fails if its
-             tests still pass, or if a mutant does not build or runs no test
+             tests still pass, fail without the mutant, run no test, or if a
+             mutant does not build
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
