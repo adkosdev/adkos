@@ -599,6 +599,14 @@ slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
+The whole grammar above is already parsed, without running anything, by
+`libs/shell/src/grammar.rs`: it splits a line into its verb or action, its
+object, fields, options, `with` list, filters and `> file`, refuses a bad
+line with what to type instead, and writes a line back in one canonical
+form (`ping 9.9.9.9` as `ping net 9.9.9.9`). `libs/shell/src/units.rs`
+reads sizes, durations and dates. The commands below move onto it kind by
+kind.
+
 The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
