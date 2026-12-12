@@ -108,7 +108,7 @@ mod tests {
         let cycles = times.take();
         assert_eq!(cycles.calls, 2000);
         let wait = cycles.wait.unwrap();
-        assert_eq!((wait.min, wait.max), (0, 1023));
+        assert_eq!((wait.min, wait.max, wait.p99), (50, 968, 1012));
         assert_eq!(cycles.hold.unwrap().mean, 100);
         assert_eq!(times.take(), LockCycles::default());
     }
@@ -122,8 +122,8 @@ mod tests {
         assert_eq!(
             times.take().line("stress"),
             "adkos: lock cycles stress calls=4 \
-             wait=min:10,avg:10,p99:10,max:10,slow:0.0% \
-             hold=min:100,avg:150,p99:100,max:300,slow:25.0%"
+             wait=min:10,avg:10,p90:10,max:10,near:4/4,p99:10,slow:0.0% \
+             hold=min:100,avg:150,p90:100,max:300,near:1/4,p99:100,slow:25.0%"
         );
         assert_eq!(
             LockCycles::default().line("user-mode"),

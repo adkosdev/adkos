@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-pub use adkos_report::{MOST_SHOWN, SLOW_TIMES, Spread};
+pub use adkos_report::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
 
 use crate::{arch, clock, yield_now};
 

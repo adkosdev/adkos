@@ -117,7 +117,7 @@ fn round_trip(round: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
 }
 
 /// Times `tries` more round trips and says their spread in
-/// nanoseconds as `ping rtt-ns=min:..,avg:..,p99:..,max:..,slow:x.y%`;
+/// nanoseconds as `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y%`;
 /// false if one failed.
 /// Without a cycle counter it says nothing.
 fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
