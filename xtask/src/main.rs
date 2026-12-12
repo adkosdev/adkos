@@ -37,7 +37,8 @@ commands:
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
-  scenarios  run the boot scenarios in QEMU, without the host unit tests
+  scenarios  run the boot scenarios in QEMU, without the host unit tests;
+             `scenarios <name>` runs that one alone, and so does `kasan <name>`
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
@@ -92,6 +93,14 @@ fn main() -> ExitCode {
     }
 }
 
+/// Runs every boot scenario, or only the one `options` name.
+fn boot_scenarios(profile: Profile, options: &[String]) -> Result {
+    match options.iter().find(|option| !option.starts_with('-')) {
+        Some(name) => scenarios::run_one(profile, name),
+        None => scenarios::run_all(profile),
+    }
+}
+
 fn execute(args: &[String]) -> Result {
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
@@ -107,8 +116,12 @@ fn execute(args: &[String]) -> Result {
     } else if command == Some("miri") {
         shard = Shard::parse(options)?;
     } else {
+        let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
         let allowed = |arg: &str| {
-            arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
+            arg == "--release"
+                || arg == "--kasan"
+                || (command == Some("idl") && arg == "--check")
+                || (names_a_scenario && !arg.starts_with('-'))
         };
         let checks_its_own_options = matches!(command, Some("semver" | "report"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -123,8 +136,8 @@ fn execute(args: &[String]) -> Result {
             .host_cpu()
             .interactive(),
         Some("test") => test(profile),
-        Some("scenarios") => scenarios::run_all(profile),
-        Some("kasan") => scenarios::run_all(Profile::Kasan),
+        Some("scenarios") => boot_scenarios(profile, options),
+        Some("kasan") => boot_scenarios(Profile::Kasan, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
