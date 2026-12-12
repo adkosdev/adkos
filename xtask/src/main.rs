@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod jump_tables;
 mod power_cuts;
 mod qemu;
 mod report;

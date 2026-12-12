@@ -154,6 +154,11 @@ the shared check once instead of every scenario.
   `scenario isolates_kernel_page_tables_on_intel`.
 - System call numbers and handle indices are masked against Spectre v1:
   `kernel/src/speculation.rs::indexes_inside_the_bound_are_kept_and_the_rest_refused`.
+- The kernel's own code never jumps through a table indexed by a value, so
+  a system call number cannot pick the target of an indirect jump; every
+  kernel build checks its machine code:
+  `xtask/src/jump_tables.rs::a_match_compiled_to_a_table_in_the_kernel_is_found`,
+  `xtask/src/jump_tables.rs::tables_in_precompiled_core_and_other_indirect_jumps_pass`.
 - SMT siblings stay offline:
   `kernel/src/cores.rs::with_two_threads_per_core_only_the_first_of_each_starts`,
   `kernel/src/cores.rs::the_boot_processors_sibling_stays_off_whichever_thread_boots`,
