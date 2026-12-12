@@ -3,7 +3,7 @@
 //! [`Source`], valid at a given level, so a fuzzer reaches the servers'
 //! handling of every method instead of stopping at their decoders.
 
-use crate::{Bytes, Handle, List, Text};
+use crate::{Bytes, Error, Handle, Header, List, Text, Wire, message, reply};
 
 /// Fuzzer input read front to back. Once it runs out, every number is 0.
 #[derive(Debug)]
@@ -136,5 +136,22 @@ impl<'a, T: Arbitrary<'a> + Copy + Default, const MAX: usize> Arbitrary<'a> for 
             let _ = list.push(T::arbitrary(source, level));
         }
         list
+    }
+}
+
+/// Decodes `body` as a reply carrying `T` and encodes the value or error
+/// code again, with the same header, into `bytes` and `sent`; `None` when
+/// `body` is no such reply.
+pub fn reply_again<'a, T: Wire<'a>>(
+    header: &Header,
+    body: &'a [u8],
+    handles: &'a [u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), Error>> {
+    match reply::<T>(header, body, handles, level).ok()? {
+        Ok(value) => Some(message(*header, &value, level, bytes, sent)),
+        Err(code) => Some(message(*header, &code, level, bytes, sent)),
     }
 }

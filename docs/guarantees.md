@@ -450,11 +450,11 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
-- Any bytes a peer sends as a request or an event of any protocol never
-  panic the decoders the IDL generates, and whatever they accept encodes
-  back to the same bytes and handles:
+- Any bytes a peer sends as a request, an event or a reply of any protocol
+  never panic the decoders the IDL generates, and whatever they accept
+  encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
-  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

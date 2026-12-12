@@ -1520,6 +1520,66 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `handles`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        OPEN => {
+            wire::arbitrary::reply_again::<OpenResponse>(header, body, handles, level, bytes, sent)
+        }
+        NETWORK => wire::arbitrary::reply_again::<NetworkResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        LISTEN => wire::arbitrary::reply_again::<ListenResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        BIND => {
+            wire::arbitrary::reply_again::<BindResponse>(header, body, handles, level, bytes, sent)
+        }
+        CONNECT => wire::arbitrary::reply_again::<ConnectResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ACCEPT => wire::arbitrary::reply_again::<AcceptResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        READ => {
+            wire::arbitrary::reply_again::<ReadResponse>(header, body, handles, level, bytes, sent)
+        }
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        WRITABLE => wire::arbitrary::reply_again::<WritableResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        CLOSE => {
+            wire::arbitrary::reply_again::<CloseResponse>(header, body, handles, level, bytes, sent)
+        }
+        RECEIVE_FROM => wire::arbitrary::reply_again::<ReceiveFromResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SEND_TO => wire::arbitrary::reply_again::<SendToResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        RESOLVE => wire::arbitrary::reply_again::<ResolveResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SERVER => wire::arbitrary::reply_again::<ServerResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
