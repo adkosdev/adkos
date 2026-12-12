@@ -819,3 +819,44 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn list_request() {
+        wire::decodes_back!(ListRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn watch_request() {
+        wire::decodes_back!(WatchRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn watch_response() {
+        wire::decodes_back!(WatchResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn crossed_event() {
+        wire::decodes_back!(CrossedEvent, 32);
+    }
+}

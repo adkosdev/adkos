@@ -895,3 +895,50 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn formats_request() {
+        wire::decodes_back!(FormatsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_request() {
+        wire::decodes_back!(StartRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_response() {
+        wire::decodes_back!(StartResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn stop_request() {
+        wire::decodes_back!(StopRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn volume_request() {
+        wire::decodes_back!(VolumeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn volume_response() {
+        wire::decodes_back!(VolumeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn position_event() {
+        wire::decodes_back!(PositionEvent, 32);
+    }
+}

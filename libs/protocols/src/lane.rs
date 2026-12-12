@@ -211,3 +211,20 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn kick_request() {
+        wire::decodes_back!(KickRequest, 32);
+    }
+}

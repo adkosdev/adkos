@@ -1824,3 +1824,170 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_response() {
+        wire::decodes_back!(OpenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn network_request() {
+        wire::decodes_back!(NetworkRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn network_response() {
+        wire::decodes_back!(NetworkResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn listen_request() {
+        wire::decodes_back!(ListenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn listen_response() {
+        wire::decodes_back!(ListenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn bind_request() {
+        wire::decodes_back!(BindRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn bind_response() {
+        wire::decodes_back!(BindResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn connect_request() {
+        wire::decodes_back!(ConnectRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn connect_response() {
+        wire::decodes_back!(ConnectResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn accept_request() {
+        wire::decodes_back!(AcceptRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn accept_response() {
+        wire::decodes_back!(AcceptResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_request() {
+        wire::decodes_back!(WriteRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn writable_request() {
+        wire::decodes_back!(WritableRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn writable_response() {
+        wire::decodes_back!(WritableResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn close_request() {
+        wire::decodes_back!(CloseRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn close_response() {
+        wire::decodes_back!(CloseResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn receive_from_request() {
+        wire::decodes_back!(ReceiveFromRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn receive_from_response() {
+        wire::decodes_back!(ReceiveFromResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn send_to_request() {
+        wire::decodes_back!(SendToRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn send_to_response() {
+        wire::decodes_back!(SendToResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn resolve_response() {
+        wire::decodes_back!(ResolveResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn server_request() {
+        wire::decodes_back!(ServerRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn server_response() {
+        wire::decodes_back!(ServerResponse, 32);
+    }
+}

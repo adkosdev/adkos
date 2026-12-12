@@ -1272,3 +1272,56 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn get_response() {
+        wire::decodes_back!(GetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_response() {
+        wire::decodes_back!(NewResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_directory_response() {
+        wire::decodes_back!(NewDirectoryResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn remove_response() {
+        wire::decodes_back!(RemoveResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn rename_response() {
+        wire::decodes_back!(RenameResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn map_response() {
+        wire::decodes_back!(MapResponse, 32);
+    }
+}

@@ -35,6 +35,10 @@ pub fn camel(name: &str) -> String {
 
 /// Setter checks per generated test, so that no test function grows past
 /// Clippy's limit.
+/// The longest hostile body a generated Kani proof decodes, and the loop
+/// bound that covers it.
+const PROOF_BODY: usize = 32;
+const PROOF_UNWIND: usize = PROOF_BODY + 2;
 const SETTERS_PER_TEST: usize = 8;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
@@ -176,6 +180,37 @@ impl Writer<'_> {
             self.dispatch("Event", "Event", &events);
         }
         self.tests();
+        self.proofs();
+    }
+
+    /// One Kani proof per message that is not too large for one (see
+    /// `Shape::heavy`): any hostile body either fails to decode or encodes
+    /// back to the same bytes. The others are left to the fuzzer.
+    fn proofs(&mut self) {
+        let mut proofs = String::new();
+        for method in methods(self.protocol) {
+            let suffix = if method.event { "Event" } else { "Request" };
+            let mut messages = vec![(suffix, &method.params)];
+            messages.extend(method.reply.as_ref().map(|reply| ("Response", reply)));
+            for (suffix, fields) in messages {
+                if self.context.fields(fields).heavy {
+                    continue;
+                }
+                let _ = writeln!(
+                    proofs,
+                    "\n    #[kani::proof]\n    #[kani::unwind({PROOF_UNWIND})]\n    fn {}_{}() {{\n        wire::decodes_back!({}{suffix}, {PROOF_BODY});\n    }}",
+                    method.name,
+                    suffix.to_lowercase(),
+                    camel(&method.name)
+                );
+            }
+        }
+        if !proofs.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "\n#[cfg(kani)]\nmod proofs {{\n    use super::*;\n{proofs}}}"
+            );
+        }
     }
 
     fn lane(&mut self, d: &[String], methods: &[(String, Position)]) {

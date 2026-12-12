@@ -510,6 +510,32 @@ pub fn decode<'a, T: Wire<'a>>(
     Ok(value)
 }
 
+/// For Kani proofs: any body of up to `$body` bytes with up to two
+/// handles, at any level, either fails to decode as `$type` or encodes back
+/// to exactly those bytes and handles. `$type` must hold no text: UTF-8
+/// validation is too large for CBMC.
+#[cfg(kani)]
+#[macro_export]
+macro_rules! decodes_back {
+    ($type:ty, $body:expr) => {{
+        let body: [u8; $body] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= $body);
+        let handles: [u64; 2] = kani::any();
+        let count: usize = kani::any();
+        kani::assume(count <= 2);
+        let (body, handles, level) = (&body[..len], &handles[..count], kani::any());
+        if let Ok(value) = $crate::decode::<$type>(body, handles, level) {
+            let mut bytes = [0; $body];
+            let mut sent = [0; 2];
+            let written = $crate::encode(&value, level, &mut bytes, &mut sent);
+            assert!(written.is_ok_and(|(len, count)| {
+                bytes.get(..len) == Some(body) && sent.get(..count) == Some(handles)
+            }));
+        }
+    }};
+}
+
 /// The body of a reply to a call: `Ok(Ok(value))` for a response and
 /// `Ok(Err(code))` for an error message, with the error of the method or a
 /// [`status`] code.

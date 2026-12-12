@@ -853,3 +853,80 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_request() {
+        wire::decodes_back!(BufferRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_response() {
+        wire::decodes_back!(BufferResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_request() {
+        wire::decodes_back!(SizeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_response() {
+        wire::decodes_back!(SizeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_request() {
+        wire::decodes_back!(WriteRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_request() {
+        wire::decodes_back!(FlushRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_response() {
+        wire::decodes_back!(FlushResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_request() {
+        wire::decodes_back!(IdentityRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_response() {
+        wire::decodes_back!(IdentityResponse, 32);
+    }
+}

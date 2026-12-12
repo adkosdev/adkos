@@ -514,3 +514,38 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn now_request() {
+        wire::decodes_back!(NowRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn now_response() {
+        wire::decodes_back!(NowResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_request() {
+        wire::decodes_back!(SetRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changed_event() {
+        wire::decodes_back!(ChangedEvent, 32);
+    }
+}
