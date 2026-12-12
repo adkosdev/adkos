@@ -1180,8 +1180,9 @@ without ACPI tables has segment 0 alone.
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
    the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
-   DMA: it copies a page through a mapping, then sends a stray DMA, and
+   DMA, on registers claimed as a driver's are, so never on memory: it copies a page through a mapping, then sends a stray DMA, and
    prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
    DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
    device gets DMA or counts as isolated, outside test mode.
