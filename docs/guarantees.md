@@ -34,6 +34,9 @@ the shared check once instead of every scenario.
   `scenario refuses_a_cpu_without_no_execute`.
 - A program image with a segment both writable and executable is refused:
   `libs/elf/src/tests.rs::rejects_segments_that_are_both_writable_and_executable`.
+- A program image with more than 64 program headers is refused, so checking
+  its segments and relocations takes time linear in its size:
+  `libs/elf/src/tests.rs::accepts_exactly_the_bound_of_program_headers`.
 - A program that writes to its own code is killed with a page fault:
   `xtask/src/scenarios.rs::boots_with`,
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`.
