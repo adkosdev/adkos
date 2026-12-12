@@ -22,7 +22,7 @@ use core::fmt::{self, Write};
 
 use adkos_bootinfo::Release;
 use adkos_elf::{Executable, Machine};
-use adkos_keys::List;
+use adkos_keys::{List, Verdict};
 use uefi::{Firmware, Handle, PAGE, PAGE_SIZE, Status, SystemTable};
 
 /// How long a boot error stays on the screen before the loader returns to
@@ -35,6 +35,13 @@ const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
 const RELEASE_PATH: &str = "\\adkos\\release";
+/// The checks a boot depends on, each hardened against a glitch
+/// ([`adkos_keys::Verdict`]) and tallied once it passed, so the end of the
+/// checks can tell that none was skipped: the key list's signature and
+/// version, and the signature and release of the image it admits. An image
+/// refused after its checks passed adds nothing.
+static CHECKS: adkos_keys::Tally = adkos_keys::Tally::new();
+const BOOT_CHECKS: u64 = 4;
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-3\0";
 const RELEASE: usize = 16;
 /// The parts of a release whose SHA-512 the signature covers: the kernel,
@@ -254,12 +261,15 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let keys = firmware
         .read_file(KEYS_PATH)
         .map_err(BootError::KeysUnreadable)?;
-    let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    let (list, verdict) = List::verified(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    CHECKS.add(verdict);
     let recorded = firmware.key_version(PUBLIC_KEY).unwrap_or(0);
     let lowest = u64::from(recorded).max(index.keys);
-    if u64::from(list.version) < lowest {
+    let fresh = Verdict::of(u64::from(list.version) >= lowest);
+    if !fresh.accepted() {
         return Err(BootError::KeysRolledBack(list.version, lowest));
     }
+    CHECKS.add(fresh);
     adkos_keys::raise(recorded.into(), list.version.into(), || {
         firmware.set_key_version(PUBLIC_KEY, list.version)
     })
@@ -278,6 +288,9 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         let floor = check(firmware, &list, &image, index.floor)?;
         (image, floor)
     };
+    if !CHECKS.all_accepted(BOOT_CHECKS) {
+        return Err(BootError::SignatureInvalid);
+    }
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
@@ -418,7 +431,8 @@ fn check(
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));
     }
-    if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
+    let verdict = list.confirms(adkos_keys::BOOT, &message, image.signature);
+    if !verdict.accepted() {
         return Err(BootError::SignatureInvalid);
     }
     let (version, floor) = image.release.split_at(8);
@@ -429,8 +443,12 @@ fn check(
     }
     let recorded = firmware.base_floor(PUBLIC_KEY).unwrap_or(0);
     let lowest = recorded.max(kept);
+    let current = Verdict::of(floor <= version && version >= lowest);
     if version < lowest {
         return Err(BootError::BelowFloor(version, lowest));
+    }
+    if !current.accepted() {
+        return Err(BootError::ReleaseInvalid);
     }
     layout(image.kernel)?;
     let wanted = if image.confirmed { floor } else { recorded };
@@ -443,6 +461,8 @@ fn check(
         Console(firmware),
         "adkos-boot: base version={version} floor={in_force}"
     );
+    CHECKS.add(verdict);
+    CHECKS.add(current);
     Ok(in_force)
 }
 

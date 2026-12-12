@@ -5,6 +5,7 @@ examine_globs = [
     "libs/acpi/src/lib.rs",
     "libs/elf/src/lib.rs",
     "libs/initrd/src/lib.rs",
+    "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
@@ -26,6 +27,9 @@ exclude_globs = [
 # function is still tested. Editing the line itself makes the run fail and the
 # entry is checked again.
 exclude_re = [
+    # keys: the second comparison of a verdict repeats the first on purpose,
+    # against a glitch that skips one; only a fault can tell them apart.
+    "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
     # tcp: | and ^ agree on disjoint flag bits.

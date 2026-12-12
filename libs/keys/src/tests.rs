@@ -105,3 +105,51 @@ fn each_root_keeps_its_own_rollback_namespace() {
         rollback_namespace(&[0x22; ROOT_PUBLIC_KEY])
     );
 }
+
+#[test]
+fn a_verdict_is_accepted_only_when_both_branches_took_a_pass() {
+    assert!(Verdict::of(true).accepted());
+    assert!(!Verdict::of(false).accepted());
+    let [first, second] = [Verdict::of(true).0 ^ verdict::SECOND, verdict::SECOND];
+    for skipped in [first, second, 0] {
+        assert!(!Verdict(skipped).accepted(), "{skipped:#x}");
+    }
+}
+
+#[test]
+fn a_flipped_bit_of_an_accepted_verdict_is_not_accepted() {
+    let accepted = Verdict::of(true);
+    for bit in 0..64 {
+        assert!(!Verdict(accepted.0 ^ 1 << bit).accepted(), "bit {bit}");
+    }
+}
+
+#[test]
+fn the_tally_needs_every_check_to_have_run_and_accepted() {
+    let tally = Tally::new();
+    tally.add(Verdict::of(true));
+    assert!(!tally.all_accepted(2), "a check was skipped");
+    tally.add(Verdict::of(true));
+    assert!(tally.all_accepted(2));
+    tally.add(Verdict::of(true));
+    assert!(!tally.all_accepted(2), "a check ran once too often");
+    let glitched = Tally::new();
+    glitched.add(Verdict::of(true));
+    glitched.add(Verdict::of(false));
+    assert!(
+        !glitched.all_accepted(2),
+        "a refused verdict got past its check"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "an SLH-DSA key and signature take hours under Miri")]
+fn a_hardened_list_check_agrees_with_the_plain_one() {
+    let root = adkos_sign::root_public_key(&root_seed(1));
+    let mut bytes = signed(1, 3, &[(BOOT, &key(2))]);
+    let (list, verdict) = List::verified(&root, &bytes).unwrap();
+    assert!(verdict.accepted());
+    assert_eq!(Some(list), List::verify(&root, &bytes));
+    bytes[DOMAIN.len()] ^= 1;
+    assert!(List::verified(&root, &bytes).is_none());
+}
