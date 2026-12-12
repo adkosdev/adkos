@@ -33,6 +33,7 @@ mod idl;
 mod included_code;
 mod jump_tables;
 mod kani;
+mod limit_mutants;
 mod limits;
 mod markers;
 mod miri;
@@ -151,6 +152,10 @@ commands:
              the long tests far over each limit (`extreme_*`, ignored
              elsewhere), in release; LIMITS_SCALE sets their length (10);
              fails if none runs
+  limits-mutants
+             double each tested limit of docs/limits.md in turn; fails if its
+             tests still pass, fail without the mutant, run no test, or if a
+             mutant does not build
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -208,8 +213,8 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, the long
-             limit tests, sanitizers, the boot scenarios under KASAN, the kept
-             chaos seeds, then mutants: every stage runs
+             limit tests and their mutants, sanitizers, the boot scenarios under
+             KASAN, the kept chaos seeds, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
              ended, how long it took and what it did, beside the nights before
              it";
@@ -233,6 +238,11 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         name: "limits",
         run: limits_long,
         details: || "the `extreme_*` tests far over each limit".to_owned(),
+    },
+    nightly::Stage {
+        name: "limit mutants",
+        run: || limit_mutants::run(&build::workspace()),
+        details: || "each tested limit doubled in turn".to_owned(),
     },
     nightly::Stage {
         name: "sanitizers",
@@ -350,6 +360,7 @@ fn execute(args: &[String]) -> Result {
         Some("limits") if options.is_empty() => limits::check(&build::workspace()),
         Some("limits") => limits::check_since(&build::workspace(), since(options, "limits")?),
         Some("limits-long") => limits_long(),
+        Some("limits-mutants") => limit_mutants::run(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
