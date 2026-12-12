@@ -5,7 +5,7 @@
 //! [`Lock::with`], so that no guard outlives the work done under it.
 
 /// A lock around a value of type `T`.
-pub trait Lock<T>: Send + Sync {
+pub trait Lock<T>: Send + Sync + core::fmt::Debug {
     /// A free lock around `value`.
     fn new(value: T) -> Self;
 
@@ -23,15 +23,20 @@ pub trait Locks {
     type Of<T: Send>: Lock<T>;
 }
 
-#[cfg(test)]
+#[cfg(any(test, kani))]
 pub mod host {
     extern crate std;
 
     use super::{Lock, Locks};
 
     /// The standard mutex, for host tests.
-    #[derive(Debug)]
     pub struct Mutex<T>(std::sync::Mutex<T>);
+
+    impl<T> core::fmt::Debug for Mutex<T> {
+        fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            formatter.write_str("Mutex")
+        }
+    }
 
     impl<T: Send> Lock<T> for Mutex<T> {
         fn new(value: T) -> Self {
@@ -49,7 +54,7 @@ pub mod host {
     }
 
     /// The family of standard mutexes.
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     pub struct Host;
 
     impl Locks for Host {

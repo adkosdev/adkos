@@ -2,9 +2,11 @@
 
 use alloc::vec::Vec;
 
+use crate::lock::{Lock, Locks};
+
 use super::{Message, Object, Quota, System, peer};
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn retain(&mut self, object: Object) {
         match object {
             Object::Channel { id, end } => {
@@ -35,16 +37,21 @@ impl System {
 
     pub(super) fn collect(&mut self) {
         let mut reachable: Vec<[bool; 2]> = self.channels.iter().map(|_| [false; 2]).collect();
-        let mut pending: Vec<(usize, usize)> = self
-            .processes
-            .values()
-            .flat_map(|process| process.handles.objects())
-            .chain(self.launched.values().map(|launched| launched.channel))
-            .filter_map(|object| match object {
-                Object::Channel { id, end } => Some((id, end)),
-                _ => None,
-            })
-            .collect();
+        let channel_end = |object| match object {
+            Object::Channel { id, end } => Some((id, end)),
+            _ => None,
+        };
+        let mut pending: Vec<(usize, usize)> = Vec::new();
+        for process in self.processes.values() {
+            process
+                .handles
+                .with(|handles| pending.extend(handles.objects().filter_map(channel_end)));
+        }
+        pending.extend(
+            self.launched
+                .values()
+                .filter_map(|launched| channel_end(launched.channel)),
+        );
         while let Some((id, end)) = pending.pop() {
             #[expect(
                 clippy::indexing_slicing,

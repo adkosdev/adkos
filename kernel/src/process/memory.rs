@@ -3,13 +3,15 @@
 
 use alloc::vec::Vec;
 
+use crate::lock::{Lock, Locks};
+
 use super::{
     Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
     Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess,
     pressure, pressure_level, store, tables_for,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn map(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
@@ -21,7 +23,7 @@ impl System {
         let until = self
             .processes
             .get(call.id)
-            .and_then(|process| process.handles.entry(handle))
+            .and_then(|process| process.handles.with(|handles| handles.entry(handle)))
             .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => {
@@ -191,7 +193,7 @@ impl System {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
-        if process.handles.spare() == 0 {
+        if process.handles.with(|handles| handles.spare()) == 0 {
             return Err(Error::NoMemory);
         }
         self.charge(call, pages, 0)?;

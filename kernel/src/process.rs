@@ -27,6 +27,7 @@ use handles::Table;
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 
+use crate::lock::{Lock, Locks};
 use crate::speculation;
 
 /// The first id of a process the shell launches; lower ids are the base's.
@@ -346,8 +347,8 @@ struct Launched {
 /// `used <= budget` except after [`System::admit`] reports that it does not
 /// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
-struct Process {
-    handles: Table<Object>,
+struct Process<L: Locks> {
+    handles: L::Of<Table<Object>>,
     /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
     /// Pages charged that lie outside the address space: shared memory it
@@ -373,7 +374,7 @@ struct Process {
     seen: BTreeMap<u64, u64>,
 }
 
-impl Process {
+impl<L: Locks> Process<L> {
     fn check_charges(&self) {
         debug_assert_eq!(
             Some(self.used),
@@ -408,8 +409,8 @@ struct Exit {
 }
 
 #[derive(Debug, Default)]
-pub struct System {
-    processes: Processes<Process>,
+pub struct System<L: Locks> {
+    processes: Processes<Process<L>>,
     channels: Vec<Option<Channel>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
@@ -473,7 +474,7 @@ struct Call<'a, U> {
     user: &'a mut U,
 }
 
-impl System {
+impl<L: Locks> System<L> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -512,7 +513,9 @@ impl System {
         let created = self.processes.insert(
             id,
             Process {
-                handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                handles: Lock::new(Table::new(
+                    usize::try_from(quota.handles).unwrap_or(usize::MAX),
+                )),
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
@@ -537,7 +540,7 @@ impl System {
             .processes
             .get_mut(id)?
             .handles
-            .insert((object, rights, FOREVER))?;
+            .with(|handles| handles.insert((object, rights, FOREVER)))?;
         self.retain(object);
         Some(slot)
     }
@@ -571,8 +574,8 @@ impl System {
 
     pub fn remove(&mut self, id: u32) {
         self.waiting.remove(&id);
-        if let Some(mut process) = self.processes.remove(id) {
-            let objects: Vec<Object> = process.handles.drain().collect();
+        if let Some(process) = self.processes.remove(id) {
+            let objects: Vec<Object> = process.handles.with(|handles| handles.drain().collect());
             for object in objects {
                 self.release(object);
             }
@@ -743,7 +746,7 @@ impl System {
     pub fn held(&self, id: u32) -> Vec<Object> {
         self.processes
             .get(id)
-            .map(|process| process.handles.objects().collect())
+            .map(|process| process.handles.with(|handles| handles.objects().collect()))
             .unwrap_or_default()
     }
 
@@ -770,7 +773,11 @@ impl System {
             .processes
             .get(id)
             .ok_or(Error::BadHandle)
-            .and_then(|process| process.handles.check(handle, needed));
+            .and_then(|process| {
+                process
+                    .handles
+                    .with(|handles| handles.check(handle, needed))
+            });
         match checked {
             Err(Error::AccessDenied) => call.user.audit(format_args!(
                 "process {id} denied {operation} on handle {handle}"
@@ -826,7 +833,9 @@ impl System {
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
-        let slot = process.handles.duplicate(handle, rights, expires)?;
+        let slot = process
+            .handles
+            .with(|handles| handles.duplicate(handle, rights, expires))?;
         self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
@@ -839,7 +848,7 @@ impl System {
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
-            let objects = process.handles.expire(now);
+            let objects = process.handles.with(|handles| handles.expire(now));
             if !objects.is_empty() {
                 let count = objects.len();
                 call.user
@@ -874,7 +883,7 @@ impl System {
     fn next_expiry(&self) -> u64 {
         let held = self.processes.values().flat_map(|process| {
             let mapped = process.mapped.iter().map(|mapping| mapping.until);
-            mapped.chain([process.handles.next_expiry()])
+            mapped.chain([process.handles.with(|handles| handles.next_expiry())])
         });
         let queued = self
             .channels

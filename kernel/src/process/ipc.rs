@@ -3,6 +3,8 @@
 
 use alloc::vec::Vec;
 
+use crate::lock::{Lock, Locks};
+
 use super::{
     CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
     System, UserAccess, peer,
@@ -11,7 +13,7 @@ use super::{
 /// How many handles waiting reads from user memory at a time.
 const WAIT_CHUNK: usize = 32;
 
-impl System {
+impl<L: Locks> System<L> {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
         let [first, second] = self.channel();
         let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
@@ -34,7 +36,7 @@ impl System {
     ) -> Result<u64, Error> {
         self.check(call, handle, Rights::NONE, "close")?;
         let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
-        let object = process.handles.close(handle)?;
+        let object = process.handles.with(|handles| handles.close(handle))?;
         self.release(object);
         Ok(0)
     }
@@ -49,7 +51,7 @@ impl System {
         self.check(call, handle, needed, operation)?;
         self.processes
             .get_mut(call.id)
-            .and_then(|process| process.handles.take(handle))
+            .and_then(|process| process.handles.with(|handles| handles.take(handle)))
             .ok_or(Error::BadHandle)
     }
 
@@ -120,7 +122,7 @@ impl System {
         let limit = self
             .processes
             .get(call.id)
-            .map_or(0, |process| process.handles.limit());
+            .map_or(0, |process| process.handles.with(|handles| handles.limit()));
         let count = usize::try_from(count)
             .ok()
             .filter(|&count| count <= limit)
@@ -263,7 +265,12 @@ impl System {
         }
         let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let slot = match message.handle {
-            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
+            Some(_) => Some(
+                process
+                    .handles
+                    .with(|handles| handles.vacant())
+                    .ok_or(Error::NoMemory)?,
+            ),
             None => None,
         };
         if !call
@@ -277,7 +284,7 @@ impl System {
             .and_then(|channel| channel.inbox_mut(end).pop_front())
             .ok_or(Error::WouldBlock)?;
         if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(call.id)) {
-            process.handles.insert(handle);
+            process.handles.with(|handles| handles.insert(handle));
         }
         self.repay_message(&message);
         Ok(message.bytes.len() as u64)

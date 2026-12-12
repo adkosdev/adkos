@@ -1,12 +1,14 @@
 //! The system call entry: the call queue, and dispatching each call to the
 //! system call that serves it.
 
+use crate::lock::Locks;
+
 use super::{
     CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,
     VERSION, call, queue, speculation,
 };
 
-impl System {
+impl<L: Locks> System<L> {
     pub fn syscall(
         &mut self,
         id: u32,
