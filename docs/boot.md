@@ -317,9 +317,9 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 The loader takes each of its KASLR steps from `RDSEED`, `RDRAND` and 32 bytes
 of the firmware's `EFI_RNG_PROTOCOL` hashed together with SHA-512, so no one
-source decides it alone, and the kernel takes its own from `RDRAND`; without
-them each region stays at its base, and the time stamp counter is never used
-for them.
+source decides it alone, and the kernel takes its own from its `ChaCha20`
+pool (`RDSEED`, `RDRAND` or credited TSC jitter); without them each region
+stays at its base.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
 register pages before its first allocation. The loader maps the data it
@@ -831,8 +831,9 @@ kernel stack of the next thread on every switch.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
-  refreshes. A CPU with none of them starts no program
-  (`adkos: process N no randomness for its layout`). Nothing else is mapped,
+  refreshes. A CPU with no generator and a counter that does not change starts
+  no program (`adkos: process N no randomness for its layout`); a counter that
+  moves by a fixed rule is not detected, a row of [Known debt](debt.md#known-debt). Nothing else is mapped,
   so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
   and boot prints which ones are active (`adkos: protections ...`). The kernel

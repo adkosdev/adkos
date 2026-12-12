@@ -1,5 +1,5 @@
-//! Randomness for address layout: the kernel's `ChaCha20` pool, fed by
-//! `RDSEED`, `RDRAND` and time stamp counter jitter, never by a counter alone.
+//! Randomness for address layout: the kernel's `ChaCha20` pool, fed by the
+//! CPU's generators and counter jitter.
 
 use adkos_kernel::random::{Pool, Sources};
 

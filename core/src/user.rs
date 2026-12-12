@@ -325,21 +325,14 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         .ok()
         .filter(Executable::relocatable);
     crate::entropy::refresh();
-    let (Some(code), Some(stack)) = (random_page(CODE_START), random_page(STACK_START)) else {
+    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let Some((code, stack)) = layout else {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
             Serial::attach(),
             "adkos: process {id} no randomness for its layout"
         );
-        let run = UserRun {
-            code: 0,
-            size: 0,
-            stack: 0,
-            outcome: None,
-            frames: 0,
-            released: 0,
-        };
-        return (run, true);
+        return (UserRun::default(), true);
     };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
