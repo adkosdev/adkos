@@ -5,6 +5,7 @@ examine_globs = [
     "libs/acpi/src/lib.rs",
     "libs/elf/src/lib.rs",
     "libs/initrd/src/lib.rs",
+    "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",

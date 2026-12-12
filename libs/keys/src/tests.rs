@@ -131,6 +131,8 @@ fn the_tally_needs_every_check_to_have_run_and_accepted() {
     assert!(!tally.all_accepted(2), "a check was skipped");
     tally.add(Verdict::of(true));
     assert!(tally.all_accepted(2));
+    tally.add(Verdict::of(true));
+    assert!(!tally.all_accepted(2), "a check ran once too often");
     let glitched = Tally::new();
     glitched.add(Verdict::of(true));
     glitched.add(Verdict::of(false));

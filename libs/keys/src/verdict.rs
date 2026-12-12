@@ -1,11 +1,11 @@
-//! Signature checks hardened against a glitch: a voltage or clock fault
-//! that skips a branch or flips a bit. A check's answer becomes a value
-//! with many bits set, built by two branches and compared twice, rather
-//! than a boolean, so a skipped branch or a flipped bit gives a value that
-//! is not acceptance; a tally of every verdict, checked again at the end,
-//! catches a check skipped whole. The check itself runs once, so a fault
-//! inside its arithmetic is not covered; repeating it would cost the
-//! loader more than its time budget allows.
+//! Checks hardened against a glitch: a voltage or clock fault that skips
+//! a branch or flips a bit. Once a check has answered, its answer becomes a
+//! value with many bits set, built by two branches and compared twice,
+//! rather than a boolean, so a skipped branch or a flipped bit gives a value
+//! that is not acceptance; a tally of every verdict, checked again at the
+//! end, catches a check skipped whole. A fault before the answer, inside
+//! the check itself or on the boolean it gives, is not covered (`black_box`
+//! only keeps the compiler from merging the branches, as far as it can).
 
 use core::hint::black_box;
 use core::sync::atomic::{AtomicU64, Ordering};
