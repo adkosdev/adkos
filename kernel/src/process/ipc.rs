@@ -125,24 +125,14 @@ impl System {
             .ok()
             .filter(|&count| count <= limit)
             .ok_or(Error::BadAddress)?;
-        let mut objects = Vec::with_capacity(count);
-        let mut handles = [0; WAIT_CHUNK * 8];
         for start in (0..count).step_by(WAIT_CHUNK) {
-            let chunk = handles
-                .get_mut(
-                    ..count
-                        .saturating_sub(start)
-                        .min(WAIT_CHUNK)
-                        .saturating_mul(8),
-                )
-                .ok_or(Error::BadAddress)?;
-            let at = address.saturating_add((start as u64).saturating_mul(8));
-            if !call.user.read_into(at, chunk) {
-                return Err(Error::BadAddress);
-            }
-            for handle in chunk.chunks_exact(8) {
-                let handle = u64::from_le_bytes(handle.try_into().map_err(|_| Error::BadAddress)?);
-                objects.push(self.waitable(call, handle)?);
+            read_handles(call, address, start, count)?;
+        }
+        let mut objects = Vec::with_capacity(count);
+        for start in (0..count).step_by(WAIT_CHUNK) {
+            let (handles, read) = read_handles(call, address, start, count)?;
+            for handle in handles.iter().take(read) {
+                objects.push(self.waitable(call, *handle)?);
             }
         }
         for (index, &object) in objects.iter().enumerate() {
@@ -292,4 +282,26 @@ impl System {
         self.repay_message(&message);
         Ok(message.bytes.len() as u64)
     }
+}
+
+/// Reads the handles of a wait list of `count` at `address` from index
+/// `start`, at most [`WAIT_CHUNK`] of them, and says how many it read.
+fn read_handles(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+    start: usize,
+    count: usize,
+) -> Result<([u64; WAIT_CHUNK], usize), Error> {
+    let read = count.saturating_sub(start).min(WAIT_CHUNK);
+    let mut bytes = [0; WAIT_CHUNK * 8];
+    let at = address.saturating_add((start as u64).saturating_mul(8));
+    let chunk = bytes.get_mut(..read.saturating_mul(8)).unwrap_or_default();
+    if !call.user.read_into(at, chunk) {
+        return Err(Error::BadAddress);
+    }
+    let mut handles = [0; WAIT_CHUNK];
+    for (handle, word) in handles.iter_mut().zip(bytes.as_chunks::<8>().0) {
+        *handle = u64::from_le_bytes(*word);
+    }
+    Ok((handles, read))
 }
