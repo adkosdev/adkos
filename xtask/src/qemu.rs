@@ -884,6 +884,24 @@ impl Session {
         read_to_prompt(&mut monitor)
     }
 
+    /// Stops the QEMU process for `pause`, as a busy host that runs other
+    /// work instead of the machine does; the machine's clocks keep counting
+    /// real time.
+    pub fn freeze(&self, pause: Duration) -> Result {
+        let id = self.child.id().to_string();
+        let signal = |name: &str| -> Result {
+            let status = Command::new("kill").args([name, id.as_str()]).status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("kill {name} failed").into())
+            }
+        };
+        signal("-STOP")?;
+        thread::sleep(pause);
+        signal("-CONT")
+    }
+
     pub fn screen(&self) -> Result<Screen> {
         let path = self.monitor.with_extension("ppm");
         let _ = fs::remove_file(&path);

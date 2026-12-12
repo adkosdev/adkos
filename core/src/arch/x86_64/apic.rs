@@ -11,7 +11,7 @@ use adkos_kernel::speculation::family;
 use super::gdt::MAX_CPUS;
 use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
-use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
+use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, timestamp, write_msr};
 
 const APIC_BASE: u32 = 0x1b;
 const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
@@ -50,8 +50,9 @@ const PIT_COMMAND: u16 = 0x43;
 const PIT_CHANNEL_2: u16 = 0x42;
 const GATE_ENABLE: u8 = 0b1;
 const SPEAKER_ENABLE: u8 = 0b10;
-const CHANNEL_2_OUTPUT: u8 = 1 << 5;
 const CHANNEL_2_ONE_SHOT: u8 = 0b1011_0000;
+const CHANNEL_2_LATCH: u8 = 0b1000_0000;
+const PAIRED_TRIES: u32 = 16;
 
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
@@ -128,10 +129,11 @@ pub fn start_timer(
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
     prepare();
-    let (clock, per_calibration) = pm_timer
+    let (clock, rates) = pm_timer
         .and_then(|timer| Some(("acpi-pm", calibrate_with_pm_timer(timer)?)))
         .or_else(|| Some(("pit", calibrate_with_pit()?)))
         .ok_or("calibration failed")?;
+    let per_calibration = rates.apic;
     let per_second = u64::from(per_calibration).saturating_mul(u64::from(CALIBRATION_HZ));
     let period = per_second / NonZeroU64::new(u64::from(hz)).unwrap_or(NonZeroU64::MIN);
     PERIOD.store(
@@ -139,6 +141,7 @@ pub fn start_timer(
         Ordering::Relaxed,
     );
     start_periodic();
+    super::clock::start(rates.timestamps_per_second);
     Ok(Timer {
         apic,
         clock,
@@ -267,44 +270,88 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
     Ok("xapic")
 }
 
-fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
+/// What one calibration window measured.
+struct Rates {
+    /// Local APIC timer counts in the window.
+    apic: u32,
+    timestamps_per_second: u64,
+}
+
+fn calibrate_with_pm_timer(timer: PmTimer) -> Option<Rates> {
     // SAFETY: the port comes from the ACPI FADT and only the PM timer is read from it.
     let port = unsafe { Port::new(timer.port) };
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
     (0..PM_STUCK_READS).find(|_| port.read_wide() != start)?;
-    let start = port.read_wide();
-    let target = PM_FREQUENCY / CALIBRATION_HZ;
-    measure(|| port.read_wide().wrapping_sub(start) & mask >= target)
+    measure(&|| port.read_wide() & mask, mask, PM_FREQUENCY)
 }
 
-fn calibrate_with_pit() -> Option<u32> {
+/// Calibrates with channel 2 of the PIT counting down freely from its
+/// largest count, read by latching it.
+fn calibrate_with_pit() -> Option<Rates> {
     // SAFETY: port 0x61 controls the PIT gate on every PC; only the gate and speaker bits change.
     let gate = unsafe { Port::new(PIT_GATE) };
-    // SAFETY: the PIT command port only reprograms channel 2, which nothing else uses.
+    // SAFETY: the PIT command port only reprograms or latches channel 2, which nothing else uses.
     let command = unsafe { Port::new(PIT_COMMAND) };
     // SAFETY: the PIT channel 2 data port is only used for calibration.
     let channel = unsafe { Port::new(PIT_CHANNEL_2) };
-    let [low, high, ..] = (PIT_FREQUENCY / CALIBRATION_HZ).to_le_bytes();
     let stopped = gate.read() & !(GATE_ENABLE | SPEAKER_ENABLE);
     gate.write(stopped);
     command.write(CHANNEL_2_ONE_SHOT);
-    channel.write(low);
-    channel.write(high);
+    channel.write(0);
+    channel.write(0);
     gate.write(stopped | GATE_ENABLE);
-    measure(|| gate.read() & CHANNEL_2_OUTPUT != 0)
+    let counted = || {
+        command.write(CHANNEL_2_LATCH);
+        let low = channel.read();
+        let high = channel.read();
+        u32::from(u16::from_le_bytes([low, high]).wrapping_neg())
+    };
+    measure(&counted, u32::from(u16::MAX), PIT_FREQUENCY)
 }
 
-fn measure(mut done: impl FnMut() -> bool) -> Option<u32> {
+/// Runs the local APIC timer for one calibration window of the reference
+/// counter `reference`, which counts `reference_hz` a second and wraps at
+/// `mask`, and times the window with the time-stamp counter too.
+fn measure(reference: &impl Fn() -> u32, mask: u32, reference_hz: u32) -> Option<Rates> {
+    let target = reference_hz / CALIBRATION_HZ;
+    let (start, start_timestamp) = paired(reference);
     write(INITIAL_COUNT, u32::MAX);
-    while !done() && read(CURRENT_COUNT) != 0 {
+    while reference().wrapping_sub(start) & mask < target && read(CURRENT_COUNT) != 0 {
         core::hint::spin_loop();
     }
-    let elapsed = u32::MAX.saturating_sub(read(CURRENT_COUNT));
+    let apic = u32::MAX.saturating_sub(read(CURRENT_COUNT));
     write(INITIAL_COUNT, 0);
-    (MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX)
-        .contains(&elapsed)
-        .then_some(elapsed)
+    let (end, end_timestamp) = paired(reference);
+    let counted = NonZeroU64::new(u64::from(end.wrapping_sub(start) & mask))?;
+    let timestamps = u128::from(end_timestamp.saturating_sub(start_timestamp));
+    let timestamps_per_second = timestamps
+        .checked_mul(u128::from(reference_hz))?
+        .checked_div(u128::from(counted.get()))?;
+    let timestamps_per_second = u64::try_from(timestamps_per_second).ok()?;
+    ((MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX).contains(&apic)
+        && timestamps_per_second >= u64::from(MINIMUM_INPUT_HZ))
+    .then_some(Rates {
+        apic,
+        timestamps_per_second,
+    })
+}
+
+/// A reading of `reference` with the time-stamp counter at the same moment:
+/// of [`PAIRED_TRIES`] reads, the one whose time-stamp reads around it are
+/// closest, so that a pause between them (an interrupt, or a hypervisor
+/// running another machine) does not skew the pair.
+fn paired(reference: &impl Fn() -> u32) -> (u32, u64) {
+    let mut best = (u64::MAX, 0, 0);
+    for _ in 0..PAIRED_TRIES {
+        let before = timestamp();
+        let value = reference();
+        let spread = timestamp().saturating_sub(before);
+        if spread < best.0 {
+            best = (spread, value, before.saturating_add(spread / 2));
+        }
+    }
+    (best.1, best.2)
 }
 
 fn mask_legacy_pic() {

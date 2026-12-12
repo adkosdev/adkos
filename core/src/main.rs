@@ -275,12 +275,10 @@ impl Platform for Machine {
 }
 
 fn clock() -> u64 {
-    arch::ticks().saturating_mul(MILLISECONDS_PER_TICK)
+    arch::milliseconds()
 }
 
 const TIMER_HZ: u32 = 100;
-/// A tick in milliseconds; `TIMER_HZ` divides 1000.
-const MILLISECONDS_PER_TICK: u64 = 1000 / TIMER_HZ as u64;
 const PAGE: u64 = 4096;
 const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
 const REGISTERS_ROOM: u64 = 1 << 43;

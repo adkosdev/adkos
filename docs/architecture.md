@@ -367,8 +367,9 @@ after, and the simple path stays as the reference it must match.
    journal, with a table as the fallback, replacing today's CRC32 and so
    changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
    AVX2 for ML-DSA and Argon2) in user-space services, always in constant
-   time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;
-   time from a calibrated TSC with multiply and shift instead of division.
+   time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps.
+   The system clock already reads a calibrated TSC with a multiply and a
+   shift.
 3. **PCID**: each address space keeps its TLB entries across switches, with
    generations to recycle tags and a Kani proof of the allocator. Page table
    isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
