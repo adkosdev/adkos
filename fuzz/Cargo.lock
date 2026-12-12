@@ -38,6 +38,7 @@ dependencies = [
  "adkos-protocols",
  "adkos-ring",
  "adkos-serve",
+ "adkos-shell",
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
@@ -61,6 +62,7 @@ dependencies = [
  "adkos-initrd",
  "adkos-keys",
  "adkos-protocols",
+ "adkos-report",
  "adkos-sign",
  "adkos-wire",
  "chacha20",
@@ -85,6 +87,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-report"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-ring"
 version = "0.1.0"
 
@@ -98,6 +104,10 @@ dependencies = [
  "adkos-protocols",
  "adkos-wire",
 ]
+
+[[package]]
+name = "adkos-shell"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-sign"

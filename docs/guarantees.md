@@ -454,6 +454,11 @@ the shared check once instead of every scenario.
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
   `fuzz dns_answer`.
+- Any text typed as a shell line never panics the parser of the
+  [shell's grammar](shell.md#grammar), and a line that parses reads back the
+  same from the canonical form the parser writes:
+  `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
+  `fuzz shell_line`.
 
 ## Identity and sessions
 
