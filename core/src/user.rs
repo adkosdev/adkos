@@ -33,10 +33,29 @@ pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
     TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
 }
 
-/// Adds a call that asked for the lock at `asked`, got it at `got` and let
-/// it go at `released`, in cycles.
-fn count_lock(asked: u64, got: u64, released: u64) {
-    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
+/// Adds a thread that a CPU ran `cycles` after it was woken, on the CPU
+/// that woke it when `same_cpu`.
+pub fn count_wake(cycles: u64, same_cpu: bool) {
+    LOCK_TIMES.count_wake(cycles, same_cpu);
+}
+
+/// Where a timed call stands as it asks for [`SYSTEM`]: its CPU, the heap
+/// allocations made there and the cycle counter. Interrupts stay off until
+/// [`count_call`], so the call stays on its CPU and only it allocates there.
+fn call_start() -> (usize, u64, u64) {
+    let cpu = arch::cpu();
+    (cpu, crate::heap::allocations(cpu), arch::timestamp())
+}
+
+/// Adds a call that started at `start`, got the lock at `got` and let it
+/// go at `released`, in cycles, with the allocations made since `start`.
+fn count_call((cpu, allocations, asked): (usize, u64, u64), got: u64, released: u64) {
+    let allocations = crate::heap::allocations(cpu).wrapping_sub(allocations);
+    LOCK_TIMES.count(
+        got.wrapping_sub(asked),
+        released.wrapping_sub(got),
+        allocations,
+    );
 }
 
 struct Access<'a> {
@@ -542,11 +561,14 @@ pub extern "sysv64" fn dispatch(
         output: String::new(),
     };
     loop {
-        let timed = TIME_LOCK.load(Ordering::Relaxed);
-        let asked = if timed { arch::timestamp() } else { 0 };
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, wakes, got) = {
             let mut system = SYSTEM.lock();
-            let got = if timed { arch::timestamp() } else { 0 };
+            let got = if start.is_some() {
+                arch::timestamp()
+            } else {
+                0
+            };
             let outcome = system.syscall(
                 session.id,
                 &mut access,
@@ -555,13 +577,14 @@ pub extern "sysv64" fn dispatch(
             );
             (outcome, Events::take(&mut system), got)
         };
-        if timed {
-            count_lock(asked, got, arch::timestamp());
-        }
+        let released = arch::timestamp();
         wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
+        }
+        if let Some(start) = start {
+            count_call(start, got, released);
         }
         return match outcome {
             Outcome::Return(value) => value,

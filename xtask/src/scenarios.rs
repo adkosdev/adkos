@@ -1300,8 +1300,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// machine, has every check passed, lists the devices with their drivers
 /// (the stick's controller isolated and its stray DMA blocked, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
-/// protections, how long the drivers took to start and the memory the base
-/// uses, no TPM and so a verdict that misses only it, and the display as
+/// protections, how long the drivers took to start, its timings each split
+/// into ten repetitions, the kernel entries of a round trip, the heap
+/// allocations of a system call, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -1340,13 +1341,21 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
-        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("min:"))
-        && field("timing", "ipc-rtt-ns").is_some_and(|round_trip| round_trip.starts_with("min:"))
-        && field("timing", "verw-cycles").is_some_and(|verw| verw.starts_with("min:"))
-        && field("timing", "cr3-cycles").is_some_and(|cr3| cr3.starts_with("min:"))
-        && field("timing", "bhi-cycles").is_some_and(|bhi| bhi.starts_with("min:"))
-        && field("timing", "user-mode-lock-hold").is_some_and(|hold| hold.starts_with("min:"))
-        && field("timing", "stress-lock-wait").is_some_and(|wait| wait.starts_with("min:"))
+        && field("timing", "syscall-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-ping-entries").is_some_and(entered)
+        && field("timing", "ipc-pong-entries").is_some_and(entered)
+        && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
+        && field("timing", "stress-allocations").is_some_and(ten_repetitions)
+        && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
+        && field("timing", "user-mode-wake-elsewhere").is_some()
+        && field("timing", "stress-wake-here").is_some()
+        && field("timing", "stress-wake-elsewhere").is_some()
+        && field("timing", "verw-cycles").is_some_and(ten_repetitions)
+        && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
+        && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
+        && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
+        && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
@@ -1355,6 +1364,16 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
+}
+
+/// Whether an average count of kernel entries shows at least one entry.
+fn entered(entries: &str) -> bool {
+    entries.contains('.') && entries != "0.00"
+}
+
+/// Whether a timing shows the spread of ten repetitions.
+fn ten_repetitions(spread: &str) -> bool {
+    spread.starts_with("min:") && spread.contains(",near:") && spread.contains("/10,p99:")
 }
 
 /// Test mode reaches machines the base does not support: without an IOMMU

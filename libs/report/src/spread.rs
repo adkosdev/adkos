@@ -2,49 +2,76 @@
 
 /// The largest value a report shows, so that a whole [`Spread`] fits a
 /// report value of 96 bytes; a larger one shows as this.
-pub const MOST_SHOWN: u64 = 999_999_999_999;
+pub const MOST_SHOWN: u64 = 999_999_999;
 /// How many times the median a try must take to count as slow.
 pub const SLOW_TIMES: u64 = 2;
+/// How many repetitions a measurement's tries are split into, in the order
+/// they were taken.
+pub const REPETITIONS: usize = 10;
+/// How close to the slowest repetition, in percent, another must come to
+/// count as near it.
+pub const NEAR_PERCENT: u64 = 10;
 
-/// How a measurement's tries spread: the fastest, the mean, the 99th
-/// percentile and the slowest, and how many per mille of the tries were
-/// slow, taking more than [`SLOW_TIMES`] the median, so that a report shows
-/// whether the slowest is rare or common.
+/// How a measurement spread, in two views. Its tries, in the order they
+/// were taken, are split into [`REPETITIONS`] repetitions, each worth the
+/// median of its tries: `min`, `mean`, `p90` and `max` are over those
+/// repetitions, and `near` counts the repetitions, the slowest included,
+/// within [`NEAR_PERCENT`] of the slowest, so that a report shows whether
+/// the slowest repetition recurs. `p99` and `slow_per_mille` are over every
+/// try: the 99th percentile and how many per mille took more than
+/// [`SLOW_TIMES`] the median of all tries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spread {
     pub min: u64,
     pub mean: u64,
-    pub p99: u64,
+    pub p90: u64,
     pub max: u64,
+    pub near: usize,
+    pub repetitions: usize,
+    pub p99: u64,
     pub slow_per_mille: u64,
 }
 
 impl Spread {
-    /// The spread of `samples`, which it sorts; `None` when empty.
+    /// The spread of `samples`, given in the order they were taken, which
+    /// it sorts; `None` when empty. The repetitions take consecutive tries
+    /// and differ in size by at most one; with fewer than [`REPETITIONS`]
+    /// tries, each try is a repetition.
     #[must_use]
     pub fn of(samples: &mut [u64]) -> Option<Self> {
-        samples.sort_unstable();
-        let last = samples.len().checked_sub(1)?;
-        let at = |per_mille: usize| samples.get(last.saturating_mul(per_mille) / 1000).copied();
-        let count = u64::try_from(samples.len()).unwrap_or(u64::MAX);
-        let total = samples
+        let tries = samples.len();
+        let repetitions = tries.min(REPETITIONS);
+        let start = |repetition: usize| {
+            repetition
+                .saturating_mul(tries)
+                .checked_div(repetitions)
+                .unwrap_or(0)
+        };
+        let mut medians = [0; REPETITIONS];
+        for (repetition, median) in medians.iter_mut().enumerate().take(repetitions) {
+            let tries = samples.get_mut(start(repetition)..start(repetition.saturating_add(1)))?;
+            *median = percentile(tries, 500)?;
+        }
+        let medians = medians.get_mut(..repetitions)?;
+        let max = percentile(medians, 1000)?;
+        let near = medians
             .iter()
-            .map(|&sample| u128::from(sample))
-            .sum::<u128>();
-        let mean = total.checked_div(u128::from(count))?;
-        let mean = u64::try_from(mean).unwrap_or(u64::MAX);
-        let slow_above = at(500)?.saturating_mul(SLOW_TIMES);
+            .filter(|&&median| is_near(median, max))
+            .count();
+        let slow_above = percentile(samples, 500)?.saturating_mul(SLOW_TIMES);
         let slow = samples
             .iter()
             .filter(|&&sample| sample > slow_above)
             .count();
-        let slow = u64::try_from(slow).unwrap_or(u64::MAX);
         Some(Self {
-            min: *samples.first()?,
-            mean,
-            p99: at(990)?,
-            max: *samples.last()?,
-            slow_per_mille: slow.saturating_mul(1000).checked_div(count)?,
+            min: percentile(medians, 0)?,
+            mean: mean(medians)?,
+            p90: percentile(medians, 900)?,
+            max,
+            near,
+            repetitions,
+            p99: percentile(samples, 990)?,
+            slow_per_mille: per_mille(slow, samples.len())?,
         })
     }
 
@@ -62,25 +89,60 @@ impl Spread {
         Self {
             min: convert(self.min),
             mean: convert(self.mean),
-            p99: convert(self.p99),
+            p90: convert(self.p90),
             max: convert(self.max),
-            slow_per_mille: self.slow_per_mille,
+            p99: convert(self.p99),
+            ..self
         }
     }
 }
 
+/// The value at `per_mille` of `samples`, which it sorts.
+fn percentile(samples: &mut [u64], per_mille: usize) -> Option<u64> {
+    samples.sort_unstable();
+    let last = samples.len().checked_sub(1)?;
+    samples.get(last.saturating_mul(per_mille) / 1000).copied()
+}
+
+/// Whether `value` is within [`NEAR_PERCENT`] of `slowest`.
+fn is_near(value: u64, slowest: u64) -> bool {
+    let near_share = 100_u128.saturating_sub(u128::from(NEAR_PERCENT));
+    u128::from(value).saturating_mul(100) >= u128::from(slowest).saturating_mul(near_share)
+}
+
+/// The mean of `samples`; `None` when empty.
+fn mean(samples: &[u64]) -> Option<u64> {
+    let total = samples
+        .iter()
+        .map(|&sample| u128::from(sample))
+        .sum::<u128>();
+    let count = u128::try_from(samples.len()).ok()?;
+    u64::try_from(total.checked_div(count)?).ok()
+}
+
+/// How many per mille of `whole` `part` is; `None` when `whole` is 0.
+fn per_mille(part: usize, whole: usize) -> Option<u64> {
+    let part = u64::try_from(part).ok()?;
+    part.saturating_mul(1000)
+        .checked_div(u64::try_from(whole).ok()?)
+}
+
 impl core::fmt::Display for Spread {
-    /// As a report value: `min:1300,avg:1340,p99:1350,max:1700,slow:0.2%`,
+    /// As a report value:
+    /// `min:1300,avg:1340,p90:1350,max:1700,near:1/10,p99:2100,slow:0.2%`,
     /// each time at most [`MOST_SHOWN`].
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let shown = |value: u64| value.min(MOST_SHOWN);
         write!(
             formatter,
-            "min:{},avg:{},p99:{},max:{},slow:{}.{}%",
+            "min:{},avg:{},p90:{},max:{},near:{}/{},p99:{},slow:{}.{}%",
             shown(self.min),
             shown(self.mean),
-            shown(self.p99),
+            shown(self.p90),
             shown(self.max),
+            self.near,
+            self.repetitions,
+            shown(self.p99),
             self.slow_per_mille / 10,
             self.slow_per_mille % 10
         )
@@ -89,60 +151,93 @@ impl core::fmt::Display for Spread {
 
 #[cfg(test)]
 mod tests {
-    use super::Spread;
+    use super::{MOST_SHOWN, Spread};
     use alloc::format;
     use alloc::vec::Vec;
 
     #[test]
-    fn the_spread_gives_the_fastest_mean_and_slowest() {
-        let mut samples: Vec<u64> = (1..=1000).rev().collect();
+    fn repetitions_are_the_medians_of_consecutive_tries() {
+        let mut samples: Vec<u64> = (0..1000).collect();
         let found = Spread::of(&mut samples).unwrap();
         assert_eq!(
-            (found.min, found.mean, found.p99, found.max),
-            (1, 500, 990, 1000)
+            (found.min, found.mean, found.p90, found.max),
+            (49, 499, 849, 949)
         );
-        assert_eq!(found.slow_per_mille, 0);
+        assert_eq!((found.near, found.repetitions), (1, 10));
+        assert_eq!((found.p99, found.slow_per_mille), (989, 1));
         assert_eq!(Spread::of(&mut []), None);
         let one = Spread::of(&mut [7]).unwrap();
-        assert_eq!((one.min, one.mean, one.max), (7, 7, 7));
+        assert_eq!((one.min, one.mean, one.max, one.repetitions), (7, 7, 7, 1));
     }
 
     #[test]
-    fn slow_tries_are_counted_against_the_median() {
-        let mut samples = alloc::vec![100; 990];
-        samples.extend([201; 10]);
+    fn a_slowest_repetition_that_recurs_is_counted_as_near() {
+        let mut samples = alloc::vec![100; 700];
+        samples.extend([300; 100]);
+        samples.extend([100; 100]);
+        samples.extend([280; 100]);
         let found = Spread::of(&mut samples).unwrap();
-        assert_eq!(found.slow_per_mille, 10);
+        assert_eq!((found.max, found.near), (300, 2));
+        assert_eq!(found.slow_per_mille, 200);
         assert_eq!(
             format!("{found}"),
-            "min:100,avg:101,p99:100,max:201,slow:1.0%"
+            "min:100,avg:138,p90:280,max:300,near:2/10,p99:300,slow:20.0%"
         );
+    }
+
+    #[test]
+    fn a_lone_slow_try_shows_in_the_tail_not_in_the_repetitions() {
+        let mut samples = alloc::vec![100; 999];
+        samples.push(5000);
+        let found = Spread::of(&mut samples).unwrap();
+        assert_eq!((found.max, found.near, found.repetitions), (100, 10, 10));
+        assert_eq!(found.slow_per_mille, 1);
+    }
+
+    #[test]
+    fn tries_left_over_after_an_even_split_join_the_repetitions() {
+        let mut samples = alloc::vec![100; 10];
+        samples.extend([1000; 9]);
+        let found = Spread::of(&mut samples).unwrap();
+        assert_eq!((found.max, found.near, found.repetitions), (1000, 4, 10));
+        for tries in 1..40 {
+            let found = Spread::of(&mut alloc::vec![5; tries]).unwrap();
+            assert_eq!((found.min, found.max), (5, 5));
+            assert_eq!(found.near, found.repetitions);
+            assert_eq!(found.slow_per_mille, 0);
+        }
+    }
+
+    #[test]
+    fn the_slowest_repetitions_are_near_even_at_the_largest_values() {
+        let mut samples = alloc::vec![u64::MAX / 100 * 95; 9];
+        samples.push(u64::MAX);
+        assert_eq!(Spread::of(&mut samples).unwrap().near, 10);
+        let found = Spread::of(&mut alloc::vec![u64::MAX; 25]).unwrap();
+        assert_eq!((found.mean, found.near), (u64::MAX, 10));
     }
 
     #[test]
     fn cycles_convert_to_nanoseconds_and_every_value_fits_a_report() {
-        let cycles = Spread {
-            min: 300,
-            mean: 600,
-            p99: 3000,
-            max: u64::MAX,
-            slow_per_mille: 1000,
-        };
+        let mut samples = alloc::vec![300; 10];
+        let cycles = Spread::of(&mut samples).unwrap();
         let nanoseconds = cycles.nanoseconds(3000);
-        assert_eq!((nanoseconds.min, nanoseconds.p99), (100, 1000));
-        assert_eq!(nanoseconds.max, u64::MAX / 3);
-        let widest = format!("{}", cycles.nanoseconds(0));
         assert_eq!(
-            widest,
-            "min:300000,avg:600000,p99:3000000,max:999999999999,slow:100.0%"
+            (nanoseconds.min, nanoseconds.p99, nanoseconds.near),
+            (100, 100, 10)
         );
         let all_wide = Spread {
             min: u64::MAX,
             mean: u64::MAX,
-            p99: u64::MAX,
+            p90: u64::MAX,
             max: u64::MAX,
+            near: 10,
+            repetitions: 10,
+            p99: u64::MAX,
             slow_per_mille: 1000,
         };
-        assert!(format!("{all_wide}").len() <= 96);
+        let shown = format!("{all_wide}");
+        assert!(shown.len() <= crate::MAX_VALUE);
+        assert!(shown.starts_with(&format!("min:{MOST_SHOWN},")));
     }
 }

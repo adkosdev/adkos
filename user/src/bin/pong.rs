@@ -2,8 +2,12 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::format;
+
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
-use adkos_user::{Ring, Shared, protocol, write};
+use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
 use adkos_wire::control::{HELLO, Hello};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};
 
@@ -31,6 +35,16 @@ fn drain(memory: u64, console: u64) -> u64 {
         return 8;
     }
     0
+}
+
+/// Says how many times `pong` entered the kernel, on average, for each of
+/// the `answers` timed pings it answered; true if it said nothing.
+fn say_entries(console: u64, entries: u64, answers: u64) -> bool {
+    if answers == 0 {
+        return true;
+    }
+    let line = format!("pong entries={}", measure::average(entries, answers));
+    write(console, line.as_bytes()).is_ok()
 }
 
 /// Answers the first message, which must be `hello`, with the level to use.
@@ -79,7 +93,7 @@ fn next<'a>(
     Some((header, request))
 }
 
-fn main(_: u64) -> u64 {
+fn main(timed: u64) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let Some(level) = hello(&mut buffer) else {
         return 9;
@@ -99,6 +113,8 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     let mut rounds = 0;
+    let mut timed_from = 0_u64;
+    let mut answered_at = 0_u64;
     loop {
         let (header, round) = match next(&mut buffer, &mut [0], level) {
             Some((header, Request::Ping(ping))) => (header, ping.round),
@@ -109,7 +125,13 @@ fn main(_: u64) -> u64 {
                     handle: Handle(memory),
                     ..
                 }),
-            )) if rounds >= ROUNDS => return drain(memory, console),
+            )) if rounds >= ROUNDS => {
+                let entries = answered_at.saturating_sub(timed_from);
+                if timed > 0 && !say_entries(console, entries, rounds.saturating_sub(ROUNDS)) {
+                    return 10;
+                }
+                return drain(memory, console);
+            }
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);
@@ -128,6 +150,10 @@ fn main(_: u64) -> u64 {
         });
         if sent.is_err() {
             return 4;
+        }
+        answered_at = kernel_entries();
+        if rounds == ROUNDS {
+            timed_from = answered_at;
         }
     }
 }

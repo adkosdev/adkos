@@ -11,7 +11,9 @@ extern crate alloc;
 use alloc::format;
 
 use adkos_protocols::echo::{self, LendRequest, PingRequest, PingResponse, Request};
-use adkos_user::{Error, Ring, Shared, duplicate, measure, protocol, rights, write};
+use adkos_user::{
+    Error, Ring, Shared, duplicate, kernel_entries, measure, protocol, rights, write,
+};
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};
 
@@ -116,8 +118,9 @@ fn round_trip(round: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
     }
 }
 
-/// Times `tries` more round trips and says their spread in
-/// nanoseconds as `ping rtt-ns=min:..,avg:..,p99:..,max:..,slow:x.y%`;
+/// Times `tries` more round trips and says their spread in nanoseconds
+/// and how many times `ping` entered the kernel for each, on average, as
+/// `ping rtt-ns=min:..,avg:..,p90:..,max:..,near:k/n,p99:..,slow:x.y% entries=x.yy`;
 /// false if one failed.
 /// Without a cycle counter it says nothing.
 fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> bool {
@@ -126,17 +129,21 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
     };
     let mut round = ROUNDS;
     let mut answered = true;
+    let mut entries = 0_u64;
     let timed = measure::cycles_of(usize::try_from(tries).unwrap_or(usize::MAX), || {
+        let before = kernel_entries();
         answered &= round_trip(round, level, buffer);
+        entries = entries.saturating_add(kernel_entries().saturating_sub(before));
         round = round.saturating_add(1);
     });
+    let entries = measure::average(entries, tries);
     if !answered {
         return false;
     }
     let Some(timed) = timed else {
         return true;
     };
-    let line = format!("ping rtt-ns={}", timed.nanoseconds(rate));
+    let line = format!("ping rtt-ns={} entries={entries}", timed.nanoseconds(rate));
     write(CONSOLE, line.as_bytes()).is_ok()
 }
 

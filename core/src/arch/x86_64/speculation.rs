@@ -377,7 +377,7 @@ pub fn report_line() -> [(&'static str, &'static str); 7] {
 }
 
 /// How many times [`barrier_costs`] times each barrier.
-const TIMED: usize = 1001;
+const TIMED: usize = 1000;
 
 /// How the time stamp counter cycles that each barrier the kernel may run
 /// on entry, exit or a switch takes spread over [`TIMED`] tries: IBPB
