@@ -332,7 +332,7 @@ impl Machine {
         }
         if accelerator() == "kvm" {
             let controls = host_has_branch_controls();
-            for pair in options.as_chunks_mut::<2>().0.iter_mut() {
+            for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
                     pair[1] = cpu_for_kvm(&pair[1], controls);
                 }

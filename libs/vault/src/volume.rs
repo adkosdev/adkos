@@ -444,7 +444,7 @@ fn check_digit(digits: &[u8]) -> u8 {
 pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
     let mut text = [b'-'; CODE_TEXT];
     let groups = text.chunks_mut(GROUP_DIGITS + 2);
-    for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0.iter()) {
+    for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
         let digits: Vec<u8> = bytes
             .iter()
             .flat_map(|byte| [byte >> 4, byte & 0xf])

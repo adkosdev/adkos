@@ -349,9 +349,7 @@ impl Xts {
         number[..8].copy_from_slice(&unit.to_le_bytes());
         let mut tweak = self.tweak.encrypt(&number);
         for chunk in data.as_chunks_mut::<16>().0 {
-            let mut block = [0; 16];
-            block.copy_from_slice(chunk);
-            let input = add(&block, &tweak);
+            let input = add(chunk, &tweak);
             let output = if forward {
                 self.data.encrypt(&input)
             } else {

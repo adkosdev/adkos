@@ -387,16 +387,8 @@ fn words(
         .and_then(|count| count.checked_mul(8))
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)?;
-    Ok(bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|chunk| {
-            let mut word = [0; 8];
-            word.copy_from_slice(chunk);
-            u64::from_le_bytes(word)
-        })
-        .collect())
+    let (words, _) = bytes.as_chunks::<8>();
+    Ok(words.iter().copied().map(u64::from_le_bytes).collect())
 }
 
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {
