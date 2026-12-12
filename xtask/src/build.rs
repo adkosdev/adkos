@@ -129,19 +129,23 @@ const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg ka
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
     -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes";
 
-/// Clippy over the kernel as KASAN builds it, so code behind `cfg(kasan)`
-/// meets the same lints. The pinned toolchain lints it: the unstable
-/// `sanitize` attribute only needs to parse, and nothing built here ships.
+/// The `cfg`s of [`KASAN_FLAGS`], without its code generation and
+/// sanitizer flags.
+pub const KASAN_LINT_FLAGS: &str =
+    "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics";
+
+/// Clippy over the kernel as KASAN builds it, with the features the boot
+/// scenarios build it with, so code behind `cfg(kasan)` meets the same
+/// lints. The pinned toolchain lints it: the unstable `sanitize` attribute
+/// only needs to parse, and nothing built here ships.
 pub fn kasan_lint() -> Command {
     let mut command = cargo();
     command
         .env("RUSTC_BOOTSTRAP", "1")
-        .env(
-            "RUSTFLAGS",
-            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics",
-        )
+        .env("RUSTFLAGS", KASAN_LINT_FLAGS)
         .args([
             "clippy",
+            "--all-features",
             "--package",
             KERNEL.package,
             "--target",
