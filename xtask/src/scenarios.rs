@@ -428,7 +428,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: check user-mode ok processes=6")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
     session.expect("adkos: dma refused for ")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" isolated=0 ") {
@@ -517,6 +517,26 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
     root_port_isolates(session, root_port)
 }
 
+/// Checks that each process of the kernel's `user-mode` check ended as it
+/// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
+fn user_processes_ended_right(session: &mut Session) -> Result {
+    for (id, outcome) in [
+        (1, "exited code=0"),
+        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
+        (3, "killed general-protection code=0x0"),
+        (4, "killed page-fault code=0x7 address="),
+        (5, "exited code=0"),
+        (6, "exited code=0"),
+        (7, "killed general-protection code=0x0"),
+    ] {
+        let line = session.expect(&format!("adkos: process {id} code="))?;
+        if !line.contains(outcome) {
+            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
+        }
+    }
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
@@ -559,20 +579,8 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
     session.expect("adkos: initrd files=20 hello=")?;
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-    ] {
-        let line = session.expect(&format!("adkos: process {id} code="))?;
-        if !line.contains(outcome) {
-            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
-        }
-    }
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    user_processes_ended_right(&mut session)?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
@@ -2473,7 +2481,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
         .boot()?;
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     let mut stacks = session
         .saw_all("adkos: process 4 ")
         .filter_map(|line| field(line, "stack=").ok())

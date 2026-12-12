@@ -540,7 +540,7 @@ enum Expected {
     CodeWrite,
 }
 
-const PROCESSES: [(u32, &str, u64, Expected); 6] = [
+const PROCESSES: [(u32, &str, u64, Expected); 7] = [
     (1, "hello", 0, Expected::Exit),
     (
         2,
@@ -557,6 +557,12 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
     (4, "fault", 3, Expected::CodeWrite),
     (PING, "ping", 0, Expected::Exit),
     (PONG, "pong", 0, Expected::Exit),
+    (
+        7,
+        "fault",
+        4,
+        Expected::Fault("general-protection", 0, None),
+    ),
 ];
 /// The boot option that runs [`check_stress`] while [`testing`]; the boot
 /// scenarios set it.
@@ -1947,7 +1953,7 @@ mod tests {
             let outcome = match (id, argument) {
                 _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
                 (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
-                (_, 2) => killed("general-protection", 0, None),
+                (_, 2 | 4) => killed("general-protection", 0, None),
                 (_, 3) => killed("page-fault", 7, Some(code.saturating_add(0x14e))),
                 _ => UserOutcome::Exited(0),
             };
@@ -2292,14 +2298,15 @@ mod tests {
              adkos: process 4 code=0x500000000 stack=0x50000000000 killed page-fault code=0x7 address=0x50000014e\n\
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
-             adkos: check user-mode ok processes=6 aslr=yes\n\
+             adkos: process 7 code=0x800000000 stack=0x80000000000 killed general-protection code=0x0\n\
+             adkos: check user-mode ok processes=7 aslr=yes\n\
              adkos: time user-mode ms=\n\
-             adkos: process 20 code=0x800000000 stack=0x80000000000 exited code=0\n\
-             adkos: process 21 code=0x900000000 stack=0x90000000000 exited code=0\n\
-             adkos: process 22 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
-             adkos: process 23 code=0xb00000000 stack=0xb0000000000 exited code=0\n\
-             adkos: process 24 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
-             adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
+             adkos: process 20 code=0x900000000 stack=0x90000000000 exited code=0\n\
+             adkos: process 21 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
+             adkos: process 22 code=0xb00000000 stack=0xb0000000000 exited code=0\n\
+             adkos: process 23 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
+             adkos: process 24 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
+             adkos: process 25 code=0xe00000000 stack=0xe0000000000 exited code=0\n\
              adkos: check stress ok processes=6\n\
              adkos: time stress ms=\n\
              adkos: memory free=1020 KiB before drivers\n\
@@ -2443,7 +2450,7 @@ mod tests {
             platform.user_flaw = flaw;
             check_user(&mut platform, initrd(), 10, 0)
         };
-        assert_eq!(check(None).unwrap(), 6);
+        assert_eq!(check(None).unwrap(), 7);
         assert!(matches!(
             check(Some(UserFlaw::Wrong(3))),
             Err(UserCheckError::Unexpected(3, Some(UserOutcome::Exited(1))))

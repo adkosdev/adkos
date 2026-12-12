@@ -817,7 +817,7 @@ fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
 #[test]
 fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
     let log = format!(
-        "adkos: check page-tables ok\nadkos: check user-mode ok processes=6 aslr=yes\n{USB_LOG}"
+        "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
     let fields = proofs(&log, &tpm);

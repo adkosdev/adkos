@@ -73,6 +73,7 @@ const INTERRUPT_FLAG: u64 = 1 << 9;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
+const CR4_PCE: u64 = 1 << 8;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -115,9 +116,9 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses.
+    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses; clearing PCE, which firmware may leave set, only makes `rdpmc` fault in user mode.
     unsafe {
-        asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
+        asm!("mov {scratch}, cr4", "and {scratch}, {kept}", "or {scratch}, {wanted}", "mov cr4, {scratch}", kept = in(reg) !CR4_PCE, wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
     }
     speculation::apply()
 }
