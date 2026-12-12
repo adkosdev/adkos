@@ -364,6 +364,9 @@ pub fn run_all(profile: Profile) -> Result {
 /// scenarios drive: the serial port shows the kernel's messages, with those
 /// of its own user-mode check, but nothing a service writes, not even the
 /// shell's disk prompt, and what is typed on it reaches no one.
+/// After the kernel's own user-mode check, which runs in test mode on every
+/// boot, its lines about a program's end and its audits carry no number the
+/// program chose.
 fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.expect("adkos: drivers started")?;
@@ -372,7 +375,40 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     for shell_files_and_users in [9, 14, 18] {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
+    if session.saw("adkos: check user-mode ok").is_none() {
+        return Err("the kernel's user-mode check did not end".into());
+    }
+    let after_check = session
+        .saw_all("adkos: ")
+        .skip_while(|line| !line.contains("adkos: check user-mode ok"));
+    for line in after_check {
+        reject_chosen_number(line)?;
+        if audit_detail(line) {
+            return Err(format!("an audit carried a number: {line:?}").into());
+        }
+    }
     Ok(())
+}
+
+/// Whether an audit line goes on past its process number with another number.
+fn audit_detail(line: &str) -> bool {
+    line.split_once("adkos: audit process ")
+        .map(|(_, rest)| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|event| event.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Fails if `line`, a kernel line about a process, carries an exit code, a
+/// faulting address, a stack or a count of large pages.
+fn reject_chosen_number(line: &str) -> Result {
+    let Some((_, rest)) = line.split_once("adkos: process ") else {
+        return Ok(());
+    };
+    let event = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let chosen = ["code=", "address=", "stack=", "large-pages="];
+    if !chosen.iter().any(|number| event.contains(number)) {
+        return Ok(());
+    }
+    Err(format!("a number reached the serial port: {line:?}").into())
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -2531,6 +2567,29 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quiet_check_finds_numbers_a_program_chose() {
+        for quiet in [
+            "adkos: process 9 exited",
+            "adkos: process 9 killed x87-floating-point",
+            "adkos: process 9 restarted 1 of 3",
+            "adkos: check user-mode ok processes=6 aslr=yes",
+        ] {
+            assert!(reject_chosen_number(quiet).is_ok(), "{quiet}");
+        }
+        for loud in [
+            "adkos: process 9 exited code=1094795585",
+            "adkos: process 9 killed page-fault address=0x41414141 stack=0x7000",
+            "adkos: process 1 large-pages=2",
+        ] {
+            assert!(reject_chosen_number(loud).is_err(), "{loud}");
+        }
+        assert!(!audit_detail("adkos: audit process 17 used a bad handle"));
+        assert!(audit_detail(
+            "adkos: audit process 17 used bad handle 65 to send"
+        ));
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {

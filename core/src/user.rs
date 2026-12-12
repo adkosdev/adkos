@@ -271,13 +271,14 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let (restart, events) = {
+            let (restart, events, testing) = {
                 let mut system = SYSTEM.lock();
-                (system.restart(id, killed), Events::take(&mut system))
+                let restart = system.restart(id, killed);
+                (restart, Events::take(&mut system), system.testing())
             };
             events.apply();
             if let Some((attempt, attempts)) = restart {
-                report(id, &run);
+                report(id, &run, testing);
                 if let Some(pci) = SYSTEM.lock().device(id)
                     && cleared
                     && crate::iommu::allows_dma(&pci)
@@ -297,28 +298,16 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             };
             wakes.apply();
             if !finished {
-                report(id, &run);
+                report(id, &run, testing);
             }
             return;
         }
     }))
 }
 
-fn report(id: u32, run: &UserRun) {
+fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let mut serial = Serial::attach();
-    let _ = match run.outcome {
-        Some(UserOutcome::Exited(code)) => {
-            writeln!(serial, "adkos: process {id} exited code={code}")
-        }
-        Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
-            serial,
-            "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
-            address.unwrap_or(0),
-            run.stack
-        ),
-        None => writeln!(serial, "adkos: process {id} not started"),
-    };
+    let _ = run.report(id, testing, &mut Serial::attach());
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -382,7 +371,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         bus_master(&pci, false);
         crate::iommu::clear(&pci)
     });
-    if space.large_pages() > 0 {
+    if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
             Serial::attach(),

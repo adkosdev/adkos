@@ -14,6 +14,7 @@ pub use adkos_abi::{
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
+mod audit;
 mod calls;
 mod collect;
 mod handles;
@@ -22,6 +23,7 @@ mod launch;
 mod memory;
 mod query;
 
+use audit::Quiet;
 use handles::Table;
 
 use crate::speculation;
@@ -355,6 +357,7 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+    quiet: Quiet,
 }
 
 impl Process {
@@ -511,6 +514,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
+                quiet: Quiet::new(None),
             },
         );
         true
@@ -631,6 +635,18 @@ impl System {
         self.testing = testing;
     }
 
+    /// Whether the system is testing (see [`Self::set_testing`]).
+    #[must_use]
+    pub const fn testing(&self) -> bool {
+        self.testing
+    }
+
+    /// Audits an event of the caller (see [`audit::audit`]).
+    fn audit(&self, call: &mut Call<'_, impl UserAccess>, kind: &str, detail: fmt::Arguments<'_>) {
+        let quiet = self.processes.get(&call.id).map(|process| &process.quiet);
+        audit::audit(call.user, (call.id, quiet), self.testing, kind, detail);
+    }
+
     pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
         self.programs = initrd;
         self.program_keys = keys;
@@ -667,8 +683,14 @@ impl System {
         self.loader = loader;
     }
 
+    /// Ends process `id` with `run`. Answers whether its end is told
+    /// elsewhere, so the caller prints no line for it: to the kernel's check
+    /// that watches it, or, outside test mode, to the parent that launched it
+    /// alone, so a parent cannot write one serial line per child it ends.
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
-        if let Some(launched) = self.launched.remove(&id) {
+        let launched = self.launched.remove(&id);
+        let told_to_parent = launched.is_some() && !self.testing;
+        if let Some(launched) = launched {
             self.report(launched.exit, run.outcome);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
@@ -697,10 +719,8 @@ impl System {
             self.notify(Object::Pressure { id, serial });
         }
         self.supervised.remove(&id);
-        self.finished
-            .get_mut(&id)
-            .map(|slot| *slot = Some(run))
-            .is_some()
+        let watched = self.finished.get_mut(&id).map(|slot| *slot = Some(run));
+        watched.is_some() || told_to_parent
     }
 
     pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {
@@ -739,19 +759,22 @@ impl System {
         needed: Rights,
         operation: &str,
     ) -> Result<(Object, Rights), Error> {
-        let id = call.id;
         let checked = self
             .processes
-            .get(&id)
+            .get(&call.id)
             .ok_or(Error::BadHandle)
             .and_then(|process| process.handles.check(handle, needed));
         match checked {
-            Err(Error::AccessDenied) => call.user.audit(format_args!(
-                "process {id} denied {operation} on handle {handle}"
-            )),
-            Err(_) => call.user.audit(format_args!(
-                "process {id} used bad handle {handle} to {operation}"
-            )),
+            Err(Error::AccessDenied) => self.audit(
+                call,
+                "denied a handle",
+                format_args!("denied {operation} on handle {handle}"),
+            ),
+            Err(_) => self.audit(
+                call,
+                "used a bad handle",
+                format_args!("used bad handle {handle} to {operation}"),
+            ),
             Ok(_) => {}
         }
         checked
@@ -794,9 +817,8 @@ impl System {
     ) -> Result<u64, Error> {
         let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
-            let id = call.id;
-            call.user
-                .audit(format_args!("process {id} denied widening handle {handle}"));
+            let detail = format_args!("denied widening handle {handle}");
+            self.audit(call, "denied a handle", detail);
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
@@ -815,9 +837,9 @@ impl System {
             process.revoked.extend(revoked);
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
-                let count = objects.len();
-                call.user
-                    .audit(format_args!("process {id} handles expired: {count}"));
+                let quiet = (id, Some(&process.quiet));
+                let detail = format_args!("handles expired: {}", objects.len());
+                audit::audit(call.user, quiet, self.testing, "had handles expire", detail);
             }
             if (!objects.is_empty() || !process.revoked.is_empty())
                 && self.waiting.remove(&id).is_some()
