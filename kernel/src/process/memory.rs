@@ -356,7 +356,7 @@ impl<L: Locks> System<L> {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
     }

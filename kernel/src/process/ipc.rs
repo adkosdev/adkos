@@ -137,17 +137,16 @@ impl<L: Locks> System<L> {
                 objects.push(self.waitable(call, *handle)?);
             }
         }
+        self.stop_waiting(call.id);
         for (index, &object) in objects.iter().enumerate() {
             if self.ready(call, object) {
-                self.waiting.remove(&call.id);
                 return Ok(Some(index as u64));
             }
         }
         if deadline != FOREVER && call.user.clock() >= deadline {
-            self.waiting.remove(&call.id);
             return Err(Error::TimedOut);
         }
-        self.waiting.insert(call.id, objects);
+        self.start_waiting(call.id, objects);
         if self
             .processes
             .get(call.id)
@@ -191,7 +190,24 @@ impl<L: Locks> System<L> {
         }
     }
 
+    /// Wakes the processes waiting on `object`. A channel end lists its
+    /// own waiters; the rarer objects are looked for among all of them.
     pub(super) fn notify(&mut self, object: Object) {
+        if let Object::Channel { id, end } = object {
+            let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) else {
+                return;
+            };
+            let mut waiters = core::mem::take(channel.waiters_mut(end));
+            for waiter in waiters.drain(..) {
+                if self.stop_waiting(waiter) {
+                    self.wakes.push(waiter);
+                }
+            }
+            if let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) {
+                *channel.waiters_mut(end) = waiters;
+            }
+            return;
+        }
         let woken = self
             .waiting
             .iter()
@@ -199,9 +215,41 @@ impl<L: Locks> System<L> {
             .map(|(&id, _)| id)
             .collect::<Vec<_>>();
         for id in woken {
-            self.waiting.remove(&id);
+            self.stop_waiting(id);
             self.wakes.push(id);
         }
+    }
+
+    /// Records that `id` waits on `objects`, and lists it once on each
+    /// channel end among them.
+    fn start_waiting(&mut self, id: u32, objects: Vec<Object>) {
+        for &object in &objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channels.get_mut(channel).and_then(Option::as_mut)
+            {
+                let waiters = channel.waiters_mut(end);
+                if !waiters.contains(&id) {
+                    waiters.push(id);
+                }
+            }
+        }
+        self.waiting.insert(id, objects);
+    }
+
+    /// Ends the wait of `id`, if it waits, and takes it off every channel
+    /// end it is listed on; whether it was waiting.
+    pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
+        let Some(objects) = self.waiting.remove(&id) else {
+            return false;
+        };
+        for object in objects {
+            if let Object::Channel { id: channel, end } = object
+                && let Some(channel) = self.channels.get_mut(channel).and_then(Option::as_mut)
+            {
+                channel.waiters_mut(end).retain(|&waiter| waiter != id);
+            }
+        }
+        true
     }
 
     pub(super) fn receive(
