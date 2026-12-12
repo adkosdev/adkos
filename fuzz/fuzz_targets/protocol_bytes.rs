@@ -9,7 +9,7 @@ use adkos_protocols::{
     account, audio, block, clock, compute, device, echo, file, input, install, lane, power_source,
     process, screen, sensor, serial, socket, volume,
 };
-use adkos_wire::{HEADER_SIZE, Header, Kind, MAX_HANDLES, MAX_MESSAGE};
+use adkos_wire::{Header, Kind, MAX_BODY, MAX_HANDLES, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 
 const HANDLES: [u64; MAX_HANDLES] = [
@@ -55,7 +55,7 @@ impl<'a> Message<'a> {
     }
 
     /// Checks that what was written from the decoded message is this message.
-    fn is_written_back(
+    fn assert_written_back(
         &self,
         header: Header,
         written: Result<(usize, usize), adkos_wire::Error>,
@@ -81,7 +81,7 @@ macro_rules! requests_then_events {
                 let header = message.header(Kind::Request, $request::PROTOCOL);
                 if let Ok(request) = $request::Request::decode(&header, message.body, message.handles, message.level) {
                     let written = request.encode(TRANSACTION, message.level, &mut bytes, &mut sent);
-                    message.is_written_back(header, written, &bytes, &sent);
+                    message.assert_written_back(header, written, &bytes, &sent);
                 }
             }
             index += 1;
@@ -91,7 +91,7 @@ macro_rules! requests_then_events {
                 let header = message.header(Kind::Event, $event::PROTOCOL);
                 if let Ok(event) = $event::Event::decode(&header, message.body, message.handles, message.level) {
                     let written = event.encode(message.level, &mut bytes, &mut sent);
-                    message.is_written_back(header, written, &bytes, &sent);
+                    message.assert_written_back(header, written, &bytes, &sent);
                 }
             }
             index += 1;
@@ -104,7 +104,7 @@ fuzz_target!(|data: &[u8]| {
     let Some(message) = Message::new(data) else {
         return;
     };
-    if message.body.len() > MAX_MESSAGE - HEADER_SIZE {
+    if message.body.len() > MAX_BODY {
         return;
     }
     requests_then_events!(
