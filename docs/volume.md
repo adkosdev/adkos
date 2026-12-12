@@ -28,11 +28,140 @@ below, so no volume is converted twice.
 - The superblock keeps the boot counter's epoch, as format 6 does
   ([boot](boot.md#pci-and-disks)), so a whole disk copied back from an
   earlier boot is refused.
+- A disk that confirms a flush and then loses what it wrote looks the same
+  as a copy brought back from an earlier boot. So a volume older than the
+  counter is refused for normal use, but its owner may open it with the
+  recovery code read-only: it is mounted with a warning that the disk lost
+  writes or was replaced, nothing is ever written to it in that state, and
+  the files can be copied out. This rule is part of the review of the format.
+- Before the format is frozen, tests cover a block torn at a 512-byte
+  sector, a disk that lies about flushes, a firmware update that changes the
+  measured boot, a cleared TPM, and a power loss at each step of an A/B
+  update.
 - An older format is refused with a clear message, never read half-way.
   Volumes of format 6 hold no real data when this format ships, so it is
   one of the exceptions of
   [names and versions](naming.md#on-disk-and-signed-formats) to reading the
   previous format.
+
+## The file system
+
+What `adkfs` keeps inside the volume for the people and programs that use it.
+Its code comes with the file system of item 8; the fields are fixed here so
+no volume is converted for them later. Every integer it writes is
+little-endian.
+
+### Feature flags
+
+- The `adkfs` superblock, sealed and with its own generation, carries three
+  64-bit sets of feature flags, as ext4 does: `compat` (an older version
+  mounts the volume and ignores the feature, so the feature must stay
+  consistent when that version writes), `ro_compat` (it mounts it only to
+  read) and `incompat` (it does not mount it). The header keeps only what
+  the container needs, such as the suite, the bounds and the slots.
+- The flags are checked before the journal is replayed, both in the
+  superblock in force and in the one the journal would install, since a
+  feature may add journal records an older version cannot read.
+- A flag is set only when its feature is first used, never when the volume
+  is made, so returning to the previous release (A/B) still mounts a volume
+  that has not used it. An unknown bit in `incompat` refuses the mount, and
+  one in `ro_compat` refuses every write, each with a clear message.
+
+### Inodes
+
+- Inodes live in an inode file, mapped by extents like any file, as in XFS,
+  ZFS, Btrfs and APFS, instead of a table fixed when the volume is made. Free
+  inodes are found through a structure of that file, never by a linear scan.
+  The superblock holds the inode file's own inode, and the root directory has
+  a fixed number.
+- An inode number is a `u64`. Each inode has a 64-bit generation that
+  rises whenever its number is used again and never goes back, and a handle
+  to a file names both, so a handle kept from a deleted file never opens the
+  file that took its place.
+- An inode takes 256 bytes: its size and type, three dates as `u64`
+  nanoseconds since 1970 in UTC, the unit of the `clock` protocol
+  (`idl/clock.adl`, good until 2554): created, content changed and
+  inode changed, its generation, its extents, and reserved bytes that are
+  zero. A reserved byte is used only under a feature flag.
+- An extent takes 32 bytes, little-endian: the first logical block (`u64`),
+  the first physical block (`u64`), the physical and the logical length in
+  blocks (`u32` each, equal while nothing is compressed), flags (`u8`:
+  reserved but never written, shared, compressed), the compression algorithm
+  (`u8`, 0 for none), two reserved bytes, and a key id (`u32`, 0 for the
+  file's own key). A reserved extent reads as zeros, so space can be set
+  aside before it is written. The shared and compressed flags, the algorithm
+  and the key id stay 0 until their feature flags are set; the key id lets a
+  shared block keep the key it was written with, as APFS does, so a clone
+  never needs its source's key.
+- There is no owner field: a file under `/user/<name>` belongs to the
+  account whose key holds it ([escrow](#escrow-for-an-organization)), and
+  every other file to the system.
+
+### Names
+
+- The rule on disk is about bytes and names no Unicode version: valid UTF-8,
+  1 to 255 bytes, no `/`, no control character (U+0000 to U+001F and U+007F
+  to U+009F), and never `.` or `..`. Reading checks only this rule. A later
+  release may accept more names when they are created, but only within this
+  rule, so an earlier release never sees its volume as corrupt; a name
+  outside it needs an `incompat` flag.
+- Spaces inside a name are allowed. When a name is created, the `files`
+  service also requires Unicode normalization form C and no space at the
+  start or end, so a name typed composed or decomposed is stored as the same
+  bytes; reading never checks this.
+- Lookups compare bytes, and the directory hash is over the bytes. Finding a
+  name whatever its case or form is left to the program that asks, such as a
+  file picker.
+- The names of `/user/<name>` are encrypted under the account key
+  ([escrow](#escrow-for-an-organization)). There the rule above and the
+  255-byte limit apply to the name in clear, once the account key opens it;
+  the stored name is bytes, longer than the name in clear, with a larger
+  limit of its own, and the directory hash is over those stored bytes. A name is
+  encrypted deterministically under a key of its directory, as fscrypt does,
+  so the same name in the same directory always gives the same bytes and is
+  found by its hash; equal names in one directory cannot exist, so this
+  reveals nothing, and the same name in two directories gives different
+  bytes.
+
+### Growing
+
+A volume can grow without being made again when its partition or virtual
+disk grows. The header's bounds are raised first; then one transaction adds
+the new blocks to the free space and to the tag tree, which gains a level
+when the number of blocks passes a power of 128, and changes the size in the
+superblock. A power loss before that transaction leaves the old size. The
+new blocks need no writes, since a tag of zeros reads as a block never
+written, as in format 6. The inode file grows as files are created, not
+with the volume. A volume never shrinks.
+
+### Compression
+
+Not built; it comes under a feature flag, in the extent fields above. Data
+is compressed before it is encrypted, per extent, and its physical length
+is rounded up to whole 4 KiB blocks. By default only the system and the
+installed apps are compressed, since they are public and signed. Each
+user's data stays uncompressed, because the compressed size of a block hints
+at what it holds, unless an app asks for it on one file of its own, such as
+a log.
+
+### Freed blocks
+
+When a block is freed, its tag is set back to zeros in the same
+transaction, so the block reads as never written whatever the disk returns
+for it afterwards. The blocks freed are then discarded (TRIM) in batches,
+never at each delete, so the disk can erase them; this shows which blocks
+are free, as on Android, iOS and APFS, and nothing of what they held, since
+the encryption tweak is the block number and a block moved elsewhere is
+encrypted again there.
+
+### Snapshots
+
+Not built; the format leaves room for them so they come without converting a
+volume. One `incompat` bit is reserved for shared blocks (a reference count
+or lists of dead blocks), and the inode file, the generations and the dates
+above are part of what snapshots of files and of the whole volume need.
+Until they are built, the snapshots of the
+[shell](shell.md#undoing-changes) design are a plan, not a feature.
 
 ## The cipher suite
 

@@ -130,7 +130,7 @@ supports through its handle: enumerate, read, write, create, destroy, rename,
 copy, start and wait for events (`cd` only changes the shell's own state).
 `ls` always gives a list, and `get` gives one record, or one value when a
 field is named. A file is the exception that matches every other system:
-`ls web.conf` gives a list of one record (size, dates, owner), as `ls -l` does, and
+`ls web.conf` gives a list of one record (size and dates), as `ls -l` does, and
 `get web.conf` gives its contents, as `cat` does.
 
 ## Programs by name
