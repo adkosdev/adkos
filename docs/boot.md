@@ -1508,6 +1508,9 @@ tree paths take, so it cannot be formatted on a few hundred blocks. A whole
 volume put back to an older state still mounts here: the boot epoch is there
 for the TPM counter of `files` and `users` (below) to catch it. A block read
 once is checked once: the page cache marks it until a write replaces it.
+The page cache, 64 lines of eight blocks (256 KiB), is allocated whole
+when the volume mounts, so reads allocate nothing and the cache holds the
+same memory from the first read on.
 Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 `Fs::mount_sealed` refuses them before writing anything, so an unsealed
 volume cannot stand in for a sealed one.

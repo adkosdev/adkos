@@ -917,10 +917,8 @@ fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     let mut data = [0; BLOCK];
     fs.get(block, &mut data).unwrap();
     let tree = usize::try_from(fs.tree_start()).unwrap()..usize::try_from(fs.tree_end()).unwrap();
-    for page in &fs.cache {
-        let Ok(first) = usize::try_from(page.first) else {
-            continue;
-        };
+    for page in fs.cache.iter().filter(|page| page.first != u64::MAX) {
+        let first = usize::try_from(page.first).unwrap();
         for (at, block) in page.blocks.iter().enumerate() {
             if !tree.contains(&(first + at)) {
                 continue;
