@@ -89,10 +89,11 @@ fn path(at: &str) -> Text<'_, { file::MAX_PATH }> {
 
 /// The volume is eight times the block cache, so that the rounds, which
 /// write every file to fresh blocks, pass through all of it.
-const VOLUME_BLOCKS: u64 = 4096;
+const VOLUME_BLOCKS: usize = 4096;
 /// Rounds counted after the first: enough for the writes to wrap around
-/// the volume.
-const ROUNDS: usize = 400;
+/// the volume. Miri interprets each round thousands of times slower, so it
+/// counts only the first few, where a cache that grows shows already.
+const ROUNDS: usize = if cfg!(miri) { 4 } else { 400 };
 
 /// One round of what a program with a lent file and the shell ask: the
 /// file is set, read, mapped and appended to, and a directory made and
@@ -129,8 +130,8 @@ fn round(ask: &mut impl FnMut(file::Request<'_>) -> String) {
 
 #[test]
 fn files_answer_the_same_requests_forever_in_the_memory_of_the_first() {
-    let mut volume = Volume(vec![[0; BLOCK]; 4096]);
-    let mut fs = Fs::format(&mut volume, VOLUME_BLOCKS).unwrap();
+    let mut volume = Volume(vec![[0; BLOCK]; VOLUME_BLOCKS]);
+    let mut fs = Fs::format(&mut volume, u64::try_from(VOLUME_BLOCKS).unwrap()).unwrap();
     let mut lent = Window([0; 64]);
     let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
     let mut ask = |request: file::Request<'_>| {
