@@ -304,7 +304,7 @@ pub fn run_all(profile: Profile) -> Result {
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
     let cores = thread::available_parallelism().map_or(1, usize::from);
-    let workers = workers(cores, qemu::has_kvm());
+    let workers = scenarios_at_once(cores, qemu::has_kvm());
     thread::scope(|scope| {
         for _ in 0..workers.min(SCENARIOS.len()) {
             scope.spawn(|| {
@@ -380,7 +380,7 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
 /// emulates each CPU of a guest on a thread of the host and most machines
 /// here have two, so half as many run: a guest that waits for the host
 /// counts the wait as its own work, and [`stays_idle`] fails.
-fn workers(cores: usize, kvm: bool) -> usize {
+fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
     if kvm { cores } else { (cores / 2).max(1) }
 }
 
@@ -2543,9 +2543,9 @@ mod tests {
 
     #[test]
     fn emulated_guests_run_half_as_many_at_once() {
-        assert_eq!(workers(8, true), 8);
-        assert_eq!(workers(8, false), 4);
-        assert_eq!(workers(1, false), 1);
+        assert_eq!(scenarios_at_once(8, true), 8);
+        assert_eq!(scenarios_at_once(8, false), 4);
+        assert_eq!(scenarios_at_once(1, false), 1);
     }
 
     #[test]
