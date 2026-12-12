@@ -26,6 +26,9 @@ exclude_globs = [
 # function is still tested. Editing the line itself makes the run fail and the
 # entry is checked again.
 exclude_re = [
+    # Wiping a message as it is freed: safe code cannot read the freed memory;
+    # the boot scenario forgets_what_was_typed_as_a_secret checks it.
+    "^kernel/src/process\\.rs:\\d+:9: replace <impl Drop for Message>::drop with \\(\\)$",
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
     # tcp: | and ^ agree on disjoint flag bits.
