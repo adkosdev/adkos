@@ -521,7 +521,12 @@ it spread, in the same form, there and in the stress check
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and
 output are done, with interrupts off so that only the call allocates on
-its CPU (`user-mode-allocations`, `stress-allocations`). The kernel counts
+its CPU (`user-mode-allocations`, `stress-allocations`), and how many
+cycles a thread that a call woke waited in the ready queue until a CPU ran
+it, apart for the CPU that woke it (`user-mode-wake-here`,
+`stress-wake-here`) and for another CPU (`user-mode-wake-elsewhere`,
+`stress-wake-elsewhere`), which shows whether a wake on another CPU waits
+for that CPU's timer tick. The kernel counts
 these only in a `selftest` boot, and keeps the figures of the first 1,024
 calls of each check; counting adds a counter read and an atomic increment
 to each kernel allocation in that boot, so these timings are only compared

@@ -531,7 +531,7 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
         adkos: barrier cycles ibpb=none verw=min:20,avg:22,p90:40,max:600,near:1/10,p99:40,slow:0.1% cr3=min:150,avg:160,p90:250,max:900,near:1/10,p99:250,slow:0.0% bhi=min:90,avg:95,p90:120,max:400,near:1/10,p99:120,slow:0.0%\n\
         adkos: process 4 says adkos: lock cycles user-mode calls=1 wait=1 hold=1\n\
         adkos: lock cycles user-mode calls=900 wait=min:30,avg:40,p90:90,max:900,near:1/10,p99:90,slow:2.0% hold=min:500,avg:700,p90:2000,max:9000,near:1/10,p99:2000,slow:1.5% allocations=min:2,avg:2,p90:2,max:3,near:10/10,p99:4,slow:0.0%\n\
-        adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p90:4000,max:20000,near:1/10,p99:4000,slow:12.0% hold=min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9% allocations=none\n\
+        adkos: lock cycles stress calls=5000 wait=min:30,avg:300,p90:4000,max:20000,near:1/10,p99:4000,slow:12.0% hold=min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9% allocations=none wake-here=none wake-elsewhere=min:9,avg:9,p90:9,max:9,near:1/1,p99:9,slow:0.0%\n\
         adkos: time threads ms=40\nadkos: time user-mode ms=120\nadkos: time drivers ms=900\n\
         adkos: process 4 says adkos: time stress ms=1\n\
         adkos: process 4 says adkos: memory free=1 KiB\n\
@@ -579,6 +579,11 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
                 String::from("min:400,avg:650,p90:1800,max:7000,near:1/10,p99:1800,slow:0.9%")
             ),
             ("stress-allocations", String::from("none")),
+            ("stress-wake-here", String::from("none")),
+            (
+                "stress-wake-elsewhere",
+                String::from("min:9,avg:9,p90:9,max:9,near:1/1,p99:9,slow:0.0%")
+            ),
         ]
     );
     assert_eq!(

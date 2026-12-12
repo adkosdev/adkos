@@ -53,7 +53,9 @@ static STACKS: SpinLock<Stacks> = SpinLock::new(Stacks {
 });
 
 struct Queue {
-    ready: VecDeque<*mut Thread>,
+    /// Threads ready to run, each with when a timed wake put it here and
+    /// on which CPU.
+    ready: VecDeque<(*mut Thread, Option<(u64, usize)>)>,
     blocked: BTreeMap<u32, (*mut Thread, u64)>,
     tokens: BTreeSet<u32>,
 }
@@ -131,7 +133,7 @@ pub fn spawn(work: Work) -> bool {
         .copy_from_slice(&frame);
         (*thread).rsp = rsp;
     }
-    QUEUE.lock().ready.push_back(thread);
+    QUEUE.lock().ready.push_back((thread, None));
     true
 }
 
@@ -212,7 +214,10 @@ pub fn block(id: u32, deadline: u64) {
 pub fn wake(id: u32) {
     let mut queue = QUEUE.lock();
     match queue.blocked.remove(&id) {
-        Some((thread, _)) => queue.ready.push_back(thread),
+        Some((thread, _)) => {
+            let woken = crate::user::timing().then(|| (arch::timestamp(), arch::cpu()));
+            queue.ready.push_back((thread, woken));
+        }
         None => {
             queue.tokens.insert(id);
         }
@@ -228,7 +233,7 @@ pub fn expire(now: u64) {
         .map(|(&id, _)| id)
     {
         if let Some((thread, _)) = queue.blocked.remove(&id) {
-            queue.ready.push_back(thread);
+            queue.ready.push_back((thread, None));
         }
     }
 }
@@ -269,7 +274,13 @@ fn schedule(after: After) {
     let cpu = this_cpu();
     let (current, home) = running(cpu);
     let next = match QUEUE.lock().ready.pop_front() {
-        Some(next) => next,
+        Some((next, woken)) => {
+            if let Some((woken_at, woken_on)) = woken {
+                let cycles = arch::timestamp().wrapping_sub(woken_at);
+                crate::user::count_wake(cycles, woken_on == arch::cpu());
+            }
+            next
+        }
         None if matches!(after, After::Exit | After::Block(..)) => home,
         None => return,
     };
@@ -298,11 +309,11 @@ fn finish() {
         )
     };
     match after {
-        After::Requeue => QUEUE.lock().ready.push_back(previous),
+        After::Requeue => QUEUE.lock().ready.push_back((previous, None)),
         After::Block(id, deadline) => {
             let mut queue = QUEUE.lock();
             if queue.tokens.remove(&id) {
-                queue.ready.push_back(previous);
+                queue.ready.push_back((previous, None));
             } else {
                 queue.blocked.insert(id, (previous, deadline));
             }

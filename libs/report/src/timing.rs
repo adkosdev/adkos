@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 22] = [
+pub const TIMING_KEYS: [&str; 26] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -33,6 +33,10 @@ pub const TIMING_KEYS: [&str; 22] = [
     "ipc-pong-entries",
     "user-mode-allocations",
     "stress-allocations",
+    "user-mode-wake-here",
+    "user-mode-wake-elsewhere",
+    "stress-wake-here",
+    "stress-wake-elsewhere",
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
@@ -65,8 +69,10 @@ const STAGES: [(&str, &str); 4] = [
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
 /// and how many system calls the user-mode check made and how the cycles
-/// each waited for and held the process table's lock and the kernel heap
-/// allocations each made spread, in that check and in the stress check,
+/// each waited for and held the process table's lock, the kernel heap
+/// allocations each made and the cycles a woken thread waited to run, on
+/// the CPU that woke it or on another, spread, in that check and in the
+/// stress check,
 /// from the first of the kernel's lines that give them.
 #[must_use]
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
@@ -95,6 +101,8 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("wait=", "user-mode-lock-wait"),
             ("hold=", "user-mode-lock-hold"),
             ("allocations=", "user-mode-allocations"),
+            ("wake-here=", "user-mode-wake-here"),
+            ("wake-elsewhere=", "user-mode-wake-elsewhere"),
         ],
     ));
     let stress = line_after(log, "adkos: lock cycles stress ").unwrap_or_default();
@@ -104,6 +112,8 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("wait=", "stress-lock-wait"),
             ("hold=", "stress-lock-hold"),
             ("allocations=", "stress-allocations"),
+            ("wake-here=", "stress-wake-here"),
+            ("wake-elsewhere=", "stress-wake-elsewhere"),
         ],
     ));
     fields
