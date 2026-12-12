@@ -1,5 +1,5 @@
 //! A pipeline on its first line and records on the rest: the filters never
-//! panic, keep only records they were given, and write without failing.
+//! panic, keep only records they were given, and write each on one line.
 #![no_main]
 
 use adkos_shell::{grammar::Line, records};
@@ -22,4 +22,6 @@ fuzz_target!(|data: &[u8]| {
     assert!(kept.iter().take(view.len).all(|record| given.contains(record)));
     let mut out = String::new();
     records::write(&kept, view, &mut out).expect("writing to a String");
+    let records_written = if view.count { 1 } else { view.len };
+    assert_eq!(out.matches('\n').count(), records_written);
 });

@@ -168,3 +168,96 @@ fn sorting_records_of_mixed_kinds_never_panics() {
     assert_eq!(records.first(), Some(&"v=2026-01-01"));
     assert_eq!(records.get(view.len.saturating_sub(1)), Some(&"v=z"));
 }
+
+/// Runs the filters of `line` over `records` and gives what it writes.
+fn run_over<const N: usize>(mut records: [&str; N], line: &str) -> String {
+    let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    let view =
+        apply(&mut records, parsed.filters.iter()).unwrap_or_else(|error| panic!("{error:?}"));
+    let mut out = String::new();
+    write(&records, view, &mut out).unwrap_or_else(|error| panic!("{error}"));
+    out
+}
+
+#[test]
+fn where_orders_only_values_of_the_kind_it_compares_with() {
+    let ages = ["n=a age=unknown", "n=b age=10", "n=c age=2026-12-01"];
+    assert_eq!(run_over(ages, "ls log | where age > 7d | pick n"), "");
+    assert_eq!(run_over(ages, "ls log | where age < 7d | pick n"), "n=b\n");
+    assert_eq!(
+        run_over(ages, "ls log | where age != 7d | pick n"),
+        "n=a\nn=b\nn=c\n"
+    );
+    assert_eq!(
+        run_over(ages, "ls log | where age < b | pick n"),
+        "n=b\nn=c\n"
+    );
+}
+
+#[test]
+fn a_record_is_written_on_one_line_without_control_characters() {
+    let out = run_over(["name=a\nname=forged", "name=\u{1b}[2Jb"], "ls proc");
+    assert_eq!(out.lines().count(), 2, "{out:?}");
+    assert!(!out.contains('\u{1b}'), "{out:?}");
+}
+
+#[test]
+fn pick_writes_the_fields_in_the_order_it_names_them() {
+    assert_eq!(
+        run("ls proc | where id = 7 | pick cpu name"),
+        Ok("cpu=40 name=web\n".into())
+    );
+}
+
+#[test]
+fn a_later_pick_never_brings_back_a_field_an_earlier_one_dropped() {
+    assert_eq!(
+        run("ls proc | where id = 7 | pick name | pick cpu name"),
+        Ok("name=web\n".into())
+    );
+}
+
+/// What `like` should answer, by trying every run a `*` can stand for.
+fn like_by_search(text: &[u8], pattern: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => text.is_empty(),
+        Some((b'*', rest)) => {
+            (0..=text.len()).any(|at| like_by_search(text.get(at..).unwrap_or_default(), rest))
+        }
+        Some((wanted, rest)) => text
+            .split_first()
+            .is_some_and(|(got, text)| got == wanted && like_by_search(text, rest)),
+    }
+}
+
+/// Every text of at most `longest` letters drawn from `letters`.
+fn words(letters: &[u8], longest: usize) -> Vec<String> {
+    let mut all = std::vec![String::new()];
+    let mut last = all.clone();
+    for _ in 0..longest {
+        last = last
+            .iter()
+            .flat_map(|word| {
+                letters
+                    .iter()
+                    .map(move |&letter| std::format!("{word}{}", char::from(letter)))
+            })
+            .collect();
+        all.extend(last.iter().cloned());
+    }
+    all
+}
+
+#[test]
+fn like_agrees_with_a_full_search() {
+    let patterns = words(b"ab*", 4);
+    for text in &words(b"ab", 5) {
+        for pattern in &patterns {
+            assert_eq!(
+                like(text, pattern),
+                like_by_search(text.as_bytes(), pattern.as_bytes()),
+                "{text} {pattern}"
+            );
+        }
+    }
+}
