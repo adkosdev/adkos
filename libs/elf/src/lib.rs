@@ -19,6 +19,10 @@ const PROGRAM_HEADER_ENTRY_SIZE_AT: usize = 54;
 /// `e_phnum`: the number of program headers.
 const PROGRAM_HEADER_COUNT_AT: usize = 56;
 const PROGRAM_HEADER_SIZE: usize = 56;
+/// The most program headers an image may have. Linkers emit about a dozen;
+/// the bound keeps the checks of every segment against the others, and of
+/// every relocation against the segments, linear in the image size.
+const MAX_PROGRAM_HEADERS: usize = 64;
 const MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const CLASS_64: u8 = 2;
 const LITTLE_ENDIAN: u8 = 1;
@@ -55,6 +59,7 @@ pub enum Error {
     Unsupported,
     WrongMachine,
     NotExecutable,
+    TooManyProgramHeaders,
     SegmentOutsideFile,
     SegmentOverflow,
     SegmentsOverlap,
@@ -141,11 +146,15 @@ impl<'a> Executable<'a> {
         if usize::from(u16_at(header, PROGRAM_HEADER_ENTRY_SIZE_AT)?) != PROGRAM_HEADER_SIZE {
             return Err(Error::Unsupported);
         }
+        let program_header_count = usize::from(u16_at(header, PROGRAM_HEADER_COUNT_AT)?);
+        if program_header_count > MAX_PROGRAM_HEADERS {
+            return Err(Error::TooManyProgramHeaders);
+        }
         let mut executable = Self {
             data,
             entry: u64_at(header, ENTRY_AT)?,
             program_headers: usize_at(header, PROGRAM_HEADERS_AT)?,
-            program_header_count: usize::from(u16_at(header, PROGRAM_HEADER_COUNT_AT)?),
+            program_header_count,
             relocations: &[],
         };
         executable.validate()?;
