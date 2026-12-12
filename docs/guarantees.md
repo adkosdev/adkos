@@ -112,6 +112,11 @@ the shared check once instead of every scenario.
   `user/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA runs are whole frames that overlap neither each other, the kernel
+  image nor the allocator's own map, so two buffers, however small, never
+  share a frame:
+  `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
   `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
