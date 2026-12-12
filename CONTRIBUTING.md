@@ -47,6 +47,9 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   protect anything alone, keys are 256 bits and new hashes at least 384.
 - A new external crate or version needs an audit (`cargo vet certify`); host
   tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+  A crate whose code runs on the build host (a build script, a procedural
+  macro, a build dependency, or what those depend on) is also added to
+  `supply-chain/build-time.txt` with what that code does.
   A crate compiled into an image must meet the rules of
   [audited code](docs/dependencies.md), and is preferred to writing the same
   work by hand.
