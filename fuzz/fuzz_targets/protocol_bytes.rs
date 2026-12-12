@@ -18,7 +18,7 @@ const HANDLES: [u64; MAX_HANDLES] = [
 ];
 const TRANSACTION: u32 = 7;
 /// The requests, events and replies listed below.
-const MESSAGES: usize = 40;
+const MESSAGES: usize = 39;
 
 /// What the first four bytes of the input choose.
 struct Message<'a> {
