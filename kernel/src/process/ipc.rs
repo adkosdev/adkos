@@ -194,17 +194,13 @@ impl<L: Locks> System<L> {
     /// own waiters; the rarer objects are looked for among all of them.
     pub(super) fn notify(&mut self, object: Object) {
         if let Object::Channel { id, end } = object {
-            let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) else {
+            let Some(channel) = self.channel_at_mut(id) else {
                 return;
             };
-            let mut waiters = core::mem::take(channel.waiters_mut(end));
-            for waiter in waiters.drain(..) {
+            for waiter in core::mem::take(channel.waiters_mut(end)) {
                 if self.stop_waiting(waiter) {
                     self.wakes.push(waiter);
                 }
-            }
-            if let Some(channel) = self.channels.get_mut(id).and_then(Option::as_mut) {
-                *channel.waiters_mut(end) = waiters;
             }
             return;
         }
@@ -221,14 +217,15 @@ impl<L: Locks> System<L> {
     }
 
     /// Records that `id` waits on `objects`, and lists it once on each
-    /// channel end among them.
+    /// channel end among them. `id` was listed nowhere, so on an end it was
+    /// already listed on in this call it is the last.
     fn start_waiting(&mut self, id: u32, objects: Vec<Object>) {
         for &object in &objects {
             if let Object::Channel { id: channel, end } = object
-                && let Some(channel) = self.channels.get_mut(channel).and_then(Option::as_mut)
+                && let Some(channel) = self.channel_at_mut(channel)
             {
                 let waiters = channel.waiters_mut(end);
-                if !waiters.contains(&id) {
+                if waiters.last() != Some(&id) {
                     waiters.push(id);
                 }
             }
@@ -237,16 +234,22 @@ impl<L: Locks> System<L> {
     }
 
     /// Ends the wait of `id`, if it waits, and takes it off every channel
-    /// end it is listed on; whether it was waiting.
+    /// end it is listed on; whether it was waiting. A list keeps room for at
+    /// most four times the waiters it holds, so room left by waiters that
+    /// went is not kept without a handle paying for it.
     pub(super) fn stop_waiting(&mut self, id: u32) -> bool {
         let Some(objects) = self.waiting.remove(&id) else {
             return false;
         };
         for object in objects {
             if let Object::Channel { id: channel, end } = object
-                && let Some(channel) = self.channels.get_mut(channel).and_then(Option::as_mut)
+                && let Some(channel) = self.channel_at_mut(channel)
             {
-                channel.waiters_mut(end).retain(|&waiter| waiter != id);
+                let waiters = channel.waiters_mut(end);
+                waiters.retain(|&waiter| waiter != id);
+                if waiters.len().saturating_mul(4) < waiters.capacity() {
+                    waiters.shrink_to(waiters.len().saturating_mul(2));
+                }
             }
         }
         true

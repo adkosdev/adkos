@@ -3900,3 +3900,43 @@ fn a_process_that_ends_while_waiting_is_listed_nowhere() {
     );
     assert!(system.wakes().is_empty());
 }
+
+#[test]
+fn a_channel_end_keeps_no_room_for_waiters_that_left() {
+    let (mut system, mut user) = connected();
+    let waiters = 20..84;
+    for id in waiters.clone() {
+        assert!(system.create(id, QUOTA));
+        let handle = system.grant(id, Object::Channel { id: 0, end: 0 }, Rights::READ);
+        assert_eq!(handle, Some(0));
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Block(100)
+        );
+    }
+    user.now = 100;
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], 100),
+            Outcome::Return(Error::TimedOut.code())
+        );
+    }
+    let room = |system: &System| system.channels[0].as_ref().unwrap().waiters[0].capacity();
+    assert!(room(&system) <= 4);
+    for id in waiters.clone().skip(1) {
+        assert_eq!(
+            wait(&mut system, &mut user, id, &[0], FOREVER),
+            Outcome::Block(FOREVER)
+        );
+    }
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes().len(), waiters.len());
+    assert_eq!(room(&system), 0);
+    assert!(waiters_match(&system));
+}

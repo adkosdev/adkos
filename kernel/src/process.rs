@@ -32,9 +32,10 @@ use crate::speculation;
 
 /// The first id of a process the shell launches; lower ids are the base's.
 pub(crate) const FIRST_LAUNCHED: u32 = 100;
-/// Kernel heap bytes that one handle of a quota can take at most: its slot
-/// and its place in a wait list, both arrays that grow by doubling and leave
-/// their old blocks in the kernel heap, and its share of a channel or exit.
+/// Kernel heap bytes that one handle of a quota can take at most: its slot,
+/// its place in a wait list and on the waited channel end's list of waiters,
+/// arrays that grow by doubling and leave their old blocks in the kernel
+/// heap, and its share of a channel or exit.
 const HANDLE_BYTES: u64 = 768;
 /// Kernel heap bytes that one queued message takes: a body that always
 /// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
