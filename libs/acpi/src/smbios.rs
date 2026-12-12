@@ -38,7 +38,10 @@ pub struct Name {
 impl Name {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default().trim_ascii_end()
+        self.bytes
+            .get(..self.len)
+            .unwrap_or_default()
+            .trim_ascii_end()
     }
 
     fn push(&mut self, text: &[u8]) {
