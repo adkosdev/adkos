@@ -7,6 +7,7 @@
 
 mod build;
 mod fat;
+mod fuzz;
 mod guarantees;
 mod idl;
 mod power_cuts;
@@ -18,8 +19,6 @@ mod slots;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 use build::Profile;
 
@@ -135,8 +134,8 @@ fn execute(args: &[String]) -> Result {
         Some("vet") => vet(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
-        Some("fuzz") => fuzz(60),
-        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
+        Some("fuzz") => fuzz::run_all(60),
+        Some("fuzz-short") => fuzz::run_all(fuzz::SHORT_SECONDS),
         Some("mutants") => mutants(),
         Some("loom") => loom(),
         Some("timing") => timing(),
@@ -153,11 +152,11 @@ fn execute(args: &[String]) -> Result {
             miri(None)?;
             loom()?;
             timing()?;
-            fuzz(SHORT_FUZZ_SECONDS)?;
+            fuzz::run_all(fuzz::SHORT_SECONDS)?;
             verify(None)
         }
         Some("nightly") => {
-            let fuzzed = fuzz(600);
+            let fuzzed = fuzz::run_all(fuzz::NIGHTLY_SECONDS);
             let properties = long_properties();
             let sanitized = sanitize();
             let kasan = scenarios::run_all(Profile::Kasan);
@@ -641,107 +640,6 @@ fn coverage() -> Result {
     })
 }
 
-/// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
-/// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 13] = [
-    "dns_answer",
-    "fs_image",
-    "net_frames",
-    "pci_config",
-    "protocols",
-    "ring_ops",
-    "serve_block",
-    "serve_file",
-    "serve_socket",
-    "tpm_responses",
-    "usb_descriptors",
-    "vault_header",
-    "wire_echo",
-];
-
-/// The toolchain's host triple. cargo-fuzz defaults to the triple it was
-/// built for, which is musl for prebuilt binaries, and the sanitizer cannot
-/// link against static musl.
-fn host_triple(toolchain: &str) -> Result<String> {
-    let output = Command::new("rustup")
-        .args(["run", toolchain, "rustc", "-vV"])
-        .output()?;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(str::to_owned)
-        .ok_or_else(|| format!("rustc on {toolchain} reports no host triple").into())
-}
-
-/// How long ci-full fuzzes each target.
-const SHORT_FUZZ_SECONDS: u32 = 10;
-
-/// Fuzzes every target for `seconds`, as many at a time as the machine has
-/// CPUs, since a libFuzzer run uses one. The targets are built first, in one
-/// cargo run, so that no job waits for another's build.
-fn fuzz(seconds: u32) -> Result {
-    let toolchain = nightly_toolchain();
-    let host = host_triple(&toolchain)?;
-    run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
-        .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
-    let next = AtomicUsize::new(0);
-    let workers = thread::available_parallelism().map_or(1, usize::from);
-    let failures: Vec<String> = thread::scope(|scope| {
-        let jobs: Vec<_> = (0..workers.min(FUZZ_TARGETS.len()))
-            .map(|_| scope.spawn(|| fuzz_targets_from(&next, &toolchain, &host, seconds)))
-            .collect();
-        jobs.into_iter().filter_map(failure_of).collect()
-    });
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
-}
-
-/// What went wrong in a finished fuzz job, if anything.
-fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
-    match job.join() {
-        Ok(outcome) => outcome.err().map(|error| error.to_string()),
-        Err(_) => Some("a fuzz job panicked".to_owned()),
-    }
-}
-
-/// Takes targets from the shared list until none is left or one of its own
-/// fails; the other jobs go on with the rest.
-fn fuzz_targets_from(next: &AtomicUsize, toolchain: &str, host: &str, seconds: u32) -> Result {
-    while let Some(target) = FUZZ_TARGETS.get(next.fetch_add(1, Ordering::Relaxed)) {
-        let mut fuzz = nightly_cargo(toolchain);
-        fuzz.args(["fuzz", "run", "--target", host, target])
-            .args(inputs(target)?)
-            .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
-        run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
-    }
-    Ok(())
-}
-
-/// `error` with what fuzzing needs installed, in case a tool is missing.
-fn with_fuzz_hint(error: &dyn Error, toolchain: &str) -> String {
-    format!(
-        "{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}"
-    )
-}
-
-/// The input folders of `target`: the corpus that grows, which libFuzzer
-/// writes to and the CI caches, then the hand-made seeds and the saved
-/// regressions in the repository, which every run replays first.
-fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
-    let fuzz = build::workspace().join("fuzz");
-    let corpus = fuzz.join("corpus").join(target);
-    std::fs::create_dir_all(&corpus)?;
-    let kept = ["seeds", "regressions"].map(|kind| fuzz.join(kind).join(target));
-    Ok([corpus]
-        .into_iter()
-        .chain(kept.into_iter().filter(|folder| folder.is_dir()))
-        .collect())
-}
-
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
 const PUBLIC_API: [(&str, &str); 2] = [
@@ -896,7 +794,7 @@ mod tests {
     #[test]
     fn every_fuzz_target_has_seeds_and_kept_inputs_name_a_target() -> Result {
         let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
-        for target in FUZZ_TARGETS {
+        for target in fuzz::names() {
             let seeds = std::fs::read_dir(fuzz.join("seeds").join(target))?;
             assert!(seeds.count() > 0, "{target} has no seeds");
         }
@@ -905,7 +803,7 @@ mod tests {
                 let name = folder?.file_name();
                 let name = name.to_string_lossy();
                 assert!(
-                    FUZZ_TARGETS.contains(&&*name),
+                    fuzz::names().any(|target| target == name),
                     "{kind}/{name} names no target"
                 );
             }
