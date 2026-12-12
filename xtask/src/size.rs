@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_866;
+const KERNEL_LINES: usize = 12_883;
 const UNSAFE_SITES: usize = 305;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
@@ -65,20 +65,25 @@ fn is_test_file(path: &Path) -> bool {
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
 fn code_lines(source: &str) -> usize {
-    let mut lines = source.lines().map(str::trim).peekable();
+    let mut lines = source.lines().peekable();
     let mut count = 0;
     while let Some(line) = lines.next() {
+        let line = line.trim();
         let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
         let mut attributes = 0;
-        while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
+        while gated
+            && lines
+                .next_if(|next| next.trim().starts_with("#["))
+                .is_some()
+        {
             attributes += 1;
         }
         if gated
             && lines
                 .peek()
-                .is_some_and(|next| next.starts_with("mod ") && next.ends_with('{'))
+                .is_some_and(|next| is_inline_module(next.trim()))
         {
-            skip_block(&mut lines);
+            skip_module(&mut lines);
             continue;
         }
         count += attributes;
@@ -89,11 +94,25 @@ fn code_lines(source: &str) -> usize {
     count
 }
 
-fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
-    let mut depth = 0_isize;
+/// Whether `line` opens an inline module, private or public.
+fn is_inline_module(line: &str) -> bool {
+    let rest = line
+        .strip_prefix("pub(crate) ")
+        .or_else(|| line.strip_prefix("pub "))
+        .unwrap_or(line);
+    rest.starts_with("mod ") && rest.ends_with('{')
+}
+
+/// Skips an inline module through the `}` that closes it, found at the
+/// indentation of its opening line as `rustfmt` lays it out, so that braces
+/// in strings inside the module cannot hide the code after it.
+fn skip_module<'a>(lines: &mut impl Iterator<Item = &'a str>) {
+    let Some(opening) = lines.next() else {
+        return;
+    };
+    let indent = opening.strip_suffix(opening.trim_start()).unwrap_or("");
     for line in lines {
-        depth += line.matches('{').count().cast_signed() - line.matches('}').count().cast_signed();
-        if depth <= 0 {
+        if line.trim_end().strip_prefix(indent) == Some("}") {
             return;
         }
     }
@@ -130,7 +149,23 @@ mod tests {
     #[test]
     fn code_lines_keep_test_items_outside_the_test_module() {
         assert_eq!(code_lines("#[cfg(test)]\nmod tests;\nfn a() {}\n"), 3);
+        assert_eq!(
+            code_lines("#[cfg(test)]\npub mod host {\n    fn h() {}\n}\nfn a() {}\n"),
+            1
+        );
+        assert_eq!(
+            code_lines("#[cfg(test)]\npub(crate) mod host {\n}\nfn a() {}\n"),
+            1
+        );
         assert_eq!(code_lines("#[cfg(test)]\n#[inline]\nfn a() {}\n"), 3);
+    }
+
+    #[test]
+    fn code_lines_count_code_after_a_test_module_with_a_brace_in_a_string() {
+        let source = "#[cfg(test)]\nmod tests {\n    const OPEN: &str = \"{\";\n}\nfn a() {}\n";
+        assert_eq!(code_lines(source), 1);
+        let nested = "mod a {\n    #[cfg(test)]\n    mod tests {\n        fn c() {}\n    }\n    fn b() {}\n}\n";
+        assert_eq!(code_lines(nested), 3);
     }
 
     #[test]
