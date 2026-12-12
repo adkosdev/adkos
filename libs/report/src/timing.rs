@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 18] = [
+pub const TIMING_KEYS: [&str; 22] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -29,13 +29,20 @@ pub const TIMING_KEYS: [&str; 18] = [
     "cycles-per-us",
     "syscall-ns",
     "ipc-rtt-ns",
+    "ipc-ping-entries",
+    "ipc-pong-entries",
+    "user-mode-allocations",
+    "stress-allocations",
 ];
 
 /// How a `selftest` boot's log starts the line on which `ping`, process 5,
-/// gives the spread of its timed round trips to `pong`; 5 is the
-/// kernel's `PING`, and the kernel's prefix keeps any other program from
-/// starting a line with it.
+/// gives the spread of its timed round trips to `pong` and its kernel
+/// entries for each; 5 is the kernel's `PING`, and the kernel's prefix
+/// keeps any other program from starting a line with it.
 const ROUND_TRIPS: &str = "adkos: process 5 says ping rtt-ns=";
+/// How the log starts the line on which `pong`, process 6, the kernel's
+/// `PONG`, gives its kernel entries for each ping it answered.
+const PONG_ENTRIES: &str = "adkos: process 6 says pong entries=";
 
 /// The keys of the memory section.
 pub const MEMORY_KEYS: [&str; 5] = [
@@ -57,10 +64,10 @@ const STAGES: [(&str, &str); 4] = [
 /// The clock the kernel counts time with and its timer's rate, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
-/// and how many system calls the user-mode check made and the cycles each
-/// waited for and held the process table's lock on average, in that check
-/// and in the stress check, from the first of the kernel's lines that give
-/// them.
+/// and how many system calls the user-mode check made and how the cycles
+/// each waited for and held the process table's lock and the kernel heap
+/// allocations each made spread, in that check and in the stress check,
+/// from the first of the kernel's lines that give them.
 #[must_use]
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
@@ -87,21 +94,36 @@ pub fn timing(log: &str) -> Vec<(&'static str, String)> {
             ("calls=", "user-mode-calls"),
             ("wait=", "user-mode-lock-wait"),
             ("hold=", "user-mode-lock-hold"),
+            ("allocations=", "user-mode-allocations"),
         ],
     ));
     let stress = line_after(log, "adkos: lock cycles stress ").unwrap_or_default();
     fields.extend(words(
         stress,
-        &[("wait=", "stress-lock-wait"), ("hold=", "stress-lock-hold")],
+        &[
+            ("wait=", "stress-lock-wait"),
+            ("hold=", "stress-lock-hold"),
+            ("allocations=", "stress-allocations"),
+        ],
     ));
     fields
 }
 
 /// The spread of `ping`'s timed round trips to `pong` through a
-/// channel, in nanoseconds, as `ping` gives them.
+/// channel, in nanoseconds, and how many times each side entered the
+/// kernel for a round trip on average, as `ping` and `pong` give them.
 #[must_use]
-pub fn round_trips(log: &str) -> Option<(&'static str, String)> {
-    line_after(log, ROUND_TRIPS).map(|times| ("ipc-rtt-ns", String::from(times)))
+pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    if let Some(line) = line_after(log, ROUND_TRIPS) {
+        let times = line.split(' ').next().unwrap_or_default();
+        fields.push(("ipc-rtt-ns", String::from(times)));
+        fields.extend(words(line, &[("entries=", "ipc-ping-entries")]));
+    }
+    let pong =
+        line_after(log, PONG_ENTRIES).map(|entries| ("ipc-pong-entries", String::from(entries)));
+    fields.extend(pong);
+    fields
 }
 
 /// In KiB: the usable memory, the part of it at or above 4 GiB, the memory

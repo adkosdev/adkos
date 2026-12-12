@@ -2,8 +2,12 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::format;
+
 use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
-use adkos_user::{Ring, Shared, protocol, write};
+use adkos_user::{Ring, Shared, kernel_entries, measure, protocol, write};
 use adkos_wire::control::{HELLO, Hello};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};
 
@@ -99,6 +103,8 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     let mut rounds = 0;
+    let first_entry = kernel_entries();
+    let mut answered_at = first_entry;
     loop {
         let (header, round) = match next(&mut buffer, &mut [0], level) {
             Some((header, Request::Ping(ping))) => (header, ping.round),
@@ -109,7 +115,14 @@ fn main(_: u64) -> u64 {
                     handle: Handle(memory),
                     ..
                 }),
-            )) if rounds >= ROUNDS => return drain(memory, console),
+            )) if rounds >= ROUNDS => {
+                let entries = answered_at.saturating_sub(first_entry);
+                let line = format!("pong entries={}", measure::average(entries, rounds));
+                if write(console, line.as_bytes()).is_err() {
+                    return 10;
+                }
+                return drain(memory, console);
+            }
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);
@@ -129,5 +142,6 @@ fn main(_: u64) -> u64 {
         if sent.is_err() {
             return 4;
         }
+        answered_at = kernel_entries();
     }
 }

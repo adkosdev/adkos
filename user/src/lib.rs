@@ -32,7 +32,6 @@ pub use adkos_abi::{
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-use arch::enter;
 pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
 
 #[macro_export]
@@ -50,6 +49,20 @@ struct Queue([AtomicU64; queue::WORDS]);
 
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
+static ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process entered the kernel through a system call,
+/// which test mode's measurements read.
+#[must_use]
+pub fn kernel_entries() -> u64 {
+    ENTRIES.load(Ordering::Relaxed)
+}
+
+/// Enters the kernel with system call `number`, counting the entry.
+fn enter(number: u64, arguments: [u64; 4]) -> u64 {
+    ENTRIES.fetch_add(1, Ordering::Relaxed);
+    arch::enter(number, arguments)
+}
 
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {

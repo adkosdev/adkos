@@ -1301,7 +1301,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// (the stick's controller isolated and its stray DMA blocked, the disk off), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start, its timings each split
-/// into ten repetitions, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
+/// into ten repetitions, the kernel entries of a round trip, the heap
+/// allocations of a system call, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -1342,6 +1343,9 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-ping-entries").is_some_and(|entries| entries.contains('.'))
+        && field("timing", "ipc-pong-entries").is_some_and(|entries| entries.contains('.'))
+        && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
         && field("timing", "verw-cycles").is_some_and(ten_repetitions)
         && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
         && field("timing", "bhi-cycles").is_some_and(ten_repetitions)

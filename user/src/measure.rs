@@ -5,6 +5,8 @@
 //! figures compare versions on one machine; test mode relaxes some rules,
 //! so they are never published.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use adkos_report::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
@@ -50,4 +52,12 @@ pub fn cycles_of(tries: usize, mut operation: impl FnMut()) -> Option<Spread> {
         samples.push(arch::cycles()?.saturating_sub(start));
     }
     Spread::of(&mut samples)
+}
+
+/// `total` over `count`, with two decimals, as a report shows an average
+/// count such as kernel entries a round trip; `0.00` without a count.
+#[must_use]
+pub fn average(total: u64, count: u64) -> String {
+    let hundredths = total.saturating_mul(100).checked_div(count).unwrap_or(0);
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }

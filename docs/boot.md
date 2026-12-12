@@ -518,9 +518,12 @@ table in the user-mode check (`user-mode-calls`; a call that blocks takes
 it again when it wakes) and how the cycles each time waited for and held
 it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
-`stress-lock-hold`, `none` without calls; the kernel counts them only in a
-`selftest` boot, and keeps the times of the first 1,024 calls of each
-check), then what `selftest` measures with
+`stress-lock-hold`, `none` without calls), and how many kernel heap
+allocations each call made, from asking for the lock to returning, on its
+CPU (`user-mode-allocations`, `stress-allocations`; a call that ends on
+another CPU than it started on is left out). The kernel counts these only
+in a `selftest` boot, and keeps the figures of the first 1,024 calls of
+each check. It then gives what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
@@ -538,8 +541,12 @@ share of tries that took more than twice their median (each time at most
 `ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
 `ping`, after its three checked pings to `pong` in the user-mode check, to
 time 1,000 more round trips through their channel, each an encoded `echo`
-request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
-the one program line `[timing]` reads, by `ping`'s fixed process id. The
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
+with how many times it entered the kernel for each round trip on average
+(`ipc-ping-entries`, such as `2.00`); `pong` says the same for each ping it
+answered as `pong entries=...` (`ipc-pong-entries`), so a round trip
+enters the kernel their sum of times. These are the only program lines
+`[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
 figures compare versions on one machine, and are rough on a CPU without
 `invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
