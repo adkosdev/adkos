@@ -652,7 +652,7 @@ fn translate(root: u64, address: u64) -> Option<u64> {
     let directory = unsafe { *directory };
     if directory & (PRESENT | HUGE) == PRESENT | HUGE {
         let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
-        return Some(frame | directory & (PRESENT | USER | WRITABLE));
+        return Some(frame | directory & (PRESENT | USER | WRITABLE | DEVICE_CACHING));
     }
     let entry = leaf(root, address, false, || None)?;
     // SAFETY: `leaf` returns a valid entry of this space's page tables.
