@@ -77,20 +77,20 @@ fn a_million_bytes_and_moves_stay_inside_the_grid() {
 fn an_escape_sequence_keeps_only_max_values_numbers() {
     let mut grid = Grid::new(80, 25);
     let mut screen = screen(&grid);
-    let kept = ["0"; MAX_VALUES].join(";");
-    grid.write(std::format!("\x1b[{kept};31;44mx").as_bytes(), &mut screen);
-    let cell = screen.last.unwrap();
-    assert_eq!((cell.ink, cell.paper), (DEFAULT, None));
-    let mut codes = std::vec!["31"];
-    codes.extend(core::iter::repeat_n("44", 10 * MAX_VALUES));
-    grid.write(
-        std::format!("\x1b[0m\x1b[{}my", codes.join(";")).as_bytes(),
-        &mut screen,
-    );
-    assert_eq!(
-        screen.last.map(|cell| (cell.ink, cell.paper)),
-        Some((1, Some(4)))
-    );
+    let mut codes = std::vec!["0"; MAX_VALUES - 2];
+    codes.extend(["31", "44"]);
+    for dropped in [1, 10 * MAX_VALUES] {
+        let all = [codes.as_slice(), &std::vec!["0"; dropped]].concat();
+        grid.write(
+            std::format!("\x1b[0m\x1b[{}mx", all.join(";")).as_bytes(),
+            &mut screen,
+        );
+        assert_eq!(
+            screen.last.map(|cell| (cell.ink, cell.paper)),
+            Some((1, Some(4))),
+            "{dropped}"
+        );
+    }
     let million = ";".repeat(1_000_000);
     grid.write(
         std::format!("\x1b[0m\x1b[32{million}45mz").as_bytes(),
@@ -115,12 +115,16 @@ fn an_edited_line_stops_at_max_line() {
         assert!(!editor.key(b'a', &mut echo));
     }
     assert_eq!(editor.line().len(), MAX_LINE);
+    let mut echoed = 0;
     for count in [1, 10 * MAX_LINE, 1_000_000] {
         for _ in 0..count {
-            assert!(!editor.key(b'b', &mut echo));
+            assert!(!editor.key(b'b', &mut |bytes: &[u8]| echoed += bytes.len()));
         }
         assert_eq!(editor.line(), &[b'a'; MAX_LINE][..], "{count}");
     }
+    assert_eq!(echoed, 0);
+    assert!(!editor.key(0x7f, &mut echo));
+    assert_eq!(editor.line().len(), MAX_LINE - 1);
     assert!(editor.key(b'\n', &mut echo));
     editor.finish(true);
     assert!(editor.line().is_empty());
