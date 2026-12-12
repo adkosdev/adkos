@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "adkos"
+version = "0.16.0"
+dependencies = [
+ "adkos-abi",
+ "adkos-heap",
+ "adkos-protocols",
+ "adkos-ring",
+ "adkos-wire",
+]
+
+[[package]]
 name = "adkos-abi"
 version = "0.1.0"
 
@@ -173,18 +184,17 @@ dependencies = [
 name = "adkos-user"
 version = "0.16.0"
 dependencies = [
+ "adkos",
  "adkos-abi",
  "adkos-bootinfo",
  "adkos-console",
  "adkos-crypto",
  "adkos-fs",
  "adkos-gpt",
- "adkos-heap",
  "adkos-hid",
  "adkos-net",
  "adkos-protocols",
  "adkos-report",
- "adkos-ring",
  "adkos-secure-boot",
  "adkos-serve",
  "adkos-shell",

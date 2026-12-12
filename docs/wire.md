@@ -88,7 +88,7 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   The first request fixes the level for good: a `hello` that comes after it,
   or a second one, gets error `0xFFFF_0003`, and a `hello` that fails fixes
   nothing. Servers keep the level of each channel in
-  `adkos_wire::control::Session`, which the user runtime's
+  `adkos_wire::control::Session`, which the `adkos` library's
   `protocol::accept` uses.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later

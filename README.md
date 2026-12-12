@@ -215,8 +215,8 @@ misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).
 boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
-user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
+user/     the base's user programs: drivers, services, shell
+libs/     shared no_std crates (adkos, abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
@@ -236,7 +236,8 @@ licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
 who make the project possible, and mark the files they change. The licence
 grants no rights to the name "adkos" (section 6).
 
-The crates for developers, `adkos-abi`, `adkos-wire` and `adkos-protocols`, are
+The crates for developers, `adkos`, `adkos-abi`, `adkos-wire` and
+`adkos-protocols`, and the `adkos-heap` and `adkos-ring` they build on, are
 under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
 is usual for Rust crates, so programs built on them can take either licence.
 

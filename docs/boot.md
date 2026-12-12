@@ -614,7 +614,7 @@ controller's command ring at an address in the first MiB, which the kernel
 never hands out, so no DMA buffer lies there, rings it, and reads through
 its DMA handle, which the kernel gives the read right in test mode alone,
 the next DMA of its device that the IOMMU logged as blocked
-(`adkos_user::blocked_dma`; the kernel reads the unit's fault log, VT-d or
+(`adkos::blocked_dma`; the kernel reads the unit's fault log, VT-d or
 AMD-Vi, for the caller's device, and keeps the faults of other devices it
 reads on the way for them). A unit with few fault records drops a fault
 that arrives while another device's is unread, so the proof runs the fetch
@@ -937,7 +937,7 @@ kernel stack of the next thread on every switch.
   ends. `free` returns any whole pages of an allocation, which leave the
   budget and the address space at once, with the page tables they emptied; a
   large page goes back only whole, and the page holding the registered
-  system call queue is never freed. The user runtime gives back freed blocks
+  system call queue is never freed. The `adkos` library gives back freed blocks
   of 64 KiB or more. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
@@ -950,7 +950,7 @@ kernel stack of the next thread on every switch.
   stops nobody by itself. The handle names the process by its serial, so it
   never follows a reused id; when the process ends, waiters wake and
   `receive` answers "peer closed".
-- **User heap.** The user runtime turns heap pages into a global
+- **User heap.** The `adkos` library turns heap pages into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
   come from per-size free lists carved out of 64 KiB chunks, and larger
   blocks take whole page runs, first fit and split, which are reused once
