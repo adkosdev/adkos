@@ -212,12 +212,19 @@ impl Platform for Machine {
         iommu::found()
     }
 
-    fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
+    fn probe_isolation(
+        &mut self,
+        pci: &adkos_kernel::process::Pci,
+        registers: u64,
+    ) -> Option<(bool, bool)> {
+        if !cfg!(feature = "scenarios") {
+            return None;
+        }
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
             | u32::from(pci.device) << 11
             | u32::from(pci.function) << 8;
-        let (allowed, blocked) = iommu::probe(pci, &mut |offset, value| {
+        let (allowed, blocked) = iommu::probe(pci, registers, &mut |offset, value| {
             let address = base | u32::from(offset);
             match value {
                 Some(value) => {

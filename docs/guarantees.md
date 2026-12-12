@@ -124,6 +124,13 @@ the shared check once instead of every scenario.
   log is found from any position:
   `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
   `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
+- The image that ships never runs the DMA probe, and the probe drives only
+  registers claimed as a driver's, never memory or another device's
+  registers:
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
+  `xtask/src/scenarios.rs::runs_no_dma_probe`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
   `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
