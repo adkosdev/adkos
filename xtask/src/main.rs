@@ -926,10 +926,9 @@ mod tests {
             if let Some(module) = line
                 .strip_prefix("pub mod ")
                 .and_then(|rest| rest.strip_suffix(';'))
+                && !gated
             {
-                if !gated {
-                    modules.push(module);
-                }
+                modules.push(module);
             }
             gated = line.starts_with("#[cfg(test)]");
         }
