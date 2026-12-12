@@ -95,7 +95,7 @@ const VAULT: Answer = Attacked(&["fuzz vault_header"]);
 
 /// One answer for each production source file, sorted by path.
 #[rustfmt::skip]
-const FILES: [(&str, Answer); 189] = [
+const FILES: [(&str, Answer); 191] = [
     ("boot/src/arena.rs", NoOutsideInput("a bump allocator over memory the loader owns")),
     ("boot/src/enrol.rs", SECURE_BOOT),
     ("boot/src/handoff.rs", RELEASE),
@@ -230,7 +230,9 @@ const FILES: [(&str, Answer); 189] = [
     ("libs/serve/src/file.rs", Attacked(&["fuzz serve_file"])),
     ("libs/serve/src/lib.rs", MODULES),
     ("libs/serve/src/socket.rs", Attacked(&["fuzz serve_socket"])),
+    ("libs/shell/src/grammar.rs", Attacked(&["fuzz shell_line"])),
     ("libs/shell/src/lib.rs", SERVICE),
+    ("libs/shell/src/units.rs", Attacked(&["fuzz shell_line"])),
     ("libs/sign/src/ed25519.rs", MUTANTS_LATER),
     ("libs/sign/src/lib.rs", MUTANTS_LATER),
     ("libs/sign/src/mldsa.rs", MUTANTS_LATER),

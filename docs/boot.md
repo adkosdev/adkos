@@ -1143,7 +1143,12 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   firmware to let go and then clearing its ownership regardless, and turns
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
-  blocked unit refuses, and the machine would stop.
+  blocked unit refuses, and the machine would stop. It reads and writes a
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
@@ -1180,9 +1185,11 @@ without ACPI tables has segment 0 alone.
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
    the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
-   DMA: it copies a page through a mapping, then sends a stray DMA, and
-   prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA, on registers claimed before any driver's as a driver's are, so
+   never on memory or another device's registers: it copies a page through
+   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
    DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
    device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
