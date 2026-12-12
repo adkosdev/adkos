@@ -9,6 +9,7 @@ examine_globs = [
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
     "libs/wire/src/lib.rs",
+    "kernel/src/pci/fields.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
@@ -36,6 +37,10 @@ exclude_re = [
     "^libs/net/src/tcp/receive\\.rs:\\d+:54: replace \\| with \\^ in Stack::on_tcp$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
+    # pci: the window fields land on disjoint address bits.
+    "^kernel/src/pci/fields\\.rs:\\d+:(28|31|54): replace \\| with \\^ in io_window$",
+    "^kernel/src/pci/fields\\.rs:\\d+:41: replace \\| with \\^ in memory_window$",
+    "^kernel/src/pci/fields\\.rs:\\d+:(34|35): replace \\| with \\^ in prefetch_window$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
     "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
