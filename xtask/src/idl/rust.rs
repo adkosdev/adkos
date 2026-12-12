@@ -33,12 +33,14 @@ pub fn camel(name: &str) -> String {
         .collect()
 }
 
+/// The longest hostile body a generated Kani proof decodes.
+pub(super) const PROOF_BODY: usize = 32;
+/// The loop bound of a generated Kani proof: a loop over the body runs at
+/// most once per byte, and Kani needs passes beyond the last to prove the
+/// loop ends; Kani fails the proof if a loop needs more.
+pub(super) const PROOF_UNWIND: usize = PROOF_BODY + 2;
 /// Setter checks per generated test, so that no test function grows past
 /// Clippy's limit.
-/// The longest hostile body a generated Kani proof decodes, and the loop
-/// bound that covers it.
-const PROOF_BODY: usize = 32;
-const PROOF_UNWIND: usize = PROOF_BODY + 2;
 const SETTERS_PER_TEST: usize = 8;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
@@ -185,7 +187,8 @@ impl Writer<'_> {
 
     /// One Kani proof per message that is not too large for one (see
     /// `Shape::heavy`): any hostile body either fails to decode or encodes
-    /// back to the same bytes. The others are left to the fuzzer.
+    /// back to the same bytes. The others are left to the fuzzer. Like
+    /// `tests`, it writes one module for the file's one `protocol` block.
     fn proofs(&mut self) {
         let mut proofs = String::new();
         for method in methods(self.protocol) {
