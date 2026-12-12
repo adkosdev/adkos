@@ -20,9 +20,12 @@ mod handles;
 mod ipc;
 mod launch;
 mod memory;
+mod processes;
 mod query;
 
 use handles::Table;
+pub use processes::MAX_PROCESSES;
+use processes::Processes;
 
 use crate::speculation;
 
@@ -406,7 +409,7 @@ struct Exit {
 
 #[derive(Debug, Default)]
 pub struct System {
-    processes: BTreeMap<u32, Process>,
+    processes: Processes<Process>,
     channels: Vec<Option<Channel>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
@@ -474,7 +477,7 @@ impl System {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            processes: BTreeMap::new(),
+            processes: Processes::new(),
             channels: Vec::new(),
             devices: Vec::new(),
             finished: BTreeMap::new(),
@@ -502,11 +505,11 @@ impl System {
     }
 
     pub fn create(&mut self, id: u32, quota: Quota) -> bool {
-        if self.processes.contains_key(&id) {
+        if self.processes.contains_key(id) {
             return false;
         }
         self.serial = self.serial.saturating_add(1);
-        self.processes.insert(
+        let created = self.processes.insert(
             id,
             Process {
                 handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
@@ -526,13 +529,13 @@ impl System {
                 seen: BTreeMap::new(),
             },
         );
-        true
+        created.is_ok()
     }
 
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
         let slot = self
             .processes
-            .get_mut(&id)?
+            .get_mut(id)?
             .handles
             .insert((object, rights, FOREVER))?;
         self.retain(object);
@@ -568,7 +571,7 @@ impl System {
 
     pub fn remove(&mut self, id: u32) {
         self.waiting.remove(&id);
-        if let Some(mut process) = self.processes.remove(&id) {
+        if let Some(mut process) = self.processes.remove(id) {
             let objects: Vec<Object> = process.handles.drain().collect();
             for object in objects {
                 self.release(object);
@@ -606,7 +609,7 @@ impl System {
             .supervised
             .get_mut(&id)
             .filter(|supervision| killed && supervision.left > 0)?;
-        let process = self.processes.get_mut(&id)?;
+        let process = self.processes.get_mut(id)?;
         process.used = process.lent;
         (process.owned, process.overhead) = (0, 0);
         process.heap.clear();
@@ -703,7 +706,7 @@ impl System {
             self.repay(launched.parent, lent);
             if let Some(parent) = self
                 .processes
-                .get_mut(&launched.parent.0)
+                .get_mut(launched.parent.0)
                 .filter(|parent| parent.serial == launched.parent.1)
             {
                 parent.used = parent.used.saturating_add(kept.pages);
@@ -711,7 +714,7 @@ impl System {
             }
         }
         self.doomed.remove(&id);
-        let serial = self.processes.get(&id).map(|process| process.serial);
+        let serial = self.processes.get(id).map(|process| process.serial);
         self.remove(id);
         if let Some(serial) = serial {
             for process in self.processes.values_mut() {
@@ -739,7 +742,7 @@ impl System {
     #[must_use]
     pub fn held(&self, id: u32) -> Vec<Object> {
         self.processes
-            .get(&id)
+            .get(id)
             .map(|process| process.handles.objects().collect())
             .unwrap_or_default()
     }
@@ -765,7 +768,7 @@ impl System {
         let id = call.id;
         let checked = self
             .processes
-            .get(&id)
+            .get(id)
             .ok_or(Error::BadHandle)
             .and_then(|process| process.handles.check(handle, needed));
         match checked {
@@ -822,7 +825,7 @@ impl System {
                 .audit(format_args!("process {id} denied widening handle {handle}"));
             return Err(Error::AccessDenied);
         }
-        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let slot = process.handles.duplicate(handle, rights, expires)?;
         self.expiry = self.expiry.min(expires);
         self.retain(object);
@@ -831,7 +834,7 @@ impl System {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
-        for (&id, process) in &mut self.processes {
+        for (id, process) in self.processes.iter_mut() {
             let revoked = process
                 .mapped
                 .extract_if(.., |mapping| mapping.until <= now);

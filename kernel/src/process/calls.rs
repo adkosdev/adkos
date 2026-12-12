@@ -31,14 +31,14 @@ impl System {
         if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= USER_END {
             return Err(Error::BadAddress);
         }
-        let process = self.processes.get_mut(&id).ok_or(Error::BadHandle)?;
+        let process = self.processes.get_mut(id).ok_or(Error::BadHandle)?;
         process.queue = Some(address);
         Ok(0)
     }
 
     fn submit(&mut self, id: u32, user: &mut impl UserAccess) -> Outcome {
         let bad = Outcome::Return(Error::BadAddress.code());
-        let Some(base) = self.processes.get(&id).and_then(|process| process.queue) else {
+        let Some(base) = self.processes.get(id).and_then(|process| process.queue) else {
             return Outcome::Return(Error::BadCall.code());
         };
         let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
@@ -143,7 +143,7 @@ impl System {
                 Ok(None) => {
                     let mapped = self
                         .processes
-                        .get(&id)
+                        .get(id)
                         .into_iter()
                         .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
                     return Outcome::Block(mapped.fold(third, u64::min));

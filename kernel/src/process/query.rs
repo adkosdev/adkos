@@ -189,7 +189,7 @@ impl System {
         match branch {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
-                for (id, process) in &self.processes {
+                for (id, process) in self.processes.iter() {
                     let handles = process.handles.held();
                     let _ = writeln!(out, "id={id} handles={handles}");
                 }
