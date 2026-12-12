@@ -388,9 +388,10 @@ fn unused_dependencies() -> Result {
 }
 
 /// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
-/// The other auditors' audits are kept in `imports.lock`, so a check needs no
-/// network; `update` fetches them again and drops the auditors' email
-/// addresses, which the repository does not keep.
+/// The other auditors' audits are kept in `imports.lock`, so a check reads
+/// nothing from the network but the crates its `Cargo.lock` names; `update`
+/// fetches the audits again and drops the auditors' email addresses, which
+/// the repository does not keep.
 fn vet(update: bool) -> Result {
     for directory in ["", "fuzz", "loom"] {
         let directory = build::workspace().join(directory);
@@ -418,6 +419,9 @@ fn vet(update: bool) -> Result {
             )
             .into());
         }
+        run(build::cargo()
+            .current_dir(&directory)
+            .args(["fetch", "--locked"]))?;
         vet(&["--locked", "--frozen"])?;
     }
     Ok(())
