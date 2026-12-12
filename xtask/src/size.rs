@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_927;
+const KERNEL_LINES: usize = 12_975;
 const UNSAFE_SITES: usize = 305;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
