@@ -17,10 +17,11 @@ use std::process::Command;
 use crate::Result;
 
 /// The functions of the precompiled `core` that keep a jump table.
-const PRECOMPILED: [&str; 3] = [
+const PRECOMPILED: [&str; 4] = [
     "<char>::escape_debug_ext",
     "<core::fmt::Formatter>::pad",
     "<core::fmt::Formatter>::pad_integral",
+    "core::panicking::assert_failed_inner",
 ];
 /// How many instructions after the table load the jump may come.
 const WINDOW: usize = 8;
