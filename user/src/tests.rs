@@ -221,3 +221,84 @@ fn dma_bus_addresses_stay_inside_the_memory() {
     dma.physical = u64::MAX;
     assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
 }
+
+/// The 16 bits of `value` from bit `16 * index` up.
+fn word_of(value: u64, index: usize) -> u16 {
+    u16::try_from(value >> index.checked_mul(16).unwrap() & 0xffff).unwrap()
+}
+
+/// The words of an `IDENTIFY` answer, 0 where not given.
+fn identify(words: &[(usize, u16)]) -> impl Fn(usize) -> u16 + '_ {
+    |index| {
+        words
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map_or(0, |(_, value)| *value)
+    }
+}
+
+/// An `IDENTIFY` answer of a 48-bit disk with `sectors`.
+fn wide_disk(sectors: u64) -> Vec<(usize, u16)> {
+    [(83, 0x4000 | 1 << 10)]
+        .into_iter()
+        .chain(
+            (100..104)
+                .zip(0..)
+                .map(|(at, index)| (at, word_of(sectors, index))),
+        )
+        .collect()
+}
+
+#[test]
+fn ata_sectors_take_every_bit_up_to_48() {
+    for bit in 0..64 {
+        let sectors = 1_u64 << bit;
+        let expected = (bit < 48).then_some(sectors);
+        assert_eq!(super::ata::sectors(identify(&wide_disk(sectors))), expected);
+    }
+    let most = super::ata::MAX_SECTORS;
+    assert_eq!(super::ata::sectors(identify(&wide_disk(most))), Some(most));
+    assert_eq!(
+        super::ata::sectors(identify(&wide_disk(most.checked_add(1).unwrap()))),
+        None
+    );
+    assert_eq!(super::ata::sectors(identify(&wide_disk(0))), None);
+}
+
+#[test]
+fn ata_sectors_need_a_valid_word_83_with_48_bit_addresses() {
+    for support in [0x4400, 0x4000, 0x8400, 0xc400, 0xffff, !(1 << 10), 0x0400] {
+        let mut words = wide_disk(8);
+        words[0] = (83, support);
+        let expected = (support == 0x4400).then_some(8);
+        assert_eq!(
+            super::ata::sectors(identify(&words)),
+            expected,
+            "{support:#x}"
+        );
+    }
+    assert_eq!(super::ata::sectors(|_| 0xffff), None);
+}
+
+#[test]
+fn ata_sector_size_takes_every_bit_of_its_words() {
+    for bit in 0..32 {
+        let count = 1_u64 << bit;
+        let words = [
+            (106, 0x4000 | 1 << 12),
+            (117, word_of(count, 0)),
+            (118, word_of(count, 1)),
+        ];
+        assert_eq!(super::ata::sector_bytes(identify(&words)), count * 2);
+    }
+}
+
+#[test]
+fn ata_sector_size_is_512_unless_word_106_gives_it() {
+    for layout in 0..=u16::MAX {
+        let words = [(106, layout), (117, 0x800), (118, 0)];
+        let given = layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0;
+        let expected = if given { 4096 } else { 512 };
+        assert_eq!(super::ata::sector_bytes(identify(&words)), expected);
+    }
+}

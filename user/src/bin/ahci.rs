@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_user::{
-    Dma, Error, Registers, barrier,
+    Dma, Error, Registers, ata, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
     clock, deadline,
     driver::{self, Failure, Step},
@@ -176,18 +176,8 @@ impl Port {
                 .read::<2>(DATA + 2 * index)
                 .map_or(0, u16::from_le_bytes)
         };
-        let wide = word(83) & 1 << 10 != 0;
-        let sectors = if wide {
-            (100..104)
-                .rev()
-                .fold(0, |total, index| total << 16 | u64::from(word(index)))
-        } else {
-            u64::from(word(61)) << 16 | u64::from(word(60))
-        };
-        let layout = word(106);
-        let custom = layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0;
-        let bytes = u32::from(word(118)) << 17 | u32::from(word(117)) << 1;
-        if sectors == 0 || custom && bytes != 512 {
+        let sectors = ata::sectors(word).ok_or(Error::WrongObject)?;
+        if ata::sector_bytes(word) != 512 {
             return Err(Error::WrongObject);
         }
         self.sectors = sectors;

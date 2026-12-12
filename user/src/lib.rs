@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod account;
 pub mod app;
 mod arch;
+pub mod ata;
 pub mod block;
 pub mod checks;
 pub mod driver;
