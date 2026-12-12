@@ -74,7 +74,7 @@ runs:
       shell: bash
       run: |
         mkdir -p target/scenarios
-        sudo mount -t tmpfs -o "uid=$(id -u),gid=$(id -g)" tmpfs target/scenarios
+        sudo mount -t tmpfs -o "size=6g,uid=$(id -u),gid=$(id -g)" tmpfs target/scenarios
     # Standard rule so the runner user can open /dev/kvm.
     - if: inputs.qemu == 'true'
       shell: bash

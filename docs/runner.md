@@ -12,10 +12,10 @@ the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
-disks and TPM state, in memory. On a runner whose disk is slow to sync,
-`swtpm_setup` gives a new TPM two seconds to write its first state and fails
-with `Could not receive response to CMD_GET_INFO`, and a guest's writes to a
-disk time out.
+disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+for a new TPM's first answer; on a runner whose disk is slow to sync that
+fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
+to a disk time out.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
