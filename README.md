@@ -182,7 +182,8 @@ somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 (where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
-the run instead. Run
+the run instead. Without KVM half as many scenarios run at once, so that the
+emulated guests do not wait for the host. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
 (Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.

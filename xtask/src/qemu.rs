@@ -607,6 +607,12 @@ fn host_has_branch_controls() -> bool {
     })
 }
 
+/// Whether QEMU runs the guest's CPUs on the host's, with KVM, instead of
+/// emulating them.
+pub fn has_kvm() -> bool {
+    accelerator() == "kvm"
+}
+
 fn accelerator() -> &'static str {
     if Path::new("/dev/kvm").exists() {
         "kvm"
