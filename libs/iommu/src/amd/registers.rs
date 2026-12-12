@@ -22,14 +22,20 @@ pub(super) const fn ring_length(register: u64) -> u64 {
     register >> 56 & 0xf
 }
 
+/// The size field of a device table base register for `pages` 4 KiB pages.
+pub(super) const fn with_table_pages(base: u64, pages: u64) -> u64 {
+    base | (pages.saturating_sub(1) & 0x1ff)
+}
+
 /// The length field of a ring base register that holds [`RING`].
 pub(super) const fn with_ring_length(base: u64) -> u64 {
     base | RING_LENGTH << 56
 }
 
 /// A head or tail pointer (bits 18:4) as a byte offset into the driver's
-/// ring: reserved bits are dropped and an offset past [`RING`] wraps, so the
-/// result is always a whole entry inside it.
+/// ring: reserved bits are dropped and so are the pointer bits above
+/// [`RING`], which only a longer ring than the driver adopts or programs
+/// could use, so the result is always a whole entry inside it.
 pub(super) const fn ring_offset(pointer: u64) -> u64 {
     pointer & (RING - 1) & !(ENTRY - 1)
 }
@@ -44,6 +50,8 @@ mod tests {
             assert_eq!(table_pages(size | 0xffff_f000), size + 1);
         }
         assert_eq!(table_pages(u64::MAX), 512);
+        assert_eq!(table_pages(with_table_pages(0x8000, 512)), 512);
+        assert_eq!(with_table_pages(0x8000, 1), 0x8000);
     }
 
     #[test]

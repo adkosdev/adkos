@@ -75,7 +75,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupts_below_the_unit_and_past_u32_are_not_served() {
+    fn only_interrupts_from_the_unit_base_are_served() {
         assert_eq!(UNIT.redirection(u32::MAX, 0), None);
         let top = IoApic {
             base: u32::MAX,

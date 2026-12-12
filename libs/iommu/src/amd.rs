@@ -1,7 +1,9 @@
 use alloc::vec::Vec;
 
 use format::{FRAME, InterruptEntry, PageEntry, command, device};
-use registers::{ENTRY, RING_LENGTH, ring_length, ring_offset, table_pages, with_ring_length};
+use registers::{
+    ENTRY, RING_LENGTH, ring_length, ring_offset, table_pages, with_ring_length, with_table_pages,
+};
 
 use crate::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
 
@@ -121,7 +123,7 @@ impl AmdIommu {
         hardware.write(CONTROL, 0, true);
         hardware.write(
             DEVICE_TABLE,
-            self.devices | u64::from(DEVICE_PAGES - 1),
+            with_table_pages(self.devices, u64::from(DEVICE_PAGES)),
             true,
         );
         hardware.write(COMMAND_BUFFER, with_ring_length(self.commands), true);
