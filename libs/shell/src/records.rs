@@ -1,0 +1,273 @@
+//! The filters of a pipeline ([docs/shell.md](../../../docs/shell.md#filters))
+//! applied to records written `name=value name=value ...`.
+//!
+//! A value with a unit compares as what it measures: `size > 10M` against
+//! a size in bytes, `age > 7d` against an age in seconds, and
+//! `time > 2026-12-01` against a date; a record whose value is of another
+//! kind matches only `!=`. A verb or action at the end of a pipeline acts
+//! on objects, so it is left to the caller.
+
+use core::cmp::Ordering;
+use core::fmt::{self, Write};
+use core::mem;
+
+use crate::grammar::{Compare, Filter, Words};
+use crate::units;
+
+/// Why a pipeline cannot run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// A filter after `count`, which leaves one number and no records.
+    AfterCount,
+}
+
+/// What the filters leave: the first `len` records, in order, shown with
+/// only the picked fields, or only their count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View<'a> {
+    /// How many records, at the front, are left.
+    pub len: usize,
+    /// The fields shown, in this order; every field when `None`.
+    pub pick: Option<Words<'a>>,
+    /// Whether only `len` is shown, as `count=<len>`.
+    pub count: bool,
+}
+
+/// Applies `filters` in order to `records`, moving the records that stay to
+/// the front.
+///
+/// # Errors
+///
+/// Fails when a filter follows `count`.
+pub fn apply<'a>(
+    records: &mut [&str],
+    filters: impl IntoIterator<Item = Filter<'a>>,
+) -> Result<View<'a>, Error> {
+    let mut view = View {
+        len: records.len(),
+        pick: None,
+        count: false,
+    };
+    for filter in filters {
+        if view.count {
+            return Err(Error::AfterCount);
+        }
+        let shown = records.get_mut(..view.len).unwrap_or_default();
+        match filter {
+            Filter::Where {
+                field,
+                compare,
+                value,
+            } => {
+                view.len = retain(shown, |record| {
+                    value_of(record, field, view.pick)
+                        .is_some_and(|own| matches(own, compare, value))
+                });
+            }
+            Filter::Sort { field, descending } => sort(shown, field, view.pick, descending),
+            Filter::Pick(fields) => view.pick = Some(narrow(view.pick, fields)),
+            Filter::Count => view.count = true,
+            Filter::First(count) => view.len = view.len.min(as_len(count)),
+            Filter::Last(count) => {
+                let dropped = view.len.saturating_sub(as_len(count));
+                shown.rotate_left(dropped);
+                view.len = view.len.saturating_sub(dropped);
+            }
+            Filter::Act { .. } => {}
+        }
+    }
+    Ok(view)
+}
+
+/// Writes what `view` leaves of `records`, one record per line: the picked
+/// fields in the order `pick` names them, or else every field. A control
+/// character in a record is written escaped (`\u{a}`), so a record can
+/// neither break its line nor drive the terminal.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+    if view.count {
+        return writeln!(out, "count={}", view.len);
+    }
+    for record in records.iter().take(view.len) {
+        write_record(record, view.pick, out)?;
+    }
+    Ok(())
+}
+
+fn write_record(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
+    let mut separator = "";
+    let mut field = |name: &str, value: &str| {
+        out.write_str(separator)?;
+        write_escaped(name, out)?;
+        out.write_char('=')?;
+        separator = " ";
+        write_escaped(value, out)
+    };
+    match pick {
+        Some(names) => {
+            for name in names.iter() {
+                if let Some(value) = value_of(record, name, None) {
+                    field(name, value)?;
+                }
+            }
+        }
+        None => {
+            for (name, value) in fields(record) {
+                field(name, value)?;
+            }
+        }
+    }
+    writeln!(out)
+}
+
+fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
+    for character in text.chars() {
+        if character.is_control() {
+            write!(out, "{}", character.escape_unicode())?;
+        } else {
+            out.write_char(character)?;
+        }
+    }
+    Ok(())
+}
+
+fn as_len(count: u32) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+fn fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
+    record.split(' ').filter_map(|pair| pair.split_once('='))
+}
+
+/// The fields of `fields` that `pick` still shows, so a later `pick` never
+/// brings back a field an earlier one dropped. `kept` never holds more
+/// than `fields`, so `push` never fails.
+fn narrow<'a>(pick: Option<Words<'a>>, fields: Words<'a>) -> Words<'a> {
+    let mut kept = Words::new();
+    for field in fields.iter().filter(|field| shows(pick, field)) {
+        let _ = kept.push(field);
+    }
+    kept
+}
+
+fn shows(pick: Option<Words<'_>>, name: &str) -> bool {
+    pick.is_none_or(|fields| fields.iter().any(|field| field == name))
+}
+
+/// The value of the field `name`, if the record has it and `pick` keeps it.
+fn value_of<'r>(record: &'r str, name: &str, pick: Option<Words<'_>>) -> Option<&'r str> {
+    if !shows(pick, name) {
+        return None;
+    }
+    fields(record)
+        .find(|&(each, _)| each == name)
+        .map(|(_, value)| value)
+}
+
+/// Moves the records that `keep` accepts to the front, in order, and
+/// returns how many there are.
+fn retain(records: &mut [&str], mut keep: impl FnMut(&str) -> bool) -> usize {
+    let mut kept = 0_usize;
+    for index in 0..records.len() {
+        if records.get(index).is_some_and(|record| keep(record)) {
+            records.swap(kept, index);
+            kept = kept.saturating_add(1);
+        }
+    }
+    kept
+}
+
+/// Sorts by `field`; records without it go last either way. Ties keep the
+/// order of the records' whole text, so the result never depends on the
+/// order the records came in.
+fn sort(records: &mut [&str], field: &str, pick: Option<Words<'_>>, descending: bool) {
+    records.sort_unstable_by(|a, b| {
+        let by_field = match (value_of(a, field, pick), value_of(b, field, pick)) {
+            (Some(a), Some(b)) if descending => compare(b, a),
+            (Some(a), Some(b)) => compare(a, b),
+            (a, b) => b.is_some().cmp(&a.is_some()),
+        };
+        by_field.then_with(|| a.cmp(b))
+    });
+}
+
+fn matches(own: &str, compare_with: Compare, value: &str) -> bool {
+    let ordering = ordering(own, value);
+    match compare_with {
+        Compare::Equal => ordering == Some(Ordering::Equal),
+        Compare::NotEqual => ordering != Some(Ordering::Equal),
+        Compare::Less => ordering == Some(Ordering::Less),
+        Compare::Greater => ordering == Some(Ordering::Greater),
+        Compare::AtMost => ordering.is_some_and(Ordering::is_le),
+        Compare::AtLeast => ordering.is_some_and(Ordering::is_ge),
+        Compare::Like => like(own, value),
+        Compare::Has => own.contains(value),
+    }
+}
+
+/// How a record's own value stands to the value of a `where`, read as what
+/// that value is: a date, an amount, or else text. None when the record's
+/// value is not of that kind (`unknown` is neither older nor newer than
+/// `7d`).
+fn ordering(own: &str, value: &str) -> Option<Ordering> {
+    match (Value::of(own), Value::of(value)) {
+        (_, Value::Text(value)) => Some(own.cmp(value)),
+        (own, value) => {
+            let same_kind = mem::discriminant(&own) == mem::discriminant(&value);
+            same_kind.then(|| own.cmp(&value))
+        }
+    }
+}
+
+/// Orders two values as dates, as amounts (a size in bytes or a duration
+/// in seconds) or else as text. Each value is read on its own, so the order
+/// is total even when records mix kinds: dates, then amounts, then text.
+fn compare(a: &str, b: &str) -> Ordering {
+    Value::of(a).cmp(&Value::of(b))
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Value<'a> {
+    Date(units::Date),
+    Amount(u64),
+    Text(&'a str),
+}
+
+impl<'a> Value<'a> {
+    fn of(text: &'a str) -> Self {
+        if let Some(date) = units::date(text) {
+            return Self::Date(date);
+        }
+        match units::size(text).or_else(|| units::duration(text)) {
+            Some(amount) => Self::Amount(amount),
+            None => Self::Text(text),
+        }
+    }
+}
+
+/// Whether `text` matches `pattern`, where `*` stands for any run of
+/// characters. Each piece between stars is taken where it first occurs
+/// after the one before, which is enough when `*` is the only wildcard, so
+/// it never backtracks and takes time linear in `text` and `pattern`.
+fn like(text: &str, pattern: &str) -> bool {
+    let mut pieces = pattern.split('*');
+    let Some(mut rest) = pieces.next().and_then(|first| text.strip_prefix(first)) else {
+        return false;
+    };
+    let Some(last) = pieces.next_back() else {
+        return rest.is_empty();
+    };
+    for piece in pieces {
+        let Some((_, after)) = rest.split_once(piece) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.ends_with(last)
+}
+
+#[cfg(test)]
+mod tests;
