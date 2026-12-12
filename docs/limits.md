@@ -60,7 +60,6 @@ counts in [Known debt](debt.md#known-debt).
 | Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | Not tested yet |
 | Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | `libs/wire/tests/limits.rs::a_message_fills_max_message_and_one_byte_more_is_refused`, `libs/wire/tests/limits.rs::a_message_ten_times_max_message_is_refused_and_decodes_as_nothing` |
-| Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | `libs/wire/tests/limits.rs::a_body_fills_max_body_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::bodies_ten_times_max_body_do_not_decode`, `libs/wire/tests/limits.rs::lengths_and_counts_of_u32_max_in_a_body_are_refused_without_reading_them` |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | `libs/wire/tests/limits.rs::a_message_carries_max_handles_and_ten_times_over_is_refused`, `libs/wire/tests/limits.rs::a_handle_past_max_handles_writes_nothing`, `libs/wire/tests/limits.rs::decoders_refuse_ten_times_max_handles_and_indices_of_u32_max` |
 
 ## Boot and trust
@@ -187,3 +186,4 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.
+- `libs/wire/src/lib.rs::MAX_BODY`: `MAX_MESSAGE` less the header; the code holds a message to `MAX_MESSAGE`, whose row covers it.
