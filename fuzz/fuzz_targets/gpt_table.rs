@@ -2,14 +2,16 @@
 //! lay out both headers and their entries, which are sealed with valid
 //! checksums so the reader gets past them, then flip bytes anywhere on the
 //! disk. Reading must not panic; every partition it lists must lie inside
-//! the disk and outside the tables it read; and changing one partition's
-//! attributes must write only table blocks and leave a table that reads
-//! back with the change.
+//! the disk; and changing one partition's attributes must leave both copies
+//! whole, apart from every partition, write only their blocks and read back
+//! with the change.
 #![no_main]
 
 use std::collections::BTreeSet;
 
-use adkos_gpt::{BLOCK, DATA, Disk, Layout, Partition, REPORTS, SLOT, TABLE_BUFFER, Table};
+use adkos_gpt::{
+    BLOCK, DATA, Disk, Header, Layout, MAX_ENTRIES, Partition, REPORTS, SLOT, TABLE_BUFFER, Table,
+};
 use libfuzzer_sys::fuzz_target;
 
 const ENTRY: usize = 128;
@@ -67,7 +69,7 @@ fn next(data: &mut &[u8]) -> u8 {
 }
 
 /// The entries the fuzzer chooses: a kind (empty, a slot, data, reports or
-/// arbitrary bytes), a range and the attribute byte that holds a slot's
+/// one repeated byte), a range and the attribute byte that holds a slot's
 /// priority and tries.
 fn entries(data: &mut &[u8], count: usize) -> Vec<u8> {
     let mut entries = vec![0; count * ENTRY];
@@ -149,9 +151,24 @@ fn disk(mut data: &[u8]) -> Memory {
     disk
 }
 
-/// Every partition the table lists, by index.
+/// The blocks both copies of the table take on `disk`, each header and its
+/// entries, once a change has made both whole.
+fn table_blocks(disk: &Memory) -> BTreeSet<u64> {
+    let mut blocks = BTreeSet::new();
+    for at in [1, disk.last_block()] {
+        let header = Header::parse(&disk.blocks[at as usize], at)
+            .expect("both copies are whole after a change");
+        let len = header.entries_len().div_ceil(BLOCK) as u64;
+        blocks.insert(at);
+        blocks.extend(header.entries..header.entries + len);
+    }
+    blocks
+}
+
+/// Every partition the table lists, by index, up to the most entries a
+/// header can hold, so that a header whose count was flipped is covered.
 fn listed(table: &Table<'_>) -> Vec<(usize, Partition)> {
-    (0..MAX_COUNT)
+    (0..MAX_ENTRIES / ENTRY)
         .filter_map(|index| table.partition(index).map(|partition| (index, partition)))
         .collect()
 }
@@ -174,7 +191,7 @@ fn check(data: &[u8]) {
         );
         assert!(
             partition.first >= 2,
-            "{partition:?} covers a primary header"
+            "{partition:?} covers the protective MBR or the primary header"
         );
     }
     for kind in KINDS {
@@ -193,13 +210,18 @@ fn check(data: &[u8]) {
     if !table.set(&mut disk, index, attributes) {
         return;
     }
-    for block in &disk.written {
-        for (_, partition) in &partitions {
-            assert!(
-                !(partition.first..=partition.last).contains(block),
-                "a table write at {block} landed in {partition:?}"
-            );
-        }
+    let tables = table_blocks(&disk);
+    let stray = disk.written.difference(&tables).next();
+    assert!(
+        stray.is_none(),
+        "a write at {stray:?} is outside {tables:?}"
+    );
+    for (_, partition) in &partitions {
+        let inside = tables.range(partition.first..=partition.last).next();
+        assert!(
+            inside.is_none(),
+            "{partition:?} covers table block {inside:?}"
+        );
     }
     let mut buffer = vec![0; TABLE_BUFFER];
     let table = Table::load(&mut disk, &mut buffer).expect("the changed table reads back");
