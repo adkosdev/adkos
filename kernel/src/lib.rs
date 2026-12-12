@@ -1336,14 +1336,14 @@ fn selftest_argument(reports: usize, tpm: Option<tpm::Tpm>) -> u64 {
     u64::from(SHELL) | (reports as u64) << REPORTS_COUNT | tpm << SELFTEST_TPM
 }
 
-/// The argument of `xhci`, `net` and `display`: their interrupt count, with
-/// [`TEST_MODE`] in test mode.
 /// How many of `interrupts`, pairs of a process and its interrupt, are
 /// process `id`'s.
 fn interrupts_of(interrupts: &[(u32, u32)], id: u32) -> usize {
     interrupts.iter().filter(|entry| entry.0 == id).count()
 }
 
+/// The argument of `xhci`, `net` and `display`: their interrupt count, with
+/// [`TEST_MODE`] in test mode.
 fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
     let interrupts = interrupts as u64;
     if mode == Mode::SelfTest {
@@ -2619,12 +2619,14 @@ mod tests {
     fn every_checked_program_but_pong_gets_the_console_first() {
         let mut system = process::System::new();
         prepare_user_check(&mut system, 1 << 20);
-        let next = |system: &mut process::System, id| {
-            system.grant(id, process::Object::Console, process::Rights::READ)
-        };
-        assert_eq!(next(&mut system, PING), Some(2), "console, then its end");
-        assert_eq!(next(&mut system, PONG), Some(1), "its end alone");
-        assert_eq!(next(&mut system, FAULT_RESTARTED), Some(1), "the console");
+        let console = Some((process::Object::Console, process::Rights::ALL));
+        for id in PROCESSES.map(|(id, ..)| id) {
+            let first = system.handle(id, 0);
+            assert_eq!(first == console, id != PONG, "{id}");
+        }
+        assert!(system.handle(PING, 1).is_some(), "its end of the channel");
+        assert!(system.handle(PONG, 0).is_some(), "its end alone");
+        assert!(system.handle(PONG, 1).is_none());
     }
 
     #[test]
