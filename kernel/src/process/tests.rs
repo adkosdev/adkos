@@ -30,6 +30,7 @@ struct User {
     stray: u64,
     blocked: Vec<(Pci, u64)>,
     no_iommu: bool,
+    unreadable_from: Option<u64>,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -53,11 +54,15 @@ impl crate::random::Sources for Sources {
 
 impl UserAccess for User {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
-        (address >= 0x1000).then(|| {
-            self.memory
-                .get(&address)
-                .map_or_else(|| std::vec![b'x'; len], |bytes| bytes[..len].to_vec())
-        })
+        let end = address.checked_add(len as u64)?;
+        if address < 0x1000 || self.unreadable_from.is_some_and(|from| end > from) {
+            return None;
+        }
+        let written = self.memory.iter().find_map(|(&start, bytes)| {
+            let offset = usize::try_from(address.checked_sub(start)?).ok()?;
+            bytes.get(offset..offset.checked_add(len)?)
+        });
+        Some(written.map_or_else(|| std::vec![b'x'; len], <[u8]>::to_vec))
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
@@ -3721,4 +3726,44 @@ fn moving_events_appends_them_and_leaves_none_behind() {
     let mut again = std::vec::Vec::new();
     system.move_events(&mut again, &mut freed);
     assert!(again.is_empty());
+}
+
+/// `connected`, and a second channel of A's, handle 2, that nothing sends on.
+fn connected_with_a_quiet_channel() -> (System, User) {
+    let (mut system, user) = connected();
+    let [quiet, other] = system.channel();
+    assert_eq!(system.grant(A, quiet, Rights::READ), Some(2));
+    assert_eq!(system.grant(B, other, Rights::READ), Some(1));
+    (system, user)
+}
+
+#[test]
+fn a_wait_list_longer_than_a_read_finds_a_ready_handle_at_its_end() {
+    let (mut system, mut user) = connected_with_a_quiet_channel();
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    let mut handles = std::vec![2; 39];
+    handles.push(1);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &handles, FOREVER),
+        Outcome::Return(39)
+    );
+}
+
+#[test]
+fn a_wait_list_crossing_an_unreadable_page_is_refused_before_any_handle_is_checked() {
+    let (mut system, mut user) = connected_with_a_quiet_channel();
+    let mut handles = std::vec![9];
+    handles.extend([2; 39]);
+    user.unreadable_from = Some(0x4000 + 300);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &handles, FOREVER),
+        Outcome::Return(Error::BadAddress.code())
+    );
+    assert!(user.audit.is_empty());
 }
