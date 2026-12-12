@@ -68,6 +68,13 @@ runs:
         test -n "$code" && test -n "$vars"
         echo "ADKOS_OVMF_CODE=$code" >> "$GITHUB_ENV"
         echo "ADKOS_OVMF_VARS=$vars" >> "$GITHUB_ENV"
+    # The scenarios keep their machines' disks and TPM state in memory: on a
+    # runner whose disk is slow to sync, swtpm_setup and writes of a guest time out.
+    - if: inputs.qemu == 'true'
+      shell: bash
+      run: |
+        mkdir -p target/scenarios
+        sudo mount -t tmpfs -o "size=6g,uid=$(id -u),gid=$(id -g)" tmpfs target/scenarios
     # Standard rule so the runner user can open /dev/kvm.
     - if: inputs.qemu == 'true'
       shell: bash
