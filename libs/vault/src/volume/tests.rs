@@ -368,3 +368,76 @@ fn the_mode_record_is_authenticated_and_strict_when_absent() {
     forged[at] ^= 1;
     assert_eq!(authentic_mode(&forged, &KEY), None);
 }
+
+use crate::tests::digest;
+
+/// The Argon2id cost of the known answers, the same on the host and Miri.
+const KNOWN: Cost = Cost {
+    memory_kib: 8,
+    passes: 1,
+};
+
+#[test]
+fn slots_and_the_block_seal_key_derive_known_bytes() {
+    let random = [1; WRAP_RANDOM];
+    let factors = [Factor::TpmPin, Factor::Pin, Factor::Recovery];
+    let slots: Vec<std::string::String> = factors
+        .iter()
+        .map(|&factor| digest(&slot(factor, PIN, &TPM, &random, &KEY, KNOWN).unwrap()))
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            "a7b4e25f8a04692bffd6664d3462287a0126ae6d331cdfdb59e131166b6489c0",
+            "69464b99d943c765a44803c003498010958b0d5a757484d12f27dfc53d14f0c7",
+            "354392145ba81f51b8d50d90b2b762830e0b87024f384fd795a5c399dc7d8c9d",
+        ]
+    );
+    assert_eq!(
+        digest(&block_seal_key(&KEY)),
+        "253825710d688739aa2c1c0b76ab6d7d4f17f9bac7e7e19e4b0ecb2fe932baac"
+    );
+}
+
+#[test]
+fn the_largest_header_sizes_are_fixed() {
+    assert_eq!((MAX_SLOTS, MAX_BOOT, MAX_HEADER), (8, 130, 3072));
+}
+
+#[test]
+fn a_header_with_the_most_slots_opens() {
+    let code = slot(Factor::Recovery, CODE, &[], &[2; WRAP_RANDOM], &KEY, CHEAP).unwrap();
+    let full = encode(&KEY, &std::vec![code.clone(); MAX_SLOTS]).unwrap();
+    assert_eq!(open(&full, Factor::Recovery, CODE, &[], CHEAP), Some(KEY));
+    assert!(encode(&KEY, &std::vec![code; MAX_SLOTS + 1]).is_none());
+}
+
+#[test]
+fn a_slot_of_another_version_or_length_is_not_used() {
+    let (version, length) = (1, 2);
+    let mut code = slot(Factor::Recovery, CODE, &[], &[2; WRAP_RANDOM], &KEY, CHEAP).unwrap();
+    let header = encode(&KEY, &[code.clone()]).unwrap();
+    assert_eq!(factors(&header), [Factor::Recovery]);
+    code[version] = VERSION + 1;
+    let header = encode(&KEY, &[code.clone()]).unwrap();
+    assert!(factors(&header).is_empty());
+    code[version] = VERSION;
+    code.push(0);
+    code[length] = code[length].wrapping_add(1);
+    let header = encode(&KEY, &[code]).unwrap();
+    assert!(factors(&header).is_empty());
+}
+
+#[test]
+fn check_digits_of_the_smallest_and_largest_groups() {
+    assert_eq!(check_digit(&[0; GROUP_DIGITS]), 0);
+    assert_eq!(check_digit(&[15; GROUP_DIGITS]), 8);
+    assert_eq!(code_text(&[0; super::CODE])[8], b'0');
+}
+
+#[test]
+fn a_header_of_the_largest_size_unpacks() {
+    let header = pack(Sealer::Tpm2, &[0; MAX_HEADER - 3], &[]).unwrap();
+    assert_eq!(header.len(), MAX_HEADER);
+    assert!(unpack(&header).is_some());
+}

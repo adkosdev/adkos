@@ -1,5 +1,6 @@
-# cargo mutants, run by `cargo xtask mutants`: only the parsers and the
-# kernel's process code, so a run takes minutes. Widen as tests catch up.
+# cargo mutants, run by `cargo xtask mutants`: only the parsers, the
+# kernel's process code, the encrypted volume and Secure Boot, so a run
+# takes minutes. Widen as tests catch up.
 examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",
@@ -8,6 +9,8 @@ examine_globs = [
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
+    "libs/secure-boot/src/*.rs",
+    "libs/vault/src/*.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
@@ -26,6 +29,14 @@ exclude_globs = [
 # function is still tested. Editing the line itself makes the run fail and the
 # entry is checked again.
 exclude_re = [
+    # Two hex digits, a DER tag and its number (at most 30, all that a
+    # one-byte DER tag holds), a DER long length and its count, and the
+    # bits of a variable's ATTRIBUTES share no bits.
+    "^libs/vault/src/volume\\.rs:\\d+:31: replace \\| with \\^ in parse_code$",
+    "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context$",
+    "^libs/secure-boot/src/der\\.rs:\\d+:10: replace \\| with \\^ in context_primitive$",
+    "^libs/secure-boot/src/der\\.rs:\\d+:21: replace \\| with \\^ in length$",
+    "^libs/secure-boot/src/variable\\.rs:\\d+:(34|41|48): replace \\| with \\^$",
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
     # tcp: | and ^ agree on disjoint flag bits.

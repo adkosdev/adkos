@@ -119,3 +119,8 @@ fn a_header_is_replaced_in_the_older_copy() {
     };
     assert_eq!(replace(&last, b"next"), None);
 }
+
+#[test]
+fn the_area_takes_two_copies_of_eight_sectors() {
+    assert_eq!((COPY, SECTORS), (4096, 16));
+}
