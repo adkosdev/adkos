@@ -444,6 +444,15 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a hostile xHCI controller or hub reports never moves the
+  driver's ring offsets out of their ring, never completes a wait with an
+  event of another endpoint, never routes a device past five hubs or out of
+  its four bits of the route string, and never loops through the
+  controller's capability list:
+  `libs/hid/src/xhci/tests.rs::only_the_wanted_endpoint_completes_a_transfer`,
+  `libs/hid/src/xhci/tests.rs::a_route_holds_each_hub_port_and_stops_at_five_hubs`,
+  `libs/hid/src/xhci/tests.rs::the_legacy_capability_is_found_and_a_loop_ends`,
+  `fuzz xhci_controller`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is

@@ -643,7 +643,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 13] = [
+const FUZZ_TARGETS: [&str; 14] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -657,6 +657,7 @@ const FUZZ_TARGETS: [&str; 13] = [
     "usb_descriptors",
     "vault_header",
     "wire_echo",
+    "xhci_controller",
 ];
 
 /// The toolchain's host triple. cargo-fuzz defaults to the triple it was
