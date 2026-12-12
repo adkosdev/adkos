@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![forbid(unsafe_code)]
 #![allow(
     clippy::indexing_slicing,
@@ -11,6 +12,7 @@ mod guarantees;
 mod idl;
 mod power_cuts;
 mod qemu;
+mod raw_bytes;
 mod report;
 mod scenarios;
 mod size;
@@ -198,8 +200,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 12] = [
+const VERIFIED: [&str; 13] = [
     "libs/bootinfo",
+    "libs/bytes",
     "libs/hid",
     "libs/tpm",
     "libs/ring",
@@ -288,6 +291,7 @@ fn portable_packages() -> Vec<&'static str> {
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
+    raw_bytes::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])
