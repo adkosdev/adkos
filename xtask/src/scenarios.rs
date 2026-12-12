@@ -2570,11 +2570,12 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
         .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
         .flatten()
         .collect();
-    memory
+    let left: std::collections::BTreeSet<String> = memory
         .windows(8)
         .filter_map(|window| parts.iter().find(|part| **part == window))
         .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect()
+        .collect();
+    left.into_iter().collect()
 }
 
 /// The first word of `line` that starts with `name`.

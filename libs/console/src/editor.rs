@@ -32,7 +32,8 @@ enum Keys {
     Sequence(u8),
 }
 
-/// A line of at most [`MAX_LINE`] bytes.
+/// A line of at most [`MAX_LINE`] bytes. Every byte past `len` is zero, so
+/// that copying or wiping a line never keeps text that was deleted.
 #[derive(Clone, Copy, Debug)]
 struct Line {
     bytes: [u8; MAX_LINE],

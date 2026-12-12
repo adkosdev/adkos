@@ -227,7 +227,6 @@ fn a_line_left_out_of_the_history_leaves_nothing_behind() {
     editor.finish(false);
     type_keys(&mut editor, b"ls\n", 40);
     editor.finish(true);
-    assert!(!holds(&editor, b"NARY-SECRET"));
     assert!(!holds(&editor, b"SECRET"));
 }
 
