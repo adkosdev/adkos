@@ -286,6 +286,15 @@ fn portable_packages() -> Vec<&'static str> {
         .collect()
 }
 
+/// The packages with features. Clippy reads them with every feature on and
+/// again with none, so code behind `cfg(not(feature = ...))` is read too.
+const FEATURED_PACKAGES: [&str; 4] = [
+    "adkos-core",
+    "adkos-kernel",
+    "adkos-protocols",
+    "adkos-wire",
+];
+
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
@@ -295,6 +304,15 @@ fn lint() -> Result {
     run(build::cargo()
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
+        .args(["--", "-D", "warnings"]))?;
+    let featured_host: Vec<&str> = FEATURED_PACKAGES
+        .iter()
+        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .flat_map(|package| ["--package", package])
+        .collect();
+    run(build::cargo()
+        .args(["clippy", "--all-targets"])
+        .args(&featured_host)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
     run(build::cargo()
@@ -307,6 +325,12 @@ fn lint() -> Result {
             .arg("clippy")
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
+        if FEATURED_PACKAGES.contains(&package) {
+            run(build::cargo()
+                .args(["clippy", "--all-features"])
+                .args(package_and_target)
+                .args(["--", "-D", "warnings"]))?;
+        }
         run(documentation().args(package_and_target))?;
     }
     run(&mut build::kasan_lint())
@@ -849,6 +873,83 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Each `cfg` the workspace declares in `check-cfg`, and the pass that reads
+    /// the code behind it. A new `cfg` needs a pass before it lands.
+    const CFG_PASSES: [(&str, &str); 3] = [
+        (
+            "kasan",
+            "clippy of the kernel under `--cfg kasan` (`build::kasan_lint`)",
+        ),
+        (
+            "chacha20_backend",
+            "every clippy pass: `.cargo/config.toml` sets it for every target",
+        ),
+        (
+            "kani",
+            "`cargo xtask verify` compiles it; clippy cannot, as the `kani` crate exists only under Kani",
+        ),
+    ];
+
+    /// The text of the root `Cargo.toml`.
+    fn workspace_manifest() -> Result<String> {
+        Ok(std::fs::read_to_string(
+            build::workspace().join("Cargo.toml"),
+        )?)
+    }
+
+    #[test]
+    fn every_declared_cfg_has_a_lint_pass() -> Result {
+        let manifest = workspace_manifest()?;
+        let (_, declared) = manifest
+            .split_once("check-cfg = [")
+            .ok_or("no check-cfg list")?;
+        let (declared, _) = declared.split_once(']').ok_or("unclosed check-cfg")?;
+        let names: Vec<&str> = declared
+            .split("cfg(")
+            .skip(1)
+            .filter_map(|cfg| cfg.split([')', ',']).next())
+            .collect();
+        assert!(!names.is_empty());
+        for name in &names {
+            assert!(
+                CFG_PASSES.iter().any(|(cfg, _)| cfg == name),
+                "cfg({name}) has no lint pass in CFG_PASSES"
+            );
+        }
+        for (cfg, _) in CFG_PASSES {
+            assert!(
+                names.contains(&cfg),
+                "CFG_PASSES names cfg({cfg}), which is not declared"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_package_with_features_is_linted_with_and_without_them() -> Result {
+        let manifest = workspace_manifest()?;
+        let (_, members) = manifest.split_once("members = [").ok_or("no members")?;
+        let (members, _) = members.split_once(']').ok_or("unclosed members")?;
+        let mut featured = Vec::new();
+        for member in members
+            .split(',')
+            .map(|member| member.trim().trim_matches('"'))
+        {
+            let crate_manifest =
+                std::fs::read_to_string(build::workspace().join(member).join("Cargo.toml"))?;
+            if crate_manifest.contains("\n[features]\n") {
+                let name = crate_manifest
+                    .lines()
+                    .find_map(|line| line.strip_prefix("name = "))
+                    .ok_or("no package name")?;
+                featured.push(name.trim_matches('"').to_owned());
+            }
+        }
+        featured.sort();
+        assert_eq!(featured, FEATURED_PACKAGES);
+        Ok(())
     }
 
     #[test]
