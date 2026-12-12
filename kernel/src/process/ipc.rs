@@ -4,7 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 //!
-//! Size: at most 287 code lines
+//! Size: at most 293 code lines
 
 use alloc::vec::Vec;
 

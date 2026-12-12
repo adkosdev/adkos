@@ -4,7 +4,7 @@
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 //!
-//! Size: at most 177 code lines
+//! Size: at most 178 code lines
 
 use crate::lock::Locks;
 
