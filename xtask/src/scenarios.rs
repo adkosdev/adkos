@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 40] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -173,6 +173,10 @@ const SCENARIOS: [(&str, Check); 39] = [
     ),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     (
+        "drives_more_than_four_usb_controllers",
+        drives_more_than_four_usb_controllers,
+    ),
+    (
         "reads_usb_storage_behind_a_hub",
         reads_usb_storage_behind_a_hub,
     ),
@@ -293,6 +297,9 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
+/// The process ids of the `xhci` drivers of
+/// [`drives_more_than_four_usb_controllers`], in the order of their controllers.
+const USB_DRIVERS: [u32; 6] = [17, 26, 27, 28, 29, 30];
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -1106,6 +1113,44 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 26 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
+}
+
+/// Six USB controllers each get their driver, and a keyboard on the fifth
+/// types into the shell. A seventh is function 2 of a device whose function
+/// 1 is missing: the boot log lists it, and it gets no driver, since it
+/// shares its IOMMU group with function 0, which a driver holds.
+fn drives_more_than_four_usb_controllers(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "qemu-xhci,id=usb1")
+        .option("-device", "qemu-xhci,id=usb2")
+        .option("-device", "qemu-xhci,id=usb3")
+        .option("-device", "qemu-xhci,id=usb4")
+        .option("-device", "qemu-xhci,id=keyboard")
+        .option("-device", "usb-kbd,bus=keyboard.0")
+        .option(
+            "-device",
+            "qemu-xhci,id=shared,addr=0x10.0,multifunction=on",
+        )
+        .option("-device", "qemu-xhci,id=past,addr=0x10.2")
+        .boot()?;
+    session.sees("adkos: pci 00:10.2 1b36:000d class=0c03")?;
+    session.sees("adkos: driver xhci for 00:10.0 ")?;
+    for id in USB_DRIVERS {
+        session.sees(&format!("adkos: process {id} says xhci ok ports=8"))?;
+    }
+    session.sees("says xhci keyboard port=")?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get /sys/mem free\n")?;
+    session.sees("says xhci first key")?;
+    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.reject("adkos: driver xhci for 00:10.2 ")?;
+    session.reject("panic")?;
+    let driven = session.saw_all("adkos: driver xhci for ").count();
+    if driven != USB_DRIVERS.len() {
+        return Err(format!("{driven} xhci drivers started, not {}", USB_DRIVERS.len()).into());
+    }
+    Ok(())
 }
 
 /// Booted from an install image, a disk with a base slot but no data

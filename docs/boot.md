@@ -1352,7 +1352,10 @@ below the first program the shell launches (100): every controller
 that gets DMA once the disks and the network device are isolated, or else
 only the first whose registers it can claim, which then logs why it cannot
 work. Functions past a gap in a device's functions count here, because the
-CPU's own USB controller often follows a missing function. A chipset often
+CPU's own USB controller often follows a missing function. Such a function
+shares its device's group unless every function of the device has ACS, so
+it gets DMA only when no other function of its device is isolated for a
+driver. A chipset often
 puts its USB and SATA controllers in one group that cannot be split: the
 disk controller is isolated first, so a normal boot gives that USB
 controller no DMA, while test mode, which relaxes that rule and starts no
@@ -1403,7 +1406,10 @@ transfer or command the controller failed (0 for none). The `types_on_a_usb_keyb
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
 `get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
-and the shell's echo of the line.
+and the shell's echo of the line. `drives_more_than_four_usb_controllers`
+adds six controllers, the keyboard on the fifth, and a seventh at function 2
+of a device whose function 1 is missing; it expects six driven, `xhci first
+key`, the boot log line of 00:10.2 and no driver for it.
 
 Hubs are enumerated (five tiers, eight devices; the first keyboard found
 is used): USB 2 hubs, and USB 3 hubs, which the driver reads through their
