@@ -695,6 +695,50 @@ fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
 }
 
 #[test]
+fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none() {
+    use crate::verdict::{Miss, Verdict, decide};
+    let device = "adkos: dma only in test mode for 03:00.3\n";
+    let no_iommu = FIT.replace("units=1", "units=0");
+    let refused = format!("{FIT}{device}");
+    let unremapped = format!("{}{device}", FIT.replace("remapping=yes", "remapping=no"));
+    for (log, started, strict, no_iommu, misses, dma_refused) in [
+        (FIT, Some(true), true, false, vec![], vec![]),
+        (
+            no_iommu.as_str(),
+            Some(true),
+            false,
+            true,
+            vec![Miss::NoIommu],
+            vec![],
+        ),
+        (
+            refused.as_str(),
+            Some(true),
+            true,
+            false,
+            vec![],
+            vec!["03:00.3"],
+        ),
+        (
+            unremapped.as_str(),
+            None,
+            false,
+            false,
+            vec![Miss::NoRemapping, Miss::TpmSilent],
+            vec![],
+        ),
+    ] {
+        let expected = Verdict {
+            strict,
+            no_iommu,
+            misses,
+            dma_refused,
+        };
+        assert_eq!(decide(log, started), expected);
+    }
+}
+
+#[test]
 fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
     let no_tpm = FIT.replace("interface=crb", "interface=none");
     for (log, started, fix) in [
