@@ -5,7 +5,7 @@ use core::ptr::NonNull;
 use std::alloc::{alloc_zeroed, dealloc};
 use std::vec::Vec;
 
-use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Source};
+use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Run, Source};
 
 #[derive(Debug)]
 struct Pages {
@@ -133,4 +133,123 @@ fn large_blocks_go_back_to_the_source_when_it_takes_them() {
     assert_eq!(heap.source.given.len(), 1);
     let smaller = Layout::from_size_align((RETURN_PAGES - 1) * PAGE, 8).unwrap();
     assert_eq!(heap.allocate(smaller), front);
+}
+
+/// Hands back a block taken from `heap` with `layout`.
+fn give(heap: &mut Heap<Pages>, block: *mut u8, layout: Layout) {
+    // SAFETY: the tests below hand back each block once, with the layout they took it with.
+    unsafe { heap.release(block, layout) };
+}
+
+#[test]
+fn runs_freed_in_pieces_serve_larger_blocks_forever() {
+    let mut heap = heap(64);
+    let layout = |pages: usize| Layout::from_size_align(pages * PAGE, 8).unwrap();
+    let round = |heap: &mut Heap<Pages>| {
+        for pages in [2, 1, 3, 2, 1] {
+            let block = heap.allocate(layout(pages));
+            assert!(!block.is_null());
+            give(heap, block, layout(pages));
+        }
+        let held: Vec<_> = [1, 2, 1]
+            .map(|pages| (heap.allocate(layout(pages)), pages))
+            .into();
+        for &(block, pages) in held.iter().rev() {
+            give(heap, block, layout(pages));
+        }
+    };
+    round(&mut heap);
+    let first = heap.source.given.clone();
+    for _ in 0..1000 {
+        round(&mut heap);
+    }
+    assert_eq!(heap.source.given, first);
+}
+
+#[test]
+fn runs_freed_out_of_order_merge_into_one() {
+    let mut heap = heap(8);
+    let page = Layout::from_size_align(PAGE, 8).unwrap();
+    let whole = Layout::from_size_align(4 * PAGE, 8).unwrap();
+    let block = heap.allocate(whole);
+    give(&mut heap, block, whole);
+    let pieces = [0; 4].map(|_| heap.allocate(page));
+    assert_eq!(pieces[0], block);
+    for at in [2, 0, 3, 1] {
+        give(&mut heap, pieces[at], page);
+    }
+    assert_eq!(heap.allocate(whole), block);
+    assert_eq!(heap.source.given.len(), 1);
+}
+
+/// Checks that the free runs are in address order, apart from their
+/// neighbours, and each inside one block the source gave.
+fn check_runs(heap: &Heap<Pages>) {
+    let end = |at: usize, pages: usize| at.checked_add(pages.checked_mul(PAGE)?);
+    let (mut current, mut last_end) = (heap.runs, 0);
+    while !current.is_null() {
+        // SAFETY: every listed run starts with its `Run`.
+        let run = unsafe { current.cast::<Run>().read_unaligned() };
+        let stop = end(current.addr(), run.pages).unwrap();
+        assert!(
+            run.pages > 0 && current.addr() > last_end,
+            "runs out of order or touching"
+        );
+        let inside = |&(block, pages): &(NonNull<u8>, usize)| {
+            block.addr().get() <= current.addr() && Some(stop) <= end(block.addr().get(), pages)
+        };
+        assert!(
+            heap.source.given.iter().any(inside),
+            "a free run spans two blocks of the source"
+        );
+        (current, last_end) = (run.next, stop);
+    }
+}
+
+/// The bytes of a live block of `size` bytes.
+fn bytes<'a>(block: *mut u8, size: usize) -> &'a mut [u8] {
+    // SAFETY: the test below passes only live blocks it took with at least `size` bytes.
+    unsafe { core::slice::from_raw_parts_mut(block, size) }
+}
+
+#[test]
+fn random_blocks_never_overlap_and_keep_their_contents() {
+    let mut heap = heap(1 << 14);
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % u64::try_from(below).unwrap()).unwrap()
+    };
+    let mut live: Vec<(*mut u8, Layout, u8)> = Vec::new();
+    for step in 0..if cfg!(miri) { 300 } else { 10_000_usize } {
+        if live.len() < 64 && (live.is_empty() || random(5) < 3) {
+            let size = if random(2) == 0 {
+                random(2 * PAGE) + 1
+            } else {
+                random(20) * PAGE + random(PAGE) + 1
+            };
+            let layout = Layout::from_size_align(size, 1 << random(5)).unwrap();
+            let block = heap.allocate(layout);
+            assert!(!block.is_null() && block.addr().is_multiple_of(layout.align()));
+            let apart = |&(other, other_layout, _): &(*mut u8, Layout, u8)| {
+                block.addr() + size <= other.addr()
+                    || other.addr() + other_layout.size() <= block.addr()
+            };
+            assert!(
+                live.iter().all(apart),
+                "step {step}: two live blocks overlap"
+            );
+            let mark = u8::try_from(step % 251).unwrap();
+            bytes(block, size).fill(mark);
+            live.push((block, layout, mark));
+        } else {
+            let (block, layout, mark) = live.swap_remove(random(live.len()));
+            let kept = bytes(block, layout.size()).iter().all(|&byte| byte == mark);
+            assert!(kept, "step {step}: block changed");
+            give(&mut heap, block, layout);
+        }
+        check_runs(&heap);
+    }
 }
