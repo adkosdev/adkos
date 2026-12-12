@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]

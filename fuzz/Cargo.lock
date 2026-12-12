@@ -5,9 +5,16 @@ version = 4
 [[package]]
 name = "adkos-abi"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-bootinfo"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-bytes"
 version = "0.1.0"
 
 [[package]]
@@ -61,6 +68,7 @@ dependencies = [
  "adkos-initrd",
  "adkos-keys",
  "adkos-protocols",
+ "adkos-report",
  "adkos-sign",
  "adkos-wire",
  "chacha20",
@@ -76,6 +84,9 @@ dependencies = [
 [[package]]
 name = "adkos-net"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-protocols"
@@ -83,6 +94,10 @@ version = "0.11.0"
 dependencies = [
  "adkos-wire",
 ]
+
+[[package]]
+name = "adkos-report"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-ring"

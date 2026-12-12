@@ -1,3 +1,5 @@
+use adkos_bytes::be;
+
 use super::{Address, be16};
 
 pub const PORT: u16 = 53;
@@ -94,10 +96,10 @@ pub fn answer(id: u16, name: &[u8], packet: &[u8]) -> Option<Answer> {
     for _ in 0..be16(packet, 6)? {
         let (record, tail) = skip(rest)?.split_first_chunk::<10>()?;
         let [k0, k1, c0, c1, t0, t1, t2, t3, l0, l1] = *record;
-        let (data, tail) = tail.split_at_checked(usize::from(u16::from_be_bytes([l0, l1])))?;
-        let (kind, class) = (u16::from_be_bytes([k0, k1]), u16::from_be_bytes([c0, c1]));
+        let (data, tail) = tail.split_at_checked(usize::from(be::u16([l0, l1])))?;
+        let (kind, class) = (be::u16([k0, k1]), be::u16([c0, c1]));
         if (kind, class) == (A, IN) {
-            let ttl = u32::from_be_bytes([t0, t1, t2, t3]);
+            let ttl = be::u32([t0, t1, t2, t3]);
             return Some(Answer::Found(data.try_into().ok()?, ttl));
         }
         rest = tail;
