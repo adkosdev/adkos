@@ -1,9 +1,10 @@
-# Keeps a copy of every crates.io package the lock files use, outside git, as
-# assets of the `sources-<year>` releases, so any commit of main still builds
-# if crates.io withdraws a version. See docs/dependencies.md.
+# Keeps every crates.io package that any lock file of main has named, as the
+# original `.crate` checked against the lock's SHA-256, in the `sources-*`
+# releases, so any commit of main still builds if crates.io withdraws a
+# version. See docs/dependencies.md.
 #
-# It only downloads and packs: no crate's code runs here, which is why this
-# is the one workflow that may write (to releases).
+# It only downloads: no crate's code runs here, which is why this is the one
+# workflow that may write (to releases).
 name: sources
 
 on:
@@ -29,6 +30,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every commit, for the lock files of all of main's history.
+          fetch-depth: 0
       - run: .github/scripts/archive-sources.sh
         env:
           GH_TOKEN: ${{ github.token }}

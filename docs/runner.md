@@ -85,8 +85,9 @@ request could run its own code on that machine.
   writes `permissions` in a form it cannot read, or asks for a permission not
   listed there with its reason.
 - `sources` may write releases: on each change of a lock file in `main` it
-  packs every crates.io package the lock files use and uploads the new ones
-  to the `sources-<year>` release (see [dependencies](dependencies.md#sources-archive)).
+  uploads every crates.io package that a lock file of `main` has named and
+  that is not kept yet, as the `.crate` checked against the lock's SHA-256,
+  to the `sources-*` releases (see [dependencies](dependencies.md#sources-archive)).
   It only downloads; no crate's code runs there.
 - `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull

@@ -44,16 +44,18 @@ footing can be replaced in one place.
 ## Sources archive
 
 Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
-uses is kept outside git, so that any commit of `main` still builds if
-crates.io withdraws a version. On each change of a lock file in `main`, the
-`sources` workflow packs each package as `cargo vendor --versioned-dirs`
-unpacks it, checksums included, and uploads those not yet kept as
-`<name>-<version>.tar.gz` to the release `sources-<year>`. The checksums in
-`Cargo.lock` vouch for every byte, so the archive needs no signature of its own.
+has named in any commit of `main` is kept outside git, so that any commit of
+`main` still builds if crates.io withdraws a version. On each change of a
+lock file in `main`, the `sources` workflow downloads the original `.crate`
+of each package not yet kept, checks it against the SHA-256 in the lock file,
+and uploads it to the release `sources-<year>` (then `sources-<year>-2` and
+so on, past GitHub's 1000 assets a release). The lock file's checksum vouches
+for every byte, so the archive needs no signature of its own.
 
-To build from the archive instead of crates.io, unpack the packages a lock
-file names into one directory and point Cargo at it, then build with
-`--offline`:
+To build without crates.io, `.github/scripts/restore-sources.sh <directory>`
+downloads from those releases every package the checkout's lock files name,
+checks each against its lock file's SHA-256, and unpacks it. Then point Cargo
+at that directory and pass `--offline` (or set `net.offline = true`):
 
 ```toml
 # $CARGO_HOME/config.toml
@@ -61,8 +63,12 @@ file names into one directory and point Cargo at it, then build with
 replace-with = "archive"
 
 [source.archive]
-directory = "/path/to/unpacked/packages"
+directory = "/path/to/that/directory"
 ```
+
+The KASAN build and Miri also compile the standard library with
+`-Zbuild-std`, whose own crates.io dependencies (from the toolchain's
+`library/Cargo.lock`) the archive does not keep yet.
 
 ## Inventory
 

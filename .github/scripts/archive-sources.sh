@@ -1,47 +1,53 @@
 #!/bin/sh
-# Copies every crates.io package the lock files use into the release
-# `sources-<year>`, one `<name>-<version>.tar.gz` each, skipping those any
-# `sources-*` release already holds. Each archive is the package as `cargo
-# vendor --versioned-dirs` unpacks it, checksums included, so a directory of
-# them restores a build through source replacement. It only downloads: no
-# crate's code runs here. Needs cargo, gh and GH_TOKEN with contents: write.
+# Keeps every crates.io package that any lock file of main has named, as the
+# original `.crate` file, in the releases `sources-<year>[-<n>]`. Each file is
+# checked against the SHA-256 its lock file records before it is uploaded,
+# and again by restore-sources.sh before it is used. It only downloads: no
+# crate's code runs here.
+#
+# It reads the lock files of every commit of HEAD's history, so a run that
+# was skipped or failed is made up by the next one. Needs git with full
+# history, curl, sha256sum, gh and GH_TOKEN with contents: write.
 set -eu
+
+. "$(dirname "$0")/sources-common.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/vendor" "$work/out"
 
-for workspace in root fuzz loom; do
-  manifest=Cargo.toml
-  [ "$workspace" = root ] || manifest="$workspace/Cargo.toml"
-  cargo vendor --locked --versioned-dirs --manifest-path "$manifest" \
-    "$work/vendor/$workspace" > /dev/null
-done
+# shellcheck disable=SC2086
+for commit in $(git rev-list HEAD -- $LOCKS); do
+  for lock in $LOCKS; do
+    git show "$commit:$lock" 2> /dev/null || true
+  done
+done | registry_packages > "$work/wanted"
 
-releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-  --jq '.[] | select(.tag_name | startswith("sources-")) | .tag_name')
-held=$(for tag in $releases; do
-  gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
-done)
+held_assets > "$work/held"
 
-for package in "$work"/vendor/*/*/; do
-  name=$(basename "$package")
-  if ! printf '%s\n' "$held" | grep -qxF "$name.tar.gz" && [ ! -e "$work/out/$name.tar.gz" ]; then
-    tar -czf "$work/out/$name.tar.gz" -C "$(dirname "$package")" "$name"
+year=$(date -u +%Y)
+tag=$(source_tags | grep "^sources-$year" | sort -V | tail -n 1 || true)
+count=0
+[ -z "$tag" ] || count=$(release_assets "$tag" | wc -l)
+
+uploaded=0
+while read -r name version sum; do
+  asset=$(asset_name "$name" "$version")
+  if grep -qxF "$asset" "$work/held"; then
+    continue
   fi
-done
+  download "https://static.crates.io/crates/$name/$name-$version.crate" "$sum" "$work/$asset"
+  if [ -z "$tag" ] || [ "$count" -ge "$ASSETS_PER_RELEASE" ]; then
+    tag=$(next_tag "$year" "$tag")
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+      --title "$tag: crate sources, not an adkos release" \
+      --notes "The crates.io packages that adkos's lock files use, kept so that any commit of main still builds if crates.io withdraws a version. See docs/dependencies.md."
+    count=0
+  fi
+  gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "$work/$asset"
+  rm "$work/$asset"
+  echo "$asset" >> "$work/held"
+  count=$((count + 1))
+  uploaded=$((uploaded + 1))
+done < "$work/wanted"
 
-count=$(find "$work/out" -name '*.tar.gz' | wc -l)
-if [ "$count" -eq 0 ]; then
-  echo "sources: every package is already archived"
-  exit 0
-fi
-
-tag="sources-$(date -u +%Y)"
-if ! printf '%s\n' "$releases" | grep -qxF "$tag"; then
-  gh release create "$tag" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
-    --title "Crate sources $(date -u +%Y) (not an adkos release)" \
-    --notes "Copies of the crates.io packages that adkos's lock files use, kept so that any commit of main still builds if crates.io withdraws a version. See docs/dependencies.md."
-fi
-gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "$work"/out/*.tar.gz
-echo "sources: archived $count packages in $tag"
+echo "sources: $(wc -l < "$work/wanted") packages named, $uploaded uploaded"
