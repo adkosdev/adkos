@@ -11,6 +11,12 @@ those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
+The setup mounts `target/scenarios`, where the scenarios keep their machines'
+disks and TPM state, in memory. On a runner whose disk is slow to sync,
+`swtpm_setup` gives a new TPM two seconds to write its first state and fails
+with `Could not receive response to CMD_GET_INFO`, and a guest's writes to a
+disk time out.
+
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
