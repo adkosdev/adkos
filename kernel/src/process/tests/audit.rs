@@ -89,7 +89,7 @@ fn handles_expiring_in_a_loop_write_only_the_burst() {
 }
 
 #[test]
-fn relaunched_children_start_with_their_audit_budget_spent() {
+fn relaunched_children_share_their_launchers_audit_budget() {
     let (mut system, mut user, launcher) = launcher();
     for _ in 0..10 {
         spawn(&mut system, &mut user, launcher, (0x2000, 5));

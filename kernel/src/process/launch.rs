@@ -4,9 +4,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{
-    ArgumentsEvent, AuditBudget, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image,
-    KilledEvent, LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner,
-    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
+    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner, PROGRAM_DOMAIN,
+    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
@@ -184,7 +184,6 @@ impl System {
         else {
             return Err(Error::BadHandle);
         };
-        child.audits.set(AuditBudget::spent_at(call.user.clock()));
         for &handle in &moved {
             if let Some(taken) = caller.handles.take(handle) {
                 child.handles.insert(taken);

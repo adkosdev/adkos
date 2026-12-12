@@ -375,17 +375,6 @@ struct AuditBudget {
 }
 
 impl AuditBudget {
-    /// A budget with every line spent at `now`, for a launched program: a
-    /// parent that launches programs in a loop then gets at most one line
-    /// from each every `AUDIT_REFILL` milliseconds, however many it starts.
-    fn spent_at(now: u64) -> Self {
-        Self {
-            spent: MAX_AUDIT_LINES,
-            since: now,
-            lost: 0,
-        }
-    }
-
     /// Spends one line at `now` if the budget has one; otherwise counts it
     /// as lost.
     fn spend(&mut self, now: u64) -> bool {
@@ -825,10 +814,32 @@ impl System {
     /// Writes an audit line `event` that the calling process caused, within
     /// its budget (`Process::audit`).
     fn audit(&self, call: &mut Call<'_, impl UserAccess>, event: fmt::Arguments<'_>) {
-        match self.processes.get(&call.id) {
-            Some(process) => process.audit(call.id, call.user, event),
-            None => call.user.audit(event),
+        self.audit_for(call.id, call.user, event);
+    }
+
+    /// Writes an audit line about process `id` within the budget of the
+    /// first process of its line (`first_launcher`), which its launched
+    /// programs share, so that launching programs in a loop gains nothing.
+    fn audit_for(&self, id: u32, user: &mut impl UserAccess, event: fmt::Arguments<'_>) {
+        match self.processes.get(&self.first_launcher(id)) {
+            Some(process) => process.audit(id, user, event),
+            None => user.audit(event),
         }
+    }
+
+    /// The process that started the line `id` belongs to: `id` itself when
+    /// the base created it, otherwise the first launcher up the chain of
+    /// parents still running. A parent counts only while its serial is the
+    /// one recorded at launch, and serials only grow, so the walk ends.
+    fn first_launcher(&self, id: u32) -> u32 {
+        let mut current = id;
+        while let Some(&(parent, serial)) = self.launched.get(&current).map(|run| &run.parent) {
+            if self.processes.get(&parent).map(|process| process.serial) != Some(serial) {
+                break;
+            }
+            current = parent;
+        }
+        current
     }
 
     /// Writes `len` bytes at `address` to the console, or with an `offset`
@@ -884,6 +895,7 @@ impl System {
 
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
+        let mut expired_counts = Vec::new();
         for (&id, process) in &mut self.processes {
             let revoked = process
                 .mapped
@@ -891,12 +903,7 @@ impl System {
             process.revoked.extend(revoked);
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
-                let count = objects.len();
-                process.audit(
-                    id,
-                    call.user,
-                    format_args!("process {id} handles expired: {count}"),
-                );
+                expired_counts.push((id, objects.len()));
             }
             if (!objects.is_empty() || !process.revoked.is_empty())
                 && self.waiting.remove(&id).is_some()
@@ -904,6 +911,13 @@ impl System {
                 self.wakes.push(id);
             }
             expired.extend(objects);
+        }
+        for (id, count) in expired_counts {
+            self.audit_for(
+                id,
+                call.user,
+                format_args!("process {id} handles expired: {count}"),
+            );
         }
         let inboxes = self
             .channels
