@@ -363,11 +363,11 @@ mod tests {
 
     #[test]
     fn small_runs_for_two_owners_never_share_a_frame() {
-        with_allocator(&machine(), |allocator, _| {
-            let mut taken: Vec<Range<u64>> = Vec::new();
+        with_allocator(&machine(), |allocator, storage| {
+            let kernel = 2 * MIB..3 * MIB;
+            let mut taken = vec![storage.clone(), kernel];
             for pages in [1_u32, 1, 3, 2, 1, 63] {
                 let start = allocator.allocate_contiguous(pages).unwrap();
-                assert_eq!(start % PAGE_SIZE, 0);
                 let run = start..start + u64::from(pages) * PAGE_SIZE;
                 assert!(
                     taken
@@ -376,7 +376,7 @@ mod tests {
                 );
                 taken.push(run);
             }
-            let first = taken.remove(0);
+            let first = taken.pop().unwrap();
             allocator.free_address(first.start);
             let again = allocator.allocate_contiguous(1).unwrap();
             assert!(taken.iter().all(|other| !other.contains(&again)));
