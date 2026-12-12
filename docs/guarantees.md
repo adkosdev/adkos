@@ -455,6 +455,13 @@ the shared check once instead of every scenario.
   encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
   `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
+  For every message without text or lists of more than 4 items, Kani
+  proves the same for any body of up to 32 bytes with up to two handles,
+  at any level; the others are left to the fuzzer, as UTF-8 validation and
+  long lists are too large for CBMC:
+  `libs/protocols/src/block.rs::read_request`,
+  `libs/protocols/src/socket.rs::listen_response`,
+  `xtask/src/idl/tests.rs::every_message_without_text_or_long_lists_gets_a_kani_proof`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

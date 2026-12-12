@@ -506,3 +506,26 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn status_request() {
+        wire::decodes_back!(StatusRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn status_response() {
+        wire::decodes_back!(StatusResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changed_event() {
+        wire::decodes_back!(ChangedEvent, 32);
+    }
+}

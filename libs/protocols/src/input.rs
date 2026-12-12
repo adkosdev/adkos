@@ -176,3 +176,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn key_event() {
+        wire::decodes_back!(KeyEvent, 32);
+    }
+}

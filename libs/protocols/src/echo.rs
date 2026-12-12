@@ -308,3 +308,20 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn ping_request() {
+        wire::decodes_back!(PingRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn ping_response() {
+        wire::decodes_back!(PingResponse, 32);
+    }
+}

@@ -923,3 +923,38 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identify_request() {
+        wire::decodes_back!(IdentifyRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn protocols_request() {
+        wire::decodes_back!(ProtocolsRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_response() {
+        wire::decodes_back!(OpenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn present_event() {
+        wire::decodes_back!(PresentEvent, 32);
+    }
+}
