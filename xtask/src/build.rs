@@ -42,12 +42,41 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 20] = [
-    "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest", "install",
+/// Why a program is in the boot archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A driver or service of the base.
+    Service,
+    /// Run by the kernel on every boot to prove that user mode is isolated.
+    BootCheck,
+    /// Run only in test mode, which ships so that any machine can be checked.
+    TestMode,
+    /// Run only by the boot scenarios, and left out of an image that ships.
+    Scenario,
+}
+
+const USER_PROGRAMS: [(&str, Purpose); 20] = [
+    ("hello", Purpose::BootCheck),
+    ("fault", Purpose::BootCheck),
+    ("ping", Purpose::BootCheck),
+    ("pong", Purpose::BootCheck),
+    ("display", Purpose::Service),
+    ("input", Purpose::Service),
+    ("shell", Purpose::Service),
+    ("block", Purpose::Service),
+    ("nvme", Purpose::Service),
+    ("ahci", Purpose::Service),
+    ("files", Purpose::Service),
+    ("net", Purpose::Service),
+    ("xhci", Purpose::Service),
+    ("users", Purpose::Service),
+    ("install", Purpose::Service),
+    ("stress", Purpose::TestMode),
+    ("selftest", Purpose::TestMode),
+    ("echo", Purpose::Scenario),
+    ("shout", Purpose::Scenario),
+    ("fetch", Purpose::Scenario),
 ];
-/// Programs only the boot scenarios run, left out of an image that ships.
-const SCENARIO_PROGRAMS: [&str; 2] = ["shout", "fetch"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\"";
 
@@ -409,16 +438,23 @@ fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
     }
     run(&mut command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
-    let programs = USER_PROGRAMS
-        .iter()
-        .filter(|name| scenarios || !SCENARIO_PROGRAMS.contains(name))
-        .map(|name| Ok((*name, fs::read(built.join(name))?)))
+    let programs = archived(scenarios)
+        .map(|name| Ok((name, fs::read(built.join(name))?)))
         .collect::<Result<Vec<_>>>()?;
     let files: Vec<(&str, &[u8])> = programs
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
     Ok(adkos_initrd::archive(&files))
+}
+
+/// The programs in the boot archive: every one for the boot scenarios, and
+/// all but theirs in an image that ships.
+fn archived(scenarios: bool) -> impl Iterator<Item = &'static str> {
+    USER_PROGRAMS
+        .into_iter()
+        .filter(move |(_, purpose)| scenarios || *purpose != Purpose::Scenario)
+        .map(|(name, _)| name)
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or
@@ -451,4 +487,22 @@ pub fn install(source: &Path, destination: &Path) -> Result {
     }
     fs::copy(source, destination)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::archived;
+
+    #[test]
+    fn an_image_that_ships_holds_no_program_only_the_scenarios_run() {
+        let shipped: Vec<_> = archived(false).collect();
+        let tests = shipped
+            .iter()
+            .filter(|name| ["hello", "fault", "ping", "pong", "stress", "selftest"].contains(name));
+        assert_eq!(tests.count(), 6);
+        for name in ["echo", "shout", "fetch"] {
+            assert!(!shipped.contains(&name), "{name} ships");
+            assert!(archived(true).any(|archived| archived == name));
+        }
+    }
 }
