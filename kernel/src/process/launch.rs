@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
-    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, Message, Object, Owner, PROGRAM_DOMAIN,
-    Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
+    LAUNCH_SHARE, Launch, Launched, MAX_IMAGE, MAX_MESSAGE, MAX_PROCESSES, Message, Object, Owner,
+    PROGRAM_DOMAIN, Quota, RUNNABLE, Rights, Start, System, UNBOUNDED, UserAccess, store,
 };
 
 fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
@@ -119,7 +119,7 @@ impl System {
         moved: usize,
     ) -> Result<Quota, Error> {
         let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
-        let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let caller = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let remaining = caller.budget.saturating_sub(caller.used);
         let spare = caller
             .handles
@@ -157,7 +157,7 @@ impl System {
         let arguments = Self::arguments(call, options.arguments)?;
         let limit = self
             .processes
-            .get(&call.id)
+            .get(call.id)
             .map_or(0, |caller| caller.handles.limit() as u64);
         if options.handles.1 >= limit {
             return Err(Error::BadAddress);
@@ -174,13 +174,14 @@ impl System {
             arguments: u32::try_from(options.arguments.1).map_err(|_| Error::BadAddress)?,
         };
         let quota = self.lendable(call, options.quota, moved.len())?;
-        let id = (FIRST_LAUNCHED..u32::MAX)
-            .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
+        let id = (FIRST_LAUNCHED..MAX_PROCESSES)
+            .find(|id| !self.processes.contains_key(*id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
-        self.create(id, quota);
-        let (Some(mut caller), Some(mut child)) =
-            (self.processes.remove(&call.id), self.processes.remove(&id))
-        else {
+        if !self.create(id, quota) {
+            return Err(Error::NoMemory);
+        }
+        let Some((caller, child)) = self.processes.pair_mut(call.id, id) else {
+            self.processes.remove(id);
             return Err(Error::BadHandle);
         };
         for &handle in &moved {
@@ -206,8 +207,6 @@ impl System {
         caller.messages = caller.messages.saturating_sub(lent.messages);
         caller.programs = caller.programs.saturating_sub(lent.programs);
         let owner = (call.id, caller.serial);
-        self.processes.insert(call.id, caller);
-        self.processes.insert(id, child);
         let [parent, channel] = self.channel();
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
@@ -258,16 +257,12 @@ impl System {
         for handle in granted.into_iter().flatten() {
             let _ = self.close(call, handle);
         }
-        if let (Some(mut caller), Some(mut child)) =
-            (self.processes.remove(&call.id), self.processes.remove(&id))
-        {
+        if let Some((caller, child)) = self.processes.pair_mut(call.id, id) {
             for (slot, &handle) in moved.iter().enumerate() {
                 if let Some(taken) = child.handles.take(slot as u64) {
                     caller.handles.place(handle, taken);
                 }
             }
-            self.processes.insert(call.id, caller);
-            self.processes.insert(id, child);
         }
         self.finish(id, crate::UserRun::default());
     }
@@ -323,7 +318,7 @@ impl System {
     pub(super) fn repay(&mut self, (id, serial): Owner, lent: Quota) {
         let Some(process) = self
             .processes
-            .get_mut(&id)
+            .get_mut(id)
             .filter(|process| process.serial == serial)
         else {
             return;
@@ -341,7 +336,7 @@ impl System {
     /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
     pub(super) fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
         let mut kept = Quota::default();
-        let Some(serial) = self.processes.get(&id).map(|process| process.serial) else {
+        let Some(serial) = self.processes.get(id).map(|process| process.serial) else {
             return kept;
         };
         let child = Some((id, serial));

@@ -30,7 +30,7 @@ impl System {
         handle: u64,
     ) -> Result<u64, Error> {
         self.check(call, handle, Rights::NONE, "close")?;
-        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let process = self.processes.get_mut(call.id).ok_or(Error::BadHandle)?;
         let object = process.handles.close(handle)?;
         self.release(object);
         Ok(0)
@@ -45,7 +45,7 @@ impl System {
     ) -> Result<Handle, Error> {
         self.check(call, handle, needed, operation)?;
         self.processes
-            .get_mut(&call.id)
+            .get_mut(call.id)
             .and_then(|process| process.handles.take(handle))
             .ok_or(Error::BadHandle)
     }
@@ -66,7 +66,7 @@ impl System {
         if channel.peer_closed(end) {
             return Err(Error::PeerClosed);
         }
-        let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let sender = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let owner = (call.id, sender.serial);
         if transfer == handle {
             return Err(Error::AccessDenied);
@@ -93,7 +93,7 @@ impl System {
                 sender: Some(owner),
             });
         }
-        if let Some(sender) = self.processes.get_mut(&call.id) {
+        if let Some(sender) = self.processes.get_mut(call.id) {
             sender.messages = sender.messages.saturating_sub(1);
         }
         self.notify(Object::Channel { id, end: peer(end) });
@@ -109,7 +109,7 @@ impl System {
     ) -> Result<Option<u64>, Error> {
         let limit = self
             .processes
-            .get(&call.id)
+            .get(call.id)
             .map_or(0, |process| process.handles.limit());
         let count = usize::try_from(count)
             .ok()
@@ -151,7 +151,7 @@ impl System {
         self.waiting.insert(call.id, objects);
         if self
             .processes
-            .get(&call.id)
+            .get(call.id)
             .is_some_and(|process| !process.revoked.is_empty())
             && !self.wakes.contains(&call.id)
         {
@@ -207,7 +207,7 @@ impl System {
                 {
                     return Err(Error::BadAddress);
                 }
-                if let Some(process) = self.processes.get_mut(&call.id) {
+                if let Some(process) = self.processes.get_mut(call.id) {
                     process.seen.insert(serial, level);
                 }
                 return Ok(8);
@@ -247,7 +247,7 @@ impl System {
         if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
-        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let process = self.processes.get(call.id).ok_or(Error::BadHandle)?;
         let slot = match message.handle {
             Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
             None => None,
@@ -262,7 +262,7 @@ impl System {
             .channel_at_mut(id)
             .and_then(|channel| channel.inbox_mut(end).pop_front())
             .ok_or(Error::WouldBlock)?;
-        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
+        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(call.id)) {
             process.handles.insert(handle);
         }
         self.repay_message(&message);
