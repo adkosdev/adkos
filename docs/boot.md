@@ -71,7 +71,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the PIT, rejects implausible results and starts it at 100 Hz. It then starts
+   the PIT, rejects implausible results and starts it at 100 Hz. In the same
+   window it measures the rate of the time-stamp counter, reading it on both
+   sides of each reading of the reference and keeping the closest of 16 tries,
+   so that a pause there does not skew it; the system clock counts with it. On
+   bare metal, a CPU that does not say its counter is invariant gets the
+   warning `adkos: clock may drift`. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
 
@@ -956,7 +961,9 @@ kernel stack of the next thread on every switch.
   blocks take whole page runs, first fit and split, which are reused once
   freed. Every program can use `alloc` (`Vec`, `Box`).
 - **Clock and entropy.** Two calls need no handle. `clock` returns the
-  milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
+  milliseconds since the timer started, from the time-stamp counter, so
+  time a CPU does not run (a hypervisor running another machine, say) still
+  counts. `entropy` fills 1
   to 256 bytes from ChaCha20 in the kernel (the `chacha20` crate, checked
   against RFC 8439, `kernel/src/random.rs`). No single source is trusted: each call
   hashes up to four words from `RDSEED` and four from `RDRAND`, stopping at
@@ -1050,8 +1057,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
-  then times drawing in milliseconds of the system clock, which counts
-  10 ms timer ticks, so a time reads as a multiple of 10: the paint
+  then times drawing in milliseconds of the system clock: the paint
   above, every cell of the empty grid drawn once, and the grid scrolled 16
   times, all in the background color so nothing shows, and logs `display
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.

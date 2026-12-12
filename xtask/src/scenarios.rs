@@ -1689,7 +1689,9 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
 }
 
 /// Three wrong passwords for ana are refused, the fourth must wait, and the
-/// wait is over a second and a half later.
+/// wait is over a second and a half later, even when the host ran other work
+/// instead of the machine for most of it: the machine's clock counts real
+/// time, not the timer interrupts it got.
 fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
     for line in [
@@ -1700,7 +1702,8 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
-    thread::sleep(Duration::from_millis(1500));
+    session.freeze(Duration::from_millis(1200))?;
+    thread::sleep(Duration::from_millis(300));
     Ok(())
 }
 
