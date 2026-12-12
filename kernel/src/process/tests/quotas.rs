@@ -6,10 +6,15 @@
 use super::*;
 
 #[test]
-fn allocations_far_over_the_largest_are_refused_whatever_the_free_memory() {
+fn allocations_over_the_largest_are_refused_whatever_the_free_memory() {
     let (mut system, mut user) = connected();
     user.free_kib = Some(u64::MAX);
-    for pages in [MAX_ALLOCATION_PAGES * 10, u64::from(u32::MAX), u64::MAX] {
+    for pages in [
+        MAX_ALLOCATION_PAGES + 1,
+        MAX_ALLOCATION_PAGES * 10,
+        u64::from(u32::MAX),
+        u64::MAX,
+    ] {
         assert_eq!(
             call(&mut system, &mut user, A, call::ALLOCATE, [pages, 0, 0, 0]),
             Error::BadAddress.code(),
@@ -40,10 +45,15 @@ fn allocations_far_over_the_largest_are_refused_whatever_the_free_memory() {
 }
 
 #[test]
-fn shared_memory_far_over_the_largest_is_refused_whatever_the_free_memory() {
+fn shared_memory_over_the_largest_is_refused_whatever_the_free_memory() {
     let (mut system, mut user) = connected();
     user.free_kib = Some(u64::MAX);
-    for pages in [MAX_SHARED_PAGES * 10, u64::from(u32::MAX), u64::MAX] {
+    for pages in [
+        MAX_SHARED_PAGES + 1,
+        MAX_SHARED_PAGES * 10,
+        u64::from(u32::MAX),
+        u64::MAX,
+    ] {
         assert_eq!(
             call(&mut system, &mut user, A, call::SHARE, [pages, 0, 0, 0]),
             Error::BadAddress.code(),
@@ -61,10 +71,15 @@ fn shared_memory_far_over_the_largest_is_refused_whatever_the_free_memory() {
 }
 
 #[test]
-fn dma_buffers_far_over_the_largest_are_refused() {
+fn dma_buffers_over_the_largest_are_refused() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
-    for pages in [MAX_DMA_PAGES * 10, u64::from(u32::MAX), u64::MAX] {
+    for pages in [
+        MAX_DMA_PAGES + 1,
+        MAX_DMA_PAGES * 10,
+        u64::from(u32::MAX),
+        u64::MAX,
+    ] {
         assert_eq!(
             call(
                 &mut system,
