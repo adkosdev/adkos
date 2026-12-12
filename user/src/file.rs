@@ -1,6 +1,6 @@
 //! Calls to a file service over the `file` protocol, at its first level.
 
-pub use adkos_proto::file::*;
+pub use adkos_protocols::file::*;
 use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 
 use super::protocol;

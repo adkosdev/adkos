@@ -1701,7 +1701,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
 
 fn event(bytes: &[u8]) -> Event<'_> {
     let (header, body) = adkos_wire::Header::decode(bytes).unwrap();
-    Event::decode(&header, body, &[], adkos_proto::process::SINCE).unwrap()
+    Event::decode(&header, body, &[], adkos_protocols::process::SINCE).unwrap()
 }
 
 fn killed(code: u64, fault: &str) -> Event<'_> {
@@ -2560,7 +2560,7 @@ fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Lau
 #[test]
 fn arguments_are_text_that_fills_at_most_one_message() {
     let (mut system, mut user, launcher) = launcher();
-    let len = adkos_proto::process::MAX_ARGUMENTS as u64;
+    let len = adkos_protocols::process::MAX_ARGUMENTS as u64;
     let options = |len| Launch {
         arguments: (0x2600, len),
         ..Launch::default()

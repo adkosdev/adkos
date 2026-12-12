@@ -179,10 +179,10 @@ cargo xtask test    # host unit tests, then boot scenarios in QEMU
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm and its `swtpm_setup` the TPM scenarios are skipped, and before QEMU 7.1 the AMD-Vi DMA
-scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
-makes a missing or old tool fail instead. Scenarios that need a CPU feature the host
-lacks are still skipped. Run
+swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
+scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
+(where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
+the run instead. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
 (Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
@@ -216,7 +216,7 @@ boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
 user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, proto, serve, ...)
+libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
@@ -235,6 +235,10 @@ redistribute adkos, in open or closed products, as long as they keep the
 licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
 who make the project possible, and mark the files they change. The licence
 grants no rights to the name "adkos" (section 6).
+
+The crates for developers, `adkos-abi`, `adkos-wire` and `adkos-protocols`, are
+under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
+is usual for Rust crates, so programs built on them can take either licence.
 
 The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,
 under the SIL Open Font License 1.1

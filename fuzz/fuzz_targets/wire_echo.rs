@@ -2,7 +2,7 @@
 //! whatever decodes must encode back to exactly the same bytes and handles.
 #![no_main]
 
-use adkos_proto::echo::Request;
+use adkos_protocols::echo::Request;
 use adkos_wire::{Header, MAX_MESSAGE};
 use libfuzzer_sys::fuzz_target;
 

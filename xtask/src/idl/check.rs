@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant};
 use super::rust::camel;
-use super::{Error, MAX_BODY, TEST_IDS};
+use super::{Error, MAX_BODY, MAX_HANDLES, TEST_IDS};
 
 /// What a declared type is, as the generator needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub struct Shape {
     pub borrows: bool,
     /// The most bytes it encodes to.
     pub max: u64,
+    /// The most handles it holds.
+    pub handles: u64,
 }
 
 /// Constants and declared types of one protocol, in declaration order.
@@ -35,32 +37,37 @@ impl Context {
             Type::Scalar(scalar) => Shape {
                 borrows: false,
                 max: scalar.size(),
+                handles: 0,
             },
             Type::Handle => Shape {
                 borrows: false,
                 max: 4,
+                handles: 1,
             },
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
                 max: self.size(size).saturating_add(4),
+                handles: 0,
             },
             Type::List(item, size) => {
                 let item = self.shape(item);
                 Shape {
                     borrows: item.borrows,
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
+                    handles: item.handles.saturating_mul(self.size(size)),
                 }
             }
             Type::Optional(inner) => {
                 let inner = self.shape(inner);
                 Shape {
-                    borrows: inner.borrows,
                     max: inner.max.saturating_add(1),
+                    ..inner
                 }
             }
             Type::Named(name) => self.types.get(name).copied().unwrap_or(Shape {
                 borrows: false,
                 max: 0,
+                handles: 0,
             }),
         }
     }
@@ -70,12 +77,14 @@ impl Context {
             Shape {
                 borrows: false,
                 max: 0,
+                handles: 0,
             },
             |shape, field| {
                 let field = self.shape(&field.ty);
                 Shape {
                     borrows: shape.borrows || field.borrows,
                     max: shape.max.saturating_add(field.max),
+                    handles: shape.handles.saturating_add(field.handles),
                 }
             },
         )
@@ -175,6 +184,7 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
                     Shape {
                         borrows: false,
                         max: base.size(),
+                        handles: 0,
                     },
                 );
             }
@@ -381,11 +391,18 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
         }
         level = field_level;
     }
-    if context.fields(fields).max > MAX_BODY {
-        let at = fields.first().map_or(protocol.at, |field| field.at);
+    let shape = context.fields(fields);
+    let at = fields.first().map_or(protocol.at, |field| field.at);
+    if shape.max > MAX_BODY {
         return Err(Error::at(
             at,
             format!("these fields can take more than {MAX_BODY} bytes"),
+        ));
+    }
+    if shape.handles > MAX_HANDLES {
+        return Err(Error::at(
+            at,
+            format!("these fields can hold more than {MAX_HANDLES} handles"),
         ));
     }
     Ok(())
@@ -495,6 +512,7 @@ fn union(
     let mut shape = Shape {
         borrows: false,
         max: 0,
+        handles: 0,
     };
     for variant in variants {
         name(
@@ -520,6 +538,7 @@ fn union(
         let inner = context.shape(&variant.ty);
         shape.borrows |= inner.borrows;
         shape.max = shape.max.max(inner.max);
+        shape.handles = shape.handles.max(inner.handles);
     }
     shape.max = shape.max.saturating_add(4);
     Ok(shape)

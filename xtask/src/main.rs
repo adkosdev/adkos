@@ -40,7 +40,7 @@ commands:
   scenarios  run the boot scenarios in QEMU, without the host unit tests
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
-  idl        generate libs/proto from the protocols in idl/; `idl --check`
+  idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
@@ -439,7 +439,7 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-proto",
+    "adkos-protocols",
     "adkos-report",
     "adkos-ring",
     "adkos-serve",
@@ -742,9 +742,12 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
         .collect())
 }
 
-/// Crates whose public API apps build against: the app library and the
-/// protocols generated from the IDL.
-const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-proto"];
+/// Crates whose public API apps build against, with their folders: the app
+/// library and the protocols generated from the IDL.
+const PUBLIC_API: [(&str, &str); 2] = [
+    ("adkos-user", "user"),
+    ("adkos-protocols", "libs/protocols"),
+];
 
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
@@ -762,15 +765,20 @@ fn semver(options: &[String]) -> Result {
         return Err(format!("no merge base of HEAD and {since}; fetch it first").into());
     }
     let base = String::from_utf8(base.stdout)?;
+    let base = base.trim();
     let mut check = build::cargo();
-    check.args([
-        "semver-checks",
-        "check-release",
-        "--baseline-rev",
-        base.trim(),
-    ]);
-    for package in PUBLIC_API {
-        check.args(["--package", package]);
+    check.args(["semver-checks", "check-release", "--baseline-rev", base]);
+    let mut compared = false;
+    for (package, folder) in PUBLIC_API {
+        if existed(base, package, folder)? {
+            check.args(["--package", package]);
+            compared = true;
+        } else {
+            println!("semver: {package} is new since {base}, nothing to compare");
+        }
+    }
+    if !compared {
+        return Ok(());
     }
     run(&mut check).map_err(|error| {
         format!(
@@ -778,6 +786,19 @@ fn semver(options: &[String]) -> Result {
         )
         .into()
     })
+}
+
+/// Whether `package` already had its name in `folder` at `base`: a crate that
+/// is new, or was renamed, has no earlier API to break.
+fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
+    let manifest = Command::new("git")
+        .args(["show", &format!("{base}:{folder}/Cargo.toml")])
+        .output()?;
+    let named = format!("name = \"{package}\"");
+    Ok(manifest.status.success()
+        && String::from_utf8_lossy(&manifest.stdout)
+            .lines()
+            .any(|line| line.trim() == named))
 }
 
 /// The property tests, with many more cases than the host tests run, and

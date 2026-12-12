@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-pub use adkos_proto::block::*;
+pub use adkos_protocols::block::*;
 use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
 
 use super::{
