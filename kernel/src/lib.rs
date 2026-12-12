@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod cores;
+pub mod lock;
 mod lock_times;
 mod memory;
 pub mod pci;

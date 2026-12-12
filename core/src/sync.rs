@@ -2,6 +2,8 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use adkos_kernel::lock::Lock;
+
 use crate::arch;
 
 pub struct SpinLock<T> {
@@ -80,5 +82,16 @@ impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
         arch::restore_interrupts(self.interrupts);
+    }
+}
+
+/// The kernel's records take this lock through its [`Lock`] trait.
+impl<T: Send> Lock<T> for SpinLock<T> {
+    fn new(value: T) -> Self {
+        Self::new(value)
+    }
+
+    fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        work(&mut self.lock())
     }
 }
