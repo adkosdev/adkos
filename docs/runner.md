@@ -14,7 +14,7 @@ the mitigations themselves are exercised only on runners that have them.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
 
@@ -26,10 +26,12 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios, and none when the
-pull request changes only Markdown files (`*.md`); lint and host tests are
-`ci-fast`'s. The scenarios under KASAN, coverage, Miri, Loom, timing, fuzzing
-and Kani run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
+On pull requests, `ci-full` runs only the boot scenarios and the short fuzz,
+and neither when the pull request changes only Markdown files (`*.md`); lint
+and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
+change that breaks one shows on its pull request; there it starts from an
+empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
+run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 25 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly

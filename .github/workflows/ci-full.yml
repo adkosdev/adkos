@@ -2,7 +2,8 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios, and none when they change only Markdown files; the
+# only the boot scenarios and the short fuzz, which also shows that every fuzz
+# target still builds, and neither when they change only Markdown files; the
 # merge queue tests every pull request in full on top of main before it
 # merges, with cargo mutants on the lines it changes, so main gets no run of
 # its own. The nightly schedule saves the
@@ -225,7 +226,8 @@ jobs:
         run: cargo xtask timing
 
   fuzz:
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -238,7 +240,8 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
           tools: cargo-fuzz
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
