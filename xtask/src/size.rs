@@ -73,11 +73,7 @@ fn code_lines(source: &str) -> usize {
         while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
             attributes += 1;
         }
-        if gated
-            && lines
-                .peek()
-                .is_some_and(|next| next.starts_with("mod ") && next.ends_with('{'))
-        {
+        if gated && lines.peek().is_some_and(|next| is_inline_module(next)) {
             skip_block(&mut lines);
             continue;
         }
@@ -87,6 +83,15 @@ fn code_lines(source: &str) -> usize {
         }
     }
     count
+}
+
+/// Whether `line` opens an inline module, private or public.
+fn is_inline_module(line: &str) -> bool {
+    let rest = line
+        .strip_prefix("pub(crate) ")
+        .or_else(|| line.strip_prefix("pub "))
+        .unwrap_or(line);
+    rest.starts_with("mod ") && rest.ends_with('{')
 }
 
 fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
@@ -130,6 +135,14 @@ mod tests {
     #[test]
     fn code_lines_keep_test_items_outside_the_test_module() {
         assert_eq!(code_lines("#[cfg(test)]\nmod tests;\nfn a() {}\n"), 3);
+        assert_eq!(
+            code_lines("#[cfg(test)]\npub mod host {\n    fn h() {}\n}\nfn a() {}\n"),
+            1
+        );
+        assert_eq!(
+            code_lines("#[cfg(test)]\npub(crate) mod host {\n}\nfn a() {}\n"),
+            1
+        );
         assert_eq!(code_lines("#[cfg(test)]\n#[inline]\nfn a() {}\n"), 3);
     }
 
