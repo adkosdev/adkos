@@ -9,6 +9,7 @@ examine_globs = [
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
     "libs/wire/src/lib.rs",
+    "kernel/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
 ]
@@ -43,6 +44,24 @@ exclude_re = [
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
     "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
     "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
+    # Program arguments pack fields below and above a bit that they never reach.
+    "^kernel/src/lib\\.rs:\\d+:22: replace \\| with \\^ in selftest_argument$",
+    "^kernel/src/lib\\.rs:\\d+:58: replace \\| with \\^ in selftest_argument$",
+    "^kernel/src/lib\\.rs:\\d+:20: replace \\| with \\^ in driver_argument$",
+    "^kernel/src/lib\\.rs:\\d+:12: replace \\| with \\^ in files_argument$",
+    # A boot outside test mode takes `stress` only with the `scenarios`
+    # feature, which the host tests are not built with.
+    "^kernel/src/lib\\.rs:\\d+:61: replace == with != in start$",
+    # The heap exercise fails only on an allocator that corrupts memory, and
+    # no host allocator grants the impossible allocation, so only the boot
+    # scenarios, where the kernel's own heap runs them, can tell these apart.
+    "^kernel/src/lib\\.rs:\\d+:8: delete ! in check_heap$",
+    "^kernel/src/lib\\.rs:\\d+:5: replace exercise_heap -> Result<\\(\\), HeapCheckError> with Ok\\(\\(\\)\\)$",
+    "^kernel/src/lib\\.rs:\\d+:(59|60): replace / with % in exercise_heap$",
+    "^kernel/src/lib\\.rs:\\d+:(9|17): replace && with \\|\\| in exercise_heap$",
+    # The frame check writes and reads back the same pattern, so any pattern
+    # that differs from frame to frame serves.
+    "^kernel/src/lib\\.rs:\\d+:21: replace \\^ with [&|] in fill$",
     # The completion ring fills after SLOTS entries, so done never passes SLOTS.
     "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System::submit$",
     # The free-id search then runs through four billion ids: a hang, not a

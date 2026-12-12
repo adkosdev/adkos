@@ -612,3 +612,99 @@ fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
     assert_eq!(pci::ecam_address(base, 0..=0xff, 0x0100, 0x102), None);
     assert_eq!(pci::ecam_address(u64::MAX, 0..=0xff, 0x0100, 0), None);
 }
+
+#[test]
+fn virtio_ports_that_only_touch_others_are_claimed() {
+    let disks = [function(0, 3, 0), function(0, 4, 0)];
+    let mut platform = config_space(&[
+        (disks[0], 0x10, 0x0000_c001, 0xffff_ffe1),
+        (disks[0], 0x04, 0, 0),
+        (disks[1], 0x10, 0x0000_c021, 0xffff_ffe1),
+        (disks[1], 0x04, 0, 0),
+    ]);
+    let functions = disks.map(|mut pci| {
+        (pci.vendor, pci.id) = (0x1af4, 0x1001);
+        pci
+    });
+    let mut taken = Vec::from([(0xc040, 0x20)]);
+    let claimed = crate::claim(&mut platform, &functions, (0x1001, 4), &mut taken);
+    let ports: Vec<_> = claimed.iter().map(|&(ports, _)| ports).collect();
+    assert_eq!(ports, [(0xc000, 0x20), (0xc020, 0x20)]);
+    assert_eq!(taken, [(0xc040, 0x20), (0xc000, 0x20), (0xc020, 0x20)]);
+}
+
+/// A function at 00:02.0 that decodes one page of memory at `memory` and 32
+/// ports at 0xc000.
+fn decoding(memory: u32) -> FakePlatform {
+    let other = function(0, 2, 0);
+    config_space(&[
+        (other, 0x00, 0xabcd_1234, 0),
+        (other, 0x04, 0x0003, 0),
+        (other, 0x08, 0x0200_0000, 0),
+        (other, 0x0c, 0, 0),
+        (other, 0x10, memory, 0xffff_f000),
+        (other, 0x14, 0x0000_c001, 0xffff_ffe1),
+        (other, 0x18, 0, 0),
+        (other, 0x1c, 0, 0),
+        (other, 0x20, 0, 0),
+        (other, 0x24, 0, 0),
+        (other, 0x30, 0, 0),
+    ])
+}
+
+#[test]
+fn only_a_page_another_function_decodes_as_memory_is_taken() {
+    let mut platform = decoding(0xfebd_0000);
+    let owner = function(0, 3, 0);
+    for (page, decoded) in [
+        (0xfebd_0000, true),
+        (0xfebc_f000, false),
+        (0xfebd_1000, false),
+        (0xfecd_0000, false),
+        (0xc000, false),
+    ] {
+        assert_eq!(
+            crate::decoded_by_another(&mut platform, &owner, page),
+            decoded,
+            "{page:#x}"
+        );
+    }
+    let itself = crate::pci::enumerate(&mut platform, true)[0];
+    assert!(
+        !crate::decoded_by_another(&mut platform, &itself, 0xfebd_0000),
+        "its own page"
+    );
+}
+
+#[test]
+fn a_message_table_is_owned_inside_its_registers_or_on_a_free_page_it_claims() {
+    let mut platform = decoding(0xfebd_0000);
+    let owner = function(0, 3, 0);
+    let registers = process::Object::Registers {
+        base: 0xfe00_0000,
+        size: 0x4000,
+    };
+    let mut claims = pci::Claims::new(&[], Vec::from([(0xfe00_4000, 0x1000)]));
+    let mut owns = |claims: &mut pci::Claims, table| {
+        crate::owns_table(&mut platform, claims, &owner, &registers, table)
+    };
+    assert!(
+        owns(&mut claims, 0xfe00_3ff0),
+        "the last entry of its registers"
+    );
+    assert!(
+        !owns(&mut claims, 0xfe00_4000),
+        "past them, a kernel register page"
+    );
+    assert!(!owns(&mut claims, 0xfe00_0008), "a misaligned entry");
+    assert!(
+        !owns(&mut claims, 0xfebd_0800),
+        "a page another function decodes"
+    );
+    assert!(
+        owns(&mut claims, 0xfeb0_0800),
+        "a free page, which it claims"
+    );
+    assert!(!claims.take(0xfeb0_0000, 0x1000), "the page it claimed");
+    assert!(claims.take(0xfeb0_1000, 0x1000), "the page after it");
+}

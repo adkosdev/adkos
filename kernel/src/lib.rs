@@ -905,7 +905,7 @@ fn start_drivers(
             system.supervise(id, device, restarts(id));
         }
     });
-    let driver = |id| driver_argument(interrupts.iter().filter(|e| e.0 == id).count(), mode);
+    let driver = |id| driver_argument(interrupts_of(&interrupts, id), mode);
     let mut arguments = Vec::from([
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
@@ -1322,7 +1322,7 @@ fn usb_controllers(
 
 /// Each `xhci` gets its [`driver_argument`].
 fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32, u64)> {
-    let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count();
+    let count = |id| interrupts_of(interrupts, id);
     usb.iter()
         .map(|&id| (id, driver_argument(count(id), mode)))
         .collect()
@@ -1334,6 +1334,12 @@ fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32
 fn selftest_argument(reports: usize, tpm: Option<tpm::Tpm>) -> u64 {
     let tpm = tpm.map_or(0, |tpm| tpm.argument());
     u64::from(SHELL) | (reports as u64) << REPORTS_COUNT | tpm << SELFTEST_TPM
+}
+
+/// How many of `interrupts`, pairs of a process and its interrupt, are
+/// process `id`'s.
+fn interrupts_of(interrupts: &[(u32, u32)], id: u32) -> usize {
+    interrupts.iter().filter(|entry| entry.0 == id).count()
 }
 
 /// The argument of `xhci`, `net` and `display`: their interrupt count, with
@@ -1442,10 +1448,10 @@ fn launch(
     interrupts: &[(u32, u32)],
 ) -> Result<(), UserCheckError> {
     for (&(id, _), image) in drivers.iter().zip(images) {
-        let argument = arguments.iter().find(|entry| entry.0 == id).map_or_else(
-            || interrupts.iter().filter(|entry| entry.0 == id).count() as u64,
-            |entry| entry.1,
-        );
+        let argument = arguments
+            .iter()
+            .find(|entry| entry.0 == id)
+            .map_or_else(|| interrupts_of(interrupts, id) as u64, |entry| entry.1);
         if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
         }
@@ -1536,35 +1542,43 @@ fn check_user(
     let _ = writeln!(platform);
     let images = images(initrd, &PROCESSES)?;
     let free = platform.free_frames() as u64;
-    platform.system(&mut |system| {
-        let [left, right] = system.channel();
-        let both = process::Rights::READ.with(process::Rights::WRITE);
-        let ids = PROCESSES.map(|(id, ..)| id);
-        for id in ids {
-            system.create(id, service(free, &ids, id));
-            system.watch(id);
-            if id != PONG {
-                system.grant(id, process::Object::Console, process::Rights::ALL);
-            }
-        }
-        system.grant(PING, left, both);
-        system.grant(PONG, right, both);
-        system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
-        system.set_testing(true);
-    });
+    platform.system(&mut |system| prepare_user_check(system, free));
     let processes = PROCESSES.map(|(id, name, argument, expected)| {
         let argument = if id == PING { timed } else { argument };
         (id, name, argument, expected)
     });
     let runs = run_user(platform, &processes, images, timeout)?;
-    let distinct = runs.iter().enumerate().all(|(index, run)| {
+    distinct_layouts(&runs)
+        .then_some(runs.len())
+        .ok_or(UserCheckError::SameLayout)
+}
+
+/// Creates the processes of the user check: each with the console except
+/// `pong`, which answers `ping` on the other end of their channel.
+fn prepare_user_check(system: &mut process::System, free: u64) {
+    let [left, right] = system.channel();
+    let both = process::Rights::READ.with(process::Rights::WRITE);
+    let ids = PROCESSES.map(|(id, ..)| id);
+    for id in ids {
+        system.create(id, service(free, &ids, id));
+        system.watch(id);
+        if id != PONG {
+            system.grant(id, process::Object::Console, process::Rights::ALL);
+        }
+    }
+    system.grant(PING, left, both);
+    system.grant(PONG, right, both);
+    system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
+    system.set_testing(true);
+}
+
+/// Whether no two runs placed their code, or their stack, at one address.
+fn distinct_layouts(runs: &[UserRun]) -> bool {
+    runs.iter().enumerate().all(|(index, run)| {
         runs.iter()
             .skip(index.saturating_add(1))
             .all(|other| run.code != other.code && run.stack != other.stack)
-    });
-    distinct
-        .then_some(runs.len())
-        .ok_or(UserCheckError::SameLayout)
+    })
 }
 
 /// Runs the `stress` processes, which make system calls in a loop and check
@@ -1763,7 +1777,16 @@ mod tests {
         ticks: u64,
         frames: KeptFrames,
         growing_heap: bool,
+        /// When set, each look at the free frames finds one fewer.
+        frames_lost: Option<std::cell::Cell<usize>>,
         spawned: usize,
+        /// Work spawned since the last yield, which the next yield runs on
+        /// threads of its own and waits for, so a yield is one tick of work.
+        pending: Vec<(Work, usize)>,
+        /// The fewest pieces of work of one yield already started when one
+        /// of them finished.
+        fewest_started: Option<usize>,
+        lock_cycles: Option<LockCycles>,
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
@@ -1890,15 +1913,35 @@ mod tests {
         }
 
         fn spawn(&mut self, work: Work) -> bool {
-            let cpu = self.spawned;
+            self.pending.push((work, self.spawned % 3));
             self.spawned = self.spawned.saturating_add(1);
-            std::thread::spawn(move || work(cpu % 3));
             true
         }
 
         fn yield_now(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let started = std::sync::Arc::new(AtomicUsize::new(0));
+            let threads: Vec<_> = self
+                .pending
+                .drain(..)
+                .map(|(work, cpu)| {
+                    let started = std::sync::Arc::clone(&started);
+                    std::thread::spawn(move || {
+                        started.fetch_add(1, Ordering::AcqRel);
+                        work(cpu);
+                        started.load(Ordering::Acquire)
+                    })
+                })
+                .collect();
+            for thread in threads {
+                let seen = thread.join().unwrap();
+                self.fewest_started =
+                    Some(self.fewest_started.map_or(seen, |fewest| fewest.min(seen)));
+            }
+        }
+
+        fn take_lock_cycles(&mut self) -> Option<LockCycles> {
+            self.lock_cycles.take()
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {
@@ -1910,7 +1953,12 @@ mod tests {
         }
 
         fn free_frames(&self) -> usize {
-            self.frames.0.as_ref().unwrap().free_frames()
+            let lost = self.frames_lost.as_ref().map_or(0, |lost| {
+                lost.set(lost.get().saturating_add(1));
+                lost.get()
+            });
+            let free = self.frames.0.as_ref().unwrap().free_frames();
+            free.saturating_sub(lost)
         }
 
         fn heap_mapped(&self) -> usize {
@@ -2437,6 +2485,344 @@ mod tests {
     }
 
     #[test]
+    fn disk_drivers_serve_files_and_only_net_serves_echo_and_sockets() {
+        let mut system = process::System::new();
+        let (disks, others) = ([BLOCK, BLOCK + 1], [NET, ECHO, FILES]);
+        for id in disks.into_iter().chain(others) {
+            system.create(id, SERVICE);
+        }
+        let pci = process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class: 0,
+        };
+        let console = process::Object::Console;
+        let hardware = [
+            (NET, console, pci),
+            (disks[0], console, pci),
+            (disks[1], console, pci),
+        ];
+        grant_hardware(&mut system, &hardware, console, console, false);
+        let mut next = |id| system.grant(id, console, process::Rights::READ);
+        assert_eq!(next(NET), Some(5), "device, DMA, console, channel, sockets");
+        assert_eq!(next(disks[0]), Some(4), "device, DMA, console, channel");
+        assert_eq!(next(disks[1]), Some(4));
+        assert_eq!(next(ECHO), Some(1), "net's channel");
+        assert_eq!(next(FILES), Some(2), "a channel to each disk driver");
+    }
+
+    #[test]
+    fn drivers_take_virtio_disks_and_networks_nvme_and_ahci_but_not_others() {
+        let mut platform = FakePlatform::new();
+        let pci = |vendor, id, class| process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor,
+            id,
+            class,
+        };
+        for (function, driven) in [
+            (pci(VIRTIO, VIRTIO_BLOCK, 0x0100), true),
+            (pci(VIRTIO, VIRTIO_NET, 0x0200), true),
+            (pci(0x144d, 0xa808, NVME_CLASS), true),
+            (pci(0x8086, 0x2922, AHCI_CLASS), true),
+            (pci(VIRTIO, 0x1050, 0x0300), false),
+            (pci(0x8086, 0x1234, 0x0200), false),
+        ] {
+            assert_eq!(has_driver(&mut platform, &function), driven, "{function:?}");
+        }
+    }
+
+    #[test]
+    fn the_boot_keeps_its_release_machine_and_programs_for_programs_to_read() {
+        let mut platform = FakePlatform::new();
+        boot_with(&mut platform, "", Some(HARDWARE)).unwrap();
+        let (release, machine, programs) = platform.system.kept_boot();
+        assert_eq!(release, Some(adkos_bootinfo::Release { keys: 3, floor: 5 }));
+        assert!(machine.is_some());
+        assert_eq!(programs, initrd().len());
+    }
+
+    #[test]
+    fn only_the_selftest_option_asks_for_the_self_test() {
+        assert!(selftest("quiet selftest"));
+        assert!(!selftest("quiet selftests"));
+        assert!(!selftest(""));
+    }
+
+    /// A machine with a virtio network card at 00:03.0 on ports 0xc000.
+    fn with_network() -> FakePlatform {
+        let mut platform = FakePlatform::new();
+        let at = |offset: u32| 0x8000_1800 | offset;
+        for (offset, value, mask) in [
+            (0x00, 0x1000_1af4, 0),
+            (0x04, 0x0000_0001, 0),
+            (0x08, 0x0200_0000, 0),
+            (0x0c, 0, 0),
+            (0x10, 0x0000_c001, 0xffff_ffe1),
+        ] {
+            platform.config.insert(at(offset), value);
+            platform.masks.insert(at(offset), mask);
+        }
+        platform
+    }
+
+    /// Starts the drivers of `platform`, whose programs keep running, in
+    /// `mode` with the boot options `command_line`.
+    fn start_on(platform: &mut FakePlatform, command_line: &str, mode: Mode) {
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = [
+            "input", "shell", "selftest", "files", "users", "net", "echo",
+        ];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = bare_boot(command_line, keep(adkos_initrd::archive(&files)));
+        start_drivers(platform, &boot, mode).unwrap();
+    }
+
+    /// A boot with `command_line` and `initrd`, and nothing else known.
+    fn bare_boot<'a>(command_line: &'a str, initrd: &'static [u8]) -> Boot<'a> {
+        Boot {
+            memory: &MEMORY,
+            command_line,
+            initrd,
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        }
+    }
+
+    #[test]
+    fn threads_run_together_until_every_online_cpu_took_part() {
+        let mut platform = FakePlatform::new();
+        assert_eq!(check_threads(&mut platform, 3, 20), Ok(3));
+        assert_eq!(
+            platform.spawned, THREADS,
+            "one round reaches all three CPUs"
+        );
+        assert_eq!(
+            platform.fewest_started,
+            Some(THREADS),
+            "none finished before all started"
+        );
+        let mut platform = FakePlatform::new();
+        assert_eq!(
+            check_threads(&mut platform, 3, 0),
+            Ok(3),
+            "a round within the timeout"
+        );
+        let mut platform = FakePlatform::new();
+        assert_eq!(check_threads(&mut platform, 4, 3), Ok(3));
+        assert_eq!(
+            platform.spawned,
+            4 * THREADS,
+            "rounds until past the timeout"
+        );
+    }
+
+    #[test]
+    fn a_hung_program_gets_the_whole_timeout_and_no_more() {
+        let mut platform = FakePlatform::new();
+        platform.user_flaw = Some(UserFlaw::Hung);
+        let timeout = 10;
+        assert!(matches!(
+            check_user(&mut platform, initrd(), timeout, 0),
+            Err(UserCheckError::TimedOut(PONG))
+        ));
+        assert_eq!(platform.ticks, timeout + 1);
+    }
+
+    #[test]
+    fn the_user_check_waits_ten_seconds_of_ticks() {
+        let ticks = |flaw| {
+            let mut platform = FakePlatform::new();
+            platform.user_flaw = flaw;
+            boot(&mut platform, SELFTEST_OPTION).unwrap();
+            platform.ticks
+        };
+        let waited = ticks(Some(UserFlaw::Hung)) - ticks(None);
+        let deadline = u64::from(HARDWARE.timer_hz) * THREAD_CHECK_SECONDS;
+        assert!(waited > deadline, "{waited} ticks");
+    }
+
+    #[test]
+    fn the_boot_log_names_the_secure_boot_state() {
+        for (enabled, shown) in [(1, "on"), (0, "off"), (2, "unknown")] {
+            let mut platform = FakePlatform::new();
+            let boot = Boot {
+                secure_boot: Some(adkos_bootinfo::SecureBoot {
+                    enabled,
+                    setup_mode: 0,
+                }),
+                ..bare_boot("", initrd())
+            };
+            log_origin(&mut platform, &boot).unwrap();
+            let line = std::format!("adkos: secure-boot {shown}\n");
+            assert!(platform.console.ends_with(&line), "{enabled}");
+        }
+    }
+
+    #[test]
+    fn lock_cycles_are_logged_when_the_platform_times_them() {
+        let mut platform = FakePlatform::new();
+        log_lock_cycles(&mut platform, "stress").unwrap();
+        assert!(platform.console.is_empty());
+        platform.lock_cycles = Some(LockCycles::default());
+        log_lock_cycles(&mut platform, "stress").unwrap();
+        assert_eq!(
+            platform.console,
+            "adkos: lock cycles stress calls=0 wait=none hold=none\n"
+        );
+    }
+
+    #[test]
+    fn a_program_meets_its_expectation_only_with_the_exact_fault() {
+        let killed = |fault, code, address| UserRun {
+            code: 0x1000,
+            size: 0x2000,
+            outcome: Some(UserOutcome::Killed {
+                fault,
+                code,
+                address,
+            }),
+            ..UserRun::default()
+        };
+        let fault = Expected::Fault("page-fault", 5, Some(KERNEL_ADDRESS));
+        assert!(fault.matches(&killed("page-fault", 5, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("general-protection", 5, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("page-fault", 7, Some(KERNEL_ADDRESS))));
+        assert!(!fault.matches(&killed("page-fault", 5, None)));
+        let write = Expected::CodeWrite;
+        let user_write = PAGE_FAULT_USER_WRITE;
+        assert!(write.matches(&killed("page-fault", user_write, Some(0x1800))));
+        assert!(!write.matches(&killed("general-protection", user_write, Some(0x1800))));
+        assert!(!write.matches(&killed("page-fault", PAGE_FAULT_USER_READ, Some(0x1800))));
+        assert!(!write.matches(&killed("page-fault", user_write, Some(0x3000))));
+    }
+
+    #[test]
+    fn drivers_are_named_by_class_then_by_their_process() {
+        let pci = |class| process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class,
+        };
+        assert_eq!(driver(BLOCK, &pci(NVME_CLASS)), "nvme");
+        assert_eq!(driver(BLOCK, &pci(AHCI_CLASS)), "ahci");
+        assert_eq!(driver(NET, &pci(0x0200)), "net");
+        assert_eq!(driver(USB, &pci(0x0c03)), "xhci");
+        assert_eq!(driver(BLOCK, &pci(0x0100)), "block");
+    }
+
+    #[test]
+    fn test_mode_sets_its_bit_above_a_driver_interrupt_count() {
+        assert_eq!(driver_argument(3, Mode::SelfTest), 3 + 256);
+        assert_eq!(driver_argument(3, Mode::Normal), 3);
+    }
+
+    #[test]
+    fn users_gets_the_tpm_and_the_staging_channel_only_in_normal_mode() {
+        let tpm = tpm::Tpm {
+            control: 0xfd21_0510,
+            interface: tpm::Interface::AcpiStart,
+            buffers: None,
+        };
+        for (mode, handles, files) in [(Mode::Normal, 8, true), (Mode::Install, 3, false)] {
+            let mut system = process::System::new();
+            for id in [USERS, SHELL] {
+                system.create(id, SERVICE);
+            }
+            let ends = users(&mut system, Some(tpm), mode);
+            let next = system.grant(USERS, process::Object::Console, process::Rights::READ);
+            assert_eq!((next, ends.is_some()), (Some(handles), files), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn echo_runs_only_in_test_mode_when_asked_and_with_a_network_card() {
+        let echoes = |mut platform: FakePlatform, command_line, mode| {
+            start_on(&mut platform, command_line, mode);
+            platform.launched.iter().any(|entry| entry.0 == ECHO)
+        };
+        assert!(echoes(with_network(), "selftest echo", Mode::SelfTest));
+        assert!(!echoes(with_network(), "selftest", Mode::SelfTest));
+        assert!(!echoes(
+            FakePlatform::new(),
+            "selftest echo",
+            Mode::SelfTest
+        ));
+        if !cfg!(feature = "scenarios") {
+            assert!(!echoes(with_network(), "echo", Mode::Normal));
+        }
+    }
+
+    #[test]
+    fn a_driver_is_supervised_with_its_device_and_reads_blocked_dma_only_in_test_mode() {
+        let map = process::Rights::MAP;
+        for (mode, dma_rights) in [
+            (Mode::SelfTest, map.with(process::Rights::READ)),
+            (Mode::Normal, map),
+        ] {
+            let mut platform = with_network();
+            start_on(&mut platform, "", mode);
+            let device = platform.system.device(NET).map(|pci| (pci.device, pci.id));
+            assert_eq!(device, Some((3, VIRTIO_NET)));
+            let (dma, rights) = platform.system.handle(NET, 1).unwrap();
+            assert_eq!(dma, process::Object::Dma);
+            assert_eq!(rights, dma_rights, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_driver_counts_only_its_own_interrupts() {
+        let interrupts = [(NET, 40), (BLOCK, 41), (NET, 42), (USB, 43)];
+        assert_eq!(interrupts_of(&interrupts, NET), 2);
+        assert_eq!(interrupts_of(&interrupts, BLOCK), 1);
+        assert_eq!(interrupts_of(&interrupts, FILES), 0);
+    }
+
+    #[test]
+    fn every_checked_program_but_pong_gets_the_console_first() {
+        let mut system = process::System::new();
+        prepare_user_check(&mut system, 1 << 20);
+        let console = Some((process::Object::Console, process::Rights::ALL));
+        for id in PROCESSES.map(|(id, ..)| id) {
+            let first = system.handle(id, 0);
+            assert_eq!(first == console, id != PONG, "{id}");
+        }
+        assert!(system.handle(PING, 1).is_some(), "its end of the channel");
+        assert!(system.handle(PONG, 0).is_some(), "its end alone");
+        assert!(system.handle(PONG, 1).is_none());
+    }
+
+    #[test]
+    fn runs_differ_in_layout_only_when_code_and_stack_both_move() {
+        let run = |code, stack| UserRun {
+            code,
+            stack,
+            ..UserRun::default()
+        };
+        assert!(distinct_layouts(&[run(1, 1), run(2, 2), run(3, 3)]));
+        assert!(!distinct_layouts(&[run(1, 1), run(2, 2), run(3, 2)]));
+        assert!(!distinct_layouts(&[run(1, 1), run(1, 2)]));
+    }
+
+    #[test]
     fn user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts() {
         let check = |flaw| {
             let mut platform = FakePlatform::new();
@@ -2574,6 +2960,14 @@ mod tests {
                 before: 4096,
                 after: 8192
             })
+        );
+        let losing = FakePlatform {
+            frames_lost: Some(std::cell::Cell::new(0)),
+            ..FakePlatform::new()
+        };
+        assert_eq!(
+            check_heap(&losing),
+            Err(HeapCheckError::FailedAllocationKeptFrames)
         );
     }
 
