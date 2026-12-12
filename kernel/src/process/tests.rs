@@ -3702,3 +3702,23 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
     assert_eq!(unserved, Error::NotFound.code());
 }
+
+#[test]
+fn moving_events_appends_them_and_leaves_none_behind() {
+    let (mut system, mut user) = connected();
+    let _ = wait(&mut system, &mut user, A, &[1], FOREVER);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    let mut wakes = std::vec![7];
+    let mut freed = std::vec::Vec::new();
+    system.move_events(&mut wakes, &mut freed);
+    assert_eq!((wakes.as_slice(), freed.as_slice()), (&[7, A][..], &[][..]));
+    let mut again = std::vec::Vec::new();
+    system.move_events(&mut again, &mut freed);
+    assert!(again.is_empty());
+}
