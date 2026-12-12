@@ -52,6 +52,10 @@ commands:
              or has no test
   limits     fail if a limit of the base is missing from docs/limits.md, or a
              limit's tests do not exist, name it or reach a type's MAX
+  limits-long
+             the long tests far over each limit (`extreme_*`, ignored
+             elsewhere), in release; LIMITS_SCALE sets their length (10);
+             fails if none runs
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -81,8 +85,9 @@ commands:
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+  nightly    ten minutes of fuzzing per target, long property tests, the long
+             tests over each limit, sanitizers, the boot scenarios under
+             KASAN, then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -133,6 +138,7 @@ fn execute(args: &[String]) -> Result {
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("limits") => limits::check(&build::workspace()),
+        Some("limits-long") => limits_long(),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -163,11 +169,13 @@ fn execute(args: &[String]) -> Result {
         Some("nightly") => {
             let fuzzed = fuzz(600);
             let properties = long_properties();
+            let limits = limits_long();
             let sanitized = sanitize();
             let kasan = scenarios::run_all(Profile::Kasan);
             mutants()
                 .and(fuzzed)
                 .and(properties)
+                .and(limits)
                 .and(sanitized)
                 .and(kasan)
         }
@@ -832,6 +840,42 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", "256"))
 }
 
+/// The `#[ignore]`d `extreme_*` tests of every host package, which push
+/// each limit of `docs/limits.md` millions of times; `LIMITS_SCALE`
+/// multiplies their rounds, 10 unless set. Fails if none of them ran.
+fn limits_long() -> Result {
+    let scale = std::env::var("LIMITS_SCALE").unwrap_or_else(|_| "10".to_owned());
+    let output = build::cargo()
+        .args(["test", "--release"])
+        .args(
+            build::HOST_PACKAGES
+                .iter()
+                .flat_map(|package| ["--package", package]),
+        )
+        .args(["--", "--ignored", "extreme_"])
+        .env("LIMITS_SCALE", scale)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    if !output.status.success() {
+        return Err(format!("the long limit tests failed with {}", output.status).into());
+    }
+    if extreme_passed(&report) == 0 {
+        return Err("no `extreme_*` test ran".into());
+    }
+    Ok(())
+}
+
+/// How many `extreme_*` tests the libtest `report` shows as passed.
+fn extreme_passed(report: &str) -> usize {
+    report
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+        .filter(|line| line.contains("extreme_"))
+        .count()
+}
+
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
@@ -854,6 +898,17 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn only_passed_extreme_tests_count() {
+        let report = "running 2 tests\n\
+            test a::extreme_floods ... ok\n\
+            test a::extreme_sizes ... FAILED\n\
+            test a::floods ... ok\n\
+            test result: ok. 1 passed; 0 failed; 5 filtered out\n";
+        assert_eq!(extreme_passed(report), 1);
+        assert_eq!(extreme_passed("running 0 tests\n"), 0);
     }
 
     #[test]

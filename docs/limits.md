@@ -56,8 +56,8 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | Not tested yet |
-| Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | Not tested yet |
+| Messages one sender keeps queued in one direction of a channel | `kernel/src/process.rs::CHANNEL_DEPTH` | `kernel/src/process/tests/extreme.rs::a_channel_flooded_ten_times_over_its_depth_fails_cleanly_and_recovers`, `kernel/src/process/tests/extreme.rs::a_sender_with_an_unbounded_quota_still_queues_only_the_channel_depth`, `kernel/src/process/tests/extreme.rs::extreme_millions_of_floods_never_grow_a_channel` |
+| Bytes of one message, header included | `libs/abi/src/lib.rs::MAX_MESSAGE` | `kernel/src/process/tests/extreme.rs::messages_far_over_the_largest_are_refused_without_charge` |
 | Bytes of one message as the wire format encodes it | `libs/wire/src/lib.rs::MAX_MESSAGE` | Not tested yet |
 | Bytes of one message's body | `libs/wire/src/lib.rs::MAX_BODY` | Not tested yet |
 | Handles carried in one message | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet |

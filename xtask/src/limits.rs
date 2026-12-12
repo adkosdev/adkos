@@ -17,7 +17,7 @@ const NOT_LIMITS: &str = "## Not limits";
 const NOT_TESTED: &str = "Not tested yet";
 const ABSURD: &str = "::MAX";
 /// Limits listed without their extreme tests. Lower it as tests land.
-const UNTESTED: usize = 104;
+const UNTESTED: usize = 102;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
