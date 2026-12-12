@@ -1,0 +1,3 @@
+ls proc | where mem > 10M | sort cpu desc | first 2
+id=1 name=init cpu=2 mem=1048576
+id=7 name=web cpu=40 mem=52428800

@@ -459,6 +459,10 @@ the shared check once instead of every scenario.
   same from the canonical form the parser writes:
   `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
   `fuzz shell_line`.
+- The filters never panic, whatever records a service or a program hands
+  them, and keep only records they were given:
+  `libs/shell/src/records/tests.rs::sorting_records_of_mixed_kinds_never_panics`,
+  `fuzz shell_records`.
 
 ## Identity and sessions
 

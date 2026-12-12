@@ -1,0 +1,3 @@
+ls log | where time >= 2026-12-01 | pick n | count
+time=2026-11-30T23:59 n=a
+time=2026-12-01 n=b
