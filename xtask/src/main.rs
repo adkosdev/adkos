@@ -895,22 +895,27 @@ mod tests {
     }
 
     #[test]
-    fn hostile_bytes_reach_every_request_and_event_of_every_protocol() -> Result {
+    fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
         let target =
             std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
         let (_, call) = target
-            .split_once("requests_then_events!(")
+            .split_once("every_message!(")
             .ok_or("no list of messages")?;
         let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
         for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
-            for (index, kind) in ["Request", "Event"].iter().enumerate() {
-                let defined = [" ", "<"]
+            let kinds: [(&str, &[&str]); 3] = [
+                ("pub enum Request", &[" ", "<"]),
+                ("pub enum Event", &[" ", "<"]),
+                ("pub fn reply_again", &["("]),
+            ];
+            for (index, (kind, endings)) in kinds.iter().enumerate() {
+                let defined = endings
                     .iter()
-                    .any(|after| source.contains(&format!("pub enum {kind}{after}")));
+                    .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
                 assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
             }

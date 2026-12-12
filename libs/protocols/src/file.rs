@@ -1038,6 +1038,51 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
+        GET => {
+            wire::arbitrary::reply_again::<GetResponse>(header, body, handles, level, bytes, sent)
+        }
+        NEW => {
+            wire::arbitrary::reply_again::<NewResponse>(header, body, handles, level, bytes, sent)
+        }
+        NEW_DIRECTORY => wire::arbitrary::reply_again::<NewDirectoryResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SET => {
+            wire::arbitrary::reply_again::<SetResponse>(header, body, handles, level, bytes, sent)
+        }
+        REMOVE => wire::arbitrary::reply_again::<RemoveResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        RENAME => wire::arbitrary::reply_again::<RenameResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        MAP => {
+            wire::arbitrary::reply_again::<MapResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

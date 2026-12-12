@@ -552,6 +552,30 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        DISKS => {
+            wire::arbitrary::reply_again::<DisksResponse>(header, body, handles, level, bytes, sent)
+        }
+        INSTALL => wire::arbitrary::reply_again::<InstallResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

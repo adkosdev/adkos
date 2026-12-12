@@ -170,6 +170,7 @@ impl Writer<'_> {
         let events: Vec<&Method> = methods(protocol).filter(|method| method.event).collect();
         if !calls.is_empty() {
             self.dispatch("Request", "Request", &calls);
+            self.reply_again(&calls);
         }
         if !events.is_empty() {
             self.dispatch("Event", "Event", &events);
@@ -603,6 +604,39 @@ impl Writer<'_> {
             let _ = writeln!(self.out, "/// The response to [`{upper}`].");
             self.structure(&format!("{camel}Response"), reply);
         }
+    }
+
+    /// For fuzzing: decodes any bytes as the reply to the call the header
+    /// names and encodes what was decoded again, so the reply decoders meet
+    /// the same hostile bytes as the request decoders.
+    fn reply_again(&mut self, calls: &[&Method]) {
+        if !calls.iter().any(|method| method.reply.is_some()) {
+            return;
+        }
+        self.out.push_str(
+            "/// Decodes `body` as the reply to the call `header` names and encodes the\n\
+             /// value or error code again into `bytes` and `sent`; `None` when\n\
+             /// `body` is no such reply. Fuzz targets check that the second encoding\n\
+             /// is the first.\n\
+             #[cfg(feature = \"arbitrary\")]\n",
+        );
+        let _ = writeln!(
+            self.out,
+            "pub fn reply_again(header: &wire::Header, body: &[u8], handles: &[u64], level: u32, bytes: &mut [u8], sent: &mut [u64]) -> Option<Result<(usize, usize), wire::Error>> {{\n    match header.method {{"
+        );
+        for method in calls.iter().filter(|method| method.reply.is_some()) {
+            let guard = self
+                .later(method.since)
+                .map(|level| format!(" if level >= {level}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                self.out,
+                "        {}{guard} => wire::arbitrary::reply_again::<{}Response>(header, body, handles, level, bytes, sent),",
+                method.name.to_uppercase(),
+                camel(&method.name)
+            );
+        }
+        self.out.push_str("        _ => None,\n    }\n}\n\n");
     }
 
     /// `Request` or `Event`: one variant per method, decoded by ordinal.
