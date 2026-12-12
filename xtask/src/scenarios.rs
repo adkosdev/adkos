@@ -35,7 +35,11 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 40] = [
+    (
+        "gives_back_what_every_lifecycle_takes",
+        gives_back_what_every_lifecycle_takes,
+    ),
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -293,6 +297,15 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
+/// Rounds of [`gives_back_what_every_lifecycle_takes`]: twice the 64
+/// mappings a process may hold at once, the largest fixed limit a round
+/// reaches.
+const LIFECYCLE_ROUNDS: u32 = 128;
+/// The time each round adds to the session.
+const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
+/// The free memory the rounds may still take: less than a page for every
+/// 10 rounds, so a page kept by each round fails.
+const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64 * 4 / 10;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -2510,6 +2523,111 @@ fn physical_window(tlb: &str) -> Result<String> {
                 .then(|| format!("window={virtual_address:#x}"))
         })
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
+}
+
+/// Three program lifecycles repeated [`LIFECYCLE_ROUNDS`] times: `fetch`
+/// with its lane to `net` and a TCP connection, a file written and mapped
+/// into `shout`, and a directory made and removed. Afterwards `ls /proc`
+/// lists the same processes with the same handles as after the first round,
+/// and free memory is within [`LIFECYCLE_SLACK_KIB`] of it, so a handle,
+/// page or fixed table slot that a round keeps fails here. First in
+/// [`SCENARIOS`], as the longest.
+fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    let (dns_port, port) = serves_dns_and_hello()?;
+    session.type_serial(&format!("set /net/dns 10.0.2.2:{dns_port}\r"))?;
+    session.expect("process 9 says ok")?;
+    lives_once(&mut session, port)?;
+    let before = held(&mut session)?;
+    session.allow(LIFECYCLE_ROUND_TIME * LIFECYCLE_ROUNDS);
+    for round in 1..=LIFECYCLE_ROUNDS {
+        lives_once(&mut session, port).map_err(|error| format!("round {round}: {error}"))?;
+    }
+    let after = held(&mut session)?;
+    for bad in [
+        "panic",
+        "process 9 says error",
+        "process 9 says killed",
+        "fetch failed",
+    ] {
+        session.reject(bad)?;
+    }
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, after the first {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
+        return Err(format!(
+            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, after the first {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Starts a name server that knows `adkos.test` and a TCP server that
+/// answers `hello lifecycle` to each request, and returns their ports.
+fn serves_dns_and_hello() -> Result<(u16, u16)> {
+    let dns = UdpSocket::bind("127.0.0.1:0")?;
+    let dns_port = dns.local_addr()?.port();
+    thread::spawn(move || while answer_dns(&dns).is_ok() {});
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = stream.and_then(|mut stream| {
+                let mut asked = [0; b"fetch\n".len()];
+                stream.read_exact(&mut asked)?;
+                stream.write_all(b"hello lifecycle\n")
+            });
+        }
+    });
+    Ok((dns_port, port))
+}
+
+/// One round of [`gives_back_what_every_lifecycle_takes`].
+fn lives_once(session: &mut Session, port: u16) -> Result {
+    session.type_serial(&format!("run fetch {port} with /net\r"))?;
+    session.expect("says fetch got hello lifecycle")?;
+    session.expect("process 9 says exited code=0")?;
+    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("says shout mapped a copy of its file")?;
+    session.expect("process 9 says exited code=0")?;
+    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says ok")?;
+    Ok(())
+}
+
+/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// kernel's free memory in KiB.
+fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
+    session.type_serial("ls /proc\rget /sys/mem\r")?;
+    session.expect("process 9 says > ls /proc")?;
+    let mut processes = Vec::new();
+    loop {
+        let line = session.expect("process 9 says ")?;
+        if let Some(free) = line.split("name=mem free=").nth(1) {
+            let free = free
+                .trim()
+                .parse()
+                .map_err(|_| format!("unreadable memory line {line:?}"))?;
+            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
+                return Err(format!("ls /proc listed {processes:?}").into());
+            }
+            return Ok((processes, free));
+        }
+        if line.contains(" handles=") {
+            processes.push(line);
+        }
+    }
 }
 
 /// The first word of `line` that starts with `name`.

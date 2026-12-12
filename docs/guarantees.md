@@ -84,6 +84,12 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
+- A program that ends gives back what it took: after 128 rounds of a
+  network program with its lane to `net` and a TCP connection, a file
+  written and mapped into a program, and a directory made and removed, every
+  process left holds the handles it held after the first round, and the
+  kernel's free memory is within less than a page per 10 rounds of it:
+  `scenario gives_back_what_every_lifecycle_takes`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:
