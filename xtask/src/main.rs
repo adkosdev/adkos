@@ -9,6 +9,7 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod limits;
 mod power_cuts;
 mod qemu;
 mod report;
@@ -49,6 +50,9 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  limits     fail if a limit of the base is missing from docs/limits.md, or a
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -72,7 +76,7 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+  ci-fast    idl --check, size, guarantees, limits, lint, deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
@@ -129,6 +133,7 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("limits") => limits::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -175,6 +180,7 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    limits::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     lint()?;
     deny()?;

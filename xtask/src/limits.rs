@@ -1,0 +1,370 @@
+//! The table of limits in `docs/limits.md`, kept in step with the code and
+//! the tests. Every constant of the base whose name marks it as a limit is
+//! listed there, as a limit or as no limit at all. Each limit names the
+//! tests that drive it to the limit, ten times over it and to the largest
+//! value of its type or millions of times; each of those tests names the
+//! constant, and one of them a type's `MAX` or a count in millions. Limits without such tests yet are marked `Not tested yet`,
+//! and their count may only fall.
+
+use std::fs;
+use std::path::Path;
+
+use crate::{Result, guarantees};
+
+const TABLE: &str = "docs/limits.md";
+const SOURCES: [&str; 5] = ["kernel", "core", "libs", "user", "boot"];
+const NOT_LIMITS: &str = "## Not limits";
+const NOT_TESTED: &str = "Not tested yet";
+/// What an absurd value looks like in a test: a type's largest value, or
+/// a count in millions written with `_` separators.
+const ABSURD: [&str; 2] = ["::MAX", "_000_000"];
+/// Limits listed without their extreme tests. Lower it as tests land.
+const UNTESTED: usize = 95;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    constant: String,
+    tests: Option<Vec<String>>,
+}
+
+pub fn check(workspace: &Path) -> Result {
+    let table = fs::read_to_string(workspace.join(TABLE))?;
+    let (rows, not_limits) = parse(&table);
+    let mut problems = Vec::new();
+    for row in &rows {
+        problems.extend(row_problems(workspace, row));
+    }
+    let listed: Vec<&str> = rows
+        .iter()
+        .map(|row| row.constant.as_str())
+        .chain(not_limits.iter().map(String::as_str))
+        .collect();
+    for constant in limit_constants(workspace)? {
+        if !listed.contains(&constant.as_str()) {
+            problems.push(format!("`{constant}` is not listed"));
+        }
+    }
+    let untested = rows.iter().filter(|row| row.tests.is_none()).count();
+    if untested != UNTESTED {
+        problems.push(format!(
+            "{untested} limits are `{NOT_TESTED}`, not {UNTESTED}: set `UNTESTED` in xtask/src/limits.rs to {untested}, and only ever lower it"
+        ));
+    }
+    println!(
+        "limits: {} listed, {untested} without extreme tests",
+        rows.len()
+    );
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{TABLE} is out of step:\n  {}", problems.join("\n  ")).into())
+}
+
+/// The rows of the tables, and the constants listed as no limits.
+fn parse(table: &str) -> (Vec<Row>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut not_limits = Vec::new();
+    let mut in_not_limits = false;
+    for line in table.lines() {
+        if line.starts_with("## ") {
+            in_not_limits = line == NOT_LIMITS;
+        } else if in_not_limits && line.starts_with("- ") {
+            not_limits.extend(code_spans(line).into_iter().next().map(str::to_owned));
+        } else if let Some(row) = row(line) {
+            rows.push(row);
+        }
+    }
+    (rows, not_limits)
+}
+
+/// A table row: the limit, its constant as `path::NAME` in a code span,
+/// then its tests.
+fn row(line: &str) -> Option<Row> {
+    let cells: Vec<&str> = line.strip_prefix('|')?.split('|').map(str::trim).collect();
+    let [_, constant, tests, ..] = cells.as_slice() else {
+        return None;
+    };
+    let constant = code_spans(constant).into_iter().next()?.to_owned();
+    constant.contains("::").then_some(())?;
+    let tests = (!tests.starts_with(NOT_TESTED))
+        .then(|| code_spans(tests).into_iter().map(str::to_owned).collect());
+    Some(Row { constant, tests })
+}
+
+fn code_spans(text: &str) -> Vec<&str> {
+    text.split('`').skip(1).step_by(2).collect()
+}
+
+fn row_problems(workspace: &Path, row: &Row) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some((file, name)) = row.constant.split_once("::") else {
+        return problems;
+    };
+    let source = fs::read_to_string(workspace.join(file)).unwrap_or_default();
+    if !source
+        .lines()
+        .any(|line| declared_constant(line) == Some(name))
+    {
+        problems.push(format!("no such constant: `{}`", row.constant));
+    }
+    match &row.tests {
+        None => {}
+        Some(tests) if tests.is_empty() => problems.push(format!(
+            "`{}` names no test and is not `{NOT_TESTED}`",
+            row.constant
+        )),
+        Some(tests) => problems.extend(tests_problems(workspace, name, tests)),
+    }
+    problems
+}
+
+/// The tests must exist, each must name the limit, and one of them must
+/// reach an absurd value.
+fn tests_problems(workspace: &Path, name: &str, tests: &[String]) -> Vec<String> {
+    let mut problems: Vec<String> = Vec::new();
+    let mut absurd = false;
+    for test in tests {
+        if let Some(problem) = guarantees::test_problem(workspace, test) {
+            problems.push(problem);
+            continue;
+        }
+        let body = test_body(workspace, test).unwrap_or_default();
+        if !mentions(&body, name) {
+            problems.push(format!("`{test}` does not use `{name}`"));
+        }
+        absurd |= ABSURD.iter().any(|value| body.contains(value));
+    }
+    if !absurd {
+        problems.push(format!(
+            "no test of `{name}` reaches a type's `MAX` or millions"
+        ));
+    }
+    problems
+}
+
+/// The text of the function `test` names, from its `fn` line to the brace
+/// that closes it.
+fn test_body(workspace: &Path, test: &str) -> Option<String> {
+    let (file, function) = test.split_once("::")?;
+    let source = fs::read_to_string(workspace.join(file)).ok()?;
+    let lines: Vec<&str> = source.lines().collect();
+    let start = guarantees::definitions(&lines, function).next()?;
+    let mut depth = 0_i32;
+    let mut body = Vec::new();
+    for &line in &lines[start..] {
+        body.push(line);
+        depth += braces(line);
+        if depth <= 0 && line.contains('}') {
+            break;
+        }
+    }
+    Some(body.join("\n"))
+}
+
+fn braces(line: &str) -> i32 {
+    line.chars()
+        .map(|c| match c {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Whether `text` uses `name` as a whole identifier.
+fn mentions(text: &str, name: &str) -> bool {
+    let is_identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(is_identifier) && !after.is_some_and(is_identifier)
+    })
+}
+
+/// Every `path::NAME` of the base's non-test code whose name marks a limit.
+fn limit_constants(workspace: &Path) -> Result<Vec<String>> {
+    let mut constants = Vec::new();
+    for directory in SOURCES {
+        for file in rust_files(&workspace.join(directory))? {
+            let source = fs::read_to_string(&file)?;
+            let path = file
+                .strip_prefix(workspace)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            constants.extend(
+                non_test_lines(&source)
+                    .iter()
+                    .filter_map(|line| declared_constant(line))
+                    .filter(|name| is_limit_name(name))
+                    .map(|name| format!("{path}::{name}")),
+            );
+        }
+    }
+    Ok(constants)
+}
+
+/// The lines of `source` before its inline test module: a `mod … {` at
+/// column 0 whose attributes hold `#[cfg(test)]`.
+fn non_test_lines(source: &str) -> Vec<&str> {
+    let lines: Vec<&str> = source.lines().collect();
+    let end = (0..lines.len())
+        .find(|&index| {
+            let line = lines[index];
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.starts_with("mod ")
+                && line.ends_with('{')
+                && lines[..index]
+                    .iter()
+                    .rev()
+                    .take_while(|line| !line.is_empty() && !line.ends_with(['}', ';']))
+                    .any(|line| line.starts_with("#[cfg(test)]"))
+        })
+        .unwrap_or(lines.len());
+    lines[..end].to_vec()
+}
+
+/// The `.rs` files under `directory`, leaving out test files and folders.
+fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name == "tests" || name == "tests.rs" || name == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            files.extend(rust_files(&path)?);
+        } else if name.ends_with(".rs") {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// The name a line declares as a constant, if it declares one.
+fn declared_constant(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = match line.strip_prefix("pub") {
+        Some(rest) => rest.trim_start_matches(|c| c != ' ').trim_start(),
+        None => line,
+    };
+    let name = line.strip_prefix("const ")?.split(':').next()?.trim();
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+    .then_some(name)
+}
+
+/// Names that mark a limit: `MAX_*`, `*_MAX`, `*LIMIT*`, `*_DEPTH` and
+/// `*CAPACITY`.
+fn is_limit_name(name: &str) -> bool {
+    name.starts_with("MAX_")
+        || name.ends_with("_MAX")
+        || name.contains("LIMIT")
+        || name.ends_with("_DEPTH")
+        || name.ends_with("CAPACITY")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABLE_TEXT: &str = "\
+# Limits
+
+| Limit | Constant | Tests |
+| --- | --- | --- |
+| Messages in a channel | `kernel/src/a.rs::CHANNEL_DEPTH` | `kernel/src/a.rs::floods`, `kernel/src/a.rs::absurd` |
+| Handles | `libs/wire/src/lib.rs::MAX_HANDLES` | Not tested yet (limit only: `x`) |
+
+## Not limits
+
+- `core/src/gdt.rs::TABLE_LIMIT`: a descriptor table's size less one.
+";
+
+    #[test]
+    fn rows_hold_their_constant_and_tests() {
+        let (rows, not_limits) = parse(TABLE_TEXT);
+        assert_eq!(
+            rows,
+            [
+                Row {
+                    constant: "kernel/src/a.rs::CHANNEL_DEPTH".into(),
+                    tests: Some(vec![
+                        "kernel/src/a.rs::floods".into(),
+                        "kernel/src/a.rs::absurd".into()
+                    ]),
+                },
+                Row {
+                    constant: "libs/wire/src/lib.rs::MAX_HANDLES".into(),
+                    tests: None,
+                },
+            ]
+        );
+        assert_eq!(not_limits, ["core/src/gdt.rs::TABLE_LIMIT"]);
+    }
+
+    #[test]
+    fn constants_are_read_whatever_their_visibility() {
+        assert_eq!(declared_constant("const MAX_A: usize = 1;"), Some("MAX_A"));
+        assert_eq!(
+            declared_constant("    pub const MAX_B: u8 = 1;"),
+            Some("MAX_B")
+        );
+        assert_eq!(
+            declared_constant("pub(crate) const C_LIMIT: u64 = 2;"),
+            Some("C_LIMIT")
+        );
+        assert_eq!(declared_constant("let max = MAX_A;"), None);
+        assert_eq!(declared_constant("const fn max() {}"), None);
+    }
+
+    #[test]
+    fn limit_names_follow_the_convention() {
+        for name in [
+            "MAX_A",
+            "A_MAX",
+            "FLUSH_LIMIT",
+            "LIMIT",
+            "CHANNEL_DEPTH",
+            "READ_CAPACITY",
+        ] {
+            assert!(is_limit_name(name), "{name}");
+        }
+        for name in ["PAGE", "MAXIMUM", "DEPTHS", "SECTOR"] {
+            assert!(!is_limit_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn identifiers_match_whole() {
+        assert!(mentions("assert!(n <= MAX_A);", "MAX_A"));
+        assert!(mentions("wire::MAX_A + 1", "MAX_A"));
+        assert!(!mentions("MAX_AB", "MAX_A"));
+        assert!(!mentions("SOME_MAX_A", "MAX_A"));
+    }
+
+    #[test]
+    fn only_the_inline_test_module_is_left_out() {
+        let source = "#[cfg(test)]\nmod tests;\nconst MAX_A: u8 = 1;\n#[cfg(test)]\n#[expect(x)]\nmod tests {\n    const MAX_B: u8 = 1;\n}\n";
+        let constants: Vec<&str> = non_test_lines(source)
+            .into_iter()
+            .filter_map(declared_constant)
+            .collect();
+        assert_eq!(constants, ["MAX_A"]);
+    }
+
+    #[test]
+    fn a_body_runs_to_its_closing_brace() {
+        let directory = std::env::temp_dir().join(format!("limits-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let source =
+            "#[test]\nfn floods() {\n    if x { y(MAX_A) }\n}\n\nfn other() { u64::MAX }\n";
+        fs::write(directory.join("a.rs"), source).unwrap();
+        let body = test_body(&directory, "a.rs::floods").unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+        assert!(mentions(&body, "MAX_A"));
+        assert!(!ABSURD.iter().any(|value| body.contains(value)));
+    }
+}
