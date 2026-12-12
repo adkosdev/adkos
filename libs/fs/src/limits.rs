@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::vec::Vec;
 
+use super::journal::{JOURNAL_MAGIC, checksum};
 use super::{
-    BLOCK, DESCRIPTOR, DESCRIPTORS, Device, Error, Fs, JOURNAL_START, Kind, MAX_BLOCKS, MAX_FILE,
-    MAX_JOURNAL, MAX_NAME, MAX_TRANSACTION, journal::JOURNAL_MAGIC, superblock,
+    BITS, BLOCK, DESCRIPTOR, DESCRIPTORS, Device, Error, Fs, JOURNAL_START, Kind, MAX_BLOCKS,
+    MAX_FILE, MAX_JOURNAL, MAX_NAME, MAX_TRANSACTION, superblock,
 };
 
 /// A disk of any size that keeps only the blocks written to it; the rest
@@ -115,26 +116,17 @@ fn forged(blocks: u64, journal: u64, size: u64) -> Sparse {
 
 #[test]
 fn a_superblock_claiming_max_blocks_or_more_mounts_only_with_its_bounds() {
-    for blocks in [
-        MAX_BLOCKS,
-        MAX_BLOCKS + 1,
-        MAX_BLOCKS.saturating_mul(10),
-        u64::MAX,
-    ] {
+    let mut disk = forged(MAX_BLOCKS, MAX_JOURNAL, u64::MAX);
+    let table = |blocks: u64| JOURNAL_START + MAX_JOURNAL + blocks.div_ceil(BITS);
+    let root = disk.written[&table(VOLUME)];
+    disk.written.insert(table(MAX_BLOCKS), root);
+    assert_eq!(Fs::mount(&mut disk).map(|fs| fs.blocks()), Ok(MAX_BLOCKS));
+    still_works(&mut disk);
+    for blocks in [MAX_BLOCKS + 1, MAX_BLOCKS.saturating_mul(10), u64::MAX] {
         let mut disk = forged(blocks, MAX_JOURNAL, u64::MAX);
-        let before = disk.written.len();
-        match Fs::mount(&mut disk) {
-            Ok(mut fs) => {
-                assert_eq!(fs.blocks(), MAX_BLOCKS);
-                let _ = fs.lookup("/");
-            }
-            Err(error) => assert_eq!(error, Error::Corrupt, "{blocks}"),
-        }
-        assert!(
-            disk.written.len() <= before + 64,
-            "{blocks} wrote {}",
-            disk.written.len()
-        );
+        let before = disk.written.clone();
+        assert_eq!(Fs::mount(&mut disk).map(|_| ()), Err(Error::Corrupt));
+        assert!(disk.written == before, "{blocks}");
     }
     let mut short = forged(MAX_BLOCKS, MAX_JOURNAL, VOLUME);
     assert_eq!(Fs::mount(&mut short).map(|_| ()), Err(Error::Corrupt));
@@ -175,21 +167,46 @@ fn a_write_of_ten_transactions_is_split_and_survives_a_remount() {
     still_works(&mut disk);
 }
 
+/// A fresh volume whose journal holds a transaction of `count` blocks going
+/// home to the volume's last blocks, under a checksum that matches it for
+/// a count up to ten times `MAX_TRANSACTION`, so that only the count can
+/// stop its replay.
+fn journaled(count: usize) -> Sparse {
+    let mut disk = sparse(VOLUME);
+    Fs::format(&mut disk, VOLUME).unwrap();
+    let mut descriptor = [0; DESCRIPTOR];
+    descriptor[..8].copy_from_slice(&JOURNAL_MAGIC);
+    descriptor[16..20].copy_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
+    for (home, block) in descriptor[24..]
+        .as_chunks_mut()
+        .0
+        .iter_mut()
+        .zip((1..VOLUME).rev())
+    {
+        *home = block.to_le_bytes();
+    }
+    let slots: Vec<[u8; BLOCK]> = (JOURNAL_START + DESCRIPTORS..)
+        .take(count.min(10 * MAX_TRANSACTION))
+        .map(|slot| disk.written.get(&slot).copied().unwrap_or([0; BLOCK]))
+        .collect();
+    let sum = checksum(&descriptor, slots.iter());
+    descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
+    for (block, data) in (JOURNAL_START..).zip(descriptor.as_chunks::<BLOCK>().0) {
+        disk.written.insert(block, *data);
+    }
+    disk
+}
+
 #[test]
 fn a_journal_descriptor_past_max_transaction_is_never_replayed() {
+    let mut disk = journaled(MAX_TRANSACTION);
+    assert!(Fs::mount(&mut disk).unwrap().recovered());
+    still_works(&mut disk);
     for count in [MAX_TRANSACTION + 1, 10 * MAX_TRANSACTION, u32::MAX as usize] {
-        let mut disk = sparse(VOLUME);
-        Fs::format(&mut disk, VOLUME).unwrap();
-        let mut descriptor = [0; DESCRIPTOR];
-        descriptor[..8].copy_from_slice(&JOURNAL_MAGIC);
-        descriptor[16..20].copy_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
-        descriptor[24..].fill(0xff);
-        for (block, data) in (JOURNAL_START..).zip(descriptor.as_chunks::<BLOCK>().0) {
-            disk.written.insert(block, *data);
-        }
-        let fs = Fs::mount(&mut disk).unwrap();
-        assert!(!fs.recovered(), "{count}");
-        assert!(DESCRIPTORS >= (DESCRIPTOR / BLOCK) as u64);
+        let mut disk = journaled(count);
+        let before = disk.written.clone();
+        assert!(!Fs::mount(&mut disk).unwrap().recovered(), "{count}");
+        assert!(disk.written == before, "{count}");
         still_works(&mut disk);
     }
 }
