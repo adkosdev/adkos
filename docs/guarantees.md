@@ -450,6 +450,11 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- Whatever a hostile disk's partition table claims, a table copy the reader
+  keeps has both copies of its entries and both headers outside the usable
+  blocks, so writing a partition never overwrites a table and repairing a
+  table never overwrites a partition:
+  `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
