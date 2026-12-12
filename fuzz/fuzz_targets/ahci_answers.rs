@@ -1,6 +1,8 @@
 //! What a hostile SATA disk answers the `ahci` driver's `IDENTIFY DEVICE`:
-//! reading it must not panic, and a disk is taken only with 1 to 2^48
-//! sectors, all a 48-bit command can address, and 512-byte logical sectors,
+//! reading it must not panic, and a disk is taken only with as many sectors
+//! as ATA allows (below 2^28 in words 60 and 61, below 2^48 in words 100 to
+//! 103), so every sector number fits a 48-bit command, and 512-byte
+//! logical sectors,
 //! whatever words 60, 61, 83, 100 to 103, 106, 117 and 118 say.
 #![no_main]
 
@@ -17,6 +19,16 @@ fn word(data: &[u8], index: usize) -> u64 {
 fuzz_target!(|data: &[u8]| {
     if let Some(sectors) = sectors(data) {
         assert!((1..=MAX_SECTORS).contains(&sectors));
+        let reported = if word(data, 83) & 1 << 10 != 0 {
+            (100..104)
+                .rev()
+                .fold(0, |total, index| total << 16 | word(data, index))
+        } else {
+            let narrow = word(data, 61) << 16 | word(data, 60);
+            assert!(narrow < 1 << 28);
+            narrow
+        };
+        assert_eq!(sectors, reported);
         let layout = word(data, 106);
         if layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0 {
             assert_eq!(word(data, 118) << 16 | word(data, 117), 256);

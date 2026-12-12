@@ -10,7 +10,12 @@ fn identify(words: &[(usize, u16)]) -> [u8; IDENTIFY] {
 }
 
 #[test]
-fn a_28_bit_disk_gives_words_60_and_61() {
+fn a_28_bit_disk_gives_words_60_and_61_below_2_to_the_28() {
+    assert_eq!(
+        sectors(&identify(&[(60, 0xffff), (61, 0x0fff)])),
+        Some(0x0fff_ffff)
+    );
+    assert_eq!(sectors(&identify(&[(60, 0xffff), (61, 0xffff)])), None);
     assert_eq!(
         sectors(&identify(&[(60, 0x5678), (61, 0x0234)])),
         Some(0x0234_5678)
@@ -19,16 +24,19 @@ fn a_28_bit_disk_gives_words_60_and_61() {
 }
 
 #[test]
-fn a_48_bit_disk_gives_words_100_to_103_up_to_2_to_the_48() {
+fn a_48_bit_disk_gives_words_100_to_103_below_2_to_the_48() {
     let wide = |words: [u16; 4]| {
         let [a, b, c, d] = words;
         identify(&[(83, 1 << 10), (100, a), (101, b), (102, c), (103, d)])
     };
     assert_eq!(sectors(&wide([1, 2, 3, 0])), Some(0x0003_0002_0001));
-    assert_eq!(sectors(&wide([0, 0, 0, 1])), Some(MAX_SECTORS));
-    assert_eq!(sectors(&wide([1, 0, 0, 1])), None);
+    assert_eq!(
+        sectors(&wide([0xffff, 0xffff, 0xffff, 0])),
+        Some(MAX_SECTORS)
+    );
+    assert_eq!(sectors(&wide([0, 0, 0, 1])), None);
     assert_eq!(sectors(&wide([0xffff; 4])), None);
-    assert_eq!(MAX_SECTORS, 1 << 48);
+    assert_eq!(MAX_SECTORS, (1 << 48) - 1);
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! queues of 2 to the driver's limit, a doorbell stride the specification
 //! defines, a command done only in its own phase with its own identifier
 //! and status 0, queue positions that stay inside the queue, and a namespace
-//! of 512-byte sectors in a format it lists.
+//! of 512-byte sectors without metadata in a format it lists.
 #![no_main]
 
 use adkos_disk::nvme::{Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors};
@@ -17,8 +17,9 @@ fn check_capabilities(capabilities: u64, limit: u16) {
     let Some(read) = Capabilities::read(capabilities, limit) else {
         return;
     };
-    assert!((2..=limit).contains(&read.depth), "{read:?}");
-    assert!(u64::from(read.depth) <= (capabilities & 0xffff) + 1);
+    let maximum = (capabilities & 0xffff) + 1;
+    assert_eq!(u64::from(read.depth), maximum.min(u64::from(limit)));
+    assert!(read.depth >= 2, "{read:?}");
     assert!((500..=255 * 500).contains(&read.timeout));
     assert!(read.stride.is_power_of_two() && (4..=4 << 15).contains(&read.stride));
 }
@@ -49,6 +50,7 @@ fn check_namespace(identify: &[u8]) {
         return;
     };
     assert!(identify.len() > CHOSEN_BYTE && sectors > 0);
+    assert_eq!(sectors.to_le_bytes(), identify[..8]);
     let formats = usize::from(identify[25]) + 1;
     let flbas = identify[26];
     let high = if formats > 16 {
@@ -57,9 +59,11 @@ fn check_namespace(identify: &[u8]) {
         0
     };
     let chosen = usize::from(flbas & 0xf) | high << 4;
-    assert!(chosen < formats.min(64));
+    assert!(formats <= 64 && chosen < formats);
     assert!(128 + 4 * chosen + 4 <= NAMESPACE_FIELDS.min(identify.len()));
-    assert_eq!(identify[128 + 4 * chosen + 2], 9);
+    let format = &identify[128 + 4 * chosen..][..4];
+    assert_eq!(format[2], 9);
+    assert_eq!(format[..2], [0, 0], "a format with metadata");
 }
 
 fuzz_target!(|data: &[u8]| {

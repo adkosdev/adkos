@@ -3,9 +3,12 @@
 
 /// The bytes of `IDENTIFY DEVICE` data.
 pub const IDENTIFY: usize = 512;
-/// The most sectors 48-bit addressing reaches; a command carries no more
-/// bits of the sector number.
-pub const MAX_SECTORS: u64 = 1 << 48;
+/// The most sectors words 100 to 103 may give (ACS-4: at most
+/// `0000_FFFF_FFFF_FFFFh`), so every sector number fits the 48 bits a command
+/// carries.
+pub const MAX_SECTORS: u64 = (1 << 48) - 1;
+/// The most sectors words 60 and 61 may give (ACS-4: at most `0FFF_FFFFh`).
+const MAX_NARROW_SECTORS: u64 = 0x0fff_ffff;
 /// The only sector size the driver uses.
 const SECTOR_BYTES: u64 = 512;
 /// Word 83 bit 10: the disk takes 48-bit addresses.
@@ -24,19 +27,21 @@ fn word(identify: &[u8], index: usize) -> u16 {
 }
 
 /// The sectors a disk addresses: with 48-bit addresses, words 100 to 103,
-/// of which ATA defines only the first 48 bits; otherwise words 60 and 61.
-/// `None` when the disk reports none, more than 48-bit addresses reach, or
-/// a logical sector size other than 512 bytes.
+/// otherwise words 60 and 61. `None` when the disk reports none, more than
+/// ATA allows in those words, or a logical sector size other than 512
+/// bytes.
 #[must_use]
 pub fn sectors(identify: &[u8]) -> Option<u64> {
-    let sectors = if word(identify, 83) & WIDE != 0 {
-        (100..104).rev().fold(0, |total, index| {
+    let (sectors, most) = if word(identify, 83) & WIDE != 0 {
+        let wide = (100..104).rev().fold(0, |total, index| {
             total << 16 | u64::from(word(identify, index))
-        })
+        });
+        (wide, MAX_SECTORS)
     } else {
-        u64::from(word(identify, 61)) << 16 | u64::from(word(identify, 60))
+        let narrow = u64::from(word(identify, 61)) << 16 | u64::from(word(identify, 60));
+        (narrow, MAX_NARROW_SECTORS)
     };
-    let valid = (1..=MAX_SECTORS).contains(&sectors);
+    let valid = (1..=most).contains(&sectors);
     (valid && sector_bytes(identify) == SECTOR_BYTES).then_some(sectors)
 }
 

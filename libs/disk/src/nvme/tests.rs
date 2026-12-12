@@ -99,3 +99,20 @@ fn past_16_formats_the_high_bits_of_flbas_count() {
     let reserved = namespace(100, 15, flbas, 9);
     assert_eq!(namespace_sectors(&reserved), Some(100));
 }
+
+#[test]
+fn a_format_with_metadata_is_refused() {
+    let mut interleaved = namespace(100, 0, 1 << 4, 9);
+    interleaved[128] = 8;
+    assert_eq!(namespace_sectors(&interleaved), None);
+    let mut apart = namespace(100, 0, 0, 9);
+    apart[129] = 1;
+    assert_eq!(namespace_sectors(&apart), None);
+}
+
+#[test]
+fn more_than_64_formats_is_refused() {
+    assert_eq!(namespace_sectors(&namespace(100, 63, 0, 9)), Some(100));
+    assert_eq!(namespace_sectors(&namespace(100, 64, 0, 9)), None);
+    assert_eq!(namespace_sectors(&namespace(100, 200, 0, 9)), None);
+}

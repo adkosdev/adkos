@@ -12,10 +12,12 @@ const TIMEOUT_UNIT: u64 = 500;
 const SECTOR_SHIFT: u32 = 9;
 /// The bytes of a completion queue entry.
 pub const COMPLETION: usize = 16;
-/// Where the number of LBA formats, the chosen format and the formats
-/// themselves lie in `IDENTIFY` namespace data.
+/// Where `IDENTIFY` namespace data gives the number of LBA formats
+/// (`NLBAF`).
 const FORMATS_AT: usize = 25;
+/// Where it gives the format in use (`FLBAS`).
 const CHOSEN_AT: usize = 26;
+/// Where its list of LBA formats starts, 4 bytes each.
 const FORMAT_LIST_AT: usize = 128;
 /// The most LBA formats a namespace lists: `NLBAF` counts them from 0.
 const MAX_FORMATS: u8 = 64;
@@ -58,8 +60,7 @@ impl Capabilities {
 /// The entries a queue gets: the controller's maximum (`CAP.MQES`, a
 /// count from zero) capped at `limit`, or `None` when the controller
 /// reports fewer than the two entries a queue needs.
-#[must_use]
-pub fn queue_depth(capabilities: u64, limit: u16) -> Option<u16> {
+fn queue_depth(capabilities: u64, limit: u16) -> Option<u16> {
     let entries = (capabilities & 0xffff).saturating_add(1);
     let depth = u16::try_from(entries).map_or(limit, |entries| entries.min(limit));
     (depth >= 2).then_some(depth)
@@ -130,14 +131,19 @@ impl Default for Position {
 }
 
 /// The sectors of a namespace from its `IDENTIFY` data: its size (`NSZE`)
-/// when the format in use has 512-byte sectors, `None` otherwise or for an
-/// empty namespace. `FLBAS` names the format in bits 3:0, with bits 6:5
-/// above them only when the namespace lists more than 16 (`NLBAF`, counted from
-/// 0); a format past the list is refused.
+/// when the format in use has 512-byte sectors and no metadata, `None`
+/// otherwise or for an empty namespace. Metadata would make each block
+/// longer than a sector, interleaved or sent to a pointer the driver never
+/// sets, so such a format is refused. `FLBAS` names the format in bits 3:0, with bits 6:5
+/// above them only when the namespace lists more than 16 formats (`NLBAF`,
+/// counted from 0); a format past the list is refused.
 #[must_use]
 pub fn namespace_sectors(identify: &[u8]) -> Option<u64> {
     let sectors = u64::from_le_bytes(*identify.first_chunk::<8>()?);
-    let formats = identify.get(FORMATS_AT)?.saturating_add(1).min(MAX_FORMATS);
+    let formats = identify
+        .get(FORMATS_AT)?
+        .checked_add(1)
+        .filter(|&formats| formats <= MAX_FORMATS)?;
     let flbas = identify.get(CHOSEN_AT)?;
     let high = if formats > 16 { flbas >> 5 & 3 } else { 0 };
     let chosen = flbas & 0xf | high << 4;
@@ -146,7 +152,8 @@ pub fn namespace_sectors(identify: &[u8]) -> Option<u64> {
     }
     let at = FORMAT_LIST_AT.saturating_add(usize::from(chosen).saturating_mul(4));
     let format = u32::from_le_bytes(*identify.get(at..)?.first_chunk::<4>()?);
-    (format >> 16 & 0xff == SECTOR_SHIFT).then_some(sectors)
+    let metadata = format & 0xffff;
+    (format >> 16 & 0xff == SECTOR_SHIFT && metadata == 0).then_some(sectors)
 }
 
 #[cfg(test)]
