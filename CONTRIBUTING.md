@@ -37,7 +37,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   `// SAFETY:`.
 - `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
 - Tests for every change. A new parser of untrusted input brings its fuzz
-  target in `fuzz/fuzz_targets/` and some seeds in `fuzz/seeds/<target>/`;
+  target in `fuzz/fuzz_targets/`, some seeds in `fuzz/seeds/<target>/` and
+  an entry in `xtask/src/fuzz.rs` with the code edges its seeds and regressions reach (the `INITED cov:` line of
+  `cargo fuzz run <target> fuzz/seeds/<target> fuzz/regressions/<target> -- -runs=0`,
+  leaving out a folder that does not exist);
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.
 - No new fixed limit, shortcut or temporary code without an entry in
