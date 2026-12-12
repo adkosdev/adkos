@@ -119,10 +119,12 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
-- Once the DMA probe sees an IOMMU let a stray DMA through, no driven
-  device gets DMA outside test mode, and every page fault in AMD-Vi's event
-  log is found from any position:
-  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
+- Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
+  on a machine with an IOMMU, no driven device gets DMA outside test mode
+  (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
+  in AMD-Vi's event log is found from any position:
+  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run`,
+  `kernel/src/lib.rs::a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working`,
   `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
