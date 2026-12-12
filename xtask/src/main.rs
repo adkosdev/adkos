@@ -52,7 +52,8 @@ commands:
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
   limits     fail if a limit of the base is missing from docs/limits.md, or a
-             limit's tests do not exist, name it or reach a type's MAX
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   limits-long
              the long tests far over each limit (`extreme_*`, ignored
              elsewhere), in release; LIMITS_SCALE sets their length (10);
