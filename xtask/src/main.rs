@@ -884,7 +884,7 @@ mod tests {
         ),
         (
             "chacha20_backend",
-            "every clippy pass: `.cargo/config.toml` sets it for every target",
+            "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal targets; the host passes read it unset",
         ),
         (
             "kani",
@@ -927,19 +927,46 @@ mod tests {
         Ok(())
     }
 
+    /// Whether a package manifest gives the package features: a
+    /// `[features]` table, dotted `features.` keys, or an optional
+    /// dependency, which is a feature of its own.
+    fn has_features(manifest: &str) -> bool {
+        manifest.lines().map(str::trim_start).any(|line| {
+            line.starts_with("[features]")
+                || line.starts_with("features.")
+                || line.replace(' ', "").contains("optional=true")
+        })
+    }
+
+    #[test]
+    fn features_are_found_however_the_manifest_writes_them() {
+        for manifest in [
+            "[package]\n[features]",
+            "[features]  # what the build may add\r\nx = []",
+            "[package]\nfeatures.x = []",
+            "[dependencies]\nlog = { version = \"1\", optional = true }",
+        ] {
+            assert!(has_features(manifest), "{manifest:?}");
+        }
+        assert!(!has_features(
+            "[package]\nname = \"x\"\n[dependencies]\nlog = \"1\""
+        ));
+    }
+
     #[test]
     fn every_package_with_features_is_linted_with_and_without_them() -> Result {
         let manifest = workspace_manifest()?;
         let (_, members) = manifest.split_once("members = [").ok_or("no members")?;
         let (members, _) = members.split_once(']').ok_or("unclosed members")?;
         let mut featured = Vec::new();
-        for member in members
+        let members = members
             .split(',')
             .map(|member| member.trim().trim_matches('"'))
-        {
+            .filter(|member| !member.is_empty());
+        for member in members {
             let crate_manifest =
                 std::fs::read_to_string(build::workspace().join(member).join("Cargo.toml"))?;
-            if crate_manifest.contains("\n[features]\n") {
+            if has_features(&crate_manifest) {
                 let name = crate_manifest
                     .lines()
                     .find_map(|line| line.strip_prefix("name = "))
