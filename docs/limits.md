@@ -13,6 +13,11 @@ processes, and it works again once the load falls. Tests that take long
 (millions of operations) are `#[ignore]`d and named `extreme_*`; they run in
 the nightly pass.
 
+`cargo xtask limits-mutants`, also nightly, checks that a row's tests see
+the limit being broken: it makes the code (not the tests) use twice each
+tested limit in turn, and fails unless the row's host tests then fail or a
+compile-time check refuses the build.
+
 `cargo xtask limits`, part of `ci-fast`, fails when:
 
 - a constant of `kernel`, `core`, `libs`, `user` or `boot` whose name marks

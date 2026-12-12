@@ -176,11 +176,10 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, the long
-             limit tests and their mutants, sanitizers, the boot scenarios under KASAN, then
-             mutants: every stage runs
-             even after one fails, and target/nightly/report.md says how each
-             ended, how long it took and what it did, beside the nights before
-             it";
+             limit tests and their mutants, sanitizers, the boot scenarios
+             under KASAN, then mutants: every stage runs even after one fails,
+             and target/nightly/report.md says how each ended, how long it
+             took and what it did, beside the nights before it";
 
 /// The stages of `cargo xtask nightly`, in the order they run. The details
 /// of the stages in the middle are what they are set to cover.
