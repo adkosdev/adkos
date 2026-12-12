@@ -58,7 +58,8 @@ commands:
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
-             exemption in supply-chain/ (needs cargo-vet, not the network);
+             exemption in supply-chain/ (needs cargo-vet, and the network
+             only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
