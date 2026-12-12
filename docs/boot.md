@@ -888,8 +888,9 @@ kernel stack of the next thread on every switch.
   number compiles to compares and direct branches, never to an indirect
   jump through a table that a program's value indexes and that would let
   it steer the CPU's indirect branch predictor from the kernel (Training
-  Solo); every build reads the kernel's machine code and fails if an adkos
-  function jumps through a table (`xtask/src/jump_tables.rs`).
+  Solo); every xtask build of the kernel reads its machine code and fails
+  if any function outside three of the precompiled `core` jumps through a
+  table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
