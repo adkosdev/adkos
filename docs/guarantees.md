@@ -380,9 +380,14 @@ the shared check once instead of every scenario.
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 - Outside test mode the launcher starts none of the test programs of the
-  boot archive, only signed programs from disk; the image that ships leaves
-  `shout` and `fetch` out of the archive:
+  boot archive, only signed programs from disk:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
+- The image that ships leaves the programs only the boot scenarios run
+  (`echo`, `shout` and `fetch`) out of its archive, and its other test
+  programs are the boot checks (`hello`, `fault`, `ping`, `pong`) and the
+  test-mode ones (`stress`, `selftest`):
+  `xtask/src/build.rs::an_image_that_ships_holds_no_program_only_the_scenarios_run`
+  and `the_test_programs_that_ship_are_these`.
 - Each `xhci` serves the reports zone on a channel of its own, so no two
   drivers answer on one channel (`selftest` saves to the first channel that
   serves a zone, so a stick on an earlier controller still takes the report):
