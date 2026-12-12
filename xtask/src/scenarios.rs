@@ -281,12 +281,10 @@ fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
-const QUIET_SERIAL_PORT: &str = "keeps_the_serial_port_quiet";
-const NO_DMA_PROBE: &str = "runs_no_dma_probe";
 /// The scenarios that boot the image that ships, which has no test programs.
 const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
-    (QUIET_SERIAL_PORT, keeps_the_serial_port_quiet),
-    (NO_DMA_PROBE, runs_no_dma_probe),
+    ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
+    ("runs_no_dma_probe", runs_no_dma_probe),
 ];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
@@ -306,20 +304,7 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
     let shipped = build::system(profile, false)?;
-    let (quiet, unprobed) = (
-        prepare(&shipped, "shipped")?,
-        prepare(&shipped, "unprobed")?,
-    );
-    let (quiet, unprobed) = thread::scope(|scope| {
-        let unprobed = scope.spawn(|| runs_no_dma_probe(&unprobed));
-        let quiet = keeps_the_serial_port_quiet(&quiet);
-        (
-            quiet,
-            unprobed
-                .join()
-                .unwrap_or_else(|_| Err("scenario thread panicked".into())),
-        )
-    });
+    let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
@@ -338,7 +323,6 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [(QUIET_SERIAL_PORT, quiet), (NO_DMA_PROBE, unprobed)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -352,9 +336,32 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
-        .chain(shipped_result)
+        .chain(shipped_results)
         .collect();
     report(&results)
+}
+
+/// Runs each scenario of the image that ships, all at once.
+fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
+    thread::scope(|scope| {
+        let running: Vec<_> = SHIPPED_SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                (*name, scope.spawn(run))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, thread)| {
+                let result = thread.join();
+                (
+                    name,
+                    result.unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    })
 }
 
 /// Runs the scenario called `name` alone.
@@ -2581,6 +2588,19 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_scenarios_share_a_name() {
+        let mut names: Vec<&str> = SCENARIOS
+            .iter()
+            .chain(&SHIPPED_SCENARIOS)
+            .map(|(name, _)| *name)
+            .collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
 
     #[test]
     fn a_name_no_scenario_has_is_refused() {
