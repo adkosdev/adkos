@@ -4,6 +4,7 @@ examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",
     "libs/elf/src/lib.rs",
+    "libs/hid/src/xhci.rs",
     "libs/initrd/src/lib.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
@@ -36,6 +37,8 @@ exclude_re = [
     "^libs/net/src/tcp/receive\\.rs:\\d+:54: replace \\| with \\^ in Stack::on_tcp$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:26: replace \\| with \\^ in Stack::reset$",
     "^libs/net/src/tcp/receive\\.rs:\\d+:38: replace \\| with \\^ in on_segment$",
+    # xhci: the high scratchpad bits sit above the low ones, never on them.
+    "^libs/hid/src/xhci\\.rs:\\d+:37: replace \\| with \\^ in scratchpad_pages$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
     "^libs/acpi/src/lib\\.rs:\\d+:25: replace \\| with \\^ in source$",
     "^libs/acpi/src/lib\\.rs:\\d+:58: replace \\| with \\^ in source$",
