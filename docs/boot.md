@@ -522,8 +522,9 @@ it spread, in the same form, there and in the stress check
 allocations each call made, from asking for the lock until its wakes and
 output are done, with interrupts off so that only the call allocates on
 its CPU (`user-mode-allocations`, `stress-allocations`), and how many
-cycles a thread that a call woke waited in the ready queue until a CPU ran
-it, apart for the CPU that woke it (`user-mode-wake-here`,
+cycles a thread waited in the ready queue from a wake that moved it there
+from blocked (not a wake that came before it blocked, nor its deadline)
+until a CPU ran it, apart for the CPU that woke it (`user-mode-wake-here`,
 `stress-wake-here`) and for another CPU (`user-mode-wake-elsewhere`,
 `stress-wake-elsewhere`), which shows whether a wake on another CPU waits
 for that CPU's timer tick. The kernel counts

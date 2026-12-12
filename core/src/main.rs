@@ -599,6 +599,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         log_barrier_costs(&mut machine);
         user::TIME_LOCK.store(true, Ordering::Relaxed);
         heap::COUNTING.store(true, Ordering::Relaxed);
+        scheduler::TIMING.store(true, Ordering::Relaxed);
     }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(

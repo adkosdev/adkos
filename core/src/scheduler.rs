@@ -3,6 +3,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::{null_mut, with_exposed_provenance_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use adkos_kernel::Work;
 
@@ -15,6 +16,11 @@ const STACKS_END: u64 = 0xffff_f000_0000_0000;
 const STACKS_SLIDE: u64 = (STACKS_END - STACKS_START) / 2;
 const STACK_PAGES: u64 = 24 * crate::STACK_SCALE as u64;
 const TABLE_RESERVE: u64 = 3;
+
+/// Whether a wake that moves a blocked thread to the ready queue is
+/// timed until a CPU runs it, which a `selftest` boot turns on for its
+/// report.
+pub static TIMING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 pub struct UserThread {
@@ -215,7 +221,9 @@ pub fn wake(id: u32) {
     let mut queue = QUEUE.lock();
     match queue.blocked.remove(&id) {
         Some((thread, _)) => {
-            let woken = crate::user::timing().then(|| (arch::timestamp(), arch::cpu()));
+            let woken = TIMING
+                .load(Ordering::Relaxed)
+                .then(|| (arch::timestamp(), arch::cpu()));
             queue.ready.push_back((thread, woken));
         }
         None => {
@@ -276,7 +284,7 @@ fn schedule(after: After) {
     let next = match QUEUE.lock().ready.pop_front() {
         Some((next, woken)) => {
             if let Some((woken_at, woken_on)) = woken {
-                let cycles = arch::timestamp().wrapping_sub(woken_at);
+                let cycles = arch::timestamp().saturating_sub(woken_at);
                 crate::user::count_wake(cycles, woken_on == arch::cpu());
             }
             next

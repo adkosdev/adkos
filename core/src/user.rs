@@ -23,8 +23,7 @@ const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
 /// Whether system calls count the cycles they wait for and hold
-/// [`SYSTEM`] and the scheduler times wakes, which a `selftest` boot turns
-/// on for its report.
+/// [`SYSTEM`], which a `selftest` boot turns on for its report.
 pub static TIME_LOCK: AtomicBool = AtomicBool::new(false);
 static LOCK_TIMES: adkos_kernel::LockTimes = adkos_kernel::LockTimes::new();
 
@@ -32,11 +31,6 @@ static LOCK_TIMES: adkos_kernel::LockTimes = adkos_kernel::LockTimes::new();
 /// `None` unless [`TIME_LOCK`] is on.
 pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
     TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
-}
-
-/// Whether system calls and wakes are timed for the report.
-pub fn timing() -> bool {
-    TIME_LOCK.load(Ordering::Relaxed)
 }
 
 /// Adds a thread that a CPU ran `cycles` after it was woken, on the CPU
