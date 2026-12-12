@@ -2,8 +2,8 @@
 //! the tests. Every constant of the base whose name marks it as a limit is
 //! listed there, as a limit or as no limit at all. Each limit names the
 //! tests that drive it to the limit, ten times over it and to the largest
-//! value of its type; each of those tests names the constant, and one of
-//! them a type's `MAX`. Limits without such tests yet are marked `Not tested yet`,
+//! value of its type or millions of times; each of those tests names the
+//! constant, and one of them a type's `MAX` or a count in millions. Limits without such tests yet are marked `Not tested yet`,
 //! and their count may only fall.
 
 use std::fs;
@@ -15,7 +15,9 @@ const TABLE: &str = "docs/limits.md";
 const SOURCES: [&str; 5] = ["kernel", "core", "libs", "user", "boot"];
 const NOT_LIMITS: &str = "## Not limits";
 const NOT_TESTED: &str = "Not tested yet";
-const ABSURD: &str = "::MAX";
+/// What an absurd value looks like in a test: a type's largest value, or
+/// a count in millions written with `_` separators.
+const ABSURD: [&str; 2] = ["::MAX", "_000_000"];
 /// Limits listed without their extreme tests. Lower it as tests land.
 const UNTESTED: usize = 102;
 
@@ -117,7 +119,7 @@ fn row_problems(workspace: &Path, row: &Row) -> Vec<String> {
 }
 
 /// The tests must exist, each must name the limit, and one of them must
-/// reach a type's largest value.
+/// reach an absurd value.
 fn tests_problems(workspace: &Path, name: &str, tests: &[String]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
     let mut absurd = false;
@@ -130,10 +132,12 @@ fn tests_problems(workspace: &Path, name: &str, tests: &[String]) -> Vec<String>
         if !mentions(&body, name) {
             problems.push(format!("`{test}` does not use `{name}`"));
         }
-        absurd |= body.contains(ABSURD);
+        absurd |= ABSURD.iter().any(|value| body.contains(value));
     }
     if !absurd {
-        problems.push(format!("no test of `{name}` reaches a type's `MAX`"));
+        problems.push(format!(
+            "no test of `{name}` reaches a type's `MAX` or millions"
+        ));
     }
     problems
 }
@@ -361,6 +365,6 @@ mod tests {
         let body = test_body(&directory, "a.rs::floods").unwrap();
         fs::remove_dir_all(&directory).unwrap();
         assert!(mentions(&body, "MAX_A"));
-        assert!(!body.contains(ABSURD));
+        assert!(!ABSURD.iter().any(|value| body.contains(value)));
     }
 }
