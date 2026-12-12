@@ -711,8 +711,12 @@ stop the kernel.
 Outside test mode the serial port carries the kernel's own messages alone:
 how the boot went (with the lines of the programs of its own user-mode
 check, which run before any service), audits and faults, none of which holds a secret a
-program shows (a program can still choose some of their numbers, see
-[Known debt](debt.md#known-debt)). What
+program shows. Those lines name the process and the event alone, never a
+number a program chooses: a program's end reads `process N exited` or
+`process N killed page-fault`, without its exit code, faulting address or
+stack, and an audit reads `process N used a bad handle`, without the handle,
+at most one line for each process each second (`kernel/src/process/audit.rs`);
+test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
 disk code or server secret it shows, the names of accounts and files, and
 every service's log) is dropped by the kernel, and `input` gets neither the

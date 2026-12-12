@@ -83,6 +83,26 @@ pub struct UserRun {
     pub released: u64,
 }
 
+impl UserRun {
+    /// Writes the line that tells how process `id` ended. Outside test mode
+    /// it names the event alone: not the exit code or the faulting address,
+    /// which the program chooses, nor the stack, which shows its layout.
+    pub fn report(&self, id: u32, testing: bool, out: &mut impl Write) -> fmt::Result {
+        write!(out, "adkos: process {id} ")?;
+        match self.outcome {
+            Some(UserOutcome::Exited(code)) if testing => writeln!(out, "exited code={code}"),
+            Some(UserOutcome::Exited(_)) => writeln!(out, "exited"),
+            Some(UserOutcome::Killed { fault, address, .. }) if testing => {
+                let address = address.unwrap_or(0);
+                let stack = self.stack;
+                writeln!(out, "killed {fault} address={address:#x} stack={stack:#x}")
+            }
+            Some(UserOutcome::Killed { fault, .. }) => writeln!(out, "killed {fault}"),
+            None => writeln!(out, "not started"),
+        }
+    }
+}
+
 const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
@@ -1753,6 +1773,40 @@ mod tests {
     use adkos_bootinfo::MemoryKind;
 
     use super::*;
+
+    #[test]
+    fn outside_test_mode_a_run_reports_no_number_the_program_chose() {
+        let exited = UserRun {
+            stack: 0x7000_0000,
+            outcome: Some(UserOutcome::Exited(0x4141_4141)),
+            ..UserRun::default()
+        };
+        let killed = UserRun {
+            outcome: Some(UserOutcome::Killed {
+                fault: "page-fault",
+                code: 4,
+                address: Some(0x4242_4242),
+            }),
+            ..exited
+        };
+        let line = |run: &UserRun, testing| {
+            let mut out = String::new();
+            run.report(3, testing, &mut out).unwrap();
+            String::from(out.trim_end())
+        };
+        assert_eq!(line(&exited, false), "adkos: process 3 exited");
+        assert_eq!(line(&killed, false), "adkos: process 3 killed page-fault");
+        assert_eq!(
+            line(&exited, true),
+            "adkos: process 3 exited code=1094795585"
+        );
+        assert_eq!(
+            line(&killed, true),
+            "adkos: process 3 killed page-fault address=0x42424242 stack=0x70000000"
+        );
+        let unstarted = UserRun::default();
+        assert_eq!(line(&unstarted, false), "adkos: process 3 not started");
+    }
 
     #[derive(Default)]
     struct FakePlatform {
