@@ -137,8 +137,10 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
-        Some("attack-map") if options.is_empty() => attack_map::check(&build::workspace()),
-        Some("attack-map") => attack_map::report(&build::workspace()),
+        Some("attack-map") if options.iter().any(|option| option == "--report") => {
+            attack_map::report(&build::workspace())
+        }
+        Some("attack-map") => attack_map::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),

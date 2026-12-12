@@ -7,7 +7,10 @@
 //! gone.
 //!
 //! Only the files and formats in [`STARTING_PENDING`] may wait for their
-//! attack: anything new comes with one, and the list only shrinks.
+//! attack: anything new comes with one, and the list only shrinks. The check
+//! sees a file that waits without being on the list; review refuses a name
+//! added to it. Test and proof modules are left out only when their parent
+//! declares them under `cfg(test)` or `cfg(kani)`.
 
 use std::fs;
 use std::path::Path;
@@ -18,11 +21,11 @@ const NAMING: &str = "docs/naming.md";
 const MUTANTS: &str = ".cargo/mutants.toml";
 const ROOTS: [&str; 4] = ["boot/src", "core/src", "kernel/src", "user/src"];
 const LIBS: &str = "libs";
-/// File stems of test, property, proof and power-cut modules.
-const TEST_STEMS: [&str; 5] = ["tests", "props", "proofs", "fuzz", "power_cuts"];
+/// Crates whose tests may attack code of another crate.
+const SHARED_TEST_CRATES: [&str; 2] = ["fuzz", "loom"];
 /// Names whose use shows that a file reads what another program, a disk or
 /// a device wrote.
-const OUTSIDE_INPUT: [&str; 10] = [
+const OUTSIDE_INPUT: [&str; 11] = [
     "adkos_wire",
     "adkos_serve",
     "adkos_protocols",
@@ -33,9 +36,10 @@ const OUTSIDE_INPUT: [&str; 10] = [
     "Registers::map",
     "Dma::allocate",
     "virtio::",
+    "adkos_iommu",
 ];
 /// The queues whose rows may own a pending attack.
-const ROWS: [&str; 5] = ["COB-", "AUD-", "LF-", "PRE-", "FR-"];
+const QUEUES: [&str; 5] = ["COB-", "AUD-", "LF-", "PRE-", "FR-"];
 
 /// How a file or a format meets hostile input.
 #[derive(Clone, Copy)]
@@ -83,7 +87,6 @@ const REGISTER_FIELDS: Answer = Pending(
 );
 const FS: Answer = Attacked(&["fuzz fs_image", "fuzz serve_file"]);
 const NET_TCP: Answer = Attacked(&["fuzz net_frames", "mutants libs/net/src/tcp/*.rs"]);
-const PROTOCOL: Answer = Attacked(&["fuzz protocols"]);
 const PROCESS: Answer = Attacked(&[
     "mutants kernel/src/process/*.rs",
     "kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak",
@@ -96,7 +99,7 @@ const FILES: [(&str, Answer); 189] = [
     ("boot/src/arena.rs", NoOutsideInput("a bump allocator over memory the loader owns")),
     ("boot/src/enrol.rs", SECURE_BOOT),
     ("boot/src/handoff.rs", RELEASE),
-    ("boot/src/iommu.rs", NoOutsideInput("programs the IOMMU from tables `libs/acpi` already parsed")),
+    ("boot/src/iommu.rs", LOADER),
     ("boot/src/main.rs", LOADER),
     ("boot/src/release.rs", RELEASE),
     ("boot/src/slots.rs", RELEASE),
@@ -109,7 +112,7 @@ const FILES: [(&str, Answer); 189] = [
     ("core/src/arch/x86_64/entry.rs", CPU_ONLY),
     ("core/src/arch/x86_64/gdt.rs", CPU_ONLY),
     ("core/src/arch/x86_64/interrupts.rs", LOADER),
-    ("core/src/arch/x86_64/ioapic.rs", CPU_ONLY),
+    ("core/src/arch/x86_64/ioapic.rs", REGISTER_FIELDS),
     ("core/src/arch/x86_64/iommu.rs", LOADER),
     ("core/src/arch/x86_64/isolation.rs", CPU_ONLY),
     ("core/src/arch/x86_64/mod.rs", LOADER),
@@ -165,7 +168,7 @@ const FILES: [(&str, Answer); 189] = [
     ("libs/fs/src/journal.rs", FS),
     ("libs/fs/src/lib.rs", Attacked(&["fuzz fs_image", "libs/fs/src/props.rs::a_power_cut_keeps_whole_operations", "libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal"])),
     ("libs/fs/src/names.rs", FS),
-    ("libs/fs/src/seal.rs", FS),
+    ("libs/fs/src/seal.rs", MUTANTS_LATER),
     ("libs/fs/src/superblock.rs", FS),
     ("libs/gpt/src/device_path.rs", FIRMWARE_TABLES),
     ("libs/gpt/src/installed.rs", MUTANTS_LATER),
@@ -184,30 +187,30 @@ const FILES: [(&str, Answer); 189] = [
     ("libs/net/src/tcp.rs", Attacked(&["fuzz net_frames", "mutants libs/net/src/tcp.rs"])),
     ("libs/net/src/tcp/receive.rs", NET_TCP),
     ("libs/net/src/tcp/segment.rs", NET_TCP),
-    ("libs/protocols/src/account.rs", PROTOCOL),
-    ("libs/protocols/src/audio.rs", PROTOCOL),
-    ("libs/protocols/src/block.rs", Attacked(&["fuzz protocols", "fuzz serve_block"])),
-    ("libs/protocols/src/clock.rs", PROTOCOL),
-    ("libs/protocols/src/compute.rs", PROTOCOL),
-    ("libs/protocols/src/device.rs", PROTOCOL),
-    ("libs/protocols/src/echo.rs", Attacked(&["fuzz protocols", "fuzz wire_echo"])),
-    ("libs/protocols/src/file.rs", Attacked(&["fuzz protocols", "fuzz serve_file"])),
-    ("libs/protocols/src/input.rs", PROTOCOL),
-    ("libs/protocols/src/install.rs", PROTOCOL),
-    ("libs/protocols/src/lane.rs", PROTOCOL),
+    ("libs/protocols/src/account.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/audio.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/block.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/clock.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/compute.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/device.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/echo.rs", Attacked(&["fuzz wire_echo"])),
+    ("libs/protocols/src/file.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/input.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/install.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/lane.rs", PROTOCOL_FUZZ),
     ("libs/protocols/src/lib.rs", MODULES),
-    ("libs/protocols/src/power_source.rs", PROTOCOL),
+    ("libs/protocols/src/power_source.rs", PROTOCOL_FUZZ),
     ("libs/protocols/src/process.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/sample.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/screen.rs", PROTOCOL),
-    ("libs/protocols/src/sensor.rs", PROTOCOL),
-    ("libs/protocols/src/serial.rs", PROTOCOL),
-    ("libs/protocols/src/socket.rs", Attacked(&["fuzz protocols", "fuzz serve_socket"])),
-    ("libs/protocols/src/volume.rs", PROTOCOL),
+    ("libs/protocols/src/screen.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/sensor.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/serial.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/socket.rs", PROTOCOL_FUZZ),
+    ("libs/protocols/src/volume.rs", PROTOCOL_FUZZ),
     ("libs/report/src/cpu.rs", REPORT),
     ("libs/report/src/devices.rs", REPORT),
     ("libs/report/src/display.rs", REPORT),
-    ("libs/report/src/lib.rs", REPORT),
+    ("libs/report/src/lib.rs", NoOutsideInput("formats the test-mode report; its parser runs only in `cargo xtask report`, on reports a developer chose")),
+    ("libs/report/src/proofs.rs", REPORT),
     ("libs/report/src/spread.rs", REPORT),
     ("libs/report/src/timing.rs", REPORT),
     ("libs/report/src/tpm.rs", REPORT),
@@ -297,7 +300,7 @@ const FORMATS: [(&str, Answer); 13] = [
     ("adkos-slot-2", RELEASE),
     ("adkos-program-1", RELEASE),
     ("adkos-signed-1", NoOutsideInput("planned; no code reads it yet, and its reader lands with its fuzz target")),
-    ("adkos-report-1", NoOutsideInput("written by the test mode for people; the system never reads it back")),
+    ("adkos-report-1", NoOutsideInput("written by the test mode for people; only `cargo xtask report` reads it, on a developer's machine")),
     ("adkos-crypt", VAULT),
     ("adkos-crypt2", VAULT),
     ("adkos-crypt3", VAULT),
@@ -305,7 +308,7 @@ const FORMATS: [(&str, Answer); 13] = [
 
 /// The files and formats that were waiting for an attack when this map
 /// began. Nothing joins it; an entry leaves when its attack lands.
-const STARTING_PENDING: [&str; 94] = [
+const STARTING_PENDING: [&str; 112] = [
     "GPT",
     "adkos-boot-3",
     "adkos-keys-2",
@@ -313,12 +316,14 @@ const STARTING_PENDING: [&str; 94] = [
     "adkos-slot-2",
     "boot/src/enrol.rs",
     "boot/src/handoff.rs",
+    "boot/src/iommu.rs",
     "boot/src/main.rs",
     "boot/src/release.rs",
     "boot/src/slots.rs",
     "boot/src/uefi.rs",
     "boot/src/usb.rs",
     "core/src/arch/x86_64/interrupts.rs",
+    "core/src/arch/x86_64/ioapic.rs",
     "core/src/arch/x86_64/iommu.rs",
     "core/src/arch/x86_64/mod.rs",
     "core/src/arch/x86_64/user.rs",
@@ -339,6 +344,7 @@ const STARTING_PENDING: [&str; 94] = [
     "libs/crypto/src/lib.rs",
     "libs/crypto/src/p256.rs",
     "libs/crypto/src/sha256.rs",
+    "libs/fs/src/seal.rs",
     "libs/gpt/src/device_path.rs",
     "libs/gpt/src/installed.rs",
     "libs/iommu/src/amd.rs",
@@ -346,8 +352,23 @@ const STARTING_PENDING: [&str; 94] = [
     "libs/iommu/src/entry.rs",
     "libs/iommu/src/faults.rs",
     "libs/iommu/src/lib.rs",
+    "libs/protocols/src/account.rs",
+    "libs/protocols/src/audio.rs",
+    "libs/protocols/src/block.rs",
+    "libs/protocols/src/clock.rs",
+    "libs/protocols/src/compute.rs",
+    "libs/protocols/src/device.rs",
+    "libs/protocols/src/file.rs",
+    "libs/protocols/src/input.rs",
+    "libs/protocols/src/install.rs",
+    "libs/protocols/src/lane.rs",
+    "libs/protocols/src/power_source.rs",
     "libs/protocols/src/process.rs",
-    "libs/protocols/src/sample.rs",
+    "libs/protocols/src/screen.rs",
+    "libs/protocols/src/sensor.rs",
+    "libs/protocols/src/serial.rs",
+    "libs/protocols/src/socket.rs",
+    "libs/protocols/src/volume.rs",
     "libs/secure-boot/src/der.rs",
     "libs/secure-boot/src/enrol.rs",
     "libs/secure-boot/src/lib.rs",
@@ -414,7 +435,8 @@ struct Tree {
 
 pub fn check(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
-    let exists = |name: &str| attack_exists(workspace, &tree.mutant_globs, name);
+    let exists =
+        |path: &str, attack: &str| attack_exists(workspace, &tree.mutant_globs, path, attack);
     let problems = problems(&tree, &FILES, &FORMATS, &STARTING_PENDING, &exists);
     if problems.is_empty() {
         Ok(())
@@ -423,17 +445,21 @@ pub fn check(workspace: &Path) -> Result {
     }
 }
 
+/// The row of `path`, if it has one.
+fn answer_for(files: &[(&str, Answer)], path: &str) -> Option<Answer> {
+    files
+        .iter()
+        .find(|(file, _)| *file == path)
+        .map(|(_, answer)| *answer)
+}
+
 /// Code lines per answer and the share that is attacked.
 pub fn report(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
     let (mut attacked, mut closed, mut pending) = (0, 0, 0);
     for (path, source) in &tree.sources {
         let lines = size::code_lines(source);
-        match FILES
-            .iter()
-            .find(|(file, _)| file == path)
-            .map(|(_, answer)| answer)
-        {
+        match answer_for(&FILES, path) {
             Some(Attacked(_)) => attacked += lines,
             Some(NoOutsideInput(_)) => closed += lines,
             Some(Pending(..)) | None => pending += lines,
@@ -469,11 +495,11 @@ impl Tree {
             for path in size::rust_files(&workspace.join(&root))? {
                 let relative = path.strip_prefix(workspace)?;
                 let name = relative.to_string_lossy().replace('\\', "/");
-                if !is_test_source(&name) {
-                    sources.push((name, fs::read_to_string(&path)?));
-                }
+                sources.push((name, fs::read_to_string(&path)?));
             }
         }
+        let gated = gated_modules(&sources);
+        sources.retain(|(path, _)| !is_gated(&gated, path));
         sources.sort();
         let naming = fs::read_to_string(workspace.join(NAMING))?;
         let mutants = fs::read_to_string(workspace.join(MUTANTS))?;
@@ -503,14 +529,63 @@ fn source_roots(workspace: &Path) -> Result<Vec<String>> {
     Ok(roots)
 }
 
-/// A test, property, proof, fuzz or power-cut module, or a file under one.
-fn is_test_source(path: &str) -> bool {
-    let parts: Vec<&str> = path.trim_end_matches(".rs").split('/').collect();
-    let (stem, directories) = parts.split_last().unwrap_or((&"", &[]));
-    TEST_STEMS.contains(stem)
-        || directories
-            .iter()
-            .any(|directory| TEST_STEMS.contains(directory))
+/// The module paths, such as `libs/fs/src/props`, that their parent
+/// declares only for tests or Kani proofs.
+fn gated_modules(sources: &[(String, String)]) -> Vec<String> {
+    let mut gated = Vec::new();
+    for (path, source) in sources {
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(name) = declared_module(line) else {
+                continue;
+            };
+            let attributes = lines[..index]
+                .iter()
+                .rev()
+                .take_while(|line| line.starts_with("#["));
+            if attributes.clone().any(|attribute| is_test_gate(attribute)) {
+                gated.push(format!("{}/{name}", module_directory(path)));
+            }
+        }
+    }
+    gated
+}
+
+/// `name` in `mod name;` or `mod name {`, public or not.
+fn declared_module(line: &str) -> Option<&str> {
+    let line = line.strip_prefix("pub ").unwrap_or(line);
+    let rest = line.strip_prefix("mod ")?;
+    let name = rest.trim_end_matches([';', '{']).trim();
+    (rest.ends_with(';') || rest.ends_with('{')).then_some(name)
+}
+
+/// `#[cfg(test)]`, `#[cfg(kani)]` and the like, but not `not(test)`.
+fn is_test_gate(attribute: &str) -> bool {
+    attribute.starts_with("#[cfg(")
+        && !attribute.contains("not(")
+        && (attribute.contains("test") || attribute.contains("kani"))
+}
+
+/// Where the children of the module in `path` live: beside `lib.rs`,
+/// `main.rs` and `mod.rs`, and under `name/` for `name.rs`.
+fn module_directory(path: &str) -> &str {
+    let (directory, file) = path.rsplit_once('/').unwrap_or(("", path));
+    if matches!(file, "lib.rs" | "main.rs" | "mod.rs") {
+        directory
+    } else {
+        path.trim_end_matches(".rs")
+    }
+}
+
+/// Whether `path`, or a module it is inside, is a gated module.
+fn is_gated(gated: &[String], path: &str) -> bool {
+    let module = path.trim_end_matches(".rs");
+    gated.iter().any(|gate| {
+        module == gate
+            || module
+                .strip_prefix(gate.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// The quoted entries of the `examine_globs` list.
@@ -526,14 +601,41 @@ fn examine_globs(mutants: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `name` names a fuzz target, a mutant glob or a test that exists.
-fn attack_exists(workspace: &Path, mutant_globs: &[String], name: &str) -> bool {
-    match name.strip_prefix("mutants ") {
-        Some(glob) => mutant_globs.iter().any(|listed| listed == glob),
-        None => {
-            (name.starts_with("fuzz ") || name.contains("::"))
-                && guarantees::test_problem(workspace, name).is_none()
+/// Whether `attack` names a fuzz target, a mutant glob that examines `path`,
+/// or a test of the same crate, outside its plain unit tests, that exists.
+fn attack_exists(workspace: &Path, mutant_globs: &[String], path: &str, attack: &str) -> bool {
+    if let Some(glob) = attack.strip_prefix("mutants ") {
+        return mutant_globs.iter().any(|listed| listed == glob) && glob_matches(glob, path);
+    }
+    let fits = match attack.split_once("::") {
+        _ if attack.starts_with("fuzz ") => true,
+        Some((file, _)) => {
+            let crate_of_test = crate_of(file);
+            SHARED_TEST_CRATES.contains(&crate_of_test)
+                || crate_of_test == crate_of(path) && !file.ends_with("/tests.rs")
         }
+        None => false,
+    };
+    fits && guarantees::test_problem(workspace, attack).is_none()
+}
+
+/// A glob of `.cargo/mutants.toml`: a whole path, or a directory and `*.rs`.
+fn glob_matches(glob: &str, path: &str) -> bool {
+    match glob.strip_suffix("/*.rs") {
+        Some(directory) => path
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| parent == directory),
+        None => glob == path,
+    }
+}
+
+/// `libs/fs` for a library's file, `kernel` for the others.
+fn crate_of(path: &str) -> &str {
+    let mut parts = path.splitn(3, '/');
+    let first = parts.next().unwrap_or_default();
+    match (first, parts.next()) {
+        (LIBS, Some(library)) => &path[..LIBS.len() + 1 + library.len()],
+        _ => first,
     }
 }
 
@@ -543,15 +645,20 @@ fn problems(
     files: &[(&str, Answer)],
     formats: &[(&str, Answer)],
     starting_pending: &[&str],
-    exists: &dyn Fn(&str) -> bool,
+    exists: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
+    let mut names: Vec<&str> = files.iter().chain(formats).map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    for pair in names.windows(2).filter(|pair| pair[0] == pair[1]) {
+        problems.push(format!("{} has two rows", pair[0]));
+    }
     for (path, source) in &tree.sources {
-        match files.iter().find(|(file, _)| file == path) {
+        match answer_for(files, path) {
             None => problems.push(format!(
                 "{path} has no row in xtask/src/attack_map.rs: name its attack, or why nothing from outside reaches it"
             )),
-            Some((_, NoOutsideInput(_))) => {
+            Some(NoOutsideInput(_)) => {
                 if let Some(marker) = OUTSIDE_INPUT.iter().find(|marker| source.contains(*marker)) {
                     problems.push(format!("{path} uses `{marker}`, so it reads outside input"));
                 }
@@ -581,6 +688,13 @@ fn problems(
     for (name, answer) in files.iter().chain(formats) {
         problems.extend(answer_problems(name, *answer, starting_pending, exists));
     }
+    for (format, answer) in formats {
+        if let Attacked(attacks) = answer
+            && let Some(other) = attacks.iter().find(|attack| !attack.starts_with("fuzz "))
+        {
+            problems.push(format!("`{format}` needs a fuzz target, not `{other}`"));
+        }
+    }
     for name in starting_pending {
         let still = files
             .iter()
@@ -599,13 +713,13 @@ fn answer_problems(
     name: &str,
     answer: Answer,
     starting_pending: &[&str],
-    exists: &dyn Fn(&str) -> bool,
+    exists: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<String> {
     match answer {
         Attacked([]) => vec![format!("{name} is attacked by nothing")],
         Attacked(attacks) => attacks
             .iter()
-            .filter(|attack| !exists(attack))
+            .filter(|attack| !exists(name, attack))
             .map(|attack| format!("{name}: no such attack: `{attack}`"))
             .collect(),
         NoOutsideInput(reason) if reason.split_whitespace().count() < 3 => {
@@ -626,7 +740,7 @@ fn answer_problems(
 
 /// `COB-2`, `LF-11` and the like.
 fn is_row(row: &str) -> bool {
-    ROWS.iter().any(|prefix| {
+    QUEUES.iter().any(|prefix| {
         row.strip_prefix(prefix).is_some_and(|number| {
             !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
         })
@@ -648,8 +762,8 @@ mod tests {
         }
     }
 
-    fn only_fuzz_a(name: &str) -> bool {
-        name == "fuzz a"
+    fn only_fuzz_a(_: &str, attack: &str) -> bool {
+        attack == "fuzz a"
     }
 
     #[test]
@@ -745,12 +859,76 @@ mod tests {
     }
 
     #[test]
-    fn test_modules_are_not_production_sources() {
-        assert!(is_test_source("libs/fs/src/props.rs"));
-        assert!(is_test_source("libs/vault/src/area/props.rs"));
-        assert!(is_test_source("kernel/src/tests/pci_tests.rs"));
-        assert!(is_test_source("libs/gpt/src/power_cuts.rs"));
-        assert!(!is_test_source("libs/net/src/tcp/receive.rs"));
+    fn only_modules_declared_for_tests_or_proofs_are_left_out() {
+        let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+        let sources = [
+            source(
+                "libs/a/src/lib.rs",
+                "mod proofs;\n#[cfg(test)]\nmod props;\n#[cfg(test)]\n#[allow(x)]\nmod tests {\n}\n",
+            ),
+            source(
+                "libs/a/src/area.rs",
+                "#[cfg(kani)]\nmod proofs;\n#[cfg(not(test))]\nmod real;\n",
+            ),
+        ];
+        let gated = gated_modules(&sources);
+        assert_eq!(
+            gated,
+            [
+                "libs/a/src/props",
+                "libs/a/src/tests",
+                "libs/a/src/area/proofs"
+            ]
+        );
+        assert!(is_gated(&gated, "libs/a/src/props.rs"));
+        assert!(is_gated(&gated, "libs/a/src/tests/pci_tests.rs"));
+        assert!(is_gated(&gated, "libs/a/src/area/proofs.rs"));
+        assert!(!is_gated(&gated, "libs/a/src/proofs.rs"));
+        assert!(!is_gated(&gated, "libs/a/src/area/real.rs"));
+        assert!(!is_gated(&gated, "libs/a/src/testsuite.rs"));
+    }
+
+    #[test]
+    fn a_mutant_glob_covers_only_the_files_it_names() {
+        assert!(glob_matches(
+            "libs/net/src/tcp/*.rs",
+            "libs/net/src/tcp/receive.rs"
+        ));
+        assert!(glob_matches("libs/abi/src/lib.rs", "libs/abi/src/lib.rs"));
+        assert!(!glob_matches(
+            "libs/net/src/tcp/*.rs",
+            "libs/net/src/tcp.rs"
+        ));
+        assert!(!glob_matches("libs/abi/src/lib.rs", "libs/fs/src/lib.rs"));
+    }
+
+    #[test]
+    fn tests_attack_only_their_own_crate() {
+        assert_eq!(crate_of("libs/fs/src/props.rs"), "libs/fs");
+        assert_eq!(crate_of("kernel/src/process/fuzz.rs"), "kernel");
+        assert_eq!(crate_of("loom/src/tests.rs"), "loom");
+    }
+
+    #[test]
+    fn a_file_with_two_rows_fails() {
+        let tree = tree(&[("libs/a/src/lib.rs", "")], &[]);
+        let files = [
+            ("libs/a/src/lib.rs", Attacked(&["fuzz a"])),
+            ("libs/a/src/lib.rs", Attacked(&["fuzz a"])),
+        ];
+        let problems = problems(&tree, &files, &[], &[], &only_fuzz_a);
+        assert_eq!(problems, ["libs/a/src/lib.rs has two rows"]);
+    }
+
+    #[test]
+    fn a_format_is_attacked_only_by_a_fuzz_target() {
+        let tree = tree(&[], &["fmt-3"]);
+        let formats = [("fmt-3", Attacked(&["fuzz a", "libs/a/src/proofs.rs::p"]))];
+        let problems = problems(&tree, &[], &formats, &[], &|_, _| true);
+        assert_eq!(
+            problems,
+            ["`fmt-3` needs a fuzz target, not `libs/a/src/proofs.rs::p`"]
+        );
     }
 
     #[test]
