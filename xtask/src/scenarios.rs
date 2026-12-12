@@ -1368,7 +1368,7 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     fs::write(machine.disk(), reports_stick()?)?;
     let mut session = machine.boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: dma only-in-test-mode=")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;

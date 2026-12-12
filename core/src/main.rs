@@ -33,6 +33,7 @@ use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
+use adkos_report::records;
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -386,14 +387,15 @@ fn discover(
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
-    let answer = |yes: bool| if yes { "yes" } else { "no" };
-    let _ = writeln!(
-        machine,
-        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={} translating={translating}",
-        answer(started > 0),
-        answer(pre_boot)
-    );
-    let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
+    let iommu = records::Iommu {
+        units,
+        active: started > 0,
+        blocking,
+        pre_boot,
+        translating,
+    };
+    let _ = writeln!(machine, "{iommu}");
+    let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
@@ -585,6 +587,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         }
     }
     log::start(command_line);
+    let _ = writeln!(machine, "{}", records::Version);
     let _ = write!(machine, "adkos: protections");
     for (name, enabled) in arch::protections() {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });

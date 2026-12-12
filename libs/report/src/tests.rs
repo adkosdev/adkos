@@ -1,4 +1,4 @@
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::{format, vec};
 use core::fmt::Write as _;
 
@@ -186,7 +186,8 @@ fn a_time_too_large_to_scale_still_compares() {
     assert!(change.is_worse());
 }
 
-const DEVICES_LOG: &str = "adkos: pci 00:08.1 1022:15db class=0604\n\
+const DEVICES_LOG: &str = "adkos: records version=1\n\
+    adkos: pci 00:08.1 1022:15db class=0604\n\
     adkos: pci 01:00.0 14a4:3500 class=0108\n\
     adkos: pci 02:00.0 10ec:c822 class=0280\n\
     adkos: pci 03:00.1 1022:15de class=0403\n\
@@ -195,7 +196,7 @@ const DEVICES_LOG: &str = "adkos: pci 00:08.1 1022:15db class=0604\n\
     adkos: process 9 says adkos: pci 09:00.0 1234:5678 class=0200\n\
     adkos: driver nvme for 01:00.0 off\n\
     adkos: driver xhci for 03:00.3 process=17 isolated=no\n\
-    adkos: dma only in test mode for 03:00.3\n\
+    adkos: dma only-in-test-mode=03:00.3\n\
     adkos: process 9 says adkos: driver net for 02:00.0 process=15 isolated=yes\n";
 
 #[test]
@@ -642,7 +643,8 @@ fn names_the_tpm_interface_the_kernel_kept() {
     assert_eq!(tpm_interface("adkos: idle\n"), None);
 }
 
-const FIT: &str = "adkos: protections nx=on smep=on\n\
+const FIT: &str = "adkos: records version=1\n\
+    adkos: protections nx=on smep=on\n\
     adkos: tpm interface=crb control=0xfed40040\n\
     adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1\n\
     adkos: interrupt remapping=yes\n";
@@ -697,7 +699,7 @@ fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
 #[test]
 fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none() {
     use crate::verdict::{Miss, Verdict, decide};
-    let device = "adkos: dma only in test mode for 03:00.3\n";
+    let device = "adkos: dma only-in-test-mode=03:00.3\n";
     let no_iommu = FIT.replace("units=1", "units=0");
     let refused = format!("{FIT}{device}");
     let unremapped = format!("{}{device}", FIT.replace("remapping=yes", "remapping=no"));
@@ -728,13 +730,20 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             vec![],
         ),
     ] {
+        let verdict = decide(log, started);
+        let devices: Vec<String> = verdict
+            .dma_refused
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(devices, dma_refused);
         let expected = Verdict {
             strict,
             no_iommu,
             misses,
-            dma_refused,
+            dma_refused: verdict.dma_refused.clone(),
         };
-        assert_eq!(decide(log, started), expected);
+        assert_eq!(verdict, expected);
     }
 }
 
@@ -756,9 +765,9 @@ fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
 #[test]
 fn devices_only_test_mode_gave_dma_are_named_without_changing_the_install_modes() {
     let log = format!(
-        "{FIT}adkos: dma only in test mode for 03:00.3\n\
-        adkos: process 9 says adkos: dma only in test mode for 00:01.0\n\
-        adkos: dma only in test mode for 03:00.4\n"
+        "{FIT}adkos: dma only-in-test-mode=03:00.3\n\
+        adkos: process 9 says adkos: dma only-in-test-mode=00:01.0\n\
+        adkos: dma only-in-test-mode=03:00.4\n"
     );
     let fields = verdict_of(&log, Some(true));
     assert_eq!(keys(&fields), ["strict", "no-iommu", "dma-refused"]);
@@ -784,7 +793,7 @@ fn devices_newly_left_without_dma_are_worse() {
 fn a_long_list_of_devices_without_dma_is_counted_to_fit() {
     let mut log = String::from(FIT);
     for device in 0..20 {
-        writeln!(log, "adkos: dma only in test mode for 00:{device:02x}.0").unwrap();
+        writeln!(log, "adkos: dma only-in-test-mode=00:{device:02x}.0").unwrap();
     }
     let fields = verdict_of(&log, Some(true));
     assert!(
@@ -795,25 +804,68 @@ fn a_long_list_of_devices_without_dma_is_counted_to_fit() {
 }
 
 #[test]
-fn an_address_too_long_to_fit_is_only_counted() {
-    let address = "f".repeat(200);
-    let both = format!(
-        "{FIT}adkos: dma only in test mode for {address}\n\
-        adkos: dma only in test mode for 03:00.3\n"
-    );
-    let fields = verdict_of(&both, Some(true));
-    assert!(fields[2].1.starts_with("03:00.3 and 1 more: "));
-    let fields = verdict_of(
-        &format!("{FIT}adkos: dma only in test mode for {address}\n"),
-        None,
-    );
-    assert!(fields.last().unwrap().1.starts_with("1 devices: "));
+fn a_malformed_device_is_no_record() {
+    let too_long = "f".repeat(200);
+    for device in [
+        too_long.as_str(),
+        "0:0.0",
+        "+f:00.0",
+        "AB:00.0",
+        "00:20.0",
+        "00:00.8",
+        "00:00",
+    ] {
+        let log = format!("{FIT}adkos: dma only-in-test-mode={device}\n");
+        let fields = verdict_of(&log, Some(true));
+        assert!(!keys(&fields).contains(&"dma-refused"), "{device}");
+    }
+}
+
+#[test]
+fn a_log_without_current_records_meets_no_minimum() {
+    for version in ["", "adkos: records version=2\n"] {
+        let log = FIT.replace("adkos: records version=1\n", version);
+        let fields = verdict_of(&log, Some(true));
+        assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
+        assert_eq!(fields[2].0, "iommu");
+    }
+}
+
+#[test]
+fn each_record_reads_back_what_it_wrote() {
+    use crate::records::{DmaOnlyInTestMode, Function, Iommu, Record, Remapping, Version};
+    let iommu = Iommu {
+        units: 3,
+        active: true,
+        blocking: 2,
+        pre_boot: false,
+        translating: 1,
+    };
+    let device = Function {
+        bus: 0xab,
+        device: 0x1f,
+        function: 7,
+    };
+    assert_eq!(Iommu::read(&iommu.to_string()), Some(iommu));
+    for on in [false, true] {
+        assert_eq!(
+            Remapping::read(&Remapping { on }.to_string()),
+            Some(Remapping { on })
+        );
+    }
+    let dma = DmaOnlyInTestMode { device };
+    assert_eq!(DmaOnlyInTestMode::read(&dma.to_string()), Some(dma));
+    assert_eq!(Version::read(&Version.to_string()), Some(Version));
+    assert_eq!(Iommu::read(&Remapping { on: true }.to_string()), None);
 }
 
 #[test]
 fn devices_without_dma_are_not_named_when_the_iommu_misses_a_minimum() {
-    let log = "adkos: iommu units=0 active=no\nadkos: dma only in test mode for 03:00.3\n";
-    let fields = verdict_of(log, Some(true));
+    let log = format!(
+        "{}adkos: dma only-in-test-mode=03:00.3\n",
+        FIT.replace("units=1 active=yes", "units=0 active=no")
+    );
+    let fields = verdict_of(&log, Some(true));
     assert!(!keys(&fields).contains(&"dma-refused"));
 }
 
@@ -840,7 +892,8 @@ fn the_tpm_section_says_at_which_step_an_unreachable_tpm_failed() {
 
 #[test]
 fn the_verdict_reads_only_the_kernels_own_lines() {
-    let forged = "adkos: process 9 says adkos: iommu units=0 active=yes\n\
+    let forged = "adkos: records version=1\n\
+        adkos: process 9 says adkos: iommu units=0 active=yes blocking=0 pre-boot=no translating=0\n\
         adkos: process 9 says adkos: interrupt remapping=yes\n\
         adkos: process 9 says adkos: tpm interface=crb\n";
     let fields = verdict_of(forged, Some(true));
