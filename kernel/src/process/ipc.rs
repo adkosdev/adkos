@@ -5,8 +5,11 @@ use alloc::vec::Vec;
 
 use super::{
     CHANNEL_DEPTH, Call, Error, FOREVER, Handle, MAX_MESSAGE, Message, NO_HANDLE, Object, Rights,
-    System, UserAccess, peer, read_message,
+    System, UserAccess, peer,
 };
+
+/// How many handles waiting reads from user memory at a time.
+const WAIT_CHUNK: usize = 32;
 
 impl System {
     pub(super) fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
@@ -80,7 +83,14 @@ impl System {
             return Err(Error::WouldBlock);
         }
         let mut bytes = Vec::with_capacity(MAX_MESSAGE);
-        bytes.extend_from_slice(&read_message(call, address, len)?);
+        let size = usize::try_from(len)
+            .ok()
+            .filter(|&size| size <= MAX_MESSAGE)
+            .ok_or(Error::BadAddress)?;
+        bytes.resize(size, 0);
+        if !call.user.read_into(address, &mut bytes) {
+            return Err(Error::BadAddress);
+        }
         let handle = if transfer == NO_HANDLE {
             None
         } else {
@@ -115,28 +125,25 @@ impl System {
             .ok()
             .filter(|&count| count <= limit)
             .ok_or(Error::BadAddress)?;
-        let bytes = if count == 0 {
-            Vec::new()
-        } else {
-            call.user
-                .read(address, count.saturating_mul(8))
-                .ok_or(Error::BadAddress)?
-        };
         let mut objects = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(8) {
-            let mut handle = [0; 8];
-            handle.copy_from_slice(chunk);
-            let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
-            if !matches!(
-                object,
-                Object::Channel { .. }
-                    | Object::Interrupt { .. }
-                    | Object::Process { .. }
-                    | Object::Pressure { .. }
-            ) {
-                return Err(Error::WrongObject);
+        let mut handles = [0; WAIT_CHUNK * 8];
+        for start in (0..count).step_by(WAIT_CHUNK) {
+            let chunk = handles
+                .get_mut(
+                    ..count
+                        .saturating_sub(start)
+                        .min(WAIT_CHUNK)
+                        .saturating_mul(8),
+                )
+                .ok_or(Error::BadAddress)?;
+            let at = address.saturating_add((start as u64).saturating_mul(8));
+            if !call.user.read_into(at, chunk) {
+                return Err(Error::BadAddress);
             }
-            objects.push(object);
+            for handle in chunk.chunks_exact(8) {
+                let handle = u64::from_le_bytes(handle.try_into().map_err(|_| Error::BadAddress)?);
+                objects.push(self.waitable(call, handle)?);
+            }
         }
         for (index, &object) in objects.iter().enumerate() {
             if self.ready(call, object) {
@@ -158,6 +165,23 @@ impl System {
             self.wakes.push(call.id);
         }
         Ok(None)
+    }
+
+    /// The object of `handle`, which waiting needs to read and must be one
+    /// a process can wait on.
+    fn waitable(&self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<Object, Error> {
+        let (object, _) = self.check(call, handle, Rights::READ, "wait")?;
+        if matches!(
+            object,
+            Object::Channel { .. }
+                | Object::Interrupt { .. }
+                | Object::Process { .. }
+                | Object::Pressure { .. }
+        ) {
+            Ok(object)
+        } else {
+            Err(Error::WrongObject)
+        }
     }
 
     fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
