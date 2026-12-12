@@ -453,7 +453,8 @@ the shared check once instead of every scenario.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
-  `fuzz dns_answer`.
+  `fuzz dns_answer`, `fuzz event_log` (the TPM event log the firmware
+  hands over and the loader image it measured).
 
 ## Identity and sessions
 
