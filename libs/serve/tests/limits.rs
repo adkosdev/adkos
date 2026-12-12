@@ -116,12 +116,17 @@ fn a_block_call_moves_up_to_max_bytes_and_refuses_more() {
             );
         }
     }
-    for sector in [u64::MAX, u64::MAX - u64::from(most) + 1, sectors as u64] {
+    let last = sectors as u64 - u64::from(most);
+    for sector in [u64::MAX, u64::MAX - u64::from(most) + 1, last + 1] {
         assert_eq!(
             answer(&mut disk, Some(&page), true, read(sector, most), &mut data),
             refused
         );
     }
+    assert_eq!(
+        answer(&mut disk, None::<&Lent>, true, read(0, most), &mut data),
+        refused
+    );
     assert_eq!(disk.transfers, before);
     let flush = Request::Flush(block::FlushRequest::default());
     assert_eq!(
@@ -129,7 +134,7 @@ fn a_block_call_moves_up_to_max_bytes_and_refuses_more() {
         Answer::Flushed
     );
     assert_eq!(
-        answer(&mut disk, Some(&page), true, read(1, 1), &mut data),
+        answer(&mut disk, Some(&page), true, read(last, most), &mut data),
         Answer::Read(&[])
     );
 }
