@@ -549,9 +549,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
-    session.expect("adkos: woke after 100 ticks")?;
+    sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -592,7 +590,6 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    slept_on_time(asleep)?;
     survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
@@ -620,7 +617,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn slept_on_time(asleep: Instant) -> Result {
+/// The kernel's sleep of 100 ticks takes about a second of the host's time,
+/// from the line that announces it to the line that ends it.
+fn sleeps_on_time(session: &mut Session) -> Result {
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     if SLEEP_RANGE.contains(&slept) {
         Ok(())
