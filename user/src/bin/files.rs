@@ -10,7 +10,7 @@ use core::fmt::Write;
 
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS};
-use adkos_proto::file::{self, Request};
+use adkos_protocols::file::{self, Request};
 use adkos_serve::block::Window;
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::protocol::{self, Beside};
@@ -100,6 +100,10 @@ impl adkos_gpt::Disk for Whole<'_> {
             }
             self.0.write(at, &whole)
         })
+    }
+
+    fn flush(&mut self) -> bool {
+        self.0.client.flush()
     }
 
     fn last_block(&self) -> u64 {

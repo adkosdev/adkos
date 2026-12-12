@@ -1,4 +1,4 @@
-//! Rust for `libs/proto`, built on `adkos-wire`.
+//! Rust for `libs/protocols`, built on `adkos-wire`.
 
 use std::fmt::Write as _;
 

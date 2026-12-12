@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use adkos_abi::Error;
-use adkos_proto::block::{
+use adkos_protocols::block::{
     BufferResponse, Bus, Failure, FlushResponse, IdentityResponse, ReadResponse, Request, SECTOR,
     SINCE, SizeResponse, WriteResponse,
 };
@@ -103,7 +103,7 @@ fuzz_target!(|data: &[u8]| {
         let most = if page.is_some() { 8 } else { 7 };
         match (request, answer) {
             (_, Answer::Failed(Failure::Refused))
-                if carried && !adkos_proto::block::on_lane(request.method()) => {}
+                if carried && !adkos_protocols::block::on_lane(request.method()) => {}
             (Request::Buffer(buffer), Answer::Lend(memory)) => {
                 assert!(!carried && memory == buffer.memory.0);
                 if !std::mem::replace(&mut lent, true) {
@@ -168,7 +168,7 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(disk.sectors, model);
         let header = Header {
             kind: Kind::Response,
-            protocol: adkos_proto::block::PROTOCOL,
+            protocol: adkos_protocols::block::PROTOCOL,
             method: request.method(),
             transaction: 1,
         };

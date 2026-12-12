@@ -167,6 +167,10 @@ impl super::Disk for Memory {
         found.map(|stored| stored.copy_from_slice(data)).is_some()
     }
 
+    fn flush(&mut self) -> bool {
+        true
+    }
+
     fn last_block(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap().checked_sub(1).unwrap()
     }
@@ -270,6 +274,10 @@ impl super::Disk for Stuck {
         block != 1 && self.0.write(block, data)
     }
 
+    fn flush(&mut self) -> bool {
+        true
+    }
+
     fn last_block(&self) -> u64 {
         self.0.last_block()
     }
@@ -307,11 +315,12 @@ fn reseal_primary(disk: &mut Memory, alternate: u64, last_usable: u64) {
 #[test]
 fn copies_must_sit_at_both_ends_of_the_disk_and_agree() {
     let last = usize::try_from(DISK - 1).unwrap();
-    for (alternate, last_usable, written) in [
-        (1000, DISK - 34, last - 32..=last),
-        (DISK - 1, DISK - 1, last - 32..=last),
-        (DISK - 1, DISK - 40, 1..=33),
+    for (alternate, last_usable) in [
+        (1000, DISK - 34),
+        (DISK - 1, DISK - 1),
+        (DISK - 1, DISK - 40),
     ] {
+        let usable = 34..=usize::try_from(last_usable.min(DISK - 34)).unwrap();
         let mut disk = memory();
         reseal_primary(&mut disk, alternate, last_usable);
         let pristine = disk.0.clone();
@@ -320,7 +329,7 @@ fn copies_must_sit_at_both_ends_of_the_disk_and_agree() {
         assert!(table.set(&mut disk, 1, 0x7 << 48));
         for (at, (now, before)) in disk.0.iter().zip(&pristine).enumerate() {
             assert!(
-                now == before || written.contains(&at),
+                now == before || (at >= 1 && !usable.contains(&at) && at <= last),
                 "block {at} written with alternate {alternate}, last usable {last_usable}"
             );
         }
