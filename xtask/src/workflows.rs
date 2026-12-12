@@ -81,13 +81,45 @@ fn sets_top_permissions(text: &str) -> bool {
     text.lines().any(|line| line.starts_with("permissions:"))
 }
 
+/// Whether `text` names the `secrets` context in any spelling: GitHub reads
+/// `Secrets.X`, `secrets['X']`, `toJSON(secrets)` and `secrets: inherit` alike.
+fn names_secrets(text: &str) -> bool {
+    text.to_lowercase().contains("secrets")
+}
+
+/// Whether every `permissions` key in `text` is one the line scan reads, so a
+/// quoted, spaced or flow-style key fails instead of going unseen.
+fn permissions_are_plain(text: &str) -> bool {
+    let named = text.matches("permissions").count();
+    let plain = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("permissions:"))
+        .count();
+    named == plain
+}
+
 #[test]
 fn no_workflow_reads_a_secret() {
     for (name, text) in workflows() {
-        let secrets = text.matches("secrets.").count();
-        let token = text.matches("secrets.GITHUB_TOKEN").count();
-        assert_eq!(secrets, token, "{name} reads a secret: CI holds no key");
+        assert!(
+            !names_secrets(&text),
+            "{name} reads a secret: CI holds no key"
+        );
     }
+}
+
+#[test]
+fn secrets_are_found_however_they_are_spelled() {
+    for text in [
+        "${{ secrets.KEY }}",
+        "${{ Secrets.KEY }}",
+        "${{ secrets['KEY'] }}",
+        "${{ toJSON(secrets) }}",
+        "secrets: inherit",
+    ] {
+        assert!(names_secrets(text), "{text}");
+    }
+    assert!(!names_secrets("token: ${{ github.token }}"));
 }
 
 #[test]
@@ -98,6 +130,10 @@ fn every_workflow_only_reads_the_code_unless_listed() {
         assert!(
             sets_top_permissions(text),
             "{name} sets no top-level permissions"
+        );
+        assert!(
+            permissions_are_plain(text),
+            "{name} writes `permissions` in a form the scan cannot read"
         );
         for permission in permissions(text) {
             let listed = EXTRA_PERMISSIONS
@@ -131,4 +167,16 @@ fn permissions_are_found_at_the_top_in_jobs_and_inline() {
     assert!(!sets_top_permissions(
         "jobs:\n  a:\n    permissions: read-all\n"
     ));
+    assert_eq!(
+        permissions("permissions: { contents: write }\n"),
+        ["{ contents: write }"]
+    );
+    assert!(permissions_are_plain(text));
+    for hidden in [
+        "jobs:\n  a:\n    \"permissions\": write-all\n",
+        "jobs:\n  a:\n    permissions : write-all\n",
+        "jobs: {a: {permissions: write-all}}\n",
+    ] {
+        assert!(!permissions_are_plain(hidden), "{hidden}");
+    }
 }
