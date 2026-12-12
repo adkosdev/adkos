@@ -63,3 +63,19 @@ fn a_field_at_its_largest_value_reads_whole() {
     assert_eq!(most.u32_be(4), Some(u32::MAX));
     assert_eq!(most.u64_le(0), Some(u64::MAX));
 }
+
+#[test]
+fn arrays_cut_to_width_are_read_in_the_order_they_name() {
+    assert_eq!(super::be::u16([1, 2]), 0x0102);
+    assert_eq!(super::le::u16([1, 2]), 0x0201);
+    assert_eq!(super::be::u32([1, 2, 3, 4]), 0x0102_0304);
+    assert_eq!(super::le::u32([1, 2, 3, 4]), 0x0403_0201);
+    assert_eq!(
+        super::be::u64([1, 2, 3, 4, 5, 6, 7, 8]),
+        0x0102_0304_0506_0708
+    );
+    assert_eq!(
+        super::le::u64([1, 2, 3, 4, 5, 6, 7, 8]),
+        0x0807_0605_0403_0201
+    );
+}

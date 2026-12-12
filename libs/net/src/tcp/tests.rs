@@ -205,7 +205,7 @@ fn connect(stack: &mut Stack, out: &mut [u8; FRAME]) -> (u16, u16, u32) {
     assert_eq!(out[12..14], [8, 6]);
     send(stack, &segment(9, 1, 0, SYN, &[]));
     let (handle, len) = stack.connect(1, (SERVER, PEER), out);
-    let local = u16::from_be_bytes([out[ETHERNET + 20], out[ETHERNET + 21]]);
+    let local = adkos_bytes::be::u16([out[ETHERNET + 20], out[ETHERNET + 21]]);
     let (start, _, flags, _) = answer(out, len).unwrap();
     assert!(flags == SYN && local >= 49152);
     (handle.unwrap(), local, start)
@@ -567,7 +567,7 @@ fn dial(stack: &mut Stack, out: &mut [u8; FRAME]) -> (u16, u16, u32) {
 }
 
 fn local_port(out: &[u8; FRAME]) -> u16 {
-    u16::from_be_bytes([out[ETHERNET + 20], out[ETHERNET + 21]])
+    adkos_bytes::be::u16([out[ETHERNET + 20], out[ETHERNET + 21]])
 }
 
 #[test]

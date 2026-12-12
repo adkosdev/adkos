@@ -14,12 +14,16 @@ use crate::size::rust_files;
 /// The reader, the one place the raw conversions belong.
 const READER: &str = "libs/bytes/src/lib.rs";
 
+/// The reader names the lint once for each of its two raw modules, `be`
+/// and `le`.
+const READER_NAMES: usize = 2;
+
 /// This check, which names the lint it guards.
 const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Crate roots still reading the old way, each allowing the lint for its
 /// whole crate.
-const NOT_YET_MOVED: [&str; 28] = [
+const NOT_YET_MOVED: [&str; 27] = [
     "boot/src/main.rs",
     "core/src/main.rs",
     "kernel/src/lib.rs",
@@ -31,7 +35,6 @@ const NOT_YET_MOVED: [&str; 28] = [
     "libs/gpt/src/lib.rs",
     "libs/hid/src/lib.rs",
     "libs/keys/src/lib.rs",
-    "libs/net/src/lib.rs",
     "libs/ring/src/lib.rs",
     "libs/secure-boot/src/lib.rs",
     "libs/serve/src/lib.rs",
@@ -82,9 +85,9 @@ pub fn check(workspace: &Path) -> Result {
         return Ok(());
     }
     Err(format!(
-        "raw byte reads: {}; numbers are read through adkos-bytes, only {READER} and \
-         each crate root of NOT_YET_MOVED in {THIS_CHECK} may name clippy::{LINT}s, \
-         once, and that list only shrinks",
+        "raw byte reads: {}; numbers are read through adkos-bytes, only {READER} \
+         (twice) and each crate root of NOT_YET_MOVED in {THIS_CHECK} (once) may \
+         name clippy::{LINT}s, and that list only shrinks",
         wrong.join(", ")
     )
     .into())
@@ -112,7 +115,11 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
     if path == THIS_CHECK {
         return true;
     }
-    let allowed = usize::from(path == READER || NOT_YET_MOVED.contains(&path));
+    let allowed = if path == READER {
+        READER_NAMES
+    } else {
+        usize::from(NOT_YET_MOVED.contains(&path))
+    };
     source.matches(LINT).count() == allowed && !allows_a_group(source)
 }
 
@@ -158,6 +165,8 @@ mod tests {
         let twice =
             format!("{allowing}\nmacro_rules! m {{ () => {{ #[allow(clippy::{LINT})] }} }}");
         assert!(!keeps_the_rule("libs/acpi/src/lib.rs", &twice));
+        assert!(keeps_the_rule(READER, &twice));
+        assert!(!keeps_the_rule(READER, &format!("{twice}\n{allowing}")));
     }
 
     #[test]
