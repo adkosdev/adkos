@@ -233,7 +233,7 @@ impl Iommu {
             return Err(Error::Shared);
         }
         let id = (self.domains.len() as u64).saturating_add(1);
-        if id >> self.domain_bits() != 0 {
+        if id >> registers::domain_bits(self.capability) != 0 {
             return Err(Error::NoDomains);
         }
         let context = self.context(hardware, source)?;
@@ -283,11 +283,6 @@ impl Iommu {
             .iter_mut()
             .find(|domain| domain.source == source)
             .ok_or(Error::Unsupported)
-    }
-
-    /// Domain ID bits the unit supports: 4, 6, 8, ..., 16.
-    const fn domain_bits(&self) -> u64 {
-        registers::domain_bits(self.capability)
     }
 
     /// The first device address past what the page tables translate.
