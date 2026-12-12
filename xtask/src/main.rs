@@ -27,6 +27,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
+       cargo xtask scenarios [<name>]
        cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
@@ -95,9 +96,11 @@ fn main() -> ExitCode {
 
 /// Runs every boot scenario, or only the one `options` name.
 fn boot_scenarios(profile: Profile, options: &[String]) -> Result {
-    match options.iter().find(|option| !option.starts_with('-')) {
-        Some(name) => scenarios::run_one(profile, name),
-        None => scenarios::run_all(profile),
+    let mut names = options.iter().filter(|option| !option.starts_with('-'));
+    match (names.next(), names.next()) {
+        (None, _) => scenarios::run_all(profile),
+        (Some(name), None) => scenarios::run_one(profile, name),
+        (Some(_), Some(_)) => Err("scenarios takes one name".into()),
     }
 }
 
@@ -862,6 +865,19 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn only_the_scenarios_take_a_name_and_only_one() {
+        let error = execute(&options("test boots_without_acpi")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("unknown option boots_without_acpi")
+        );
+        let two = options("boots_without_acpi boots_to_kernel_with_128_mib");
+        let error = boot_scenarios(Profile::from_flag(false), &two).unwrap_err();
+        assert_eq!(error.to_string(), "scenarios takes one name");
     }
 
     #[test]
