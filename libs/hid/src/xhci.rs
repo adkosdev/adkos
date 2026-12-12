@@ -13,10 +13,15 @@ pub const TRB: usize = 16;
 /// The TRBs of every ring, the last of a transfer or command ring being the
 /// link back to its start.
 pub const TRBS: usize = 64;
+/// The cycle bit of a TRB's control word.
 pub const CYCLE: u32 = 1;
+/// The TRB type of a transfer event.
 pub const TRANSFER_EVENT: u32 = 32;
+/// The TRB type of a command completion event.
 pub const COMMAND_EVENT: u32 = 33;
+/// The speed ID a port reports for a full-speed device.
 pub const FULL_SPEED: u32 = 1;
+/// The speed ID a port reports for a high-speed device.
 pub const HIGH_SPEED: u32 = 3;
 /// `SuperSpeed`; a higher speed ID is a faster `SuperSpeed` link.
 pub const SUPER_SPEED: u32 = 4;
@@ -33,10 +38,10 @@ const SHORT: u32 = 13;
 /// A transfer request block (xHCI specification, "Transfer Request Block
 /// (TRB)"): a 64-bit parameter, a 32-bit status and a 32-bit control word.
 /// In the control word bit 0 is the cycle bit and bits 15:10 the TRB type.
-/// An event carries its completion code in bits 31:24 of the status word,
-/// the bytes a transfer left undone in bits 23:0, and its slot ID in bits
-/// 31:24 of the control word; a transfer event also carries its endpoint ID
-/// in bits 20:16.
+/// An event carries its completion code in bits 31:24 of the status word
+/// and its slot ID in bits 31:24 of the control word; a transfer event also
+/// carries the bytes its transfer left unmoved in bits 23:0 of the status
+/// word and its endpoint ID in bits 20:16 of the control word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trb {
     pub parameter: u64,
@@ -225,7 +230,9 @@ impl Wanted {
 /// ports below it (four bits per hub, the nearest lowest), how many hubs
 /// that is, its speed ID and, for a device behind a high-speed hub's
 /// transaction translator, that hub's slot and port as a slot context's
-/// word 2 holds them, with the hub's think time in bits 17:16.
+/// word 2 holds them. The driver adds a high-speed hub's own think time in
+/// bits 17:16 of its translator word; [`Place::below`] leaves it out of the
+/// devices beneath that hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
     pub root: u32,

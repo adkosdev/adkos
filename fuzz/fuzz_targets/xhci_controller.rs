@@ -5,16 +5,18 @@
 //! inside the limits the driver relies on: ring offsets inside the ring, a
 //! waited-for event only when it is that event (any command completion
 //! answers the one command in flight), routes that fit 20 bits with
-//! each hub's port in its own four bits, and a capability walk that ends.
+//! each hub's port in its own four bits, a speed and a translator that fit
+//! their fields of a slot context, and a capability walk that ends.
 #![no_main]
 
-use adkos_hid::xhci::{
-    COMMAND_EVENT, CYCLE, MAX_DEPTH, Place, Ring, Sorted, TRANSFER_EVENT, TRB, TRBS, Trb, Wanted,
-    legacy_support,
+use adkos_hid::{
+    MAX_HUB_PORTS,
+    xhci::{
+        COMMAND_EVENT, CYCLE, MAX_DEPTH, Place, Ring, Sorted, TRANSFER_EVENT, TRB, TRBS, Trb,
+        Wanted, legacy_support,
+    },
 };
 use libfuzzer_sys::fuzz_target;
-
-const MAX_HUB_PORTS: u8 = 15;
 
 /// Reads the event ring as the controller filled it, at most two laps, and
 /// sorts each event against one wanted transfer.
@@ -63,9 +65,10 @@ fn check_transfers(count: u16) {
 }
 
 /// Walks down hubs from a root port, each step a hub port, the status it
-/// reports for it and the hub's slot.
+/// reports for it and the hub's slot. The root port's speed ID is any a
+/// port status register can hold.
 fn check_route(data: &[u8], speed: u8) {
-    let mut place = Place::root(1, u32::from(speed & 7));
+    let mut place = Place::root(1, u32::from(speed & 0xf));
     for step in data.chunks_exact(4) {
         let &[port, low, high, slot] = step else {
             unreachable!()
@@ -79,7 +82,8 @@ fn check_route(data: &[u8], speed: u8) {
         assert!(below.depth <= MAX_DEPTH && below.route < 1 << 20);
         assert_eq!(below.route >> (place.depth * 4), u32::from(port));
         assert_eq!(below.route & ((1 << (place.depth * 4)) - 1), place.route);
-        assert!(below.translator >> 8 & 0xff <= u32::from(MAX_HUB_PORTS));
+        assert!(below.translator >> 8 <= u32::from(MAX_HUB_PORTS));
+        assert!(below.speed <= 0xf);
         let shown = below.to_string();
         assert_eq!(shown.matches('.').count(), below.depth as usize, "{shown}");
         place = below;

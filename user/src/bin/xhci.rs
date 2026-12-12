@@ -819,8 +819,7 @@ impl Controller {
         let _ = write!(line, "xhci ");
         if identity[4] == HUB {
             let ports = self.hub(device, configuration[5]).at("hub")?;
-            let _ = write!(line, "hub port=");
-            let _ = write!(line, "{place}");
+            let _ = write!(line, "hub port={place}");
             let _ = write!(line, " ports={ports}");
             say_text(&line);
             for port in 1..=ports {
@@ -834,8 +833,7 @@ impl Controller {
             && let Some(keyboard) = find_keyboard(&configuration)
         {
             let target = self.keyboard(device, keyboard).at("keyboard")?;
-            let _ = write!(line, "keyboard port=");
-            let _ = write!(line, "{place}");
+            let _ = write!(line, "keyboard port={place}");
             let _ = write!(line, " slot={}", self.device(device).at("keyboard")?.slot);
             say_text(&line);
             found.keyboard = Some((device, target));
@@ -844,8 +842,7 @@ impl Controller {
         if let Some(storage) = find_storage(&configuration) {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
-            let _ = write!(line, "storage port=");
-            let _ = write!(line, "{place}");
+            let _ = write!(line, "storage port={place}");
             let _ = write!(line, " blocks={} first=", stick.blocks);
             for byte in head {
                 let shown = if byte.is_ascii_alphanumeric() {
@@ -858,8 +855,7 @@ impl Controller {
             say_text(&line);
             return Ok(());
         }
-        let _ = write!(line, "unused port=");
-        let _ = write!(line, "{place}");
+        let _ = write!(line, "unused port={place}");
         say_text(&line);
         Ok(())
     }
@@ -1060,10 +1056,10 @@ impl Controller {
         Ok((stick, head))
     }
 
-    /// Moves `length` bytes at `at` to or from the bulk endpoint `target`,
-    /// and fails when the device moved fewer, so that a short reply never
-    /// leaves the bytes of an earlier transfer to be taken as its own.
-    fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<(), Error> {
+    /// Moves up to `length` bytes at `at` to or from the bulk endpoint
+    /// `target` and returns how many of them the device did not move, as
+    /// the transfer event reports.
+    fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<u32, Error> {
         let buffer = self.physical(at);
         let entry = self.device_mut(device)?;
         let ring = if target.is_multiple_of(2) {
@@ -1083,17 +1079,15 @@ impl Controller {
         )?;
         let slot = entry.slot;
         self.doorbell(slot, target);
-        let event = self.expect(TRANSFER_EVENT, slot, target)?;
-        if event.residual() == 0 {
-            Ok(())
-        } else {
-            Err(Error::BadAddress)
-        }
+        self.expect(TRANSFER_EVENT, slot, target).map(Trb::residual)
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when
     /// `inward`, and goes to it otherwise. `AccessDenied` means the device
-    /// refused the command.
+    /// refused the command. A data stage the device left short fails the
+    /// command, so that a short reply never leaves the bytes of an earlier
+    /// transfer to be taken as its own, but only after the status wrapper
+    /// is read, so that the next command finds the endpoint in step.
     fn scsi(
         &mut self,
         device: usize,
@@ -1109,20 +1103,22 @@ impl Controller {
         let block =
             command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
         put(&mut self.memory, BLOCK_AT, &block)?;
-        self.bulk(device, output, BLOCK_AT, BLOCK)?;
-        if !data.is_empty() && inward {
-            self.bulk(device, input, BULK_AT, data.len())?;
-        } else if !data.is_empty() {
+        moved_all(self.bulk(device, output, BLOCK_AT, BLOCK)?)?;
+        let missing = if data.is_empty() {
+            0
+        } else if inward {
+            self.bulk(device, input, BULK_AT, data.len())?
+        } else {
             put(&mut self.memory, BULK_AT, data)?;
-            self.bulk(device, output, BULK_AT, data.len())?;
-        }
-        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
+            self.bulk(device, output, BULK_AT, data.len())?
+        };
+        moved_all(self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?)?;
         let status = self
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
             .ok_or(Error::BadAddress)?;
         match command_status(tag, &status) {
-            Some(Outcome::Passed { residue: 0 }) => {}
+            Some(Outcome::Passed { residue: 0 }) if missing == 0 => {}
             Some(Outcome::Failed) => return Err(Error::AccessDenied),
             _ => return Err(Error::BadAddress),
         }
@@ -1349,6 +1345,16 @@ fn take_ownership(registers: &mut Registers, start: usize) -> Result<(), Error> 
     wait(None, LIMIT, || registers.read(at) & FIRMWARE_OWNED == 0)
 }
 
+/// Whether a bulk transfer moved every byte, given the bytes it left
+/// `missing`.
+const fn moved_all(missing: u32) -> Result<(), Error> {
+    if missing == 0 {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
+    }
+}
+
 const fn halves(value: u64) -> [u32; 2] {
     [value as u32, (value >> 32) as u32]
 }
@@ -1373,8 +1379,7 @@ fn say_text(text: &Text<96>) {
 /// as fit the line whole.
 fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci device port=");
-    let _ = write!(line, "{place}");
+    let _ = write!(line, "xhci device port={place}");
     let _ = write!(
         line,
         " speed={} id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces=",
@@ -1401,8 +1406,7 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
 /// Logs why the device at `place`, or at its hub's `port`, was skipped.
 fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci port=");
-    let _ = write!(line, "{place}");
+    let _ = write!(line, "xhci port={place}");
     if let Some(port) = port {
         let _ = write!(line, ".{port}");
     }
