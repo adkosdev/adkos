@@ -528,6 +528,12 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// Whether `wanted` shares a byte with any of `ranges`.
+pub fn overlaps(mut ranges: impl Iterator<Item = Range<u64>>, wanted: &Range<u64>) -> bool {
+    let shared = |range: Range<u64>| range.start.max(wanted.start) < range.end.min(wanted.end);
+    ranges.any(shared)
+}
+
 #[must_use]
 pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     let (Some(value), Some(steps)) = (random, room.checked_div(align)) else {
@@ -1025,6 +1031,19 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn overlaps_needs_a_shared_byte() {
+        let ranges = [0x1000..0x2000, 0x4000..0x5000];
+        let overlaps = |wanted: core::ops::Range<u64>| overlaps(ranges.iter().cloned(), &wanted);
+        assert!(overlaps(0x1fff..0x2000));
+        assert!(overlaps(0..0x1001));
+        assert!(overlaps(0x3000..0x6000));
+        assert!(!overlaps(0x2000..0x4000));
+        assert!(!overlaps(0..0x1000));
+        assert!(!overlaps(0x1800..0x1800));
+        assert!(!overlaps(u64::MAX - 4..u64::MAX));
     }
 
     #[test]
