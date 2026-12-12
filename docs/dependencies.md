@@ -63,7 +63,7 @@ that guards the most, or faces the most hostile input, first.
 
 | Part | Why |
 |------|-----|
-| SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by a NIST vector and our tests, and gets the NIST ACVP vectors |
+| SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by one NIST vector and our tests; the NIST ACVP vectors are not in the tests yet |
 | Argon2id (`libs/crypto`) | RustCrypto's `argon2` has no public audit, and `cargo vet` imports no `safe-to-deploy` audit of it (only a review of the changes in `password-hash`, which it builds on); ours hashes with the proved `libcrux-blake2` and is checked against the reference implementation's outputs in our tests; it switches if an audit appears |
 | XTS mode, HMAC, sealing construction, key derivation (`libs/crypto`, `libs/tpm`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | `smoltcp` is widely used and fuzzed, but has no public audit and no `safe-to-deploy` audit imported by `cargo vet`, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection); it switches once an audit or an imported `safe-to-deploy` audit covers the version used and the numbers are keyed per connection |

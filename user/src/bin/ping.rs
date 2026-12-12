@@ -10,7 +10,7 @@ extern crate alloc;
 
 use alloc::format;
 
-use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
+use adkos_protocols::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{Error, Ring, Shared, duplicate, measure, protocol, rights, write};
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};

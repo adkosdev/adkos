@@ -95,7 +95,7 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
- "adkos-proto",
+ "adkos-protocols",
  "adkos-report",
  "adkos-sign",
  "adkos-wire",
@@ -114,7 +114,7 @@ name = "adkos-net"
 version = "0.1.0"
 
 [[package]]
-name = "adkos-proto"
+name = "adkos-protocols"
 version = "0.11.0"
 dependencies = [
  "adkos-wire",
@@ -143,7 +143,7 @@ dependencies = [
  "adkos-abi",
  "adkos-fs",
  "adkos-net",
- "adkos-proto",
+ "adkos-protocols",
  "adkos-wire",
 ]
 
@@ -183,7 +183,7 @@ dependencies = [
  "adkos-heap",
  "adkos-hid",
  "adkos-net",
- "adkos-proto",
+ "adkos-protocols",
  "adkos-report",
  "adkos-ring",
  "adkos-secure-boot",

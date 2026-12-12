@@ -17,7 +17,7 @@ use core::fmt::Write;
 
 use adkos_gpt::installed::{self, Mode, PARTITIONS, unique};
 use adkos_gpt::{BLOCK, ESP, Partition, TABLE_BUFFER, Table};
-use adkos_proto::install::{
+use adkos_protocols::install::{
     self, DisksResponse, Failure, InstallRequest, InstallResponse, Request,
 };
 use adkos_secure_boot::staging;
@@ -375,6 +375,10 @@ impl adkos_gpt::Disk for Whole<'_> {
             }
             self.client.transfer(true, at, &mut sector)
         })
+    }
+
+    fn flush(&mut self) -> bool {
+        self.client.flush()
     }
 
     fn last_block(&self) -> u64 {
