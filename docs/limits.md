@@ -86,12 +86,12 @@ counts in [Known debt](debt.md#known-debt).
 
 | Limit | Constant | Tests |
 | --- | --- | --- |
-| Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | Not tested yet |
-| Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | Not tested yet |
-| Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | Not tested yet |
-| Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | Not tested yet |
-| Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | Not tested yet |
-| Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | Not tested yet |
+| Key slots of an encrypted volume | `libs/vault/src/volume.rs::MAX_SLOTS` | `libs/vault/tests/limits.rs::a_header_holds_max_slots_and_no_more` |
+| Bytes of an encrypted volume's header | `libs/vault/src/volume.rs::MAX_HEADER` | `libs/vault/tests/limits.rs::a_volume_header_stops_at_max_header` |
+| Bytes of a volume's boot record | `libs/vault/src/volume.rs::MAX_BOOT` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Bytes of a release writer's name | `libs/vault/src/volume.rs::MAX_WRITER` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | `libs/vault/tests/limits.rs::records_stop_at_their_limits`, `libs/vault/tests/limits.rs::a_forged_record_past_its_limit_is_no_header` |
+| Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | `libs/vault/src/attempts/limits.rs::the_wait_stops_at_max_delay_whatever_the_count`, `libs/vault/src/attempts/limits.rs::a_clock_near_its_end_waits_without_overflowing`, `libs/vault/src/attempts/limits.rs::a_million_failures_keep_only_kept_names_and_no_wait_ends_early` |
 | Wrong auth values the TPM takes before it refuses | `user/src/bin/users.rs::MAX_TRIES` | Not tested yet |
 | Users unlocked at once | `user/src/bin/users.rs::MAX_UNLOCKED` | Not tested yet |
 | Bytes of a user name | `user/src/bin/users.rs::MAX_NAME` | Not tested yet |
