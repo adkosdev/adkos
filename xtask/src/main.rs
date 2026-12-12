@@ -428,11 +428,12 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 17] = [
+const MIRI_PACKAGES: [&str; 18] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-console",
+    "adkos-disk",
     "adkos-elf",
     "adkos-heap",
     "adkos-hid",
@@ -643,10 +644,12 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 13] = [
+const FUZZ_TARGETS: [&str; 15] = [
+    "ahci_answers",
     "dns_answer",
     "fs_image",
     "net_frames",
+    "nvme_answers",
     "pci_config",
     "protocols",
     "ring_ops",

@@ -115,6 +115,7 @@ adkos-abi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-crypto.workspace = true
 adkos-console.workspace = true
+adkos-disk.workspace = true
 adkos-hid.workspace = true
 adkos-fs.workspace = true
 adkos-gpt.workspace = true

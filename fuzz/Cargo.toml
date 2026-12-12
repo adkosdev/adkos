@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-disk = { path = "../libs/disk" }
 adkos-fs = { path = "../libs/fs" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
@@ -116,6 +117,20 @@ bench = false
 [[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvme_answers"
+path = "fuzz_targets/nvme_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ahci_answers"
+path = "fuzz_targets/ahci_answers.rs"
 test = false
 doc = false
 bench = false

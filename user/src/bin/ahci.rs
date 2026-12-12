@@ -2,6 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use adkos_disk::ahci::{self, ata_string};
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
@@ -167,30 +168,11 @@ impl Port {
         })?;
         self.write(COMMAND, command | RECEIVE | START);
         self.issue(IDENTIFY, 0, 1, false)?;
-        #[expect(
-            clippy::arithmetic_side_effects,
-            reason = "identify words are numbered below 256"
-        )]
-        let word = |index: usize| {
-            self.memory
-                .read::<2>(DATA + 2 * index)
-                .map_or(0, u16::from_le_bytes)
-        };
-        let wide = word(83) & 1 << 10 != 0;
-        let sectors = if wide {
-            (100..104)
-                .rev()
-                .fold(0, |total, index| total << 16 | u64::from(word(index)))
-        } else {
-            u64::from(word(61)) << 16 | u64::from(word(60))
-        };
-        let layout = word(106);
-        let custom = layout & 0xc000 == 0x4000 && layout & 1 << 12 != 0;
-        let bytes = u32::from(word(118)) << 17 | u32::from(word(117)) << 1;
-        if sectors == 0 || custom && bytes != 512 {
-            return Err(Error::WrongObject);
-        }
-        self.sectors = sectors;
+        let identify = self
+            .memory
+            .read::<{ ahci::IDENTIFY }>(DATA)
+            .ok_or(Error::BadAddress)?;
+        self.sectors = ahci::sectors(&identify).ok_or(Error::WrongObject)?;
         self.identity = self.read_identity();
         Ok(())
     }
@@ -297,15 +279,6 @@ impl block::Disk for Port {
     fn identity(&self) -> Option<Identity> {
         Some(self.identity)
     }
-}
-
-/// An ATA string in reading order: ATA stores two characters in each
-/// little-endian word, the first in the high byte.
-fn ata_string<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
-    for pair in bytes.chunks_exact_mut(2) {
-        pair.swap(0, 1);
-    }
-    bytes
 }
 
 fn halves(value: u64) -> [u32; 2] {
