@@ -487,8 +487,8 @@ pub fn clear(pci: &Pci) -> bool {
 pub type ProbeFailure = (&'static str, u64);
 
 /// Drives QEMU's `edu` device through its registers at `bar`, which the
-/// kernel claimed as it claims a driver's, to check that the IOMMU lets a mapped DMA through and
-/// blocks a stray one.
+/// kernel claimed as a driver's, to check that the IOMMU lets a mapped DMA
+/// through and blocks a stray one.
 pub fn probe(
     pci: &Pci,
     bar: u64,

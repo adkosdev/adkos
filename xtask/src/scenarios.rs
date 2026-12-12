@@ -299,8 +299,20 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
     let shipped = build::system(profile, false)?;
-    let quiet = prepare(&shipped, "shipped").and_then(|copy| keeps_the_serial_port_quiet(&copy));
-    let unprobed = prepare(&shipped, "unprobed").and_then(|copy| runs_no_dma_probe(&copy));
+    let (quiet, unprobed) = (
+        prepare(&shipped, "shipped")?,
+        prepare(&shipped, "unprobed")?,
+    );
+    let (quiet, unprobed) = thread::scope(|scope| {
+        let unprobed = scope.spawn(|| runs_no_dma_probe(&unprobed));
+        let quiet = keeps_the_serial_port_quiet(&quiet);
+        (
+            quiet,
+            unprobed
+                .join()
+                .unwrap_or_else(|_| Err("scenario thread panicked".into())),
+        )
+    });
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());

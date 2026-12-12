@@ -186,6 +186,8 @@ fn ci_fast() -> Result {
     host_tests()
 }
 
+/// Runs the host unit tests, and the kernel's again as built for the boot
+/// scenarios, so that what that build changes is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
@@ -193,7 +195,16 @@ fn host_tests() -> Result {
             .iter()
             .flat_map(|package| ["--package", package]),
     );
-    run(&mut host)
+    run(&mut host)?;
+    let mut scenario_kernel = build::cargo();
+    scenario_kernel.args([
+        "test",
+        "--package",
+        "adkos-kernel",
+        "--features",
+        "scenarios",
+    ]);
+    run(&mut scenario_kernel)
 }
 
 fn test(profile: Profile) -> Result {

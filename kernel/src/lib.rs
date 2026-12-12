@@ -848,6 +848,7 @@ fn start_drivers(
     log_functions(platform, &present);
     let functions = pci::enumerate(platform, false);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
+    let probe = claim_probe(platform, &mut claims, &functions);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
     let echo = net && testing(mode) && has_option(boot.command_line, ECHO_OPTION);
     let drivers = services(&hardware, display.is_some(), echo, mode);
@@ -855,7 +856,6 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let probe = functions.iter().find(|pci| is_dma_probe(pci));
     let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, testing(mode));
     let usb: Vec<u32> = hardware
         .iter()
@@ -1218,12 +1218,11 @@ fn claim_registers(
     None
 }
 
-/// Whether a driver, or the DMA probe, may take a function of this kind.
+/// Whether a driver may take a function of this kind.
 fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
     [(VIRTIO, VIRTIO_BLOCK), (VIRTIO, VIRTIO_NET)].contains(&(pci.vendor, pci.id))
         || [NVME_CLASS, AHCI_CLASS].contains(&pci.class)
         || pci::is_xhci(platform, pci)
-        || is_dma_probe(pci)
 }
 
 /// The chipset's ports, and the ports and registers of every function no
@@ -1377,10 +1376,10 @@ fn protect(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
     hardware: &[Driven],
-    probe: Option<&process::Pci>,
+    probe: Option<(&process::Pci, u64)>,
     console: bool,
 ) -> (usize, Vec<(u32, u32)>) {
-    let trusted = probe.is_none_or(|probe| probe_isolation(platform, claims, probe));
+    let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
         let own_domain = platform.isolate(pci) && trusted;
@@ -1415,29 +1414,34 @@ fn protect(
     (isolated, interrupts)
 }
 
-/// Whether the DMA probe drives `pci`: QEMU's `edu`, and only in an image
-/// built for the boot scenarios. The probe writes to the registers the
-/// device declares, so a shipped kernel never drives a device that merely
-/// reports those IDs.
+/// The function the DMA probe drives and its registers, claimed before any
+/// driver's as a driver's are, so never memory or another device's: QEMU's
+/// `edu`, and only in an image built for the boot scenarios, since any device
+/// can report its IDs.
+fn claim_probe<'a>(
+    platform: &mut impl Platform,
+    claims: &mut pci::Claims,
+    functions: &'a [process::Pci],
+) -> Option<(&'a process::Pci, u64)> {
+    let pci = functions.iter().find(|pci| is_dma_probe(pci))?;
+    if let Some(process::Object::Registers { base, .. }) =
+        claim_registers(platform, claims, pci, DMA_PROBE_BAR)
+    {
+        return Some((pci, base));
+    }
+    let _ = writeln!(platform, "adkos: iommu probe unavailable");
+    None
+}
+
 fn is_dma_probe(pci: &process::Pci) -> bool {
     cfg!(feature = "scenarios") && (pci.vendor, pci.id) == DMA_PROBE
 }
 
-/// Runs the DMA probe before any driver gets DMA, on registers claimed as a
-/// driver's are, and says whether the IOMMU may be trusted: not once a stray
-/// DMA was not seen blocked.
-fn probe_isolation(
-    platform: &mut impl Platform,
-    claims: &mut pci::Claims,
-    probe: &process::Pci,
-) -> bool {
-    let registers = claim_registers(platform, claims, probe, DMA_PROBE_BAR);
-    let base = match registers {
-        Some(process::Object::Registers { base, .. }) => Some(base),
-        _ => None,
-    };
-    let probed = base.and_then(|base| platform.probe_isolation(probe, base));
-    let Some((allowed, blocked)) = probed else {
+/// Runs the DMA probe on `pci`'s registers at `base` before any driver gets
+/// DMA, and says whether the IOMMU may be trusted: not once a stray DMA was
+/// not seen blocked.
+fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
+    let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
         let _ = writeln!(platform, "adkos: iommu probe unavailable");
         return true;
     };
@@ -3336,39 +3340,68 @@ mod tests {
     }
 
     #[test]
-    fn a_shipped_kernel_never_drives_the_dma_probe() {
-        let probe = dma_probe_at(3);
-        assert_eq!(is_dma_probe(&probe), cfg!(feature = "scenarios"));
+    fn only_a_kernel_built_for_the_scenarios_drives_the_dma_probe() {
+        let functions = [dma_probe_at(3)];
+        let mut platform = FakePlatform {
+            iommu: Some(vec![3]),
+            probe: Some((true, true)),
+            ..FakePlatform::new()
+        };
+        give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_probe(&mut platform, claims, &functions);
+        protect(&mut platform, claims, &[], claimed, false);
+        let scenarios = cfg!(feature = "scenarios");
+        assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
     }
 
     #[test]
-    fn the_dma_probe_runs_only_on_registers_claimed_as_a_drivers() {
+    fn the_dma_probe_gets_only_registers_claimed_as_a_drivers() {
         let memory = [MemoryRegion {
             start: 0,
             pages: 0x200,
             kind: adkos_bootinfo::MemoryKind::Usable,
         }];
-        let kernel_registers = 0xfee0_0000;
+        let (kernel_registers, other_device) = (0xfee0_0000, 0xfeb0_0000);
         for (base, claimed) in [
             (0x10_0000, false),
             (kernel_registers, false),
+            (other_device, false),
             (PROBE_REGISTERS, true),
         ] {
             let probe = dma_probe_at(3);
-            let mut platform = FakePlatform {
-                iommu: Some(vec![3]),
-                probe: Some((true, true)),
-                ..FakePlatform::new()
-            };
+            let mut platform = FakePlatform::new();
             give_registers(&mut platform, &probe, base);
             let claims = &mut pci::Claims::new(&memory, Vec::from([(kernel_registers, 0x1000)]));
-            protect(&mut platform, claims, &[], Some(&probe), false);
-            assert_eq!(platform.probed_at, claimed.then_some(base), "{base:#x}");
-            assert_eq!(
-                platform.console.contains("registers refused for 00:03.0"),
-                !claimed
-            );
+            assert!(claims.take(other_device, 0x4000));
+            let probed = claim_probe(&mut platform, claims, &[probe]).map(|(_, base)| base);
+            let claimed = claimed && cfg!(feature = "scenarios");
+            assert_eq!(probed, claimed.then_some(base), "{base:#x}");
         }
+    }
+
+    #[test]
+    fn no_driver_gets_the_registers_of_an_edu_device() {
+        let xhci = process::Pci {
+            bus: 0,
+            device: 2,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x000d,
+            class: pci::USB_CLASS,
+        };
+        let edu = dma_probe_at(3);
+        let mut platform = FakePlatform::new();
+        add_xhci(&mut platform, 2 << 11);
+        platform.config.insert(0x8000_1004, 0x0006);
+        platform.config.insert(0x8000_100c, 0);
+        platform.config.insert(0x8000_1010, 0xfea0_0000);
+        platform.masks.insert(0x8000_1010, 0xffff_c000);
+        give_registers(&mut platform, &edu, PROBE_REGISTERS);
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        claim_probe(&mut platform, claims, &[xhci, edu]);
+        let (driven, _, _) = hardware(&mut platform, &[xhci, edu], claims);
+        assert_eq!(driven, []);
     }
 
     #[test]
@@ -3400,12 +3433,11 @@ mod tests {
                 ..FakePlatform::new()
             };
             platform.config.insert(command, 0x0010_0002);
-            give_registers(&mut platform, &probe, PROBE_REGISTERS);
             let (isolated, _) = protect(
                 &mut platform,
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
-                Some(&probe),
+                Some((&probe, PROBE_REGISTERS)),
                 false,
             );
             let distrusted = probed.is_some_and(|(_, blocked)| !blocked);

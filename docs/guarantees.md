@@ -127,8 +127,9 @@ the shared check once instead of every scenario.
 - The image that ships never runs the DMA probe, and the probe drives only
   registers claimed as a driver's, never memory or another device's
   registers:
-  `kernel/src/lib.rs::a_shipped_kernel_never_drives_the_dma_probe`,
-  `kernel/src/lib.rs::the_dma_probe_runs_only_on_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
   `xtask/src/scenarios.rs::runs_no_dma_probe`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
