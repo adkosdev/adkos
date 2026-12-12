@@ -67,12 +67,11 @@ report is kept as an artifact of the run. One run goes at a time: a scheduled
 or hand-started run waits for the one in progress, and of several waiting only
 the newest is kept (the others show as cancelled without having started).
 
-`cflite` runs [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/)
-on each pull request that touches code the fuzz targets reach: it builds the
-same targets in the image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz
-image with a pinned nightly), starts each one from its seeds and saved
-regressions, fuzzes the targets the change affects for ten minutes in all and
-goes red on a crash. The same files are what an OSS-Fuzz project needs.
+`cflite` builds the fuzz targets each week the way OSS-Fuzz does, in the
+image `.clusterfuzzlite/` describes (a pinned OSS-Fuzz image with a pinned
+nightly, each target starting from its seeds and saved regressions), and runs
+OSS-Fuzz's bad build checks, so those files are ready the day the project
+applies to OSS-Fuzz. The fuzzing itself is `ci-full`'s and the nightly's.
 
 Scheduled times sit off the hour because GitHub delays or drops scheduled runs
 at busy times; a run that never starts shows no entry at all, so check the
