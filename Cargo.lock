@@ -1125,6 +1125,7 @@ dependencies = [
  "adkos-sign",
  "adkos-tpm",
  "adkos-vault",
+ "serde_json",
 ]
 
 [[package]]

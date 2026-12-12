@@ -1,0 +1,28 @@
+# GitHub-hosted runner (free and unlimited in a public repository).
+# See docs/runner.md.
+name: dependencies
+
+# Once a week: a failed run is the notice that a crates.io crate the system
+# uses directly has had a newer stable release for more than 30 days.
+on:
+  schedule:
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  outdated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: dependencies
+          tools: ""
+      - run: cargo xtask outdated

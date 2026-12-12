@@ -16,6 +16,7 @@ the mitigations themselves are exercised only on runners that have them.
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
+| `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate the system uses directly has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
