@@ -1,15 +1,22 @@
 //! The size budget: the kernel's lines and the workspace's `unsafe` sites
 //! may not grow past the limits below. A pull request that needs more raises
-//! the limit here and says why.
+//! the limit here and says why. The lines of the programs in
+//! `user/src/bin`, which host tests cannot reach, should only fall: new
+//! logic goes to a library with tests, and a pull request that moves some
+//! out lowers [`PROGRAM_LINES`] to the new count, so they cannot grow back
+//! unseen.
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 
 use crate::Result;
 
 const KERNEL_LINES: usize = 12_613;
+const PROGRAM_LINES: usize = 9_194;
 const UNSAFE_SITES: usize = 305;
 
+const PROGRAMS: &str = "user/src/bin";
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
@@ -30,11 +37,33 @@ pub fn check(workspace: &Path) -> Result {
             sites += unsafe_sites(&fs::read_to_string(&file)?);
         }
     }
-    println!("size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites");
+    let mut programs = 0;
+    for file in rust_files(&workspace.join(PROGRAMS))? {
+        programs += code_lines(&fs::read_to_string(&file)?);
+    }
+    println!(
+        "size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites, programs {programs}/{PROGRAM_LINES} lines"
+    );
     if kernel > KERNEL_LINES || sites > UNSAFE_SITES {
         return Err("size budget exceeded: shrink the change or raise the limit in xtask/src/size.rs and say why in the pull request".into());
     }
-    Ok(())
+    programs_only_fall(programs)
+}
+
+/// The lines in `user/src/bin` may only fall, and the limit follows them
+/// down, so they cannot grow back.
+fn programs_only_fall(programs: usize) -> Result {
+    match programs.cmp(&PROGRAM_LINES) {
+        Ordering::Equal => Ok(()),
+        Ordering::Greater => Err(format!(
+            "{PROGRAMS} grew to {programs} lines from {PROGRAM_LINES}: host tests cannot reach a program, so put the new logic in a library with tests, or raise PROGRAM_LINES and say why in the pull request"
+        )
+        .into()),
+        Ordering::Less => Err(format!(
+            "{PROGRAMS} fell to {programs} lines from {PROGRAM_LINES}: set PROGRAM_LINES in xtask/src/size.rs to {programs}"
+        )
+        .into()),
+    }
 }
 
 fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
@@ -120,6 +149,22 @@ fn unsafe_sites(source: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_lines_may_only_fall_and_the_limit_follows_them() {
+        assert!(programs_only_fall(PROGRAM_LINES).is_ok());
+        let grew = programs_only_fall(PROGRAM_LINES + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(grew.contains("library with tests"));
+        let fell = programs_only_fall(PROGRAM_LINES - 1)
+            .unwrap_err()
+            .to_string();
+        assert!(fell.contains(&format!(
+            "set PROGRAM_LINES in xtask/src/size.rs to {}",
+            PROGRAM_LINES - 1
+        )));
+    }
 
     #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
