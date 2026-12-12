@@ -314,6 +314,12 @@ the shared check once instead of every scenario.
   trust adds SLH-DSA:
   `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
   `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`.
+- The chain lengths, FORS leaves and hypertree positions SLH-DSA
+  verification derives from any digest fall within FIPS 205's ranges, so no
+  step underflows and no checksum or position is truncated:
+  `libs/sign/src/slhdsa/proofs.rs::chains_stay_inside_their_length`,
+  `libs/sign/src/slhdsa/proofs.rs::fors_leaves_stay_inside_their_tree`,
+  `libs/sign/src/slhdsa/proofs.rs::hypertree_indices_stay_inside_their_tree`.
 - The primitives, ours and those of the crates behind our modules, match official vectors:
   `libs/sign/src/tests.rs::ed25519_matches_rfc_8032`,
   `libs/sign/src/tests.rs::sha384_matches_the_nist_examples`,

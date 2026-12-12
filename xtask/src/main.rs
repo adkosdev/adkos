@@ -198,7 +198,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 12] = [
+const VERIFIED: [&str; 13] = [
     "libs/bootinfo",
     "libs/hid",
     "libs/tpm",
@@ -211,6 +211,7 @@ const VERIFIED: [&str; 12] = [
     "libs/net",
     "libs/wire",
     "kernel",
+    "libs/sign",
 ];
 
 /// The crate that `verify <crate>` names, or `None` for every crate of
