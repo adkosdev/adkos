@@ -450,6 +450,14 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A hostile program image never panics its parser, and one it accepts has
+  segments whose bytes lie inside the file, whose memory ranges never
+  overlap and that are never both writable and executable, its entry in
+  code and every relocation inside writable data: `fuzz elf_image`.
+- A hostile initrd archive never panics its reader, every file it gives has
+  a name and lies inside the archive, and nothing follows an error; an
+  archive the base writes, with names of 1 to 99 letters, reads back
+  exactly: `fuzz initrd_archive`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,

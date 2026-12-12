@@ -16,7 +16,9 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
+adkos-elf = { path = "../libs/elf" }
 adkos-hid = { path = "../libs/hid" }
+adkos-initrd = { path = "../libs/initrd" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
@@ -116,6 +118,20 @@ bench = false
 [[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf_image"
+path = "fuzz_targets/elf_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "initrd_archive"
+path = "fuzz_targets/initrd_archive.rs"
 test = false
 doc = false
 bench = false
