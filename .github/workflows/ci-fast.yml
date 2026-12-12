@@ -47,6 +47,12 @@ jobs:
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
       - run: cargo xtask ci-fast
+      # The vet runs without network on the crates the cache holds. A crate
+      # version the cache has never seen must still pass, so vet runs again
+      # with no cache at all. See docs/FOUNDATIONS.md (Tools).
+      - name: vet from an empty crate cache
+        run: |
+          CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" cargo xtask vet
       - if: github.event_name == 'pull_request'
         run: cargo xtask semver --since "origin/$BASE"
         env:
