@@ -282,6 +282,12 @@ fn skips_fail() -> bool {
 }
 
 const QUIET_SERIAL_PORT: &str = "keeps_the_serial_port_quiet";
+const NO_DMA_PROBE: &str = "runs_no_dma_probe";
+/// The scenarios that boot the image that ships, which has no test programs.
+const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+    (QUIET_SERIAL_PORT, keeps_the_serial_port_quiet),
+    (NO_DMA_PROBE, runs_no_dma_probe),
+];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -299,8 +305,21 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
-    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
-    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let shipped = build::system(profile, false)?;
+    let (quiet, unprobed) = (
+        prepare(&shipped, "shipped")?,
+        prepare(&shipped, "unprobed")?,
+    );
+    let (quiet, unprobed) = thread::scope(|scope| {
+        let unprobed = scope.spawn(|| runs_no_dma_probe(&unprobed));
+        let quiet = keeps_the_serial_port_quiet(&quiet);
+        (
+            quiet,
+            unprobed
+                .join()
+                .unwrap_or_else(|_| Err("scenario thread panicked".into())),
+        )
+    });
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
@@ -319,7 +338,7 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [(QUIET_SERIAL_PORT, quiet)];
+    let shipped_result = [(QUIET_SERIAL_PORT, quiet), (NO_DMA_PROBE, unprobed)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -340,19 +359,14 @@ pub fn run_all(profile: Profile) -> Result {
 
 /// Runs the scenario called `name` alone.
 pub fn run_one(profile: Profile, name: &str) -> Result {
-    let result = if name == QUIET_SERIAL_PORT {
-        build::system(profile, false)
-            .and_then(|esp| prepare(&esp, "shipped"))
-            .and_then(|shipped| keeps_the_serial_port_quiet(&shipped))
-    } else {
-        let (_, check) = SCENARIOS
-            .iter()
-            .find(|(known, _)| *known == name)
-            .ok_or_else(|| format!("no scenario is called {name}"))?;
-        build::system(profile, true)
-            .and_then(|esp| prepare(&esp, name))
-            .and_then(|copy| check(&copy))
-    };
+    let named = |(known, _): &&(&str, Check)| *known == name;
+    let shipped = SHIPPED_SCENARIOS.iter().find(named);
+    let (_, check) = shipped
+        .or_else(|| SCENARIOS.iter().find(named))
+        .ok_or_else(|| format!("no scenario is called {name}"))?;
+    let result = build::system(profile, shipped.is_none())
+        .and_then(|esp| prepare(&esp, name))
+        .and_then(|copy| check(&copy));
     report(&[(name, result)])
 }
 
@@ -397,6 +411,18 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
     Ok(())
+}
+
+/// The image that ships never runs the DMA probe, even with QEMU's `edu`
+/// present: the probe writes to the registers a device declares, and any
+/// device can report `edu`'s IDs.
+fn runs_no_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu")
+        .boot()?;
+    session.expect("adkos: drivers started")?;
+    session.reject("adkos: iommu mapped dma")?;
+    session.reject("adkos: iommu probe")
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
