@@ -683,8 +683,14 @@ impl System {
         self.loader = loader;
     }
 
+    /// Ends process `id` with `run`. Answers whether its end is told
+    /// elsewhere, so the caller prints no line for it: to the kernel's check
+    /// that watches it, or, outside test mode, to the parent that launched it
+    /// alone, so a parent cannot write one serial line per child it ends.
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
-        if let Some(launched) = self.launched.remove(&id) {
+        let launched = self.launched.remove(&id);
+        let told_to_parent = launched.is_some() && !self.testing;
+        if let Some(launched) = launched {
             self.report(launched.exit, run.outcome);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
@@ -713,10 +719,8 @@ impl System {
             self.notify(Object::Pressure { id, serial });
         }
         self.supervised.remove(&id);
-        self.finished
-            .get_mut(&id)
-            .map(|slot| *slot = Some(run))
-            .is_some()
+        let watched = self.finished.get_mut(&id).map(|slot| *slot = Some(run));
+        watched.is_some() || told_to_parent
     }
 
     pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {

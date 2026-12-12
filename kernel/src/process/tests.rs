@@ -1758,6 +1758,26 @@ fn outside_test_mode_no_test_program_is_launched() {
     assert_eq!(system.live(), (1, 0));
 }
 
+/// Outside test mode the end of a launched program is told to its parent
+/// alone, so a parent that launches and ends children cannot write a
+/// serial line for each.
+#[test]
+fn outside_test_mode_a_childs_end_is_told_only_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+    system.set_testing(false);
+    let run = crate::UserRun {
+        outcome: Some(crate::UserOutcome::Exited(0x4141_4141)),
+        ..crate::UserRun::default()
+    };
+    assert!(system.finish(user.started[0].0, run));
+    assert_eq!(
+        event(&outcome(&mut system, &mut user, process)),
+        Event::Exited(ExitedEvent::default().with_code(0x4141_4141))
+    );
+    assert!(!system.finish(A, crate::UserRun::default()));
+}
+
 #[test]
 fn allowed_programs_are_launched_and_their_end_is_reported() {
     let (mut system, mut user, launcher) = launcher();

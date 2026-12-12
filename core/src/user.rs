@@ -271,13 +271,14 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let (restart, events) = {
+            let (restart, events, testing) = {
                 let mut system = SYSTEM.lock();
-                (system.restart(id, killed), Events::take(&mut system))
+                let restart = system.restart(id, killed);
+                (restart, Events::take(&mut system), system.testing())
             };
             events.apply();
             if let Some((attempt, attempts)) = restart {
-                report(id, &run);
+                report(id, &run, testing);
                 if let Some(pci) = SYSTEM.lock().device(id)
                     && cleared
                     && crate::iommu::allows_dma(&pci)
@@ -297,15 +298,14 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             };
             wakes.apply();
             if !finished {
-                report(id, &run);
+                report(id, &run, testing);
             }
             return;
         }
     }))
 }
 
-fn report(id: u32, run: &UserRun) {
-    let testing = SYSTEM.lock().testing();
+fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
     let _ = run.report(id, testing, &mut Serial::attach());
 }

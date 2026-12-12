@@ -378,9 +378,11 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
 - Outside test mode the kernel's own lines about a program carry no number
   the program chose (its exit code, faulting address, stack or the handles
-  it named), and each process gets at most one audit line a second:
+  it named), each process gets at most one audit line a second, and a
+  launched program's end is told to its parent alone:
   `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
   `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
+  `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
   `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the

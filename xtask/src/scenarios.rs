@@ -364,8 +364,9 @@ pub fn run_all(profile: Profile) -> Result {
 /// scenarios drive: the serial port shows the kernel's messages, with those
 /// of its own user-mode check, but nothing a service writes, not even the
 /// shell's disk prompt, and what is typed on it reaches no one.
-/// The kernel's lines about a program's end and its audits carry no number
-/// the program chose.
+/// After the kernel's own user-mode check, which runs in test mode on every
+/// boot, its lines about a program's end and its audits carry no number the
+/// program chose.
 fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.expect("adkos: drivers started")?;
@@ -374,10 +375,14 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     for shell_files_and_users in [9, 14, 18] {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
-    for line in session.saw_all("adkos: process ") {
-        reject_chosen_number(line)?;
+    if session.saw("adkos: check user-mode ok").is_none() {
+        return Err("the kernel's user-mode check did not end".into());
     }
-    for line in session.saw_all("adkos: audit process ") {
+    let after_check = session
+        .saw_all("adkos: ")
+        .skip_while(|line| !line.contains("adkos: check user-mode ok"));
+    for line in after_check {
+        reject_chosen_number(line)?;
         if audit_detail(line) {
             return Err(format!("an audit carried a number: {line:?}").into());
         }
@@ -393,15 +398,14 @@ fn audit_detail(line: &str) -> bool {
 }
 
 /// Fails if `line`, a kernel line about a process, carries an exit code, a
-/// faulting address or a stack. The kernel's own check programs, whose lines
-/// start `process N code=`, are trusted and skipped.
+/// faulting address, a stack or a count of large pages.
 fn reject_chosen_number(line: &str) -> Result {
     let Some((_, rest)) = line.split_once("adkos: process ") else {
         return Ok(());
     };
     let event = rest.trim_start_matches(|c: char| c.is_ascii_digit());
     let chosen = ["code=", "address=", "stack=", "large-pages="];
-    if event.starts_with(" code=") || !chosen.iter().any(|number| event.contains(number)) {
+    if !chosen.iter().any(|number| event.contains(number)) {
         return Ok(());
     }
     Err(format!("a number reached the serial port: {line:?}").into())
@@ -2570,7 +2574,7 @@ mod tests {
             "adkos: process 9 exited",
             "adkos: process 9 killed x87-floating-point",
             "adkos: process 9 restarted 1 of 3",
-            "adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5",
+            "adkos: check user-mode ok processes=6 aslr=yes",
         ] {
             assert!(reject_chosen_number(quiet).is_ok(), "{quiet}");
         }
