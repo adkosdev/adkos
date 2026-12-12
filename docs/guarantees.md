@@ -444,6 +444,11 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever ACPI and SMBIOS tables the firmware hands over, from the RSDP
+  on, every reader the loader and the kernel use on them returns without a
+  panic, and when no other PCI segment is found every ECAM region and IOMMU
+  unit they give is on segment 0, as the kernel then assumes:
+  `fuzz acpi_tables`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
