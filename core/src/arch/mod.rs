@@ -5,12 +5,12 @@ mod x86_64;
 pub use x86_64::{
     AddressSpace, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, Serial, barrier_costs,
     chipset_registers, claim_message, clear_frame, cpu, cpu_brand, disable_interrupts,
-    enable_interrupts, enter_user, flush_frame, halt, hardware_random, hardware_seed, idle_each,
-    init, initial_frame, inject, jitter, keep_routing, leave_user, map_framebuffer, map_page,
+    enable_interrupts, enter_user, flush_frame, halt, hardware_random, hardware_seed, init,
+    initial_frame, inject, jitter, keep_routing, leave_user, map_framebuffer, map_page,
     map_registers, physical_window, port_in, port_out, processor, protections, random, read_only,
     restore_interrupts, route_legacy, set_kernel_stack, set_root, share_kernel_half, speculation,
     speculation_left_open, start_interrupt_remapping, start_iommus, start_processors, start_timer,
-    switch, take_interrupt, ticks, timestamp, usage, wait_for_interrupt, write_frame,
+    switch, take_interrupt, ticking_cpus, ticks, timestamp, usage, wait_for_interrupt, write_frame,
 };
 
 #[cfg(all(target_arch = "x86_64", kasan))]

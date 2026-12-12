@@ -861,9 +861,10 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
-/// stretches with a loaded host, so there each CPU need only be idle for some
-/// of the window. Several windows, because the display may still be drawing
-/// what a long run of programs printed; a busy loop fails them all.
+/// stretches with a loaded host, so there the busy ticks need only stay under
+/// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
+/// the scheduler moves it. Several windows, because the display may still be
+/// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
     session.type_serial("get /sys/release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
@@ -893,29 +894,27 @@ fn stays_idle(session: &mut Session) -> Result {
     Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
 }
 
-/// Busy and idle ticks of all CPUs, and the idle ticks of each.
+/// Busy and idle ticks of the CPUs that tick, and how many they are.
 #[derive(Debug, PartialEq, Eq)]
 struct CpuUsage {
     busy: u64,
     idle: u64,
-    idle_each: Vec<u64>,
+    cpus: u64,
 }
 
 impl CpuUsage {
-    /// Reads `name=cpu busy=B idle=I idle-each=A,B,...`.
+    /// Reads `name=cpu busy=B idle=I cpus=N`.
     fn parse(line: &str) -> Option<Self> {
         let field = |name: &str| {
             line.split(' ')
-                .find_map(|field| field.trim().strip_prefix(name)?.strip_prefix('='))
+                .find_map(|field| field.trim().strip_prefix(name)?.strip_prefix('='))?
+                .parse()
+                .ok()
         };
-        let idle_each = field("idle-each")?
-            .split(',')
-            .map(|idle| idle.parse().ok())
-            .collect::<Option<Vec<u64>>>()?;
         Some(Self {
-            busy: field("busy")?.parse().ok()?,
-            idle: field("idle")?.parse().ok()?,
-            idle_each,
+            busy: field("busy")?,
+            idle: field("idle")?,
+            cpus: field("cpus")?,
         })
     }
 
@@ -924,22 +923,18 @@ impl CpuUsage {
         Self {
             busy: self.busy.saturating_sub(before.busy),
             idle: self.idle.saturating_sub(before.idle),
-            idle_each: self
-                .idle_each
-                .iter()
-                .zip(before.idle_each.iter().chain(std::iter::repeat(&0)))
-                .map(|(after, before)| after.saturating_sub(*before))
-                .collect(),
+            cpus: self.cpus,
         }
     }
 
-    /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle in
-    /// all, or under emulation each CPU idle at least once.
+    /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
+    /// under emulation busy for less than three quarters of one CPU.
     fn settled(&self, emulated: bool) -> bool {
+        let ticks = self.busy + self.idle;
         if emulated {
-            !self.idle_each.is_empty() && self.idle_each.iter().all(|&idle| idle > 0)
+            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
         } else {
-            self.idle * 100 >= (self.busy + self.idle) * MIN_IDLE_PERCENT
+            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
         }
     }
 }
@@ -2580,23 +2575,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpu_usage_is_read_and_settles_by_share_or_by_each_cpu_idling() {
+    fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
         let usage = |line| CpuUsage::parse(line).unwrap();
-        let before = usage("adkos: process 9 says name=cpu busy=10 idle=10 idle-each=4,6");
-        assert_eq!(before.idle_each, [4, 6]);
-        let loaded = usage("name=cpu busy=60 idle=20 idle-each=5,15").since(&before);
+        let before = usage("adkos: process 9 says name=cpu busy=10 idle=10 cpus=2");
+        assert_eq!(before.cpus, 2);
+        let loaded = usage("name=cpu busy=60 idle=300 cpus=2").since(&before);
         assert_eq!(
-            (loaded.busy, loaded.idle, loaded.idle_each.clone()),
-            (50, 10, vec![1, 9])
+            loaded,
+            CpuUsage {
+                busy: 50,
+                idle: 290,
+                cpus: 2
+            }
         );
         assert!(loaded.settled(true));
         assert!(!loaded.settled(false));
-        let spinning = usage("name=cpu busy=60 idle=20 idle-each=4,16").since(&before);
-        assert!(!spinning.settled(true));
-        let quiet = usage("name=cpu busy=11 idle=100 idle-each=49,51").since(&before);
+        let quiet = usage("name=cpu busy=20 idle=200 cpus=2").since(&before);
         assert!(quiet.settled(false));
         assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2"), None);
-        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2 idle-each="), None);
+        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2 cpus="), None);
+        assert!(!usage("name=cpu busy=0 idle=9 cpus=0").settled(true));
+    }
+
+    #[test]
+    fn a_busy_loop_that_moves_between_cpus_does_not_settle() {
+        let spinning = |line| CpuUsage::parse(line).unwrap().settled(true);
+        assert!(!spinning("name=cpu busy=200 idle=200 cpus=2"));
+        assert!(!spinning("name=cpu busy=210 idle=590 cpus=4"));
+        assert!(!spinning("name=cpu busy=200 idle=0 cpus=1"));
     }
 
     #[test]

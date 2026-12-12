@@ -122,11 +122,8 @@ impl UserAccess for User {
             free_kib: self.free_kib.unwrap_or(1 << 20),
             ticks: 9,
             usage: (3, 5),
+            cpus: 2,
         }
-    }
-
-    fn idle_each(&mut self) -> Vec<u64> {
-        vec![2, 3]
     }
 
     fn clock(&mut self) -> u64 {
@@ -986,7 +983,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(
         query("/sys"),
         answer(concat!(
-            "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5 idle-each=2,3\n",
+            "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5 cpus=2\n",
             "name=release keys=3 floor=5\n",
             "name=machine tpm=yes iommu=yes remapping=no\n",
             "name=secureboot enabled=1 setup=0 log=3\n",

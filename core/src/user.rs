@@ -180,11 +180,8 @@ impl UserAccess for Access<'_> {
             free_kib: (crate::free_frames() as u64).saturating_mul(PAGE / 1024),
             ticks: arch::ticks(),
             usage: arch::usage(),
+            cpus: arch::ticking_cpus(),
         }
-    }
-
-    fn idle_each(&mut self) -> Vec<u64> {
-        arch::idle_each().collect()
     }
 
     fn clock(&mut self) -> u64 {

@@ -112,13 +112,12 @@ pub fn usage() -> (u64, u64) {
         })
 }
 
-/// The idle ticks of each CPU that has ticked, in CPU order.
-pub fn idle_each() -> impl Iterator<Item = u64> {
+/// How many CPUs have ticked.
+pub fn ticking_cpus() -> u64 {
     TICKS
         .iter()
-        .zip(&IDLE)
-        .filter(|(ticks, _)| ticks.load(Ordering::Relaxed) > 0)
-        .map(|(_, idled)| idled.load(Ordering::Relaxed))
+        .filter(|ticks| ticks.load(Ordering::Relaxed) > 0)
+        .count() as u64
 }
 
 pub fn end_of_interrupt() {

@@ -164,6 +164,8 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
+    /// The CPUs whose ticks `usage` counts.
+    pub cpus: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,11 +223,6 @@ pub trait UserAccess {
     fn map_heap(&mut self, pages: u64) -> Option<u64>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
-    /// The ticks each running CPU spent idle since it started, in CPU
-    /// order; empty where the machine does not count them.
-    fn idle_each(&mut self) -> Vec<u64> {
-        Vec::new()
-    }
     fn clock(&mut self) -> u64;
     /// Feeds the pool from the machine's sources (`random::Pool::harvest`).
     fn entropy(&mut self, pool: &mut crate::random::Pool);

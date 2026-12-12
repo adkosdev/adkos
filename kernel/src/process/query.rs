@@ -118,7 +118,7 @@ impl System {
             return Err(Error::NotFound);
         }
         let records = self
-            .records(branch, call.user.stats(), &call.user.idle_each())
+            .records(branch, call.user.stats())
             .ok_or(Error::NotFound)?;
         let records = match child {
             None => records.as_str(),
@@ -184,7 +184,7 @@ impl System {
         }
     }
 
-    fn records(&self, branch: Option<&str>, stats: Stats, idle_each: &[u64]) -> Option<String> {
+    fn records(&self, branch: Option<&str>, stats: Stats) -> Option<String> {
         let mut out = String::new();
         match branch {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
@@ -199,16 +199,12 @@ impl System {
                     free_kib,
                     ticks,
                     usage: (busy, idle),
+                    cpus,
                 } = stats;
                 let _ = write!(
                     out,
-                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}"
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle} cpus={cpus}\n"
                 );
-                for (cpu, idle) in idle_each.iter().enumerate() {
-                    let separator = if cpu == 0 { " idle-each=" } else { "," };
-                    let _ = write!(out, "{separator}{idle}");
-                }
-                out.push('\n');
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);
                     let _ = writeln!(out, "name=release keys={keys} floor={floor}");
