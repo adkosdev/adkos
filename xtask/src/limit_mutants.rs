@@ -2,7 +2,8 @@
 //! uses a limit with tests, it uses twice the limit instead, one limit at a
 //! time, and the limit's tests must then fail. The tests still see the
 //! limit itself, so a test that passes does not check that the code holds
-//! to it. A mutant that does not build or runs no test proves nothing.
+//! to it. A compile-time check that refuses the mutant also kills it; any
+//! other mutant that does not build, or runs no test, proves nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,7 +108,8 @@ fn replace_identifier(line: &str, name: &str) -> String {
         if before.is_some_and(is_identifier) || after.is_some_and(is_identifier) {
             out.push_str(name);
         } else {
-            out.push('(');
+            let path = out.len() - path_before(&out).len();
+            out.insert(path, '(');
             out.push_str(name);
             out.push_str(" * 2)");
         }
@@ -117,14 +119,29 @@ fn replace_identifier(line: &str, name: &str) -> String {
     out
 }
 
+/// The `a::b::` path that ends `text`, if any.
+fn path_before(text: &str) -> &str {
+    let mut start = text.len();
+    while text[..start].ends_with("::") {
+        let segment =
+            text[..start - 2].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if segment.len() == start - 2 {
+            break;
+        }
+        start = segment.len();
+    }
+    &text[start..]
+}
+
 /// Runs the host tests named `path::function`, package by package.
 fn run_tests(workspace: &Path, tests: &[String]) -> Result<Outcome> {
     let mut ran = 0;
     for (package, functions) in by_package(workspace, tests)? {
         let mut command = build::cargo();
         command.args(["test", "--package", &package, "--no-run", "--quiet"]);
-        if !command.status()?.success() {
-            return Ok(Outcome::Inconclusive("the mutant does not build"));
+        let build = command.output()?;
+        if !build.status.success() {
+            return Ok(refused_build(&String::from_utf8_lossy(&build.stderr)));
         }
         let output = test_command(&package, &functions).output()?;
         if !output.status.success() {
@@ -137,6 +154,16 @@ fn run_tests(workspace: &Path, tests: &[String]) -> Result<Outcome> {
     } else {
         Outcome::Survived
     })
+}
+
+/// A build that a compile-time check of the limit refuses kills the
+/// mutant; any other build error proves nothing.
+fn refused_build(errors: &str) -> Outcome {
+    if errors.contains("error[E0080]") {
+        Outcome::Killed
+    } else {
+        Outcome::Inconclusive("the mutant does not build")
+    }
 }
 
 fn test_command(package: &str, functions: &[String]) -> Command {
@@ -212,6 +239,10 @@ mod tests {
         assert!(mutant.contains("    n >= (MAX_A * 2) && n < MAX_AB\n"));
         assert_eq!(mutant.matches("(MAX_A * 2)").count(), 1);
         assert_eq!(doubled_uses("const MAX_A: u8 = 1;\n", "MAX_A"), None);
+        assert_eq!(
+            replace_identifier("f(crate::a::MAX_A, x::MAX_A)", "MAX_A"),
+            "f((crate::a::MAX_A * 2), (x::MAX_A * 2))"
+        );
     }
 
     #[test]
