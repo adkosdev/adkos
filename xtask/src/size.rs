@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_613;
+const KERNEL_LINES: usize = 12_615;
 const UNSAFE_SITES: usize = 305;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;

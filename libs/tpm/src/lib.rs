@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! TPM 2.0 commands and responses for sealing the machine secret to the
 //! measured boot. The secret is released through a policy session salted with
 //! an ECDH share against the storage primary key, so it crosses the bus
