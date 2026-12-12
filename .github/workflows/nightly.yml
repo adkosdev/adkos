@@ -36,6 +36,7 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      - run: cargo xtask attack-map --report > attack-map.txt
       - run: cargo xtask nightly
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -45,4 +46,5 @@ jobs:
             fuzz/artifacts/
             mutants.out/missed.txt
             mutants.out/caught.txt
+            attack-map.txt
           if-no-files-found: ignore

@@ -262,6 +262,11 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   finite-field Diffie-Hellman) that protects something alone, any key under
   256 bits that guards secrecy or integrity and any new hash under 384 bits,
   unless external hardware fixes it and another factor covers it.
+- New code that reads outside input or writes to disk lands with an automatic
+  attack: a fuzz target, mutants or a proof, named in
+  `xtask/src/attack_map.rs`. Only the files and formats listed there as
+  pending when the map began may wait for theirs; that list only shrinks,
+  and review refuses any addition to it.
 - Changes to the trusted core, the services, a parser of untrusted input or
   code that guards a secret also get a security review that tries to break isolation, capabilities,
   quotas, parsers and the chain of trust. A finding counts only with a
@@ -279,6 +284,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
 | `cargo xtask guarantees` | `ci-fast` | every bullet of the security model links to its entry in [guarantees](guarantees.md), every test named there exists, and every claim names a test or says why it has none | whether those tests check the claim well |
+| `cargo xtask attack-map` | `ci-fast`; the nightly keeps its `--report` | every production source file names the fuzz targets, mutants, power-cut, Loom or Kani tests that attack it, why no outside input reaches it, or the queued row that will attack it; a file that uses the wire format, a service, a disk format or device registers cannot claim no outside input; every format in [naming](naming.md#on-disk-and-signed-formats) names its fuzz target, why the system never reads it, or its queued row; a pending file that gets its attack must leave the pending list | whether the named attack reaches every path of the file; a row added to the pending list, which only review refuses |
 | `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace, and on the kernel again as KASAN builds it so code behind `cfg(kasan)` is linted too; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Clippy for `aarch64-unknown-none` | `ci-fast` | the kernel logic and the libraries build for a second architecture, so code that only `x86_64` can build stays in its own layer | the loader, the hardware layer and the user runtime, which have no `aarch64` port yet; nothing runs |

@@ -5,6 +5,7 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod attack_map;
 mod build;
 mod fat;
 mod guarantees;
@@ -49,6 +50,9 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  attack-map fail if a source file or an on-disk format has no fuzz target,
+             mutants or proof, no reason why outside input never reaches it,
+             or no queued row; `--report` prints the share of code attacked
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -72,8 +76,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
-             unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, guarantees, power cuts, attack map, lint,
+             deny, unused, vet and host unit tests: minutes, for every pull
+             request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -108,7 +113,10 @@ fn execute(args: &[String]) -> Result {
         shard = Shard::parse(options)?;
     } else {
         let allowed = |arg: &str| {
-            arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
+            arg == "--release"
+                || arg == "--kasan"
+                || (command == Some("idl") && arg == "--check")
+                || (command == Some("attack-map") && arg == "--report")
         };
         let checks_its_own_options = matches!(command, Some("semver" | "report"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -129,6 +137,10 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("attack-map") if options.iter().any(|option| option == "--report") => {
+            attack_map::report(&build::workspace())
+        }
+        Some("attack-map") => attack_map::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -176,6 +188,7 @@ fn ci_fast() -> Result {
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
+    attack_map::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
