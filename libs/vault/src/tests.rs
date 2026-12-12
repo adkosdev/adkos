@@ -1,3 +1,5 @@
+extern crate std;
+
 use super::*;
 
 /// The smallest memory Argon2id takes under Miri, which runs it far slower.
@@ -84,5 +86,35 @@ fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
     assert!(
         code.split(|&byte| byte == b'-')
             .all(|group| group.len() == 4)
+    );
+}
+
+/// The hex of the SHA-256 of `bytes`, to pin a long output in one line.
+pub(crate) fn digest(bytes: &[u8]) -> std::string::String {
+    adkos_crypto::sha256(bytes)
+        .iter()
+        .fold(std::string::String::new(), |mut text, byte| {
+            core::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}")).unwrap();
+            text
+        })
+}
+
+#[test]
+fn the_on_disk_sizes_are_fixed() {
+    assert_eq!(
+        (RECORD, WRAP_RANDOM, FILE_RANDOM, OVERHEAD),
+        (128, 32, 96, 160)
+    );
+}
+
+#[test]
+fn a_file_seals_to_known_bytes() {
+    let parts: [u8; FILE_RANDOM] = random(60);
+    let sealed = seal_file(&random::<KEY>(40), "notes", &parts, b"some text");
+    assert_eq!(&sealed[..NONCE], &parts[..NONCE]);
+    assert_eq!(&sealed[NONCE + KEY + TAG..][..NONCE], &parts[NONCE + KEY..]);
+    assert_eq!(
+        digest(&sealed),
+        "47865e9638678980313d1bcbf5844e019d7767d94923f54e5438aa0083c29907"
     );
 }
