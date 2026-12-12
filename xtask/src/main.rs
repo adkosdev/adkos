@@ -31,6 +31,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
+       cargo xtask vet [--update]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -54,7 +55,8 @@ commands:
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
-             exemption in supply-chain/ (needs cargo-vet and the network)
+             exemption in supply-chain/ (needs cargo-vet, not the network);
+             vet --update fetches the other auditors' audits again
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -108,7 +110,10 @@ fn execute(args: &[String]) -> Result {
         shard = Shard::parse(options)?;
     } else {
         let allowed = |arg: &str| {
-            arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
+            arg == "--release"
+                || arg == "--kasan"
+                || (command == Some("idl") && arg == "--check")
+                || (command == Some("vet") && arg == "--update")
         };
         let checks_its_own_options = matches!(command, Some("semver" | "report"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -132,7 +137,7 @@ fn execute(args: &[String]) -> Result {
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
-        Some("vet") => vet(),
+        Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -179,7 +184,7 @@ fn ci_fast() -> Result {
     lint()?;
     deny()?;
     unused_dependencies()?;
-    vet()?;
+    vet(false)?;
     host_tests()
 }
 
@@ -343,21 +348,54 @@ fn unused_dependencies() -> Result {
 }
 
 /// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
-/// The imports from other auditors are fetched again on every run and not
-/// kept in the repository, since they name the auditors' email addresses.
-fn vet() -> Result {
+/// The other auditors' audits are kept in `imports.lock`, so a check needs no
+/// network; `update` fetches them again and drops the auditors' email
+/// addresses, which the repository does not keep.
+fn vet(update: bool) -> Result {
     for directory in ["", "fuzz", "loom"] {
         let directory = build::workspace().join(directory);
-        std::fs::write(directory.join("supply-chain/imports.lock"), "")?;
+        let imports = directory.join("supply-chain/imports.lock");
         let vet = |args: &[&str]| {
             run(build::cargo().current_dir(&directory).arg("vet").args(args)).map_err(|error| {
                 format!("{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet")
             })
         };
-        vet(&["regenerate", "imports"])?;
-        vet(&["--locked"])?;
+        if update {
+            std::fs::write(&imports, "")?;
+            vet(&["regenerate", "imports"])?;
+            std::fs::write(
+                &imports,
+                without_emails(&std::fs::read_to_string(&imports)?),
+            )?;
+        }
+        if std::fs::read_to_string(&imports)?.contains('@') {
+            return Err(format!(
+                "{} names an email address; run cargo xtask vet --update",
+                imports.display()
+            )
+            .into());
+        }
+        vet(&["--locked", "--frozen"])?;
     }
     Ok(())
+}
+
+/// Drops every `<name@host>` from `text`, with the space before it.
+fn without_emails(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(" <") {
+        kept.push_str(before);
+        match after.split_once('>') {
+            Some((inside, tail)) if inside.contains('@') && !inside.contains('\n') => rest = tail,
+            _ => {
+                kept.push_str(" <");
+                rest = after;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
@@ -849,6 +887,15 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn imports_keep_auditor_names_but_not_their_emails() {
+        let imports = "who = \"Ann Lee <ann@example.org>\"\nwho = [\"Bo <b@x.y>\", \"Cy\"]\nnotes = \"a <b> c\"\n";
+        assert_eq!(
+            without_emails(imports),
+            "who = \"Ann Lee\"\nwho = [\"Bo\", \"Cy\"]\nnotes = \"a <b> c\"\n"
+        );
     }
 
     #[test]
