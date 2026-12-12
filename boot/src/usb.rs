@@ -2,13 +2,18 @@
 //! loader blocks DMA, as Linux and Windows take them at boot. Firmware code in system management
 //! mode (SMM) that still drives a USB keyboard would otherwise wait forever for DMA the IOMMU
 //! refuses, and the machine would stop. The `xhci` driver takes its controller again when it
-//! starts, which then finds it already the system's.
+//! starts, which then finds it already the system's. A controller's registers are only read or
+//! written where the firmware's memory map lists nothing, so a device that declares its registers
+//! on memory cannot make the loader write there.
 
 #![expect(
     clippy::cast_possible_truncation,
     reason = "the loader runs on x86_64, where addresses fit in usize"
 )]
 
+use adkos_bootinfo::unlisted_register;
+
+use crate::uefi::{MemoryMap, MemoryType, PAGE};
 use crate::x86_64;
 
 const COMMAND: u8 = 0x04;
@@ -40,20 +45,49 @@ const EHCI_FIRST_CAPABILITY: u8 = 0x40;
 const EHCI_LAST_CAPABILITY: u8 = 0xf8;
 
 /// Takes every xHCI and EHCI controller on segment 0 whose registers the firmware left decoded.
-pub fn take_from_firmware() {
+pub fn take_from_firmware(map: &MemoryMap) {
     for source in (0..=u16::MAX).filter(|&source| present(source)) {
         let class = x86_64::pci_config(source, CLASS) >> 8;
         if class != XHCI && class != EHCI {
             continue;
         }
-        let Some(base) = registers(source) else {
+        let Some(base) = first_memory_bar(source) else {
             continue;
         };
+        let limit = x86_64::physical_limit();
+        let registers = Registers { base, map, limit };
         if class == XHCI {
-            take_xhci(base);
+            take_xhci(&registers);
         } else {
-            take_ehci(source, base);
+            take_ehci(source, &registers);
         }
+    }
+}
+
+/// A controller's registers, as the device declares them, below the CPU's physical `limit`.
+struct Registers<'a> {
+    base: u64,
+    map: &'a MemoryMap,
+    limit: u64,
+}
+
+impl Registers<'_> {
+    /// The address of the register at `offset`, unless it lies on a region the memory map lists
+    /// as anything but device registers, such as memory, or past the CPU's physical addresses.
+    fn at(&self, offset: u64) -> Option<u64> {
+        let listed = self
+            .map
+            .descriptors()
+            .filter(|descriptor| descriptor.kind != MemoryType::DeviceRegisters)
+            .map(|descriptor| {
+                let start = descriptor.start;
+                start..start.saturating_add(descriptor.pages.saturating_mul(PAGE))
+            });
+        unlisted_register(self.base, offset, listed, self.limit)
+    }
+
+    fn read(&self, offset: u64) -> Option<u32> {
+        self.at(offset).map(read)
     }
 }
 
@@ -64,7 +98,7 @@ fn present(source: u16) -> bool {
 }
 
 /// The address of a function's registers in its first memory BAR, if it decodes memory.
-fn registers(source: u16) -> Option<u64> {
+fn first_memory_bar(source: u16) -> Option<u64> {
     let low = x86_64::pci_config(source, BAR);
     if x86_64::pci_config(source, COMMAND) & MEMORY_SPACE == 0 || low & IO_BAR != 0 {
         return None;
@@ -79,35 +113,43 @@ fn registers(source: u16) -> Option<u64> {
 }
 
 /// The xHCI USB legacy support capability lies among the extended capabilities in the
-/// controller's registers.
-fn take_xhci(base: u64) {
-    let parameters = read(base.saturating_add(XHCI_PARAMETERS));
-    // A controller that does not answer, such as one in D3, reads as all ones.
-    if parameters == u32::MAX {
+/// controller's registers. A controller that does not answer, such as one in D3, reads as all
+/// ones, and one with a refused register is left to the firmware.
+fn take_xhci(registers: &Registers<'_>) {
+    let Some(parameters) = registers
+        .read(XHCI_PARAMETERS)
+        .filter(|&value| value != u32::MAX)
+    else {
         return;
-    }
+    };
     let mut next = u64::from(parameters >> 16) << 2;
-    let mut at = base;
+    let mut offset = 0_u64;
     for _ in 0..MAX_CAPABILITIES {
         if next == 0 {
             return;
         }
-        at = at.saturating_add(next);
-        let header = read(at);
-        if header & 0xff == LEGACY_SUPPORT {
-            take(|| read(at), |value| write(at, value));
-            let control = at.saturating_add(4);
+        offset = offset.saturating_add(next);
+        let control = offset.saturating_add(4);
+        let (Some(header), Some(control)) = (registers.at(offset), registers.at(control)) else {
+            return;
+        };
+        let value = read(header);
+        if value & 0xff == LEGACY_SUPPORT {
+            take(|| read(header), |value| write(header, value));
             write(control, read(control) & XHCI_SMI_KEPT | XHCI_SMI_EVENTS);
             return;
         }
-        next = u64::from(header >> 8 & 0xff) << 2;
+        next = u64::from(value >> 8 & 0xff) << 2;
     }
 }
 
 /// The EHCI USB legacy support capability lies in configuration space, at an offset the
 /// controller's registers give.
-fn take_ehci(source: u16, base: u64) {
-    let mut at = (read(base.saturating_add(EHCI_PARAMETERS)) >> 8 & 0xfc) as u8;
+fn take_ehci(source: u16, registers: &Registers<'_>) {
+    let Some(parameters) = registers.read(EHCI_PARAMETERS) else {
+        return;
+    };
+    let mut at = (parameters >> 8 & 0xfc) as u8;
     for _ in 0..MAX_CAPABILITIES {
         if !(EHCI_FIRST_CAPABILITY..=EHCI_LAST_CAPABILITY).contains(&at) {
             return;
@@ -135,7 +177,7 @@ fn take(mut read: impl FnMut() -> u32, mut write: impl FnMut(u32)) {
 }
 
 fn read(address: u64) -> u32 {
-    // SAFETY: the firmware's tables map device registers at their own address; one CPU runs.
+    // SAFETY: callers pass a `Registers::at` address, on no memory and below the physical limit, which the firmware's tables map at its own address; one CPU runs.
     unsafe { core::ptr::with_exposed_provenance::<u32>(address as usize).read_volatile() }
 }
 
