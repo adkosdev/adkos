@@ -4,6 +4,7 @@ use std::boxed::Box;
 use std::collections::HashMap;
 use std::vec::Vec;
 
+use super::registers::RING;
 use super::*;
 
 const VALID: u64 = 1;
@@ -26,6 +27,8 @@ struct Fake {
     head: u64,
     freed: usize,
     stuck: bool,
+    /// Reserved bits the unit sets in the command head pointer it reports.
+    noise: u64,
     /// Word 0 of the device table entries the unit has read, kept until an
     /// `INVALIDATE_DEVTAB_ENTRY` drops them, as the specification lets it.
     cached: HashMap<u16, u64>,
@@ -42,6 +45,7 @@ impl Fake {
             head: 0,
             freed: 0,
             stuck: false,
+            noise: 0,
             cached: HashMap::new(),
         }
     }
@@ -72,7 +76,7 @@ impl Fake {
 impl Hardware for Fake {
     fn read(&mut self, offset: u32, _: bool) -> u64 {
         if offset == COMMAND_HEAD {
-            return self.head;
+            return self.head | self.noise;
         }
         self.registers.get(&offset).copied().unwrap_or(0)
     }
@@ -468,4 +472,18 @@ fn a_page_fault_is_found_from_any_head_after_any_number_of_events() {
             assert_eq!(fake.registers[&EVENT_HEAD], tail);
         }
     }
+}
+
+#[test]
+fn an_adopted_unit_with_reserved_pointer_bits_set_still_takes_commands() {
+    let mut fake = Fake::new();
+    AmdIommu::new(&mut fake).unwrap().enable(&mut fake).unwrap();
+    let tail = fake.registers[&COMMAND_TAIL];
+    fake.registers
+        .insert(COMMAND_TAIL, tail | 0xf | 0xfff8_0000);
+    fake.noise = 0x7 | 0xfff8_0000;
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    assert_eq!(kernel.command_tail, tail);
+    kernel.start_remapping(&mut fake, 0).unwrap();
+    assert!(kernel.remapping());
 }

@@ -1,10 +1,14 @@
 use alloc::vec::Vec;
 
 use format::{FRAME, InterruptEntry, PageEntry, command, device};
+use registers::{
+    ENTRY, RING_LENGTH, ring_length, ring_offset, table_pages, with_ring_length, with_table_pages,
+};
 
 use crate::{Error, Hardware, allocate_all, page_index, table_entry, table_pair};
 
 mod format;
+mod registers;
 
 const DEVICE_TABLE: u32 = 0x00;
 const COMMAND_BUFFER: u32 = 0x08;
@@ -21,11 +25,6 @@ const INVALIDATE_ALL: u64 = 1 << 6;
 const EVENT_LOG_ON: u64 = 1 << 2;
 const COHERENT: u64 = 1 << 10;
 const COMMANDS_ON: u64 = 1 << 12;
-const ENTRIES_256: u64 = 8 << 56;
-const SIZE: u64 = 0xf << 56;
-/// The size of a command or event; the unit's ring pointers are multiples of it.
-const ENTRY: u64 = 16;
-const RING: u64 = 256 * ENTRY;
 /// Device table entries invalidated in one submission, which leaves room in the ring for its wait.
 const INVALIDATIONS: usize = 128;
 const DEVICE_PAGES: u32 = 512;
@@ -88,9 +87,9 @@ impl AmdIommu {
         let devices = hardware.read(DEVICE_TABLE, true);
         let commands = hardware.read(COMMAND_BUFFER, true);
         let events = hardware.read(EVENT_LOG, true);
-        let sized = devices & 0x1ff == u64::from(DEVICE_PAGES - 1)
-            && commands & SIZE == ENTRIES_256
-            && events & SIZE == ENTRIES_256;
+        let sized = table_pages(devices) == u64::from(DEVICE_PAGES)
+            && ring_length(commands) == RING_LENGTH
+            && ring_length(events) == RING_LENGTH;
         let (devices, commands, events) = (devices & FRAME, commands & FRAME, events & FRAME);
         let owned = kept(devices, u64::from(DEVICE_PAGES).saturating_mul(PAGE))
             && kept(commands, PAGE)
@@ -103,8 +102,8 @@ impl AmdIommu {
             commands,
             events,
             status: hardware.allocate()?,
-            command_tail: hardware.read(COMMAND_TAIL, true) % RING,
-            event_head: (hardware.read(EVENT_HEAD, true) % RING) & !(ENTRY - 1),
+            command_tail: ring_offset(hardware.read(COMMAND_TAIL, true)),
+            event_head: ring_offset(hardware.read(EVENT_HEAD, true)),
             waits: 0,
             domains: Vec::new(),
             interrupts: None,
@@ -124,11 +123,11 @@ impl AmdIommu {
         hardware.write(CONTROL, 0, true);
         hardware.write(
             DEVICE_TABLE,
-            self.devices | u64::from(DEVICE_PAGES - 1),
+            with_table_pages(self.devices, u64::from(DEVICE_PAGES)),
             true,
         );
-        hardware.write(COMMAND_BUFFER, self.commands | ENTRIES_256, true);
-        hardware.write(EVENT_LOG, self.events | ENTRIES_256, true);
+        hardware.write(COMMAND_BUFFER, with_ring_length(self.commands), true);
+        hardware.write(EVENT_LOG, with_ring_length(self.events), true);
         for register in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
             hardware.write(register, 0, true);
         }
@@ -359,7 +358,7 @@ impl AmdIommu {
     }
 
     pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {
-        let tail = (hardware.read(EVENT_TAIL, true) % RING) & !(ENTRY - 1);
+        let tail = ring_offset(hardware.read(EVENT_TAIL, true));
         let mut found = None;
         while found.is_none() && self.event_head != tail {
             let index = (self.event_head / 8) as usize;
@@ -367,7 +366,7 @@ impl AmdIommu {
                 hardware.load(self.events, index),
                 hardware.load(self.events, index.saturating_add(1)),
             );
-            self.event_head = self.event_head.saturating_add(16) % RING;
+            self.event_head = ring_offset(self.event_head.saturating_add(ENTRY));
             found = format::page_fault(event, address);
         }
         hardware.write(EVENT_HEAD, self.event_head, true);
@@ -380,7 +379,8 @@ impl AmdIommu {
         if !self.enabled {
             return Ok(());
         }
-        if !(0..SPINS).any(|_| hardware.read(COMMAND_HEAD, true) % RING == self.command_tail) {
+        if !(0..SPINS).any(|_| ring_offset(hardware.read(COMMAND_HEAD, true)) == self.command_tail)
+        {
             return Err(Error::Timeout);
         }
         self.waits = self.waits.wrapping_add(1).max(1);
@@ -388,7 +388,7 @@ impl AmdIommu {
         for &[low, high] in commands.iter().chain(&[command::wait(self.status, token)]) {
             let slot = (self.command_tail / 16) as usize;
             *table_pair(hardware, self.commands, slot) = [low, high];
-            self.command_tail = self.command_tail.saturating_add(16) % RING;
+            self.command_tail = ring_offset(self.command_tail.saturating_add(ENTRY));
         }
         hardware.flush(self.commands);
         hardware.write(COMMAND_TAIL, self.command_tail, true);

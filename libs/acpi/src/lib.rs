@@ -3,6 +3,7 @@
 
 use core::cmp::Reverse;
 
+pub mod io_apic;
 pub mod smbios;
 
 const HEADER: usize = 36;
