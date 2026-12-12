@@ -884,9 +884,8 @@ impl Session {
         read_to_prompt(&mut monitor)
     }
 
-    /// Stops the QEMU process for `pause`, as a busy host that runs other
-    /// work instead of the machine does; the machine's clocks keep counting
-    /// real time.
+    /// Stops the QEMU process for `pause`, as a busy host does when it runs
+    /// something else; the machine's counters keep counting real time.
     pub fn freeze(&self, pause: Duration) -> Result {
         let id = self.child.id().to_string();
         let signal = |name: &str| -> Result {

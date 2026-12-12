@@ -16,20 +16,21 @@ use crate::{arch, clock, yield_now};
 pub const CALIBRATION_MS: u64 = 100;
 
 /// How many cycles the CPU's counter counts a microsecond, measured over
-/// [`CALIBRATION_MS`] of the system clock from one of its ticks to another;
+/// [`CALIBRATION_MS`] of the system clock, from one change of its reading
+/// to another;
 /// `None` without a counter or with one slower than a cycle a microsecond.
 #[must_use]
 pub fn cycles_per_microsecond() -> Option<u64> {
-    let first = next_tick(clock());
+    let first = next_reading(clock());
     let start = arch::cycles()?;
-    let last = next_tick(first.saturating_add(CALIBRATION_MS).saturating_sub(1));
+    let last = next_reading(first.saturating_add(CALIBRATION_MS).saturating_sub(1));
     let counted = arch::cycles()?.saturating_sub(start);
     let microseconds = last.saturating_sub(first).saturating_mul(1000);
     counted.checked_div(microseconds).filter(|&rate| rate > 0)
 }
 
 /// The first system clock reading after `after`.
-fn next_tick(after: u64) -> u64 {
+fn next_reading(after: u64) -> u64 {
     loop {
         let now = clock();
         if now > after {

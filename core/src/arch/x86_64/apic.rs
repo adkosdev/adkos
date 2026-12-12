@@ -50,9 +50,12 @@ const PIT_COMMAND: u16 = 0x43;
 const PIT_CHANNEL_2: u16 = 0x42;
 const GATE_ENABLE: u8 = 0b1;
 const SPEAKER_ENABLE: u8 = 0b10;
-const CHANNEL_2_ONE_SHOT: u8 = 0b1011_0000;
+const CHANNEL_2_OUTPUT: u8 = 1 << 5;
+const CHANNEL_2_COUNT_DOWN: u8 = 0b1011_0000;
 const CHANNEL_2_LATCH: u8 = 0b1000_0000;
 const PAIRED_TRIES: u32 = 16;
+/// Far above any CPU's time-stamp counter, so a skewed calibration is refused.
+const MAXIMUM_TIMESTAMP_HZ: u64 = 20_000_000_000;
 
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
@@ -286,8 +289,9 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<Rates> {
     measure(&|| port.read_wide() & mask, mask, PM_FREQUENCY)
 }
 
-/// Calibrates with channel 2 of the PIT counting down freely from its
-/// largest count, read by latching it.
+/// Calibrates with channel 2 of the PIT counting down from its largest
+/// count, read by latching it. Its output rises once the count runs out, so
+/// a pause long enough to wrap the counter refuses the window.
 fn calibrate_with_pit() -> Option<Rates> {
     // SAFETY: port 0x61 controls the PIT gate on every PC; only the gate and speaker bits change.
     let gate = unsafe { Port::new(PIT_GATE) };
@@ -297,7 +301,7 @@ fn calibrate_with_pit() -> Option<Rates> {
     let channel = unsafe { Port::new(PIT_CHANNEL_2) };
     let stopped = gate.read() & !(GATE_ENABLE | SPEAKER_ENABLE);
     gate.write(stopped);
-    command.write(CHANNEL_2_ONE_SHOT);
+    command.write(CHANNEL_2_COUNT_DOWN);
     channel.write(0);
     channel.write(0);
     gate.write(stopped | GATE_ENABLE);
@@ -308,33 +312,51 @@ fn calibrate_with_pit() -> Option<Rates> {
         u32::from(u16::from_le_bytes([low, high]).wrapping_neg())
     };
     measure(&counted, u32::from(u16::MAX), PIT_FREQUENCY)
+        .filter(|_| gate.read() & CHANNEL_2_OUTPUT == 0)
 }
 
-/// Runs the local APIC timer for one calibration window of the reference
-/// counter `reference`, which counts `reference_hz` a second and wraps at
-/// `mask`, and times the window with the time-stamp counter too.
+/// Measures the time-stamp counter's rate over one calibration window of the
+/// reference counter `reference`, which counts `reference_hz` a second and
+/// wraps at `mask`, and the local APIC timer's rate against the time-stamp
+/// counter in the same window.
 fn measure(reference: &impl Fn() -> u32, mask: u32, reference_hz: u32) -> Option<Rates> {
     let target = reference_hz / CALIBRATION_HZ;
     let (start, start_timestamp) = paired(reference);
     write(INITIAL_COUNT, u32::MAX);
+    let armed = timestamp();
     while reference().wrapping_sub(start) & mask < target && read(CURRENT_COUNT) != 0 {
         core::hint::spin_loop();
     }
-    let apic = u32::MAX.saturating_sub(read(CURRENT_COUNT));
+    let apic_counted = u32::MAX.saturating_sub(read(CURRENT_COUNT));
+    let disarmed = timestamp();
     write(INITIAL_COUNT, 0);
     let (end, end_timestamp) = paired(reference);
-    let counted = NonZeroU64::new(u64::from(end.wrapping_sub(start) & mask))?;
-    let timestamps = u128::from(end_timestamp.saturating_sub(start_timestamp));
-    let timestamps_per_second = timestamps
-        .checked_mul(u128::from(reference_hz))?
-        .checked_div(u128::from(counted.get()))?;
-    let timestamps_per_second = u64::try_from(timestamps_per_second).ok()?;
+    let timestamps_per_second = per_second(
+        end_timestamp.saturating_sub(start_timestamp),
+        u64::from(end.wrapping_sub(start) & mask),
+        u64::from(reference_hz),
+    )?;
+    let apic_per_second = per_second(
+        u64::from(apic_counted),
+        disarmed.saturating_sub(armed),
+        timestamps_per_second,
+    )?;
+    let apic = u32::try_from(apic_per_second.checked_div(u64::from(CALIBRATION_HZ))?).ok()?;
     ((MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX).contains(&apic)
-        && timestamps_per_second >= u64::from(MINIMUM_INPUT_HZ))
+        && (u64::from(MINIMUM_INPUT_HZ)..=MAXIMUM_TIMESTAMP_HZ).contains(&timestamps_per_second))
     .then_some(Rates {
         apic,
         timestamps_per_second,
     })
+}
+
+/// The rate of a counter that counted `counted` while another, counting
+/// `other_hz` a second, counted `other`.
+fn per_second(counted: u64, other: u64, other_hz: u64) -> Option<u64> {
+    let rate = u128::from(counted)
+        .checked_mul(u128::from(other_hz))?
+        .checked_div(u128::from(other))?;
+    u64::try_from(rate).ok()
 }
 
 /// A reading of `reference` with the time-stamp counter at the same moment:
@@ -342,16 +364,15 @@ fn measure(reference: &impl Fn() -> u32, mask: u32, reference_hz: u32) -> Option
 /// closest, so that a pause between them (an interrupt, or a hypervisor
 /// running another machine) does not skew the pair.
 fn paired(reference: &impl Fn() -> u32) -> (u32, u64) {
-    let mut best = (u64::MAX, 0, 0);
-    for _ in 0..PAIRED_TRIES {
-        let before = timestamp();
-        let value = reference();
-        let spread = timestamp().saturating_sub(before);
-        if spread < best.0 {
-            best = (spread, value, before.saturating_add(spread / 2));
-        }
-    }
-    (best.1, best.2)
+    (0..PAIRED_TRIES)
+        .map(|_| {
+            let before = timestamp();
+            let value = reference();
+            let spread = timestamp().saturating_sub(before);
+            (spread, value, before.saturating_add(spread / 2))
+        })
+        .min_by_key(|&(spread, ..)| spread)
+        .map_or((0, 0), |(_, value, at)| (value, at))
 }
 
 fn mask_legacy_pic() {
