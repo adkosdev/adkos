@@ -357,7 +357,10 @@ fn vet(update: bool) -> Result {
         let imports = directory.join("supply-chain/imports.lock");
         let vet = |args: &[&str]| {
             run(build::cargo().current_dir(&directory).arg("vet").args(args)).map_err(|error| {
-                format!("{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet")
+                format!(
+                    "{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet;\n\
+                     if a crate needs an audit not imported yet: cargo xtask vet --update"
+                )
             })
         };
         if update {
@@ -380,22 +383,28 @@ fn vet(update: bool) -> Result {
     Ok(())
 }
 
-/// Drops every `<name@host>` from `text`, with the space before it.
+/// Drops every email address in `text`, with the angle brackets and the
+/// space before it, keeping the names beside them.
 fn without_emails(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once(" <") {
-        kept.push_str(before);
-        match after.split_once('>') {
-            Some((inside, tail)) if inside.contains('@') && !inside.contains('\n') => rest = tail,
-            _ => {
-                kept.push_str(" <");
-                rest = after;
-            }
-        }
+    let mut kept = text.to_owned();
+    for email in emails(text) {
+        kept = kept
+            .replace(&format!(" <{email}>"), "")
+            .replace(&format!("<{email}>"), "")
+            .replace(email, "");
     }
-    kept.push_str(rest);
     kept
+}
+
+/// The words of `text` shaped like an email address: something, `@`, then a
+/// dotted host, with no `/`, so `@login` and `owner/repo@rev` are not.
+fn emails(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "\"'<>,[]()".contains(c))
+        .filter(|word| {
+            word.split_once('@').is_some_and(|(name, host)| {
+                !name.is_empty() && host.contains('.') && !word.contains('/')
+            })
+        })
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
@@ -891,11 +900,14 @@ mod tests {
 
     #[test]
     fn imports_keep_auditor_names_but_not_their_emails() {
-        let imports = "who = \"Ann Lee <ann@example.org>\"\nwho = [\"Bo <b@x.y>\", \"Cy\"]\nnotes = \"a <b> c\"\n";
+        let imports = "who = \"Ann Lee <ann@example.org>\"\nwho = [\"Bo<b@x.y>\", \"c@d.e\"]\n\
+                       notes = \"a <b> c, see @login and owner/repo@v1.2\"\n";
+        let kept = without_emails(imports);
         assert_eq!(
-            without_emails(imports),
-            "who = \"Ann Lee\"\nwho = [\"Bo\", \"Cy\"]\nnotes = \"a <b> c\"\n"
+            kept,
+            "who = \"Ann Lee\"\nwho = [\"Bo\", \"\"]\nnotes = \"a <b> c, see @login and owner/repo@v1.2\"\n"
         );
+        assert_eq!(emails(&kept).next(), None);
     }
 
     #[test]
