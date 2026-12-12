@@ -1,0 +1,182 @@
+//! The workflows under `.github/workflows/` hold no secret and ask for no
+//! permission beyond reading the code, so a key cannot be slipped into CI
+//! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`.
+
+use std::path::Path;
+
+use crate::build;
+
+/// Each permission beyond `contents: read`: the workflow, the permission and
+/// why it needs it.
+const EXTRA_PERMISSIONS: [(&str, &str, &str); 2] = [
+    (
+        "ci-fast.yml",
+        "issues: read",
+        "reads the merge-freeze issue",
+    ),
+    (
+        "contribution-gate.yml",
+        "pull-requests: write",
+        "comments on and closes pull requests that miss the minimum",
+    ),
+];
+
+/// Every workflow file's name and text.
+fn workflows() -> Vec<(String, String)> {
+    let directory = build::workspace().join(".github/workflows");
+    let mut found: Vec<(String, String)> = std::fs::read_dir(&directory)
+        .expect("the workflows directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "yml" || extension == "yaml")
+        })
+        .map(|path| {
+            (
+                file_name(&path),
+                std::fs::read_to_string(&path).expect("a workflow"),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The permissions `text` grants, one `scope: level` each, at the top and in
+/// every job; a whole-token grant such as `write-all` comes as it is.
+fn permissions(text: &str) -> Vec<String> {
+    let mut granted = Vec::new();
+    let mut block: Option<usize> = None;
+    for line in text.lines() {
+        let content = line.split('#').next().unwrap_or_default().trim_end();
+        let trimmed = content.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = content.len().saturating_sub(trimmed.len());
+        if block.is_some_and(|start| indent > start) {
+            granted.push(trimmed.to_owned());
+            continue;
+        }
+        block = None;
+        if let Some(value) = trimmed.strip_prefix("permissions:") {
+            match value.trim() {
+                "" => block = Some(indent),
+                whole => granted.push(whole.to_owned()),
+            }
+        }
+    }
+    granted
+}
+
+/// Whether `text` grants permissions for the whole workflow, so no job falls
+/// back to the repository's default token.
+fn sets_top_permissions(text: &str) -> bool {
+    text.lines().any(|line| line.starts_with("permissions:"))
+}
+
+/// Whether `text` names the `secrets` context in any spelling: GitHub reads
+/// `Secrets.X`, `secrets['X']`, `toJSON(secrets)` and `secrets: inherit` alike.
+fn names_secrets(text: &str) -> bool {
+    text.to_lowercase().contains("secrets")
+}
+
+/// Whether every `permissions` key in `text` is one the line scan reads, so a
+/// quoted, spaced or flow-style key fails instead of going unseen.
+fn permissions_are_plain(text: &str) -> bool {
+    let named = text.matches("permissions").count();
+    let plain = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("permissions:"))
+        .count();
+    named == plain
+}
+
+#[test]
+fn no_workflow_reads_a_secret() {
+    for (name, text) in workflows() {
+        assert!(
+            !names_secrets(&text),
+            "{name} reads a secret: CI holds no key"
+        );
+    }
+}
+
+#[test]
+fn secrets_are_found_however_they_are_spelled() {
+    for text in [
+        "${{ secrets.KEY }}",
+        "${{ Secrets.KEY }}",
+        "${{ secrets['KEY'] }}",
+        "${{ toJSON(secrets) }}",
+        "secrets: inherit",
+    ] {
+        assert!(names_secrets(text), "{text}");
+    }
+    assert!(!names_secrets("token: ${{ github.token }}"));
+}
+
+#[test]
+fn every_workflow_only_reads_the_code_unless_listed() {
+    let workflows = workflows();
+    assert!(!workflows.is_empty());
+    for (name, text) in &workflows {
+        assert!(
+            sets_top_permissions(text),
+            "{name} sets no top-level permissions"
+        );
+        assert!(
+            permissions_are_plain(text),
+            "{name} writes `permissions` in a form the scan cannot read"
+        );
+        for permission in permissions(text) {
+            let listed = EXTRA_PERMISSIONS
+                .iter()
+                .any(|&(each, extra, _)| each == name && extra == permission);
+            assert!(
+                permission == "contents: read" || listed,
+                "{name} asks for `{permission}`"
+            );
+        }
+    }
+    for (name, permission, _) in EXTRA_PERMISSIONS {
+        let still_used = workflows
+            .iter()
+            .any(|(each, text)| each == name && permissions(text).contains(&permission.to_owned()));
+        assert!(
+            still_used,
+            "{name} no longer asks for `{permission}`; drop it from EXTRA_PERMISSIONS"
+        );
+    }
+}
+
+#[test]
+fn permissions_are_found_at_the_top_in_jobs_and_inline() {
+    let text = "permissions:\n  contents: read # why\n\njobs:\n  a:\n    permissions:\n      id-token: write\n    steps: []\n  b:\n    permissions: write-all\n";
+    assert_eq!(
+        permissions(text),
+        ["contents: read", "id-token: write", "write-all"]
+    );
+    assert!(sets_top_permissions(text));
+    assert!(!sets_top_permissions(
+        "jobs:\n  a:\n    permissions: read-all\n"
+    ));
+    assert_eq!(
+        permissions("permissions: { contents: write }\n"),
+        ["{ contents: write }"]
+    );
+    assert!(permissions_are_plain(text));
+    for hidden in [
+        "jobs:\n  a:\n    \"permissions\": write-all\n",
+        "jobs:\n  a:\n    permissions : write-all\n",
+        "jobs: {a: {permissions: write-all}}\n",
+    ] {
+        assert!(!permissions_are_plain(hidden), "{hidden}");
+    }
+}
