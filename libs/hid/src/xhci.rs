@@ -302,7 +302,7 @@ impl fmt::Display for Place {
 /// capability list that starts at `start`, read with `read` (xHCI
 /// specification, "xHCI Extended Capabilities"). Each capability gives the
 /// distance to the next in dwords in bits 15:8, and 0 ends the list. At most
-/// [`MAX_CAPABILITIES`] are read, so a list that loops ends too.
+/// 64 are read, so a list that loops ends too.
 pub fn legacy_support(start: usize, mut read: impl FnMut(usize) -> u32) -> Option<usize> {
     let mut at = start;
     for _ in 0..MAX_CAPABILITIES {
