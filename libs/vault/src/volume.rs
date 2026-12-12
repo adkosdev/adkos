@@ -312,8 +312,8 @@ fn mac(key: &Key, body: &[u8]) -> [u8; TAG] {
 }
 
 /// The header that lists `slots`, authenticated under the volume `key`, or
-/// `None` when there are none, more than `MAX_SLOTS` or one is not a whole
-/// encoded slot.
+/// `None` when there are none, more than `MAX_SLOTS`, one is not a whole
+/// encoded slot or holds a record past its limit.
 #[must_use]
 pub fn encode(key: &Key, slots: &[Vec<u8>]) -> Option<Vec<u8>> {
     let mut header = Vec::from(MAGIC);
@@ -352,6 +352,9 @@ fn parse(header: &[u8]) -> Option<(Vec<Stored<'_>>, usize)> {
         let (&[kind, version, low, high], after) = rest.split_first_chunk::<SLOT_HEADER>()?;
         let len = usize::from(u16::from_le_bytes([low, high]));
         let (payload, after) = after.split_at_checked(len)?;
+        if version == VERSION && len > record_limit(kind) {
+            return None;
+        }
         slots.push(Stored {
             kind,
             version,
@@ -364,6 +367,17 @@ fn parse(header: &[u8]) -> Option<(Vec<Stored<'_>>, usize)> {
         .checked_sub(TAG)
         .filter(|_| rest.len() == TAG)?;
     Some((slots, body))
+}
+
+/// The longest payload of a slot of `kind`: a record's limit, or what a
+/// slot's length can say.
+const fn record_limit(kind: u8) -> usize {
+    match kind {
+        BOOT => MAX_BOOT,
+        WRITER => MAX_WRITER,
+        WRITER_KEY => MAX_WRITER_KEY,
+        _ => u16::MAX as usize,
+    }
 }
 
 fn usable<'a>(slot: &Stored<'a>) -> Option<(Factor, &'a [u8])> {
