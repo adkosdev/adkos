@@ -118,6 +118,10 @@ commands:
   limits     fail if a limit of the base is missing from docs/limits.md, or a
              limit's tests do not exist, name it or reach a type's MAX or
              millions
+  limits-long
+             the long tests far over each limit (`extreme_*`, ignored
+             elsewhere), in release; LIMITS_SCALE sets their length (10);
+             fails if none runs
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -166,8 +170,9 @@ commands:
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants: every stage runs
+  nightly    ten minutes of fuzzing per target, long property tests, the long
+             limit tests, sanitizers, the boot scenarios under KASAN, then
+             mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
              ended, how long it took and what it did, beside the nights before
              it";
@@ -186,6 +191,11 @@ const NIGHTLY_STAGES: &[nightly::Stage] = &[
         details: || {
             format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
         },
+    },
+    nightly::Stage {
+        name: "limits",
+        run: limits_long,
+        details: || "the `extreme_*` tests far over each limit".to_owned(),
     },
     nightly::Stage {
         name: "sanitizers",
@@ -225,6 +235,37 @@ fn boot_scenarios(profile: Profile, options: &[String]) -> Result {
     }
 }
 
+/// Refuses an option `command` does not take.
+fn check_options(command: Option<&str>, options: &[String]) -> Result {
+    let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
+    let allowed = |arg: &str| {
+        arg == "--release"
+            || arg == "--kasan"
+            || (command == Some("idl") && arg == "--check")
+            || (command == Some("attack-map") && arg == "--report")
+            || (names_a_scenario && !arg.starts_with('-'))
+            || (command == Some("vet") && arg == "--update")
+    };
+    let checks_its_own_options = matches!(
+        command,
+        Some(
+            "semver"
+                | "report"
+                | "age"
+                | "chaos"
+                | "bench"
+                | "miri-times"
+                | "miri-packages"
+                | "size"
+        )
+    ) || command == Some("release");
+    let checked: &[String] = if checks_its_own_options { &[] } else { options };
+    if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
+        return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
+    }
+    Ok(())
+}
+
 fn execute(args: &[String]) -> Result {
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
@@ -240,32 +281,7 @@ fn execute(args: &[String]) -> Result {
     } else if command == Some("miri") {
         miri_options = miri::Options::parse(options)?;
     } else {
-        let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
-        let allowed = |arg: &str| {
-            arg == "--release"
-                || arg == "--kasan"
-                || (command == Some("idl") && arg == "--check")
-                || (command == Some("attack-map") && arg == "--report")
-                || (names_a_scenario && !arg.starts_with('-'))
-                || (command == Some("vet") && arg == "--update")
-        };
-        let checks_its_own_options = matches!(
-            command,
-            Some(
-                "semver"
-                    | "report"
-                    | "age"
-                    | "chaos"
-                    | "bench"
-                    | "miri-times"
-                    | "miri-packages"
-                    | "size"
-            )
-        ) || command == Some("release");
-        let checked: &[String] = if checks_its_own_options { &[] } else { options };
-        if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
-            return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
-        }
+        check_options(command, options)?;
     }
     build::prepare_keys()?;
     match command {
@@ -287,6 +303,7 @@ fn execute(args: &[String]) -> Result {
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("limits") => limits::check(&build::workspace()),
+        Some("limits-long") => limits_long(),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
@@ -985,6 +1002,42 @@ fn long_properties() -> Result {
             "power_cuts::",
         ])
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
+}
+
+/// The `#[ignore]`d `extreme_*` tests of every host package, which push
+/// each limit of `docs/limits.md` millions of times; `LIMITS_SCALE`
+/// multiplies their rounds, 10 unless set. Fails if none of them ran.
+fn limits_long() -> Result {
+    let scale = std::env::var("LIMITS_SCALE").unwrap_or_else(|_| "10".to_owned());
+    let output = build::cargo()
+        .args(["test", "--release"])
+        .args(
+            build::HOST_PACKAGES
+                .iter()
+                .flat_map(|package| ["--package", package]),
+        )
+        .args(["--", "--ignored", "extreme_"])
+        .env("LIMITS_SCALE", scale)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    print!("{report}");
+    if !output.status.success() {
+        return Err(format!("the long limit tests failed with {}", output.status).into());
+    }
+    if extreme_passed(&report) == 0 {
+        return Err("no `extreme_*` test ran".into());
+    }
+    Ok(())
+}
+
+/// How many `extreme_*` tests the libtest `report` shows as passed.
+fn extreme_passed(report: &str) -> usize {
+    report
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+        .filter(|line| line.contains("extreme_"))
+        .count()
 }
 
 /// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
