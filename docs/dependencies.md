@@ -36,7 +36,7 @@ one is not used, and the part stays in our code.
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
    reason stated in the pull request that brings it. The first crate in an
    image also updates the supply chain row of [Known debt](debt.md#known-debt).
-   It stays on its latest stable release: the weekly `dependencies` workflow
+   A normal dependency stays on its latest stable release: the weekly `dependencies` workflow
    (`cargo xtask outdated`) fails once a newer one has been out for more than
    30 days.
 

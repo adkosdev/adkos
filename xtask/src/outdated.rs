@@ -30,10 +30,15 @@ struct Release {
 /// A stable version, `major.minor.patch`.
 type Version = (u64, u64, u64);
 
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 pub fn check() -> Result {
     let today = days_since_epoch(SystemTime::now())?;
     let mut behind = Vec::new();
-    for (name, locked) in direct_dependencies()? {
+    for (index, (name, locked)) in direct_dependencies()?.into_iter().enumerate() {
+        if index > 0 {
+            thread::sleep(PAUSE);
+        }
         let releases = releases(&name)?;
         if let Some(first) = first_newer(&releases, locked)
             && today.saturating_sub(first.day) > GRACE_DAYS
@@ -46,7 +51,6 @@ pub fn check() -> Result {
                 today.saturating_sub(first.day)
             ));
         }
-        thread::sleep(PAUSE);
     }
     if behind.is_empty() {
         println!("outdated: every direct dependency is on its latest stable release");
@@ -92,9 +96,7 @@ fn registry_dependencies(metadata: &Value) -> Vec<(String, Version)> {
             let Some(used) = package(&dependency["pkg"]) else {
                 continue;
             };
-            let from_registry = used["source"]
-                .as_str()
-                .is_some_and(|source| source.starts_with("registry+"));
+            let from_registry = used["source"] == CRATES_IO;
             let name = used["name"].as_str().unwrap_or_default().to_owned();
             if let (true, true, Some(version)) = (
                 normal,
@@ -122,11 +124,14 @@ fn releases(name: &str) -> Result<Vec<Release>> {
             "--silent",
             "--show-error",
             "--fail",
-            "--user-agent",
-            USER_AGENT,
-            &url,
+            "--retry",
+            "3",
+            "--max-time",
+            "30",
         ])
-        .output()?;
+        .args(["--user-agent", USER_AGENT, &url])
+        .output()
+        .map_err(|error| format!("curl: {error}"))?;
     if !output.status.success() {
         return Err(format!(
             "could not read {url}: {}",
@@ -160,13 +165,14 @@ fn first_newer(releases: &[Release], locked: Version) -> Option<&Release> {
         .min_by_key(|release| release.day)
 }
 
-/// `major.minor.patch`, with any build metadata dropped; `None` for a
-/// prerelease or anything else.
+/// A semantic version without its build metadata; `None` for a prerelease
+/// or anything that is not a version.
 fn version(text: &str) -> Option<Version> {
-    let (core, _) = text.split_once('+').unwrap_or((text, ""));
-    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-    let version = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(version)
+    let version = semver::Version::parse(text).ok()?;
+    version
+        .pre
+        .is_empty()
+        .then_some((version.major, version.minor, version.patch))
 }
 
 fn shown((major, minor, patch): Version) -> String {

@@ -56,8 +56,8 @@ commands:
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
              exemption in supply-chain/ (needs cargo-vet and the network)
-  outdated   fail if a crates.io crate the system uses directly has had a
-             newer stable release for more than 30 days (needs curl and the
+  outdated   fail if a crates.io crate the system uses as a normal dependency
+             has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
