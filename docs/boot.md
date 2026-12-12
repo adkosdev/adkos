@@ -1183,8 +1183,12 @@ without ACPI tables has segment 0 alone.
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
    DMA: it copies a page through a mapping, then sends a stray DMA, and
    prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
-   DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
-   device gets DMA or counts as isolated, outside test mode.
+   DMA is not seen blocked, or the probe cannot run on a machine with an
+   IOMMU (`iommu probe could not run`), the kernel no longer
+   trusts the IOMMU: no driven device gets DMA or counts as isolated, outside
+   test mode. Without the probe device, as on real machines, the IOMMU is
+   trusted as the firmware describes it, which the report's `dma` proof
+   counts as untested unless a driver showed a blocked DMA.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
    own tables, which hold no device yet, so every device faults until it is
