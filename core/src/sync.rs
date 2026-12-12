@@ -2,7 +2,7 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use adkos_kernel::lock::Lock;
+use adkos_kernel::lock::{Lock, Locks};
 
 use crate::arch;
 
@@ -85,6 +85,12 @@ impl<T> Drop for Guard<'_, T> {
     }
 }
 
+impl<T> core::fmt::Debug for SpinLock<T> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("SpinLock")
+    }
+}
+
 /// The kernel's records take this lock through its [`Lock`] trait.
 impl<T: Send> Lock<T> for SpinLock<T> {
     fn new(value: T) -> Self {
@@ -94,4 +100,12 @@ impl<T: Send> Lock<T> for SpinLock<T> {
     fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
         work(&mut self.lock())
     }
+}
+
+/// The family of spin locks the kernel is built with.
+#[derive(Debug, Default)]
+pub struct SpinLocks;
+
+impl Locks for SpinLocks {
+    type Of<T: Send> = SpinLock<T>;
 }

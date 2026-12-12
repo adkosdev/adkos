@@ -5,13 +5,13 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, UserAccess};
 use adkos_kernel::random::{Pool, Sources};
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SpinLocks};
 
 const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
@@ -19,6 +19,9 @@ const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
+
+/// The kernel's records, each process behind a spin lock of its own.
+pub type System = adkos_kernel::process::System<SpinLocks>;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
