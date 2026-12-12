@@ -48,6 +48,9 @@ impl System {
                     self.refund(call.id, pages);
                 }
                 let (address, frames) = mapped.map_err(|_| Error::NoMemory)?;
+                if !clear(call, address, pages) {
+                    return Err(Error::NoMemory);
+                }
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {
@@ -389,4 +392,16 @@ impl System {
             process.used = process.used.saturating_sub(pages);
         }
     }
+}
+
+/// Zeroes the `pages` of DMA memory just mapped at `address`, so that a
+/// driver or its device never reads what earlier owners of the frames, or
+/// the system before a warm restart, left in them.
+fn clear(call: &mut Call<'_, impl UserAccess>, address: u64, pages: u64) -> bool {
+    const ZEROS: [u8; 4096] = [0; 4096];
+    (0..pages).all(|page| {
+        page.checked_mul(PAGE_BYTES)
+            .and_then(|offset| address.checked_add(offset))
+            .is_some_and(|start| call.user.write(start, &ZEROS))
+    })
 }

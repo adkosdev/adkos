@@ -112,6 +112,11 @@ the shared check once instead of every scenario.
   `user/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA memory is whole frames of its own, cleared before its driver gets
+  it, so neither the driver nor its device reads what another program, the
+  kernel or the system before a warm restart left in them:
+  `kernel/src/process/tests.rs::dma_memory_reaches_its_driver_cleared`,
+  `kernel/src/process/tests.rs::dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
   `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,

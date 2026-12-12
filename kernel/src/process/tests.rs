@@ -1041,6 +1041,27 @@ fn a_full_handle_table_is_out_of_memory() {
 }
 
 #[test]
+fn dma_memory_reaches_its_driver_cleared() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for page in 0..2_u64 {
+        user.memory
+            .insert(0x7000_0000 + page * 4096, std::vec![0xa5; 4096]);
+    }
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [dma, 2, 0x2000, 0]),
+        0x7000_0000
+    );
+    for page in 0..2_u64 {
+        assert_eq!(
+            user.memory[&(0x7000_0000 + page * 4096)],
+            [0; 4096],
+            "page {page}"
+        );
+    }
+}
+
+#[test]
 fn a_dma_buffer_the_iommu_cannot_map_stays_charged() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();

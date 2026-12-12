@@ -1297,8 +1297,9 @@ claim it as a BAR.
   scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
   explicitly scoped devices get DMA.
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
-  contiguous frames, clears them, maps them writable and never executable at
-  a random address, and returns their physical address too. They are freed
+  contiguous frames, maps them writable and never executable at a random
+  address, clears them through that mapping before the call returns, and
+  returns their physical address too. They are freed
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
