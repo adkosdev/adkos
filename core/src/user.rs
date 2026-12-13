@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

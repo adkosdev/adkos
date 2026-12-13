@@ -1,3 +1,5 @@
+//! Attack: `fuzz vault_header`
+
 #![no_std]
 #![forbid(unsafe_code)]
 

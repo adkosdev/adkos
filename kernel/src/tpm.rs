@@ -1,5 +1,8 @@
 //! The TPM the kernel hands to `users`: its register page and the pages of
 //! its CRB command and response buffers, checked against the memory map.
+//!
+//! Attack: pending LF-4, register fields in library functions tested over their
+//! whole range
 
 use core::fmt;
 

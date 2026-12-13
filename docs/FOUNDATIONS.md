@@ -263,9 +263,10 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   256 bits that guards secrecy or integrity and any new hash under 384 bits,
   unless external hardware fixes it and another factor covers it.
 - New code that reads outside input or writes to disk lands with an automatic
-  attack: a fuzz target, mutants or a proof, named in
-  `xtask/src/attack_map.rs`. Only the files and formats listed there as
-  pending when the map began may wait for theirs; that list only shrinks,
+  attack: a fuzz target, mutants or a proof, named in the file's own
+  `//! Attack:` line, or for a format in `xtask/src/attack_map.rs`. Only
+  the files and formats listed there as pending when the map began may wait
+  for theirs; that list only shrinks,
   and review refuses any addition to it.
 - Changes to the trusted core, the services, a parser of untrusted input or
   code that guards a secret also get a security review that tries to break isolation, capabilities,

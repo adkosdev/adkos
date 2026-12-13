@@ -1,6 +1,9 @@
 //! Processes and the system that runs them: the objects a handle can name,
 //! the quotas charged to each process, the system call entry and handle
 //! checks. Each group of system calls lives in a module of its own.
+//!
+//! Attack: `mutants kernel/src/process.rs`,
+//! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;

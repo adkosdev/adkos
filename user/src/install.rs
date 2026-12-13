@@ -1,6 +1,9 @@
 //! What `install` decides about the disks it lists: which text confirms a
 //! disk, and where the partitions of an installed disk go
 //! ([installer](../../docs/installer.md)).
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 
 use adkos_gpt::installed::{self, Mode, PARTITIONS, Part, SLOT_BLOCKS, STAGING_BLOCKS};
 use adkos_protocols::install::MAX_NAME;

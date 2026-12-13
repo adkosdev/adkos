@@ -1,3 +1,5 @@
+//! Attack: pending AUD-1, replaced by audited libraries
+
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(

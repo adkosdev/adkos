@@ -1,6 +1,9 @@
 //! How a verdict reads in a report: `strict` and `no-iommu` as `yes` or
 //! `no`, then each minimum missed with how to fix it, then the devices
 //! `strict` leaves without DMA, each value within a report value's 96 bytes.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 use alloc::vec::Vec;

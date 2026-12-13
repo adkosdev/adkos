@@ -1,3 +1,5 @@
+//! Attack: pending AUD-2, account logic moved to a library with host tests
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
