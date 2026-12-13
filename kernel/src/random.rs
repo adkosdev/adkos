@@ -15,8 +15,8 @@ const JITTER_SAMPLES: u32 = if cfg!(miri) { 16 * 16 } else { 256 * 16 };
 const FIRST_SAMPLES: usize = if cfg!(miri) { 64 } else { 1024 };
 const TOPUP_SAMPLES: usize = 64;
 const HARDWARE_WORDS: usize = 4;
-/// Harvests `word` takes before giving up: with jitter alone each brings
-/// 1024 samples, four times what 256 bits need when every sample passes.
+/// Harvests `word` takes before giving up: with jitter alone, 16 of 1024
+/// samples are four times the 4096 credited samples that 256 bits need.
 const MAX_HARVESTS: usize = 16;
 
 /// Where the randomness comes from. The kernel asks for it on every
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn words_never_repeat_when_every_cpu_reads_the_same_values() {
+    fn words_never_repeat_with_constant_cpu_words() {
         let mut pool = Pool::new();
         let mut same = cpu(Some(3), Some(3));
         let words: alloc::vec::Vec<u64> =
@@ -340,5 +340,33 @@ mod tests {
         assert_eq!(pool.word(&mut jitter_only(0)), None);
         assert!(!pool.seeded);
         assert!(MAX_HARVESTS * FIRST_SAMPLES >= 4 * JITTER_SAMPLES as usize);
+    }
+
+    #[test]
+    fn words_read_no_source_once_seeded() {
+        struct Counted(u32);
+        impl Sources for Counted {
+            fn seed(&mut self) -> Option<u64> {
+                self.0 += 1;
+                Some(1)
+            }
+            fn random(&mut self) -> Option<u64> {
+                self.0 += 1;
+                Some(2)
+            }
+            fn jitter(&mut self) -> u64 {
+                self.0 += 1;
+                u64::from(self.0)
+            }
+        }
+        let mut pool = Pool::new();
+        let mut sources = Counted(0);
+        pool.word(&mut sources).unwrap();
+        let reads = sources.0;
+        assert!(reads > 0);
+        for _ in 0..100 {
+            pool.word(&mut sources).unwrap();
+        }
+        assert_eq!(sources.0, reads);
     }
 }

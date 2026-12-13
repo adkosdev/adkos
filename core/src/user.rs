@@ -344,7 +344,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let layout = random_page(CODE_START).and_then(|code| Some((code, random_page(STACK_START)?)));
     let (code, stack) = layout.unwrap_or_default();
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
@@ -355,11 +355,15 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         frames: 0,
         released: 0,
     };
+    if layout.is_none() {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(Serial::attach(), "adkos: process {id} has no random layout");
+        return (run, true);
+    }
     let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
         return (run, true);
     };
-    let loaded = layout.is_some()
-        && executable.is_some_and(|executable| load(&mut space, &executable, code))
+    let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
         && (0..STACK_PAGES).all(|page| {
             space
                 .map(

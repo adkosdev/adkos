@@ -831,7 +831,9 @@ kernel stack of the next thread on every switch.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from a generator of the kernel's own
   kind (`RDSEED`, `RDRAND` and timing jitter, as `entropy` below) kept apart
-  for layout; a program is not started while that generator cannot seed.
+  for layout, seeded once and then rekeyed after every draw; a program is
+  not started while that generator cannot seed (`process N has no random
+  layout`).
   Nothing else is mapped, so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
   and boot prints which ones are active (`adkos: protections ...`). The kernel

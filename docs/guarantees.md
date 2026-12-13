@@ -49,10 +49,12 @@ the shared check once instead of every scenario.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
-- Programs' code, stacks and mappings are placed from the kernel's
-  generator, so draws on different CPUs never repeat even when every CPU
-  reads the same counter, and nothing is placed while it cannot seed:
-  `kernel/src/random.rs::words_never_repeat_when_every_cpu_reads_the_same_values`,
+- Programs' code, stacks and mappings are placed from one generator of
+  the kernel's kind shared by every CPU, whose words never repeat even when
+  the CPU's sources do, which is seeded once and then reads no source, and
+  which places nothing while it cannot seed:
+  `kernel/src/random.rs::words_never_repeat_with_constant_cpu_words`,
+  `kernel/src/random.rs::words_read_no_source_once_seeded`,
   `kernel/src/random.rs::words_wait_for_jitter_and_give_up_on_a_stuck_counter`.
 - The first program started at boot gets new code and stack addresses on
   each boot, and a program the kernel restarts gets a new stack on each run:
