@@ -35,7 +35,11 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+/// The boot scenarios, in name order, so that two new scenarios land in
+/// different places of the list.
+const SCENARIOS: &[(&str, Check)] = &[
+    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
+    ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -48,6 +52,74 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    ("boots_with_memory_above_4_gib", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(5120)
+                .cpus(8)
+                .option("-cpu", "max")
+                .sata(),
+            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("boots_without_acpi", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf())
+                .iommu(None)
+                .option("-machine", "acpi=off"),
+            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+        )
+    }),
+    (
+        "enforces_the_base_security_floor",
+        enforces_the_base_security_floor,
+    ),
+    (
+        "enrols_its_own_secure_boot_key_with_a_tpm",
+        enrols_its_own_secure_boot_key_with_a_tpm,
+    ),
+    ("isolates_device_dma_with_an_amd_iommu", |esp| {
+        if qemu::version().is_some_and(|version| version < (10, 1)) {
+            return skip(
+                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
+            );
+        }
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .iommu(Some(amd_iommu()))
+                .option("-device", "edu")
+                .nvme(),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_device_dma_with_an_iommu", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-device", "edu")
+                .nvme_behind_a_root_port(),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_kernel_page_tables_on_intel", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", MELTDOWN_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on",
+        )
+    }),
+    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", PROTECTED_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on umip=on",
+        )
+    }),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -57,6 +129,110 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    (
+        "keeps_users_encrypted_with_a_tpm",
+        keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "keeps_users_sealed_with_a_crb_tpm",
+        keeps_users_sealed_with_a_crb_tpm,
+    ),
+    ("kernel_code_is_read_only", |esp| {
+        faults(
+            esp,
+            "code-write",
+            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
+        )
+    }),
+    ("kernel_data_is_not_executable", |esp| {
+        faults(
+            esp,
+            "data-execute",
+            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
+        )
+    }),
+    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
+    ("null_dereference_faults", |esp| {
+        faults(
+            esp,
+            "null-deref",
+            &["exception page-fault code=0x0 ", " address=0x0"],
+        )
+    }),
+    (
+        "raises_the_release_index_with_the_persistent_tpm_key",
+        raises_the_release_index_with_the_persistent_tpm_key,
+    ),
+    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
+    (
+        "reads_usb_storage_behind_a_hub",
+        reads_usb_storage_behind_a_hub,
+    ),
+    ("refuses_a_cpu_without_no_execute", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", "qemu64,-nx")
+            .boot()?;
+        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
+        Ok(())
+    }),
+    ("refuses_dma_without_an_iommu", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf()).iommu(None),
+            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("refuses_dma_without_interrupt_remapping", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .iommu(Some("intel-iommu,intremap=off"))
+            .nvme()
+            .boot()?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.expect("adkos: dma refused for ")?;
+        Ok(())
+    }),
+    (
+        "rejects_kernel_that_is_not_elf",
+        rejects_kernel_that_is_not_elf,
+    ),
+    ("rejects_tampered_initrd", rejects_tampered_initrd),
+    ("rejects_truncated_kernel", rejects_truncated_kernel),
+    ("reports_missing_kernel", reports_missing_kernel),
+    (
+        "rotates_and_revokes_signing_keys",
+        rotates_and_revokes_signing_keys,
+    ),
+    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", UNPROTECTED_CPU)
+            .boot()?;
+        session.expect("adkos: speculation ibrs=off")?;
+        session.expect(
+            "adkos: stopped: programs could read the kernel through its indirect branches",
+        )?;
+        Ok(())
+    }),
+    (
+        "saves_the_report_without_an_iommu_in_test_mode",
+        saves_the_report_without_an_iommu_in_test_mode,
+    ),
+    (
+        "shows_every_check_in_selftest",
+        shows_every_check_in_selftest,
+    ),
+    ("stack_overflow_hits_the_guard_page", |esp| {
+        faults(esp, "stack-overflow", &["exception double-fault"])
+    }),
+    (
+        "stops_on_a_pci_segment_other_than_0",
+        stops_on_a_pci_segment_other_than_0,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
+    ),
+    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -73,187 +249,13 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
-    ("refuses_a_cpu_without_no_execute", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", "qemu64,-nx")
-            .boot()?;
-        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
-        Ok(())
-    }),
-    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", PROTECTED_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on umip=on",
-        )
-    }),
-    ("isolates_kernel_page_tables_on_intel", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", MELTDOWN_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on",
-        )
-    }),
-    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", UNPROTECTED_CPU)
-            .boot()?;
-        session.expect("adkos: speculation ibrs=off")?;
-        session.expect(
-            "adkos: stopped: programs could read the kernel through its indirect branches",
-        )?;
-        Ok(())
-    }),
-    ("boots_with_memory_above_4_gib", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .memory(5120)
-                .cpus(8)
-                .option("-cpu", "max")
-                .sata(),
-            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_iommu", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-device", "edu")
-                .nvme_behind_a_root_port(),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_amd_iommu", |esp| {
-        if qemu::version().is_some_and(|version| version < (10, 1)) {
-            return skip(
-                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
-            );
-        }
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .iommu(Some(amd_iommu()))
-                .option("-device", "edu")
-                .nvme(),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("refuses_dma_without_interrupt_remapping", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .iommu(Some("intel-iommu,intremap=off"))
-            .nvme()
-            .boot()?;
-        session.expect("adkos-boot: iommu units=1 ready to block")?;
-        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
-        session.expect("adkos: interrupt remapping=no")?;
-        session.expect("adkos: dma refused for ")?;
-        Ok(())
-    }),
-    ("refuses_dma_without_an_iommu", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf()).iommu(None),
-            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
-    (
-        "stops_on_a_pci_segment_other_than_0",
-        stops_on_a_pci_segment_other_than_0,
-    ),
-    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
-    (
-        "reads_usb_storage_behind_a_hub",
-        reads_usb_storage_behind_a_hub,
-    ),
-    (
-        "shows_every_check_in_selftest",
-        shows_every_check_in_selftest,
-    ),
-    ("boots_the_install_image", boots_the_install_image),
-    (
-        "saves_the_report_without_an_iommu_in_test_mode",
-        saves_the_report_without_an_iommu_in_test_mode,
-    ),
-    (
-        "keeps_users_encrypted_with_a_tpm",
-        keeps_users_encrypted_with_a_tpm,
-    ),
-    (
-        "throttles_passwords_on_a_full_volume",
-        throttles_passwords_on_a_full_volume,
-    ),
-    (
-        "keeps_users_sealed_with_a_crb_tpm",
-        keeps_users_sealed_with_a_crb_tpm,
-    ),
-    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
-    (
-        "raises_the_release_index_with_the_persistent_tpm_key",
-        raises_the_release_index_with_the_persistent_tpm_key,
-    ),
-    (
-        "enrols_its_own_secure_boot_key_with_a_tpm",
-        enrols_its_own_secure_boot_key_with_a_tpm,
-    ),
-    (
-        "rotates_and_revokes_signing_keys",
-        rotates_and_revokes_signing_keys,
-    ),
-    (
-        "enforces_the_base_security_floor",
-        enforces_the_base_security_floor,
-    ),
-    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
-    ("reports_missing_kernel", reports_missing_kernel),
-    (
-        "rejects_kernel_that_is_not_elf",
-        rejects_kernel_that_is_not_elf,
-    ),
-    ("rejects_truncated_kernel", rejects_truncated_kernel),
-    ("rejects_tampered_initrd", rejects_tampered_initrd),
-    ("null_dereference_faults", |esp| {
-        faults(
-            esp,
-            "null-deref",
-            &["exception page-fault code=0x0 ", " address=0x0"],
-        )
-    }),
-    ("kernel_code_is_read_only", |esp| {
-        faults(
-            esp,
-            "code-write",
-            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
-        )
-    }),
-    ("kernel_data_is_not_executable", |esp| {
-        faults(
-            esp,
-            "data-execute",
-            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
-        )
-    }),
-    ("stack_overflow_hits_the_guard_page", |esp| {
-        faults(esp, "stack-overflow", &["exception double-fault"])
-    }),
-    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
 ];
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
     SCENARIOS
         .iter()
-        .chain(&SHIPPED_SCENARIOS)
+        .chain(SHIPPED_SCENARIOS)
         .map(|(name, _)| *name)
 }
 
@@ -285,7 +287,7 @@ fn skips_fail() -> bool {
 }
 
 /// The scenarios that boot the image that ships, which has no test programs.
-const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+const SHIPPED_SCENARIOS: &[(&str, Check)] = &[
     ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
     ("runs_no_dma_probe", runs_no_dma_probe),
 ];
@@ -2621,6 +2623,17 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenarios_are_listed_once_each_in_name_order() {
+        for list in [SCENARIOS, SHIPPED_SCENARIOS] {
+            let names: Vec<&str> = list.iter().map(|(name, _)| *name).collect();
+            assert!(
+                names.is_sorted_by(|before, after| before < after),
+                "{names:?} is not in name order without repeats"
+            );
+        }
+    }
 
     #[test]
     fn no_two_scenarios_share_a_name() {
