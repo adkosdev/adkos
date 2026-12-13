@@ -175,6 +175,7 @@ brew install qemu swtpm                                   # macOS, ships OVMF
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
+cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
@@ -195,7 +196,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios and short fuzzing | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
