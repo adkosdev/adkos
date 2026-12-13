@@ -8,7 +8,7 @@ use crate::build;
 
 /// Each permission beyond `contents: read`: the workflow, the permission and
 /// why it needs it.
-const EXTRA_PERMISSIONS: [(&str, &str, &str); 2] = [
+const EXTRA_PERMISSIONS: [(&str, &str, &str); 3] = [
     (
         "ci-fast.yml",
         "issues: read",
@@ -18,6 +18,11 @@ const EXTRA_PERMISSIONS: [(&str, &str, &str); 2] = [
         "contribution-gate.yml",
         "pull-requests: write",
         "comments on and closes pull requests that miss the minimum",
+    ),
+    (
+        "sources.yml",
+        "contents: write",
+        "uploads the crate sources to releases; runs no crate code",
     ),
 ];
 
