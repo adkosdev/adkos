@@ -123,8 +123,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "protocol_bytes"
+path = "fuzz_targets/protocol_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "shell_line"
 path = "fuzz_targets/shell_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_records"
+path = "fuzz_targets/shell_records.rs"
 test = false
 doc = false
 bench = false

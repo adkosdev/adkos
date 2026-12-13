@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod grammar;
+pub mod records;
 pub mod units;
 
 use core::cmp::Ordering;
@@ -242,6 +243,8 @@ pub enum Account {
     Set,
     Keep,
     Recover,
+    /// Replaces the recovery key, proved by the account's password.
+    RenewRecovery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,13 +256,14 @@ pub struct Request<'a> {
 }
 
 /// The actions `do /user/<name> <action>` takes, by the word that names them.
-const ACTIONS: [(&str, Account); 6] = [
+const ACTIONS: [(&str, Account); 7] = [
     ("create", Account::Create),
     ("unlock", Account::Unlock),
     ("lock", Account::Lock),
     ("remove", Account::Remove),
     ("password", Account::Password),
     ("recover", Account::Recover),
+    ("new-recovery", Account::RenewRecovery),
 ];
 
 fn action(word: &str) -> Option<Account> {

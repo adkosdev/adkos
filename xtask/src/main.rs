@@ -30,6 +30,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
+       cargo xtask scenarios [<name>]
        cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
@@ -41,7 +42,8 @@ commands:
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
-  scenarios  run the boot scenarios in QEMU, without the host unit tests
+  scenarios  run the boot scenarios in QEMU, without the host unit tests;
+             `scenarios <name>` runs that one alone, and so does `kasan <name>`
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
@@ -58,7 +60,8 @@ commands:
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
-             exemption in supply-chain/ (needs cargo-vet, not the network);
+             exemption in supply-chain/ (needs cargo-vet, and the network
+             only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
@@ -98,6 +101,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// Runs every boot scenario, or only the one `options` name.
+fn boot_scenarios(profile: Profile, options: &[String]) -> Result {
+    let mut names = options.iter().filter(|option| !option.starts_with('-'));
+    match (names.next(), names.next()) {
+        (None, _) => scenarios::run_all(profile),
+        (Some(name), None) => scenarios::run_one(profile, name),
+        (Some(_), Some(_)) => Err("scenarios takes one name".into()),
+    }
+}
+
 fn execute(args: &[String]) -> Result {
     let profile = if args.iter().any(|arg| arg == "--kasan") {
         Profile::Kasan
@@ -113,10 +126,12 @@ fn execute(args: &[String]) -> Result {
     } else if command == Some("miri") {
         shard = Shard::parse(options)?;
     } else {
+        let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
         let allowed = |arg: &str| {
             arg == "--release"
                 || arg == "--kasan"
                 || (command == Some("idl") && arg == "--check")
+                || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
         let checks_its_own_options = matches!(command, Some("semver" | "report"));
@@ -132,8 +147,8 @@ fn execute(args: &[String]) -> Result {
             .host_cpu()
             .interactive(),
         Some("test") => test(profile),
-        Some("scenarios") => scenarios::run_all(profile),
-        Some("kasan") => scenarios::run_all(Profile::Kasan),
+        Some("scenarios") => boot_scenarios(profile, options),
+        Some("kasan") => boot_scenarios(Profile::Kasan, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
@@ -388,9 +403,10 @@ fn unused_dependencies() -> Result {
 }
 
 /// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
-/// The other auditors' audits are kept in `imports.lock`, so a check needs no
-/// network; `update` fetches them again and drops the auditors' email
-/// addresses, which the repository does not keep.
+/// The other auditors' audits are kept in `imports.lock`, so a check reads
+/// nothing from the network but the crates its `Cargo.lock` names; `update`
+/// fetches the audits again and drops the auditors' email addresses, which
+/// the repository does not keep.
 fn vet(update: bool) -> Result {
     for directory in ["", "fuzz", "loom"] {
         let directory = build::workspace().join(directory);
@@ -418,6 +434,9 @@ fn vet(update: bool) -> Result {
             )
             .into());
         }
+        run(build::cargo()
+            .current_dir(&directory)
+            .args(["fetch", "--locked"]))?;
         vet(&["--locked", "--frozen"])?;
     }
     Ok(())
@@ -730,17 +749,19 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 15] = [
+const FUZZ_TARGETS: &[&str] = &[
     "dns_answer",
     "fs_image",
     "net_frames",
     "pci_config",
+    "protocol_bytes",
     "protocols",
     "ring_ops",
     "serve_block",
     "serve_file",
     "serve_socket",
     "shell_line",
+    "shell_records",
     "tpm_event_log",
     "tpm_responses",
     "usb_descriptors",
@@ -1057,6 +1078,19 @@ mod tests {
     }
 
     #[test]
+    fn only_the_scenarios_take_a_name_and_only_one() {
+        let error = execute(&options("test boots_without_acpi")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("unknown option boots_without_acpi")
+        );
+        let two = options("boots_without_acpi boots_to_kernel_with_128_mib");
+        let error = boot_scenarios(Profile::from_flag(false), &two).unwrap_err();
+        assert_eq!(error.to_string(), "scenarios takes one name");
+    }
+
+    #[test]
     fn miri_shards_split_every_job_once() -> Result {
         assert_eq!(Shard::parse(&[])?, None);
         for count in 1..=MIRI_JOBS {
@@ -1096,6 +1130,47 @@ mod tests {
         for bad in ["libs/nope", "libs/net libs/ring", "--since", "--release"] {
             assert!(verified_crate(&options(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hostile_bytes_reach_every_request_and_event_of_every_protocol() -> Result {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let protocols = workspace.join("libs/protocols/src");
+        let target =
+            std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
+        let (_, call) = target
+            .split_once("requests_then_events!(")
+            .ok_or("no list of messages")?;
+        let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
+        let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
+        for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
+            let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
+            for (index, kind) in ["Request", "Event"].iter().enumerate() {
+                let defined = [" ", "<"]
+                    .iter()
+                    .any(|after| source.contains(&format!("pub enum {kind}{after}")));
+                let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
+                assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
+            }
+        }
+        Ok(())
+    }
+
+    /// The modules of `libs/protocols` outside its tests.
+    fn protocol_modules(lib: &str) -> Vec<&str> {
+        let mut gated = false;
+        let mut modules = Vec::new();
+        for line in lib.lines().map(str::trim) {
+            if let Some(module) = line
+                .strip_prefix("pub mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+                && !gated
+            {
+                modules.push(module);
+            }
+            gated = line.starts_with("#[cfg(test)]");
+        }
+        modules
     }
 
     #[test]
