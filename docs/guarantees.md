@@ -123,6 +123,11 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
+- A virtio device, whose DMA can bypass the IOMMU, is never counted as
+  isolated and gets DMA only in test mode or without an IOMMU:
+  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
+  `scenario uses_the_network_in_test_mode`.
 - Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
   on a machine with an IOMMU, no driven device gets DMA outside test mode
   (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
