@@ -92,7 +92,7 @@ fn written_answer(source: &str) -> std::result::Result<Option<Answer>, String> {
         text.push(' ');
         text.push_str(more.trim());
     }
-    parse_answer(&text).map(Some)
+    parse_answer(text.trim()).map(Some)
 }
 
 /// An answer from the text after `Attack:`.
@@ -652,6 +652,10 @@ mod tests {
         assert_eq!(
             read("//! Attack: pending LF-9, test programs leave\n"),
             Ok(Some(pending("LF-9", "test programs leave")))
+        );
+        assert_eq!(
+            read("//! Attack:\n//! `fuzz a`\n"),
+            Ok(Some(attacked(&["fuzz a"])))
         );
         assert_eq!(read("//! Other docs.\nfn a() {}\n"), Ok(None));
         assert_eq!(
