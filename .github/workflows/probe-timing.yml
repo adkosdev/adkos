@@ -1,0 +1,26 @@
+name: probe-timing
+on:
+  push:
+    branches: [claude/project-thread-w1hyzg]
+    paths: [libs/crypto/tests/timing_probe.rs, .github/workflows/probe-timing.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-timing
+          save-cache: false
+          tools: ""
+      - run: grep -m1 -E 'model name|microcode' /proc/cpuinfo; grep -m1 microcode /proc/cpuinfo || true; nproc
+      - run: cargo test --release -p adkos-crypto --test timing_probe -- --ignored --nocapture
