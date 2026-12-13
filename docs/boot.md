@@ -2155,7 +2155,12 @@ connection is named by its slot and a generation number, so a stale name never
 reaches a newer connection. Nothing is pushed to the client: it asks, and an
 empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
-once something happens or the patience runs out.
+once something happens or the patience runs out. `net` serves at most 16
+programs at once besides the shell and `echo`: past them, `open` is refused at
+once, and a program whose lane `net` cannot map (memory too small for the
+rings, or `net`'s own budget or mappings spent) has its channel closed, so a
+call on it fails with `closed` instead of waiting. A program that ends gives
+its slot and its lane's mapping back.
 
 The `echo` program, started only with the `echo` boot option, is a test
 client: it listens on TCP and UDP port 7 and sends every byte back. A normal
