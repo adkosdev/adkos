@@ -777,6 +777,7 @@ const FUZZ_TARGETS: &[&str] = &[
     "serve_socket",
     "shell_line",
     "shell_records",
+    "tpm_event_log",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",
