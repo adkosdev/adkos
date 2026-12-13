@@ -251,7 +251,10 @@ const SCENARIOS: [(&str, Check); 39] = [
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SCENARIOS.iter().map(|(name, _)| *name)
+    SCENARIOS
+        .iter()
+        .chain(&SHIPPED_SCENARIOS)
+        .map(|(name, _)| *name)
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
@@ -281,6 +284,11 @@ fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
+/// The scenarios that boot the image that ships, which has no test programs.
+const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+    ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
+    ("runs_no_dma_probe", runs_no_dma_probe),
+];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -299,20 +307,7 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
     let shipped = build::system(profile, false)?;
-    let (quiet, unprobed) = (
-        prepare(&shipped, "shipped")?,
-        prepare(&shipped, "unprobed")?,
-    );
-    let (quiet, unprobed) = thread::scope(|scope| {
-        let unprobed = scope.spawn(|| runs_no_dma_probe(&unprobed));
-        let quiet = keeps_the_serial_port_quiet(&quiet);
-        (
-            quiet,
-            unprobed
-                .join()
-                .unwrap_or_else(|_| Err("scenario thread panicked".into())),
-        )
-    });
+    let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
@@ -332,10 +327,6 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [
-        ("keeps_the_serial_port_quiet", quiet),
-        ("runs_no_dma_probe", unprobed),
-    ];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -349,11 +340,52 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
-        .chain(shipped_result)
+        .chain(shipped_results)
         .collect();
+    report(&results)
+}
+
+/// Runs each scenario of the image that ships, all at once.
+fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
+    thread::scope(|scope| {
+        let running: Vec<_> = SHIPPED_SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                (*name, scope.spawn(run))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, thread)| {
+                let result = thread.join();
+                (
+                    name,
+                    result.unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    })
+}
+
+/// Runs the scenario called `name` alone.
+pub fn run_one(profile: Profile, name: &str) -> Result {
+    let named = |(known, _): &&(&str, Check)| *known == name;
+    let shipped = SHIPPED_SCENARIOS.iter().find(named);
+    let (_, check) = shipped
+        .or_else(|| SCENARIOS.iter().find(named))
+        .ok_or_else(|| format!("no scenario is called {name}"))?;
+    let result = build::system(profile, shipped.is_none())
+        .and_then(|esp| prepare(&esp, name))
+        .and_then(|copy| check(&copy));
+    report(&[(name, result)])
+}
+
+/// Prints how each scenario ended and the totals; fails if one failed.
+fn report(results: &[(&str, Result)]) -> Result {
     let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
-    for (name, result) in &results {
+    for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
             Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
@@ -586,9 +618,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
-    session.expect("adkos: woke after 100 ticks")?;
+    sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -629,7 +659,6 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    slept_on_time(asleep)?;
     survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
@@ -657,7 +686,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn slept_on_time(asleep: Instant) -> Result {
+/// The kernel's sleep of 100 ticks takes about a second of the host's time,
+/// from the line that announces it to the line that ends it.
+fn sleeps_on_time(session: &mut Session) -> Result {
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     if SLEEP_RANGE.contains(&slept) {
         Ok(())
@@ -2602,6 +2636,21 @@ mod tests {
         assert_eq!(scenarios_at_once(8, true), 8);
         assert_eq!(scenarios_at_once(8, false), 4);
         assert_eq!(scenarios_at_once(1, false), 1);
+    }
+
+    #[test]
+    fn no_two_scenarios_share_a_name() {
+        let mut names: Vec<&str> = names().collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn a_name_no_scenario_has_is_refused() {
+        let error = run_one(Profile::from_flag(false), "boots_on_the_moon").unwrap_err();
+        assert_eq!(error.to_string(), "no scenario is called boots_on_the_moon");
     }
 
     #[test]
