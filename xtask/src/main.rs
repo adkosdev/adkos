@@ -752,27 +752,21 @@ fn coverage() -> Result {
     })
 }
 
-/// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
-/// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: &[&str] = &[
-    "dns_answer",
-    "fs_image",
-    "net_frames",
-    "pci_config",
-    "protocol_bytes",
-    "protocols",
-    "ring_ops",
-    "serve_block",
-    "serve_file",
-    "serve_socket",
-    "shell_line",
-    "shell_records",
-    "tpm_event_log",
-    "tpm_responses",
-    "usb_descriptors",
-    "vault_header",
-    "wire_echo",
-];
+/// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
+/// target, sorted by name. A new target needs no list to edit.
+fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
+    let mut targets = Vec::new();
+    for entry in std::fs::read_dir(fuzz.join("fuzz_targets"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "rs")
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            targets.push(name.to_owned());
+        }
+    }
+    targets.sort_unstable();
+    Ok(targets)
+}
 
 /// The toolchain's host triple. cargo-fuzz defaults to the triple it was
 /// built for, which is musl for prebuilt binaries, and the sanitizer cannot
@@ -793,17 +787,19 @@ const SHORT_FUZZ_SECONDS: u32 = 10;
 
 /// Fuzzes every target for `seconds`, as many at a time as the machine has
 /// CPUs, since a libFuzzer run uses one. The targets are built first, in one
-/// cargo run, so that no job waits for another's build.
+/// cargo run, so that no job waits for another's build. Crashes land in
+/// `fuzz/artifacts/<target>/`.
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
     run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
         .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
+    let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
     let next = AtomicUsize::new(0);
     let workers = thread::available_parallelism().map_or(1, usize::from);
     let failures: Vec<String> = thread::scope(|scope| {
-        let jobs: Vec<_> = (0..workers.min(FUZZ_TARGETS.len()))
-            .map(|_| scope.spawn(|| fuzz_targets_from(&next, &toolchain, &host, seconds)))
+        let jobs: Vec<_> = (0..workers.min(targets.len()))
+            .map(|_| scope.spawn(|| fuzz_targets_from(&targets, &next, &toolchain, &host, seconds)))
             .collect();
         jobs.into_iter().filter_map(failure_of).collect()
     });
@@ -824,8 +820,14 @@ fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
 
 /// Takes targets from the shared list until none is left or one of its own
 /// fails; the other jobs go on with the rest.
-fn fuzz_targets_from(next: &AtomicUsize, toolchain: &str, host: &str, seconds: u32) -> Result {
-    while let Some(target) = FUZZ_TARGETS.get(next.fetch_add(1, Ordering::Relaxed)) {
+fn fuzz_targets_from(
+    targets: &[String],
+    next: &AtomicUsize,
+    toolchain: &str,
+    host: &str,
+    seconds: u32,
+) -> Result {
+    while let Some(target) = targets.get(next.fetch_add(1, Ordering::Relaxed)) {
         let mut fuzz = nightly_cargo(toolchain);
         fuzz.args(["fuzz", "run", "--target", host, target])
             .args(inputs(target)?)
@@ -1181,7 +1183,9 @@ mod tests {
     #[test]
     fn every_fuzz_target_has_seeds_and_kept_inputs_name_a_target() -> Result {
         let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
-        for target in FUZZ_TARGETS {
+        let targets = super::fuzz_targets(&fuzz)?;
+        assert!(!targets.is_empty(), "fuzz/fuzz_targets has no targets");
+        for target in &targets {
             let seeds = std::fs::read_dir(fuzz.join("seeds").join(target))?;
             assert!(seeds.count() > 0, "{target} has no seeds");
         }
@@ -1190,12 +1194,45 @@ mod tests {
                 let name = folder?.file_name();
                 let name = name.to_string_lossy();
                 assert!(
-                    FUZZ_TARGETS.contains(&&*name),
+                    targets.iter().any(|target| *target == name),
                     "{kind}/{name} names no target"
                 );
             }
         }
         Ok(())
+    }
+
+    /// cargo-fuzz builds only the binaries `fuzz/Cargo.toml` declares, so
+    /// each target file has its `[[bin]]`, in name order: two new targets
+    /// then land in different places of the manifest.
+    #[test]
+    fn the_fuzz_manifest_declares_every_target_in_name_order() -> Result {
+        let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
+        let manifest = std::fs::read_to_string(fuzz.join("Cargo.toml"))?;
+        let declared: Vec<(&str, &str)> = manifest
+            .split("[[bin]]")
+            .skip(1)
+            .map(|bin| (quoted_value(bin, "name"), quoted_value(bin, "path")))
+            .collect();
+        let expected: Vec<(String, String)> = super::fuzz_targets(&fuzz)?
+            .into_iter()
+            .map(|target| (target.clone(), format!("fuzz_targets/{target}.rs")))
+            .collect();
+        let declared: Vec<(String, String)> = declared
+            .into_iter()
+            .map(|(name, path)| (name.to_owned(), path.to_owned()))
+            .collect();
+        assert_eq!(declared, expected, "fuzz/Cargo.toml [[bin]] entries");
+        Ok(())
+    }
+
+    /// The value of `key = "value"` in a block of a TOML file, or "".
+    fn quoted_value<'a>(block: &'a str, key: &str) -> &'a str {
+        block
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(name, _)| name.trim() == key)
+            .map_or("", |(_, value)| value.trim().trim_matches('"'))
     }
 
     #[test]
