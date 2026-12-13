@@ -95,6 +95,10 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A system call never copies through a page of device registers or the
+  framebuffer, so a driver cannot make the kernel touch device memory
+  through the physical window, nor stop it with registers past its end:
+  `xtask/src/scenarios.rs::checks_kernel_page_tables`.
 - A device cannot make the kernel write past its own registers: the MSI-X
   entry the kernel programs must lie on registers of the device that no
   memory, kernel register or other device holds or decodes, and a refused
@@ -471,6 +475,12 @@ the shared check once instead of every scenario.
   same from the canonical form the parser writes:
   `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
   `fuzz shell_line`.
+- The filters never panic, whatever records a service or a program hands
+  them, keep only records they were given and write each on one line, with
+  its control characters escaped:
+  `libs/shell/src/records/tests.rs::sorting_records_of_mixed_kinds_never_panics`,
+  `libs/shell/src/records/tests.rs::a_record_is_written_on_one_line_without_control_characters`,
+  `fuzz shell_records`.
 
 ## Identity and sessions
 
