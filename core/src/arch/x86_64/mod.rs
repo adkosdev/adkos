@@ -1,4 +1,4 @@
-//! Size: at most 443 code lines
+//! Size: at most 434 code lines
 
 mod apic;
 mod context;
@@ -223,18 +223,6 @@ pub fn hardware_seed() -> Option<u64> {
         }
         (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
     })
-}
-
-/// A random word for layout choices, not for keys: from `RDRAND`, or a mixed
-/// time stamp counter without it.
-pub fn random() -> u64 {
-    if let Some(value) = hardware_random() {
-        return value;
-    }
-    let mut value = timestamp();
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
 }
 
 /// Time stamp counter ticks taken by a short walk over a stack buffer, whose
