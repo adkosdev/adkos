@@ -45,6 +45,7 @@ libcrux-blake2 = { version = "=0.0.11", default-features = false }
 libcrux-hmac = { version = "=0.0.11", default-features = false }
 libcrux-p256 = { version = "=0.0.11", default-features = false }
 libcrux-secrets = { version = "=0.0.9", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
