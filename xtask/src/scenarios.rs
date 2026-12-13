@@ -128,10 +128,9 @@ const SCENARIOS: [(&str, Check); 39] = [
         )
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
-        if qemu::version().is_some_and(|version| version < (7, 1)) {
+        if qemu::version().is_some_and(|version| version < (10, 1)) {
             return skip(
-                "QEMU before 7.1 logs AMD-Vi page faults without their type",
-                true,
+                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
             );
         }
         boots(
@@ -252,15 +251,17 @@ const SCENARIOS: [(&str, Check); 39] = [
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SCENARIOS.iter().map(|(name, _)| *name)
+    SCENARIOS
+        .iter()
+        .chain(&SHIPPED_SCENARIOS)
+        .map(|(name, _)| *name)
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
-/// (`tool` is true) is missing or too old.
+/// is missing or too old. It fails the run in CI ([`skips_fail`]).
 #[derive(Debug)]
 struct Skipped {
     reason: String,
-    tool: bool,
 }
 
 impl fmt::Display for Skipped {
@@ -271,11 +272,23 @@ impl fmt::Display for Skipped {
 
 impl std::error::Error for Skipped {}
 
-fn skip(reason: &str, tool: bool) -> Result {
+fn skip(reason: &str) -> Result {
     let reason = reason.to_owned();
-    Err(Box::new(Skipped { reason, tool }))
+    Err(Box::new(Skipped { reason }))
 }
 
+/// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
+/// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
+/// there would pass unseen.
+fn skips_fail() -> bool {
+    env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
+}
+
+/// The scenarios that boot the image that ships, which has no test programs.
+const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+    ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
+    ("runs_no_dma_probe", runs_no_dma_probe),
+];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -290,11 +303,11 @@ const NETWORK_PROGRAMS: u32 = 128;
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
-/// Runs every scenario. With `ADKOS_REQUIRE_TOOLS` set, as CI sets it, a
-/// missing tool fails its scenario instead of skipping it.
+/// Runs every scenario. In CI a scenario that cannot run fails instead of
+/// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
-    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
-    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let shipped = build::system(profile, false)?;
+    let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
@@ -313,7 +326,6 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -327,18 +339,56 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
-        .chain(shipped_result)
+        .chain(shipped_results)
         .collect();
-    let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
-    let mut failed = 0;
-    for (name, result) in &results {
+    report(&results)
+}
+
+/// Runs each scenario of the image that ships, all at once.
+fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
+    thread::scope(|scope| {
+        let running: Vec<_> = SHIPPED_SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                (*name, scope.spawn(run))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, thread)| {
+                let result = thread.join();
+                (
+                    name,
+                    result.unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    })
+}
+
+/// Runs the scenario called `name` alone.
+pub fn run_one(profile: Profile, name: &str) -> Result {
+    let named = |(known, _): &&(&str, Check)| *known == name;
+    let shipped = SHIPPED_SCENARIOS.iter().find(named);
+    let (_, check) = shipped
+        .or_else(|| SCENARIOS.iter().find(named))
+        .ok_or_else(|| format!("no scenario is called {name}"))?;
+    let result = build::system(profile, shipped.is_none())
+        .and_then(|esp| prepare(&esp, name))
+        .and_then(|copy| check(&copy));
+    report(&[(name, result)])
+}
+
+/// Prints how each scenario ended and the totals; fails if one failed.
+fn report(results: &[(&str, Result)]) -> Result {
+    let skips_fail = skips_fail();
+    let (mut failed, mut not_run) = (0, 0);
+    for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error)
-                if error
-                    .downcast_ref::<Skipped>()
-                    .is_some_and(|skipped| !(strict && skipped.tool)) =>
-            {
+            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+                not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
             Err(error) => {
@@ -347,7 +397,10 @@ pub fn run_all(profile: Profile) -> Result {
             }
         }
     }
-    println!("{} scenarios, {failed} failed", results.len());
+    println!(
+        "{} scenarios, {failed} failed, {not_run} skipped",
+        results.len()
+    );
     if failed == 0 {
         Ok(())
     } else {
@@ -368,6 +421,18 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
     Ok(())
+}
+
+/// The image that ships never runs the DMA probe, even with QEMU's `edu`
+/// present: the probe writes to the registers a device declares, and any
+/// device can report `edu`'s IDs.
+fn runs_no_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu")
+        .boot()?;
+    session.expect("adkos: drivers started")?;
+    session.reject("adkos: iommu mapped dma")?;
+    session.reject("adkos: iommu probe")
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -537,16 +602,14 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: hello from the kernel")?;
     isolation_holds(&session, root_port)?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
-        return skip(warning, false);
+        return skip(warning);
     }
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
-    session.expect("adkos: woke after 100 ticks")?;
+    sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -587,7 +650,6 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    slept_on_time(asleep)?;
     survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
@@ -615,7 +677,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn slept_on_time(asleep: Instant) -> Result {
+/// The kernel's sleep of 100 ticks takes about a second of the host's time,
+/// from the line that announces it to the line that ends it.
+fn sleeps_on_time(session: &mut Session) -> Result {
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     if SLEEP_RANGE.contains(&slept) {
         Ok(())
@@ -1426,7 +1493,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 /// banks, and replays its event log.
 fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
@@ -1448,7 +1515,7 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (code, _) = sets_up_the_disk(&mut session)?;
@@ -1515,7 +1582,7 @@ fn raises_the_release_index(esp: &Path) -> Result {
 /// values the TPM does not hold.
 fn raises_the_release_index_with_the_persistent_tpm_key(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (_, code) = sets_up_the_disk(&mut session)?;
@@ -1763,7 +1830,7 @@ fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String>
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
@@ -2024,10 +2091,10 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str, key: &str) -> Res
 /// refused.
 fn enrols_its_own_secure_boot_key_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     if !qemu::has_secure_boot_firmware() {
-        return skip("OVMF's Secure Boot build is not installed", true);
+        return skip("OVMF's Secure Boot build is not installed");
     }
     let machine = || Machine::new(esp.to_path_buf()).tpm().secure_boot();
     let mut first = machine().boot()?;
@@ -2249,7 +2316,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     session.expect("adkos: process 9 says to create eve, the disk password or recovery code:")?;
     session.expect("adkos: process 9 says error: wrong password")?;
     if !qemu::has_tpm() {
-        return skip("swtpm or swtpm_setup is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed");
     }
     drop(session);
     let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
@@ -2512,8 +2579,8 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 }
 
 /// The kernel's own checks of its page tables: a process space adds and
-/// removes tables and gives every frame back, and KASLR left the relocated
-/// data read only.
+/// removes tables and gives every frame back, a system call refuses to copy
+/// through a device page, and KASLR left the relocated data read only.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
@@ -2554,6 +2621,21 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_scenarios_share_a_name() {
+        let mut names: Vec<&str> = names().collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn a_name_no_scenario_has_is_refused() {
+        let error = run_one(Profile::from_flag(false), "boots_on_the_moon").unwrap_err();
+        assert_eq!(error.to_string(), "no scenario is called boots_on_the_moon");
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {

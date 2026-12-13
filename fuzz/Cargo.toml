@@ -19,8 +19,9 @@ adkos-fs = { path = "../libs/fs" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
-adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
+adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
 adkos-serve = { path = "../libs/serve" }
+adkos-shell = { path = "../libs/shell" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
@@ -123,6 +124,27 @@ bench = false
 [[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_bytes"
+path = "fuzz_targets/protocol_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_line"
+path = "fuzz_targets/shell_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_records"
+path = "fuzz_targets/shell_records.rs"
 test = false
 doc = false
 bench = false

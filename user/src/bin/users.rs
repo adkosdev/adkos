@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_gpt::installed::Mode;
-use adkos_proto::account::Request;
+use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
 use adkos_user::tpm::{self, PATIENCE};

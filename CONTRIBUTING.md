@@ -47,6 +47,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   protect anything alone, keys are 256 bits and new hashes at least 384.
 - A new external crate or version needs an audit (`cargo vet certify`); host
   tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+  The audits imported from other organizations are kept, without their
+  authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
+  needs no network; `cargo xtask vet --update` fetches them again, which a
+  pull request that adds or bumps a crate runs to see new audits and revocations.
   A crate compiled into an image must meet the rules of
   [audited code](docs/dependencies.md), and is preferred to writing the same
   work by hand.
@@ -78,4 +82,5 @@ reads them in full.
 - A pull request whose checks still fail a week after it was opened is closed.
 
 By contributing you agree that your work is released under the
-[Apache License, Version 2.0](LICENSE).
+[Apache License, Version 2.0](LICENSE), and, in the crates for developers that
+declare `MIT OR Apache-2.0` in their `Cargo.toml`, under both licences.
