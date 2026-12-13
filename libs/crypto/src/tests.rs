@@ -4,7 +4,7 @@ use std::vec::Vec;
 
 use super::{
     Aes128, Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256, hmac_sha384,
-    open, seal, sha256,
+    open, same_bytes, seal, sha256,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -163,6 +163,14 @@ fn sha256_gives_the_same_hash_however_the_input_is_split() {
         resumed.update(&data[split..]);
         assert_eq!(resumed.finish(), whole);
     }
+}
+
+#[test]
+fn same_bytes_needs_the_same_length_and_content() {
+    assert!(same_bytes(b"tag", b"tag"));
+    assert!(!same_bytes(b"tag", b"tah"));
+    assert!(!same_bytes(b"tag", b"tags"));
+    assert!(!same_bytes(b"", b"t"));
 }
 
 /// RFC 4231, test cases 1 and 6 (a key longer than the block).

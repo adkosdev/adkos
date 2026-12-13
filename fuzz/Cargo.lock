@@ -20,6 +20,7 @@ dependencies = [
  "libcrux-p256",
  "libcrux-secrets",
  "libcrux-sha2",
+ "subtle",
  "zeroize",
 ]
 
@@ -190,7 +191,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
