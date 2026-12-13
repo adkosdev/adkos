@@ -2,6 +2,8 @@
 //! ("Translation Structure Formats") of Intel's Virtualization Technology for
 //! Directed I/O Architecture Specification describes them. Each type is one
 //! entry, built from what it means and stored as the raw words the unit reads.
+//!
+//! Size: at most 70 code lines
 
 /// Bits 51:12 of an entry: the physical address of a 4 KiB frame.
 pub(super) const FRAME: u64 = 0x000f_ffff_ffff_f000;

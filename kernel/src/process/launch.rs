@@ -1,4 +1,6 @@
 //! Starting programs, and what happens when they exit or are killed.
+//!
+//! Size: at most 385 code lines
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;

@@ -1,3 +1,5 @@
+//! Size: at most 144 code lines
+
 use alloc::vec::Vec;
 
 use super::{Error, FOREVER, Rights, store};

@@ -1,5 +1,7 @@
 //! The system call entry: the call queue, and dispatching each call to the
 //! system call that serves it.
+//!
+//! Size: at most 172 code lines
 
 use super::{
     CALLS, Call, Error, FOREVER, Outcome, PAGE_BYTES, Rights, System, USER_END, UserAccess,

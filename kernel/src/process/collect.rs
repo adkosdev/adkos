@@ -1,4 +1,6 @@
 //! Collecting objects no process can reach any more.
+//!
+//! Size: at most 150 code lines
 
 use alloc::vec::Vec;
 

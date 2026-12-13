@@ -1,3 +1,5 @@
+//! Size: at most 276 code lines
+
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;

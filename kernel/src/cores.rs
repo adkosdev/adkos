@@ -1,6 +1,8 @@
 //! Which logical processors to start: one thread per core, so two processes
 //! never run at once on SMT siblings, which share buffers that VERW does not
 //! clear for the other thread.
+//!
+//! Size: at most 17 code lines
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;

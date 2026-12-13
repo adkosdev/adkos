@@ -1,3 +1,5 @@
+//! Size: at most 286 code lines
+
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};

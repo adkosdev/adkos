@@ -3,6 +3,8 @@
 //! "MMIO Registers"), decoded over their whole range: reserved bits and
 //! sizes this driver did not program never move a ring pointer off an
 //! entry or outside the driver's ring.
+//!
+//! Size: at most 18 code lines
 
 /// The size of a command or event; the unit's ring pointers are multiples of it.
 pub(super) const ENTRY: u64 = 16;

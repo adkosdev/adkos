@@ -1,3 +1,5 @@
+//! Size: at most 102 code lines
+
 use core::arch::asm;
 
 use super::entry::Stack;

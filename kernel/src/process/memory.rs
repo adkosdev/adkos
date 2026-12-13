@@ -1,5 +1,7 @@
 //! Memory: mappings, shared memory, the heap, charging pages to a process's
 //! budget, pressure levels and revoking expired mappings.
+//!
+//! Size: at most 361 code lines
 
 use alloc::vec::Vec;
 

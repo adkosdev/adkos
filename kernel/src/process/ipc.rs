@@ -1,5 +1,7 @@
 //! Channels and waiting: channel pairs, sending, and receiving and waiting
 //! on channels, interrupts, process exits and memory pressure.
+//!
+//! Size: at most 259 code lines
 
 use alloc::vec::Vec;
 

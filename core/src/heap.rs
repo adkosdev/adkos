@@ -1,3 +1,5 @@
+//! Size: at most 118 code lines
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 

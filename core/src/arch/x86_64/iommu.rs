@@ -1,5 +1,7 @@
 //! The IOMMUs of `x86_64` machines, Intel VT-d and AMD-Vi, as the engines
 //! behind the kernel's common DMA isolation, and their interrupt remapping.
+//!
+//! Size: at most 270 code lines
 
 use alloc::vec::Vec;
 

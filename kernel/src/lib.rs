@@ -1,3 +1,5 @@
+//! Size: at most 1468 code lines
+
 #![no_std]
 #![forbid(unsafe_code)]
 

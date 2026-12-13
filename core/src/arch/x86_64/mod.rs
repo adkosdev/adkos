@@ -1,3 +1,5 @@
+//! Size: at most 443 code lines
+
 mod apic;
 mod context;
 mod entry;

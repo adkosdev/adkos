@@ -1,3 +1,5 @@
+//! Size: at most 56 code lines
+
 use core::arch::asm;
 
 #[derive(Debug, Clone, Copy)]

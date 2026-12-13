@@ -1,3 +1,5 @@
+//! Size: at most 584 code lines
+
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]

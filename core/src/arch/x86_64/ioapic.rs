@@ -1,6 +1,8 @@
 //! The I/O APICs, which carry the interrupts of ISA devices and of PCI
 //! devices without message interrupts, and the chipset registers no device
 //! may claim.
+//!
+//! Size: at most 71 code lines
 
 use alloc::vec::Vec;
 use core::ptr::with_exposed_provenance_mut;

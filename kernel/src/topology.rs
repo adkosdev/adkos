@@ -1,3 +1,5 @@
+//! Size: at most 299 code lines
+
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 

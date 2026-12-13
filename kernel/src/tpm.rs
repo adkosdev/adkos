@@ -1,5 +1,7 @@
 //! The TPM the kernel hands to `users`: its register page and the pages of
 //! its CRB command and response buffers, checked against the memory map.
+//!
+//! Size: at most 140 code lines
 
 use core::fmt;
 

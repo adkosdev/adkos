@@ -1,3 +1,5 @@
+//! Size: at most 15 code lines
+
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 

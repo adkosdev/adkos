@@ -1,5 +1,7 @@
 //! The kernel's random generator: several sources are hashed into a pool
 //! that keys `ChaCha20`, and the key is replaced after each use.
+//!
+//! Size: at most 117 code lines
 
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;

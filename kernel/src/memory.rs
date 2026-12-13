@@ -1,3 +1,5 @@
+//! Size: at most 204 code lines
+
 use core::ops::Range;
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE};

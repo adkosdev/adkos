@@ -1,5 +1,7 @@
 //! The blocked DMA of each device, read from a fault log that the devices
 //! behind one unit share.
+//!
+//! Size: at most 45 code lines
 
 /// A blocked DMA: the requester ID of the device and the address it used.
 pub type Fault = (u16, u64);

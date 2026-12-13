@@ -2,6 +2,8 @@
 //! function's whole 4 KiB space is reached through the ECAM region, in the physical window;
 //! before that, or without such a region, the legacy `0xcf8`/`0xcfc` ports reach its first
 //! 256 bytes. One lock serializes every access, so two CPUs never interleave the port pair.
+//!
+//! Size: at most 64 code lines
 
 use adkos_acpi::Ecam;
 use adkos_kernel::pci::ecam_address;

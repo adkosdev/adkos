@@ -1,5 +1,7 @@
 //! What a process can ask about the system: entropy, handle descriptions,
 //! port access, system records and boot records.
+//!
+//! Size: at most 256 code lines
 
 use alloc::string::String;
 use core::fmt::Write;

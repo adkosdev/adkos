@@ -2,6 +2,8 @@
 //! devices each serves, a domain per device, DMA mappings, the PCI topology
 //! that decides which devices can be told apart, and the boot-time DMA probe.
 //! The engine behind each unit comes from the architecture layer.
+//!
+//! Size: at most 455 code lines
 
 use core::ptr::with_exposed_provenance_mut;
 

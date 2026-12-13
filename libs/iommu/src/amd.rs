@@ -1,3 +1,5 @@
+//! Size: at most 388 code lines
+
 use alloc::vec::Vec;
 
 use format::{FRAME, InterruptEntry, PageEntry, command, device};

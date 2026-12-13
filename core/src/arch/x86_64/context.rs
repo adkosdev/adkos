@@ -1,3 +1,5 @@
+//! Size: at most 45 code lines
+
 use core::arch::global_asm;
 
 global_asm!(

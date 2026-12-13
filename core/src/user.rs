@@ -1,3 +1,5 @@
+//! Size: at most 611 code lines
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

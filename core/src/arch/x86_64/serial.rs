@@ -1,3 +1,5 @@
+//! Size: at most 88 code lines
+
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 
