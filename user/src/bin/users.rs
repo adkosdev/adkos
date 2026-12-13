@@ -2881,13 +2881,6 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
     }
 }
 
-/// The machine secret a `recovery` record is wrapped with: none for an
-/// account that records its machine (see `bound_to`), so the code outlives a
-/// TPM change, and `machine` for an older account that does not.
-fn recovery_tie(bound: Option<bool>, machine: &[u8]) -> &[u8] {
-    if bound.is_some() { &[] } else { machine }
-}
-
 /// The code the shell gets for a failure; the detailed reason stays here.
 fn code(failure: Failure) -> account::Failure {
     use account::Failure as Code;
