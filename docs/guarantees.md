@@ -95,6 +95,10 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A system call never copies through a page of device registers or the
+  framebuffer, so a driver cannot make the kernel touch device memory
+  through the physical window, nor stop it with registers past its end:
+  `xtask/src/scenarios.rs::checks_kernel_page_tables`.
 - A device cannot make the kernel write past its own registers: the MSI-X
   entry the kernel programs must lie on registers of the device that no
   memory, kernel register or other device holds or decodes, and a refused
@@ -124,6 +128,13 @@ the shared check once instead of every scenario.
   log is found from any position:
   `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
   `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
+- The image that ships never runs the DMA probe, and the probe drives only
+  registers claimed as a driver's, never memory or another device's
+  registers:
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
+  `scenario runs_no_dma_probe`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
   `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
@@ -375,7 +386,7 @@ the shared check once instead of every scenario.
   so no one types through it:
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
-  `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
+  `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
@@ -450,10 +461,26 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- Any bytes a peer sends as a request or an event of any protocol never
+  panic the decoders the IDL generates, and whatever they accept encodes
+  back to the same bytes and handles:
+  `fuzz protocol_bytes`,
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
   `fuzz dns_answer`.
+- Any text typed as a shell line never panics the parser of the
+  [shell's grammar](shell.md#grammar), and a line that parses reads back the
+  same from the canonical form the parser writes:
+  `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
+  `fuzz shell_line`.
+- The filters never panic, whatever records a service or a program hands
+  them, keep only records they were given and write each on one line, with
+  its control characters escaped:
+  `libs/shell/src/records/tests.rs::sorting_records_of_mixed_kinds_never_panics`,
+  `libs/shell/src/records/tests.rs::a_record_is_written_on_one_line_without_control_characters`,
+  `fuzz shell_records`.
 
 ## Identity and sessions
 
@@ -503,6 +530,8 @@ the shared check once instead of every scenario.
   another, also on a full volume:
   `libs/vault/src/attempts/tests.rs::the_delay_starts_at_the_last_free_attempt_and_doubles_up_to_an_hour`,
   `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
+  `libs/vault/src/account/tests.rs::an_attempt_that_cannot_be_counted_is_not_tried`,
+  `libs/vault/src/account/tests.rs::a_restarted_service_still_makes_the_next_attempt_wait`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
 - A killed `users` is not restarted, so a crash cannot make it forget the
@@ -515,6 +544,9 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - A recovery key resets the password and binds the account to a new machine
   secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
+- The account's password replaces a lost recovery key, a wrong password is
+  refused, and the old key then recovers nothing:
+  `xtask/src/scenarios.rs::renews_the_recovery_key`.
 - A changed PCR 7 seals the disk again only on a boot under exactly the
   keys enrolment staged, as the first after enrolment is, with the same
   loader in PCR 4 and an event log the TPM's PCR 7 vouches for, read
