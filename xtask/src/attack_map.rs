@@ -216,6 +216,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/report/src/tpm.rs", REPORT),
     ("libs/report/src/usb.rs", REPORT),
     ("libs/report/src/verdict.rs", REPORT),
+    ("libs/report/src/verdict/text.rs", REPORT),
     ("libs/ring/src/lib.rs", MODULES),
     ("libs/ring/src/ring.rs", Attacked(&["fuzz ring_ops", "libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring", "loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message"])),
     ("libs/secure-boot/src/der.rs", SECURE_BOOT),
