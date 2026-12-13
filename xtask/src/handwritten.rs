@@ -105,7 +105,7 @@ const NAMED_LIKE_PRIMITIVES: [(&str, &str, Origin); 6] = [
 pub const FILE_LINES: usize = 1_500;
 
 /// Files already past [`FILE_LINES`], with the most code lines each may keep.
-const OVERSIZED: [(&str, usize); 1] = [("user/src/bin/users.rs", 2_708)];
+const OVERSIZED: [(&str, usize); 1] = [("user/src/bin/users.rs", 2_671)];
 
 pub fn check(workspace: &Path) -> Result {
     let mut problems = crypto_files(workspace)?;
