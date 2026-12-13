@@ -71,7 +71,10 @@ struct State {
     remapping: bool,
     isolated: Vec<u16>,
     rules: DmaRules,
-    /// Devices isolated only because test mode relaxed the group rule.
+    /// Devices isolated only because test mode relaxed the group rule, and
+    /// those that bypass the IOMMU, which test mode gives a domain for their
+    /// DMA handles but leaves out of `isolated`, so that they never take a
+    /// group from a device beside them.
     shared: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
@@ -318,8 +321,9 @@ pub fn isolate(pci: &Pci) -> bool {
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
+    let bypasses = adkos_kernel::bypasses_iommu(pci);
     let topology = topology.get_or_insert_with(self::topology);
-    if !topology.alone(source, isolated) {
+    if bypasses || !topology.alone(source, isolated) {
         if *rules != DmaRules::Relaxed {
             return false;
         }
@@ -339,7 +343,7 @@ pub fn isolate(pci: &Pci) -> bool {
                 .all(|alias| engine.alias(unit, source, alias).is_ok())
             && engine.enable(unit).is_ok()
     });
-    if done && !isolated.contains(&source) {
+    if done && !bypasses && !isolated.contains(&source) {
         isolated.push(source);
     }
     done
@@ -401,7 +405,9 @@ pub fn allows_dma(pci: &Pci) -> bool {
     if state.distrusted {
         return state.rules == DmaRules::Relaxed;
     }
-    let isolated = state.isolated.contains(&source(pci));
+    let source = source(pci);
+    let bypassing = adkos_kernel::bypasses_iommu(pci) && state.shared.contains(&source);
+    let isolated = state.isolated.contains(&source) || bypassing;
     state.rules.allow(state.present, state.remapping, isolated)
 }
 
