@@ -1049,6 +1049,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
@@ -1146,7 +1151,12 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   firmware to let go and then clearing its ownership regardless, and turns
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
-  blocked unit refuses, and the machine would stop.
+  blocked unit refuses, and the machine would stop. It reads and writes a
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
@@ -1183,11 +1193,14 @@ without ACPI tables has segment 0 alone.
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
    the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
-   DMA: it copies a page through a mapping, then sends a stray DMA, and
-   prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
-   DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
-   device gets DMA or counts as isolated, outside test mode.
+   DMA, on registers claimed before any driver's as a driver's are, so
+   never on memory or another device's registers: it copies a page through
+   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA is not seen blocked, or the probe cannot run on a machine with an
+   IOMMU (`iommu probe unavailable`), the kernel no longer trusts the IOMMU:
+   no driven device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
    own tables, which hold no device yet, so every device faults until it is
@@ -1555,11 +1568,11 @@ request answers `Denied`.
 ## Encrypted users and the TPM
 
 `libs/crypto` is our own AES-256 (and XTS), Argon2id (one
-lane), P-256 ECDH in constant time, a one-block HKDF and
+lane), a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
 BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
-built on them ([audited code](dependencies.md)). Its tests check the published
+from `libcrux-hmac`, and P-256 ECDH from `libcrux-p256` ([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its
@@ -1983,7 +1996,9 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
+`new-recovery` (a new recovery key, proved by the password, replacing the old one)
+and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
@@ -2047,7 +2062,9 @@ volume and still expects the attempt limit, and the right password afterwards.
 The time of the last failure is kept in memory for the last eight accounts
 that failed. Every other account waits from the latest time dropped from
 that list, or from the start of `users`, so failing on other accounts or
-restarting `users` never cuts a wait short (`adkos_vault::attempts`).
+restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
+order lives in `adkos_vault::account`, apart from the service's system
+calls, so host tests check it on files in memory.
 
 ### Sessions, the powerbox and confirmations
 

@@ -172,13 +172,6 @@ impl Hash {
         }
     }
 
-    const fn block(self) -> usize {
-        match self {
-            Self::Sha256 => 64,
-            Self::Sha384 => 128,
-        }
-    }
-
     #[must_use]
     pub fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
@@ -1648,15 +1641,10 @@ fn name(hash: Hash, public: &[u8]) -> Vec<u8> {
 }
 
 fn hmac(hash: Hash, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    let mut padded = if key.len() > hash.block() {
-        hash.digest(key)
-    } else {
-        Vec::from(key)
-    };
-    padded.resize(hash.block(), 0);
-    let masked = |mask: u8| padded.iter().map(|byte| byte ^ mask).collect::<Vec<_>>();
-    let inner = hash.digest(&[&masked(0x36)[..], &parts.concat()].concat());
-    hash.digest(&[masked(0x5c), inner].concat())
+    match hash {
+        Hash::Sha256 => adkos_crypto::hmac_sha256(key, parts).to_vec(),
+        Hash::Sha384 => adkos_crypto::hmac_sha384(key, parts).to_vec(),
+    }
 }
 
 /// `KDFa` with the HMAC of `hash` (TPM 2.0 part 1, 11.4.10.2), `len` bytes

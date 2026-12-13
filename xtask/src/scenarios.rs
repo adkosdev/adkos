@@ -251,7 +251,10 @@ const SCENARIOS: [(&str, Check); 39] = [
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SCENARIOS.iter().map(|(name, _)| *name)
+    SCENARIOS
+        .iter()
+        .chain(&SHIPPED_SCENARIOS)
+        .map(|(name, _)| *name)
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
@@ -281,6 +284,11 @@ fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
+/// The scenarios that boot the image that ships, which has no test programs.
+const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+    ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
+    ("runs_no_dma_probe", runs_no_dma_probe),
+];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -298,12 +306,13 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
-    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
-    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let shipped = build::system(profile, false)?;
+    let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
-    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let workers = scenarios_at_once(cores, qemu::has_kvm());
     thread::scope(|scope| {
         for _ in 0..workers.min(SCENARIOS.len()) {
             scope.spawn(|| {
@@ -318,7 +327,6 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -332,11 +340,52 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
-        .chain(shipped_result)
+        .chain(shipped_results)
         .collect();
+    report(&results)
+}
+
+/// Runs each scenario of the image that ships, all at once.
+fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
+    thread::scope(|scope| {
+        let running: Vec<_> = SHIPPED_SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                (*name, scope.spawn(run))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, thread)| {
+                let result = thread.join();
+                (
+                    name,
+                    result.unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    })
+}
+
+/// Runs the scenario called `name` alone.
+pub fn run_one(profile: Profile, name: &str) -> Result {
+    let named = |(known, _): &&(&str, Check)| *known == name;
+    let shipped = SHIPPED_SCENARIOS.iter().find(named);
+    let (_, check) = shipped
+        .or_else(|| SCENARIOS.iter().find(named))
+        .ok_or_else(|| format!("no scenario is called {name}"))?;
+    let result = build::system(profile, shipped.is_none())
+        .and_then(|esp| prepare(&esp, name))
+        .and_then(|copy| check(&copy));
+    report(&[(name, result)])
+}
+
+/// Prints how each scenario ended and the totals; fails if one failed.
+fn report(results: &[(&str, Result)]) -> Result {
     let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
-    for (name, result) in &results {
+    for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
             Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
@@ -373,6 +422,26 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
     Ok(())
+}
+
+/// How many scenarios run at once: one per core with KVM. Without it QEMU
+/// emulates each CPU of a guest on a thread of the host and most machines
+/// here have two, so half as many run: a guest that waits for the host
+/// counts the wait as its own work, and [`stays_idle`] fails.
+fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
+    if kvm { cores } else { (cores / 2).max(1) }
+}
+
+/// The image that ships never runs the DMA probe, even with QEMU's `edu`
+/// present: the probe writes to the registers a device declares, and any
+/// device can report `edu`'s IDs.
+fn runs_no_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu")
+        .boot()?;
+    session.expect("adkos: drivers started")?;
+    session.reject("adkos: iommu mapped dma")?;
+    session.reject("adkos: iommu probe")
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -549,9 +618,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
-    session.expect("adkos: woke after 100 ticks")?;
+    sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -592,7 +659,6 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    slept_on_time(asleep)?;
     survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
@@ -620,7 +686,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn slept_on_time(asleep: Instant) -> Result {
+/// The kernel's sleep of 100 ticks takes about a second of the host's time,
+/// from the line that announces it to the line that ends it.
+fn sleeps_on_time(session: &mut Session) -> Result {
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     if SLEEP_RANGE.contains(&slept) {
         Ok(())
@@ -1713,8 +1784,8 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
 }
 
 /// Bob's first unlock: a wrong code is refused, and the right one lets him
-/// set his own password and shows him his recovery key.
-fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
+/// set his own password and shows him his recovery key, and answers that key.
+fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial(&format!(
         "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
@@ -1727,7 +1798,33 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    shown_code(session, &says("recovery key "), 49).map(drop)
+    shown_code(session, &says("recovery key "), 49)
+}
+
+/// Bob replaces his recovery key `old` with his password: a wrong password
+/// is refused, and afterwards only the new key recovers the account.
+fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(
+        "do /user/bob new-recovery\rbobpass3\rdo /user/bob new-recovery\rbobpass1\r",
+    )?;
+    for line in [
+        "to replace the recovery key of bob, their password:",
+        "error: wrong password",
+        "new recovery key for bob, the old one no longer works",
+    ] {
+        session.expect(&says(line))?;
+    }
+    let new = shown_code(session, &says("recovery key "), 49)?;
+    if new == old {
+        return Err("the recovery key was not replaced".into());
+    }
+    session.type_serial(&format!(
+        "do /user/bob recover\r{old}\rbobpass3\rbobpass3\rdo /user/bob recover\r{new}\rbobpass1\rbobpass1\r"
+    ))?;
+    session.expect(&says("error: wrong password"))?;
+    session.expect(&says("recovered bob"))?;
+    Ok(())
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -1821,6 +1918,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "swordfish",
         "bobpass1",
         "bobpass2",
+        "bobpass3",
         "panic",
     ] {
         session.reject(secret)?;
@@ -1860,7 +1958,8 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
-    claims_a_new_account(session, &first)?;
+    let recovery = claims_a_new_account(session, &first)?;
+    renews_the_recovery_key(session, &recovery)?;
     session.type_serial(
         "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
     )?;
@@ -2489,8 +2588,8 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 }
 
 /// The kernel's own checks of its page tables: a process space adds and
-/// removes tables and gives every frame back, and KASLR left the relocated
-/// data read only.
+/// removes tables and gives every frame back, a system call refuses to copy
+/// through a device page, and KASLR left the relocated data read only.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
@@ -2531,6 +2630,28 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emulated_guests_run_half_as_many_at_once() {
+        assert_eq!(scenarios_at_once(8, true), 8);
+        assert_eq!(scenarios_at_once(8, false), 4);
+        assert_eq!(scenarios_at_once(1, false), 1);
+    }
+
+    #[test]
+    fn no_two_scenarios_share_a_name() {
+        let mut names: Vec<&str> = names().collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn a_name_no_scenario_has_is_refused() {
+        let error = run_one(Profile::from_flag(false), "boots_on_the_moon").unwrap_err();
+        assert_eq!(error.to_string(), "no scenario is called boots_on_the_moon");
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {
