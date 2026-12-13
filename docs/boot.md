@@ -476,8 +476,9 @@ it. These are settings the kernel reports, not proof that they protect:
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
 at most. When the IOMMU misses nothing, `dma-refused` then names the
-devices that only test mode gave DMA, as they share an IOMMU group with
-other devices: `strict` keeps the machine safe by leaving them without
+devices that only test mode gave DMA, as the IOMMU cannot hold them
+apart (a group the hardware cannot split, or a legacy virtio device that
+bypasses it): `strict` keeps the machine safe by leaving them without
 DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
 mode for` lines, the first ones within 23 bytes, then a count of the rest;
 a comparison counts it as worse when it appears). A CPU without no-execute
@@ -1300,7 +1301,8 @@ claim it as a BAR.
   `registers refused` with its address, and the device gets no driver.
 - **Drivers.** Each device given a driver is logged as `adkos: driver
   <name> for <bus>:<device>.<function> process=<id> isolated=yes|no`, where
-  `isolated` says whether the IOMMU gave it a domain of its own, and each
+  `isolated` says whether the IOMMU gave it a domain of its own that holds
+  its DMA back (never for a virtio device, see below), and each
   disk that test mode or a closed boot leaves off as `adkos: driver <name>
   for <address> off`.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
@@ -1311,7 +1313,16 @@ claim it as a BAR.
   table the kernel cannot read still counts as an IOMMU, and then no device
   falls back to an include-all unit; neither does any device once a unit's
   scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
-  explicitly scoped devices get DMA.
+  explicitly scoped devices get DMA. A virtio device, which the base drives
+  only through the legacy transport, cannot ask for its DMA to go through
+  the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past the legacy transport's 32
+  feature bits), so a hypervisor such as QEMU lets it bypass the IOMMU and
+  no domain holds it back: the kernel gives it DMA only where a device the
+  IOMMU cannot isolate would get it, in test mode, or on a machine without
+  an IOMMU in an install or `no-iommu` boot
+  (`refuses_dma_to_legacy_virtio_behind_an_iommu`). Outside test mode, a
+  virtual machine with an IOMMU thus needs an emulated NVMe or AHCI disk
+  until the modern transport comes ([Known debt](debt.md#known-debt)).
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
@@ -1333,7 +1344,10 @@ claim it as a BAR.
   and move each request in one command. `identity`, asked on the channel
   and never on the lane, answers the model and serial number each driver
   read once at start: `nvme` from the Identify Controller data, `ahci` from
-  `IDENTIFY DEVICE`, and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
+  `IDENTIFY DEVICE` on the first port whose link is up and whose device
+  signs as an ATA disk once FIS receive is on (some controllers, QEMU's
+  among them, take the signature only then, so a disk the firmware never
+  touched is still found), and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
   gives a serial number and no model (none if the device refuses it); the
   scenarios give every scratch disk the serial number `adkos`. `flush` answers once the disk's
   write cache is on stable storage: a virtio flush request when the device
@@ -1353,7 +1367,12 @@ mastering could reach any memory, so such a machine gives no driver DMA: the
 kernel and user mode run, and its disk, network and USB drivers start but
 cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU
 (Intel unless it picks AMD), except `refuses_dma_without_an_iommu` and
-`boots_without_acpi`, which check that the drivers start without DMA.
+`boots_without_acpi`, which check that the drivers start without DMA, and
+those of test mode and the install image that check a machine without one.
+Their scratch disk is an NVMe one unless a scenario picks another, and their
+ESP and network card are modern virtio devices, which no driver takes; a
+scenario that needs the network or a virtio disk picks legacy virtio ones,
+which get DMA only in test mode or without an IOMMU.
 Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
 the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
 such a machine gives no driver DMA.
@@ -2103,7 +2122,9 @@ is not restarted, so its accounts stay closed until a reboot.
 
 For the first legacy virtio network device (`1af4:1000`) the kernel claims
 its I/O BAR and starts a `net` process with the ports, a DMA handle and the
-console. `net` reads the MAC address from the device, posts 16 receive
+console; behind an IOMMU it gets DMA only in test mode (see [bus
+mastering](#drivers-in-user-space)), where `uses_the_network_in_test_mode`
+runs the network checks below. `net` reads the MAC address from the device, posts 16 receive
 buffers of 2 KiB and sends one frame at a time; both queues are polled. The
 virtqueue code (`adkos_user::virtio`) is shared with `block`.
 
