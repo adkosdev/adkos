@@ -123,6 +123,7 @@ const FILES: &[(&str, Answer)] = &[
     ("core/src/arch/x86_64/speculation.rs", CPU_ONLY),
     ("core/src/arch/x86_64/trampoline.rs", CPU_ONLY),
     ("core/src/arch/x86_64/user.rs", LOADER),
+    ("core/src/entropy.rs", NoOutsideInput("feeds the kernel's layout pool from the CPU's own generators and jitter")),
     ("core/src/heap.rs", NoOutsideInput("the kernel's own allocator, fed only by kernel code")),
     ("core/src/iommu.rs", LOADER),
     ("core/src/kasan.rs", NoOutsideInput("shadow memory for kernel accesses, a debug build only")),
