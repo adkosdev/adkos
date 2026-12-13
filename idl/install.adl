@@ -1,5 +1,8 @@
 /// How the shell installs adkos on a disk: `install` serves it in install
 /// mode ([installer](../docs/installer.md)).
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol install = 18 @since(0) {
     const MAX_DISKS = 8;
     const MAX_NAME = 16;
