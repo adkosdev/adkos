@@ -405,8 +405,9 @@ and the kernel, not for using the system. The kernel writes `adkos: test
 mode, not secure: for diagnosis only; disks and accounts stay closed` right
 after the boot's origin, and starts no `files` or `users` and serves no disk,
 so no disk, account or key is opened; each disk controller's decoding and
-bus mastering are turned off, but an NVMe controller's, whose `nvme` driver
-starts only to show the IOMMU blocking its DMA (below) and then stops. The shell says the same, then waits until
+bus mastering are turned off, but an NVMe or AHCI controller's, whose
+`nvme` or `ahci` driver starts only to show the IOMMU blocking its DMA
+(below) and then stops. The shell says the same, then waits until
 `selftest` writes to a channel the kernel gave both (the shell's handle 7)
 or ends, and only then says `shell ready, type help`; its argument is 1 in
 test mode. Commands that need the disk or the accounts fail. Since `files`
@@ -492,8 +493,8 @@ run a privileged instruction and write their own code, and its
 counts, for each kind of driver that tries the proof (one of its drivers
 says `iommu blocked-dma=`), how many of those the kernel started saw the
 IOMMU block the DMA they were told to make outside their memory, as
-`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci` and
-`nvme` try one yet);
+`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci`,
+`nvme` and `ahci` try one yet);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
@@ -650,12 +651,21 @@ The kernel also answers `blocked_dma` as if no IOMMU served the device once
 its own probe saw the units let a stray DMA through, so no driver sends a
 device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
-driver that exits. SATA and virtio disks stay off in test mode. The
+driver that exits. `ahci` does the same for the first port with an ATA
+disk: it stops the port, puts one `CHECK POWER MODE`, which moves no data,
+on a command list in its own memory, points the port's received FIS area at
+that address, starts the FIS receive engine and the port and issues the
+command, so the stray DMA is the FIS the controller writes there (QEMU's
+controller already tries when the receive engine starts); even an IOMMU
+that let it through would get at most 256 bytes written in the first MiB.
+It says `untested` when no port has a disk. virtio disks stay off in test
+mode. The
 `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an
 NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the report's
 `dma` naming `nvme 1/1`, and the disk image unchanged;
 `sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
-IOMMU and expects `blocked-dma=untested` and the disk unchanged.
+IOMMU and expects `blocked-dma=untested` and the disk unchanged;
+`proves_ahci_dma_blocked_in_test_mode` does the first with a SATA disk.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`

@@ -666,11 +666,11 @@ const REPORTS_COUNT: u32 = 16;
 const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci`, `net`, `display` and `nvme`, above their
-/// interrupt count, in test mode: `xhci` is then handed a
-/// channel to serve the reports zone of a USB stick on, `net` asks for an
-/// address at once, to check the network, `display` times its drawing, and
-/// `nvme` only shows the IOMMU blocking its DMA.
+/// Set in the argument of `xhci`, `net`, `display`, `nvme` and `ahci`, above
+/// their interrupt count, in test mode: `xhci` is then handed a channel to
+/// serve the reports zone of a USB stick on, `net` asks for an address at
+/// once, to check the network, `display` times its drawing, and `nvme` and
+/// `ahci` only show the IOMMU blocking their DMA.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
@@ -718,8 +718,8 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
 /// disk, and turn the decoding and bus mastering of each one off, but for
-/// `NVMe` disks, whose driver in test mode only shows the IOMMU blocking its
-/// DMA and never reads the disk.
+/// `NVMe` and AHCI disks, whose driver in test mode only shows the IOMMU
+/// blocking its DMA and never reads the disk.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
@@ -734,7 +734,8 @@ fn drivable(
         return (hardware, blocks, net);
     }
     let stays_off = |entry: &Driven| {
-        is_disk(entry.0) && !(mode == Mode::SelfTest && entry.2.class == NVME_CLASS)
+        is_disk(entry.0)
+            && !(mode == Mode::SelfTest && [NVME_CLASS, AHCI_CLASS].contains(&entry.2.class))
     };
     for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
         pci::allow_dma(platform, pci, false);
@@ -2207,7 +2208,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_leaves_every_disk_but_nvme_off() {
+    fn test_mode_leaves_every_virtio_disk_off() {
         let disk = process::Pci {
             bus: 0,
             device: 2,
@@ -2236,34 +2237,37 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_drives_an_nvme_disk_only_to_prove_its_dma_blocked() {
-        let nvme = process::Pci {
-            bus: 0,
-            device: 4,
-            function: 0,
-            vendor: 0x1b36,
-            id: 0x0010,
-            class: NVME_CLASS,
-        };
-        let at = |offset: u32| 0x8000_2000 | offset;
-        for (mode, driven) in [
-            (Mode::Normal, true),
-            (Mode::SelfTest, true),
-            (Mode::Closed, false),
+    fn test_mode_drives_nvme_and_ahci_disks_only_to_prove_their_dma_blocked() {
+        let at = |offset: u8| 0x8000_2000 | u32::from(offset);
+        for (class, bar, name) in [
+            (NVME_CLASS, NVME_BAR, "nvme"),
+            (AHCI_CLASS, AHCI_BAR, "ahci"),
         ] {
-            let mut platform = FakePlatform::new();
-            for (offset, value, mask) in [(0x04, 0, 0), (0x10, 0xfebd_0000, 0xffff_c000)] {
-                platform.config.insert(at(offset), value);
-                platform.masks.insert(at(offset), mask);
+            let disk = process::Pci {
+                bus: 0,
+                device: 4,
+                function: 0,
+                vendor: 0x1b36,
+                id: 0x0010,
+                class,
+            };
+            for (mode, driven) in [
+                (Mode::Normal, true),
+                (Mode::SelfTest, true),
+                (Mode::Closed, false),
+            ] {
+                let mut platform = FakePlatform::new();
+                for (offset, value, mask) in [(0x04, 0, 0), (bar, 0xfebd_0000, 0xffff_c000)] {
+                    platform.config.insert(at(offset), value);
+                    platform.masks.insert(at(offset), mask);
+                }
+                let claims = &mut pci::Claims::new(&[], Vec::new());
+                let (hardware, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
+                assert_eq!(hardware.len(), usize::from(driven), "{name} {mode:?}");
+                assert_eq!(blocks, usize::from(mode == Mode::Normal));
+                let off = format!("adkos: driver {name} for 00:04.0 off");
+                assert_eq!(platform.console.contains(&off), !driven);
             }
-            let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (hardware, blocks, _) = drivable(&mut platform, &[nvme], claims, mode);
-            assert_eq!(hardware.len(), usize::from(driven), "{mode:?}");
-            assert_eq!(blocks, usize::from(mode == Mode::Normal));
-            let off = platform
-                .console
-                .contains("adkos: driver nvme for 00:04.0 off");
-            assert_eq!(off, !driven);
         }
     }
 

@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 41] = [
+const SCENARIOS: [(&str, Check); 42] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -192,6 +192,10 @@ const SCENARIOS: [(&str, Check); 41] = [
     (
         "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
         sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
+    ),
+    (
+        "proves_ahci_dma_blocked_in_test_mode",
+        proves_ahci_dma_blocked_in_test_mode,
     ),
     (
         "keeps_users_encrypted_with_a_tpm",
@@ -1452,7 +1456,7 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 /// serves it.
 fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).nvme_behind_a_root_port();
-    nvme_in_test_mode(machine, "blocked-dma=yes", |session| {
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=yes", |session| {
         session.sees("dma=attack: blocked for nvme 1/1")?;
         Ok(())
     })
@@ -1462,15 +1466,27 @@ fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
 /// `nvme` never even resets it, and says the proof was not made.
 fn sends_no_stray_nvme_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).iommu(None).nvme();
-    nvme_in_test_mode(machine, "blocked-dma=untested", |session| {
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=untested", |session| {
         session.reject("dma=attack:")
     })
 }
 
-/// Boots `machine`, with an `NVMe` disk of known bytes, in test mode, and
-/// checks that `nvme` says `iommu <said>`, then `check`, that nothing
-/// serves the disk and that the disk is unchanged.
-fn nvme_in_test_mode(
+/// In test mode the `ahci` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the port's received FIS area at an address no
+/// domain maps and sends one `CHECK POWER MODE`, which moves no data, then
+/// stops the port; the disk is left as it was and nothing serves it.
+fn proves_ahci_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for ahci 1/1")?;
+        Ok(())
+    })
+}
+
+/// Boots `machine`, with a disk of known bytes, in test mode, and checks
+/// that its driver says `said`, then `check`, that nothing serves the disk
+/// and that the disk is unchanged.
+fn disk_in_test_mode(
     machine: Machine,
     said: &str,
     check: impl FnOnce(&mut Session) -> Result,
@@ -1485,11 +1501,11 @@ fn nvme_in_test_mode(
     fs::write(&path, &disk)?;
     let mut session = machine.boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: driver nvme for ")?;
-    session.expect(&format!("says nvme iommu {said}"))?;
+    session.expect(&format!("says {said}"))?;
     session.expect("shell ready, type help")?;
     check(&mut session)?;
-    session.reject("nvme failed")?;
+    let driver = said.split(' ').next().unwrap_or(said);
+    session.reject(&format!("{driver} failed at "))?;
     session.reject("adkos: process 14 says files")?;
     drop(session);
     if fs::read(&path)? != disk {
