@@ -47,6 +47,14 @@ jobs:
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
       - run: cargo xtask ci-fast
+      # The vet fetches what each Cargo.lock names, then checks offline. It
+      # runs again with no cache at all, so a step that relies on a warm cache
+      # fails on the pull request, not in the merge queue. See
+      # docs/FOUNDATIONS.md (Tools).
+      - name: vet from an empty crate cache
+        run: |
+          CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" \
+            XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache" cargo xtask vet
       - if: github.event_name == 'pull_request'
         run: cargo xtask semver --since "origin/$BASE"
         env:
