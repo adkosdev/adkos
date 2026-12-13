@@ -175,6 +175,7 @@ brew install qemu swtpm                                   # macOS, ships OVMF
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
+cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
