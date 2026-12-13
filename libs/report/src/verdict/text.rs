@@ -1,0 +1,114 @@
+//! How a verdict reads in a report: `strict` and `no-iommu` as `yes` or
+//! `no`, then each minimum missed with how to fix it, then the devices
+//! `strict` leaves without DMA, each value within a report value's 96 bytes.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write as _;
+
+use super::{Miss, Verdict};
+
+/// The keys of the verdict section: whether each install mode would work,
+/// then each minimum the machine misses, with how to fix it.
+pub const VERDICT_KEYS: [&str; 6] = [
+    "strict",
+    "no-iommu",
+    "iommu",
+    "interrupt-remapping",
+    "tpm",
+    "dma-refused",
+];
+
+/// Why the devices under `dma-refused` get no DMA outside test mode.
+const SHARED_GROUP: &str = ": DMA only in test mode, shared IOMMU group";
+
+/// The most bytes of device addresses `dma-refused` names before it
+/// counts the rest, so that its value fits a report's 96 bytes.
+const LISTED: usize = 23;
+
+/// The longest count of the devices `dma-refused` does not name.
+const MOST_UNLISTED: &str = " and 18446744073709551615 more";
+
+const _: () = assert!(LISTED + MOST_UNLISTED.len() + SHARED_GROUP.len() <= crate::MAX_VALUE);
+
+/// The key a miss goes under, and how to fix it.
+const fn fix(miss: Miss) -> (&'static str, &'static str) {
+    match miss {
+        Miss::NoIommu => (
+            "iommu",
+            "turn on the IOMMU (VT-d, AMD-Vi or SMMU) in the firmware settings, or install in no-iommu mode",
+        ),
+        Miss::IommuStopped => (
+            "iommu",
+            "the firmware lists an IOMMU the kernel could not start: update the firmware",
+        ),
+        Miss::NoRemapping => (
+            "interrupt-remapping",
+            "turn on interrupt remapping in the firmware's IOMMU settings, or update the firmware",
+        ),
+        Miss::NoTpm => (
+            "tpm",
+            "turn on the TPM 2.0 (fTPM, PTT or a discrete TPM) in the firmware settings",
+        ),
+        Miss::TpmNotStarted => (
+            "tpm",
+            "the firmware did not start the TPM: update the firmware, or turn the TPM off and on again",
+        ),
+        Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
+    }
+}
+
+/// The `[verdict]` fields of `verdict`.
+pub(super) fn fields(verdict: &Verdict<'_>) -> Vec<(&'static str, String)> {
+    let answer = |yes: bool| String::from(if yes { "yes" } else { "no" });
+    let mut fields = Vec::from([
+        ("strict", answer(verdict.strict)),
+        ("no-iommu", answer(verdict.no_iommu)),
+    ]);
+    fields.extend(verdict.misses.iter().map(|&miss| {
+        let (key, fix) = fix(miss);
+        (key, String::from(fix))
+    }));
+    let refused = dma_refused(&verdict.dma_refused);
+    fields.extend(refused.map(|devices| ("dma-refused", devices)));
+    fields
+}
+
+/// `devices` as `00:14.0,03:00.3: why`, or `None` when there are none.
+/// Devices past `LISTED` bytes, or too long to fit, are only counted.
+fn dma_refused(devices: &[&str]) -> Option<String> {
+    let mut listed = String::new();
+    let mut unlisted = 0_usize;
+    for device in devices {
+        let comma = usize::from(!listed.is_empty());
+        let length = listed
+            .len()
+            .saturating_add(comma)
+            .saturating_add(device.len());
+        if length <= LISTED {
+            if comma == 1 {
+                listed.push(',');
+            }
+            listed.push_str(device);
+        } else {
+            unlisted = unlisted.saturating_add(1);
+        }
+    }
+    let mut value = with_unlisted(listed, unlisted)?;
+    value.push_str(SHARED_GROUP);
+    Some(value)
+}
+
+/// The `listed` devices followed by how many were `unlisted`, or `None`
+/// when there are no devices at all.
+fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
+    match (listed.is_empty(), unlisted) {
+        (true, 0) => return None,
+        (true, _) => listed = alloc::format!("{unlisted} devices"),
+        (false, 0) => {}
+        (false, _) => {
+            let _ = write!(listed, " and {unlisted} more");
+        }
+    }
+    Some(listed)
+}
