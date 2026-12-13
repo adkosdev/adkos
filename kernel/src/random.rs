@@ -15,6 +15,9 @@ const JITTER_SAMPLES: u32 = if cfg!(miri) { 16 * 16 } else { 256 * 16 };
 const FIRST_SAMPLES: usize = if cfg!(miri) { 64 } else { 1024 };
 const TOPUP_SAMPLES: usize = 64;
 const HARDWARE_WORDS: usize = 4;
+/// Harvests `word` takes before giving up: with jitter alone each brings
+/// 1024 samples, four times what 256 bits need when every sample passes.
+const MAX_HARVESTS: usize = 16;
 
 /// Where the randomness comes from. The kernel asks for it on every
 /// `entropy` call; the CPU's generators may be missing or fail.
@@ -114,6 +117,18 @@ impl Pool {
         true
     }
 
+    /// A word for placing memory, harvesting first only while the pool is
+    /// unseeded; `None` when it is still unseeded after `MAX_HARVESTS`.
+    pub fn word(&mut self, sources: &mut impl Sources) -> Option<u64> {
+        let mut bytes = [0; 8];
+        let mut harvests = 0..MAX_HARVESTS;
+        while !self.fill(&mut bytes) {
+            harvests.next()?;
+            self.harvest(sources);
+        }
+        Some(u64::from_le_bytes(bytes))
+    }
+
     fn add_strong(&mut self, source: Source, value: u64) {
         add(&mut self.hardware, source, value);
         self.strong = true;
@@ -155,7 +170,7 @@ fn add(pool: &mut Sha512, source: Source, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST_SAMPLES, JITTER_SAMPLES, Pool, Sources};
+    use super::{FIRST_SAMPLES, JITTER_SAMPLES, MAX_HARVESTS, Pool, Sources};
     use chacha20::ChaCha20Rng;
     use chacha20::rand_core::{Rng, SeedableRng};
 
@@ -304,5 +319,26 @@ mod tests {
             draw(&mut plain, &mut known),
             draw(&mut jittered, &mut other)
         );
+    }
+
+    #[test]
+    fn words_never_repeat_when_every_cpu_reads_the_same_values() {
+        let mut pool = Pool::new();
+        let mut same = cpu(Some(3), Some(3));
+        let words: alloc::vec::Vec<u64> =
+            (0..1000).map(|_| pool.word(&mut same).unwrap()).collect();
+        let mut sorted = words.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), words.len());
+    }
+
+    #[test]
+    fn words_wait_for_jitter_and_give_up_on_a_stuck_counter() {
+        assert!(Pool::new().word(&mut jitter_only(1)).is_some());
+        let mut pool = Pool::new();
+        assert_eq!(pool.word(&mut jitter_only(0)), None);
+        assert!(!pool.seeded);
+        assert!(MAX_HARVESTS * FIRST_SAMPLES >= 4 * JITTER_SAMPLES as usize);
     }
 }

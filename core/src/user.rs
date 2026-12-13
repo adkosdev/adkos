@@ -22,6 +22,9 @@ const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
+/// Places processes' code, stacks and mappings. Kept apart from the pool
+/// behind `entropy`, so placing memory never waits for [`SYSTEM`].
+static LAYOUT: SpinLock<Pool> = SpinLock::new(Pool::new());
 /// Whether system calls count the cycles they wait for and hold
 /// [`SYSTEM`], which a `selftest` boot turns on for its report.
 pub static TIME_LOCK: AtomicBool = AtomicBool::new(false);
@@ -122,7 +125,8 @@ impl UserAccess for Access<'_> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
         let (start, end) = (0..8)
-            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .map_while(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find_map(|start| {
                 let end = start.checked_add(size)?;
                 self.space.free(start, end).then_some((start, end))
@@ -209,10 +213,12 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_shared(address, frames, writable, crate::allocate_frame)
-        })
+        (0..8)
+            .map_while(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_shared(address, frames, writable, crate::allocate_frame)
+            })
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
@@ -247,10 +253,12 @@ impl UserAccess for Access<'_> {
 
 impl Access<'_> {
     fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_physical(address, physical, size, kind, crate::allocate_frame)
-        })
+        (0..8)
+            .map_while(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+            })
     }
 }
 
@@ -261,9 +269,11 @@ struct Session<'a> {
     outcome: Option<UserOutcome>,
 }
 
-fn random_page(start: u64) -> u64 {
-    let page = arch::random() % REGION_PAGES;
-    start.saturating_add(page.saturating_mul(PAGE))
+/// A random page of the user region from `start`, or `None` when the
+/// layout pool cannot seed: memory is never placed where it can be guessed.
+fn random_page(start: u64) -> Option<u64> {
+    let page = LAYOUT.lock().word(&mut Cpu)? % REGION_PAGES;
+    Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -334,7 +344,8 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let (code, stack) = (random_page(CODE_START), random_page(STACK_START));
+    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let (code, stack) = layout.unwrap_or_default();
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
         code,
@@ -347,7 +358,8 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
         return (run, true);
     };
-    let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
+    let loaded = layout.is_some()
+        && executable.is_some_and(|executable| load(&mut space, &executable, code))
         && (0..STACK_PAGES).all(|page| {
             space
                 .map(
