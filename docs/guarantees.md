@@ -46,6 +46,11 @@ the shared check once instead of every scenario.
   inside their room:
   `libs/bootinfo/src/lib.rs::slides_are_aligned_and_stay_inside_the_room`,
   `libs/bootinfo/src/proofs.rs::slides_are_aligned_and_stay_inside_the_room`.
+- Layout randomness comes from the kernel's `ChaCha20` pool, seeded by
+  `RDSEED`, `RDRAND` or credited counter jitter; with no generator and a
+  counter that does not change, no program starts:
+  `kernel/src/random.rs::layout_words_never_repeat_with_or_without_cpu_generators`,
+  `kernel/src/random.rs::a_counter_without_jitter_gives_no_layout_word`.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
@@ -123,10 +128,17 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
-- Once the DMA probe sees an IOMMU let a stray DMA through, no driven
-  device gets DMA outside test mode, and every page fault in AMD-Vi's event
-  log is found from any position:
-  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
+- A virtio device, whose DMA can bypass the IOMMU, is never counted as
+  isolated and gets DMA only in test mode or without an IOMMU:
+  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
+  `scenario uses_the_network_in_test_mode`.
+- Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
+  on a machine with an IOMMU, no driven device gets DMA outside test mode
+  (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
+  in AMD-Vi's event log is found from any position:
+  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run`,
+  `kernel/src/lib.rs::a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working`,
   `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
 - The image that ships never runs the DMA probe, and the probe drives only
   registers claimed as a driver's, never memory or another device's
@@ -461,6 +473,11 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A hostile TPM event log, changed on disk or by code that ran before the
+  loader, never panics its readers, a loader passes only when its own hash
+  is the one measured, and a key taken from it is refused under any PCR 7
+  one bit away from the TPM's or any other staged `db` or `KEK`:
+  `fuzz tpm_event_log`.
 - Any bytes a peer sends as a request or an event of any protocol never
   panic the decoders the IDL generates, and whatever they accept encodes
   back to the same bytes and handles:

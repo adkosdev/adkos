@@ -5,6 +5,7 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod attack_map;
 mod build;
 mod build_time;
 mod fat;
@@ -57,6 +58,9 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  attack-map fail if a source file or an on-disk format has no fuzz target,
+             mutants or proof, no reason why outside input never reaches it,
+             or no queued row; `--report` prints the share of code attacked
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -87,9 +91,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, idl --check, size, guarantees, power cuts, lint,
-             deny, unused, vet, build-time and host unit tests: minutes, for
-             every pull request
+  ci-fast    conflict markers, idl --check, size, guarantees, power cuts,
+             attack map, lint, deny, unused, vet, build-time and host unit
+             tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -138,6 +142,7 @@ fn execute(args: &[String]) -> Result {
             arg == "--release"
                 || arg == "--kasan"
                 || (command == Some("idl") && arg == "--check")
+                || (command == Some("attack-map") && arg == "--report")
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
@@ -160,6 +165,10 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("attack-map") if options.iter().any(|option| option == "--report") => {
+            attack_map::report(&build::workspace())
+        }
+        Some("attack-map") => attack_map::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
@@ -210,6 +219,7 @@ fn ci_fast() -> Result {
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
+    attack_map::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
@@ -772,6 +782,7 @@ const FUZZ_TARGETS: &[&str] = &[
     "serve_socket",
     "shell_line",
     "shell_records",
+    "tpm_event_log",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",
