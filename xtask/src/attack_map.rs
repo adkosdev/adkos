@@ -66,10 +66,14 @@ use Answer::{Attacked, NoOutsideInput, Pending};
 /// removed one takes it away, with no shared list to edit.
 const ATTACK: &str = "//! Attack:";
 
-/// The answer `source` writes, `None` if it writes none, or why it cannot
-/// be read.
+/// The answer `source` writes in its leading comments and attributes,
+/// `None` if it writes none there, or why it cannot be read.
 fn written_answer(source: &str) -> std::result::Result<Option<Answer>, String> {
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+        .collect();
     let mut starts = lines
         .iter()
         .enumerate()
@@ -650,6 +654,10 @@ mod tests {
             Ok(Some(pending("LF-9", "test programs leave")))
         );
         assert_eq!(read("//! Other docs.\nfn a() {}\n"), Ok(None));
+        assert_eq!(
+            read("fn a() {}\nmod b {\n    //! Attack: `fuzz a`\n}\n"),
+            Ok(None)
+        );
     }
 
     #[test]
