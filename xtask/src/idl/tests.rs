@@ -152,6 +152,20 @@ fn the_checker_refuses_what_could_break_the_wire() {
     }
 }
 
+/// A message carries at most 16 handles, counted through lists, options
+/// and nested types.
+#[test]
+fn the_checker_refuses_more_handles_than_a_message_carries() {
+    let body = "struct H { a: handle; b: handle?; } struct S { a: vec<H, 8>; b: handle; }";
+    let got = error(&wrap(body));
+    assert!(
+        got.contains("these fields can hold more than 16 handles"),
+        "{got}"
+    );
+    let fits = wrap("struct H { a: handle; } struct S { a: vec<H, 16>; }");
+    assert!(compile(&fits, "t.adl", false).is_ok());
+}
+
 #[test]
 fn identifiers_are_split_between_the_system_and_tests() {
     assert!(

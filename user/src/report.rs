@@ -21,7 +21,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use adkos_crypto::hmac;
-use adkos_proto::block::{MAX_SECTORS, SECTOR};
+use adkos_protocols::block::{MAX_SECTORS, SECTOR};
 use adkos_serve::block::Disk;
 
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";

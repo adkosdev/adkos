@@ -92,8 +92,8 @@ ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd, the loader or the signature stops the boot with `release
 signature is invalid`. Booting from the ESP files, the loader hashes its own
-file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`, or `BOOTAA64.EFI`
-on AArch64), so a loader started from another path, or changed, does not
+file at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; the AArch64
+loader, `BOOTAA64.EFI`, is not built yet), so a loader started from another path, or changed, does not
 boot them; from a slot, the
 copy of the loader the slot holds, which `users` will sign for Secure Boot
 ([installer](installer.md#a-loader-in-every-base-slot)).
@@ -180,8 +180,8 @@ Once its Secure Boot key is ready, `users` checks that the loader's
 Authenticode hash is the last application the firmware measured into PCR 4
 before it signs it, so it signs only the loader that is running
 ([secure-boot.md](secure-boot.md)).
-All of it is plain UEFI, so it works
-the same on x86-64 and AArch64 firmware.
+All of it is plain UEFI, meant to work the same on AArch64 firmware once that
+loader exists (roadmap item 26); only x86-64 is built and tested.
 
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
@@ -211,12 +211,17 @@ The base can live in two or more slots: GPT partitions of type
 `adkos-base-slot` (the 16 bytes of that name) on one disk, read through the
 firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
 with Kani). The loader checks the header and entry checksums of both copies of
-the table, uses the primary and falls back to the backup, and writes every
-change to every valid copy. A copy counts only where the standard puts it (the
+the table, uses the primary and falls back to the backup. A change goes to
+one copy at a time, only the block of entries it touches and then the header,
+with a flush after each copy, so a power cut leaves at least one copy whole;
+a copy found invalid is first rebuilt from the valid one, with the change,
+its entries before its header, and flushed. The host tests cut power at every write and flush of a whole
+A/B update under a disk whose unflushed writes land in any subset
+(`libs/gpt/src/power_cuts.rs`). A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
 pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
-backup whose layout differs from the primary is ignored, so a write never lands
-outside the table. The usable blocks must also leave room for the protective
+backup whose layout or entries differ from the primary's is treated as
+invalid, so a write never lands outside the table. The usable blocks must also leave room for the protective
 MBR and both copies' tables, so a partition never covers a table even when
 only one copy was read. A slot holds `adkos-slot-2` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the loader length (byte
@@ -273,8 +278,7 @@ confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot B boots). Its first boot also attaches a second disk whose slot holds
 a newer valid release at a higher priority, and expects it to be ignored.
 
-Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; a table copy found invalid is not rewritten
-from the valid one; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+Not covered yet: a healthy boot means only that `files` started; the update client that writes a new slot; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
@@ -976,8 +980,13 @@ kernel stack of the next thread on every switch.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
   and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it; a sender out of its message quota or an empty
-  queue answers "would block", and a closed peer answers "peer closed". A channel and any
+  `receive` installs it. A sender keeps at most 16 messages queued in
+  each direction of a channel, so a peer that reads slowly cannot take its
+  sender's whole message quota from the sender's other channels, and a
+  sender flooding an end it shares leaves the others their room; a sender
+  at that depth, a
+  sender out of its message quota or an empty queue answers "would block",
+  and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now.
   Messages start with the versioned header of the IDL's
@@ -1037,6 +1046,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
@@ -1134,7 +1148,12 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   firmware to let go and then clearing its ownership regardless, and turns
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
-  blocked unit refuses, and the machine would stop.
+  blocked unit refuses, and the machine would stop. It reads and writes a
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
@@ -1170,7 +1189,14 @@ without ACPI tables has segment 0 alone.
    framebuffer is shown, display controllers, which may scan it out of
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
-   the isolation probe turns it on only for its own check.
+   the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
+   when QEMU's `edu` device (1234:11e8) is present, before any driver gets
+   DMA, on registers claimed before any driver's as a driver's are, so
+   never on memory or another device's registers: it copies a page through
+   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
+   device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
    own tables, which hold no device yet, so every device faults until it is
@@ -1224,7 +1250,8 @@ claim it as a BAR.
   Then it starts the same program again, up to three times, with the same
   handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
-  which resets its device before using it. A clean exit is never restarted.
+  which resets its device before using it. A clean exit is never restarted,
+  and neither is `users`, whose count of wrong disk secrets lives in its memory.
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Start-up failures.** A device driver that cannot bring its device up
@@ -1751,7 +1778,8 @@ dictionary-attack lockout (`TPM_RC_AUTH_FAIL`, which the shell shows as a
 wrong password). Each time it seals or releases, `users` checks that lockout:
 while the lockout hierarchy has no auth value, it sets the limit to 32 wrong
 values, one forgiven every ten minutes of TPM uptime, then gives the
-hierarchy a random auth value and forgets it, taking the change as done only
+hierarchy a random auth value and forgets it (until the final volume keeps
+it, [the TPM's lockout auth](volume.md#the-tpms-lockout-auth)), taking the change as done only
 with the TPM's HMAC over its answer, so no one can reset the count or raise
 the limits (`users lockout open reason=...` when that fails); a TPM whose
 lockout hierarchy already has an auth value keeps its own limits. The auth
@@ -1964,7 +1992,9 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
+`new-recovery` (a new recovery key, proved by the password, replacing the old one)
+and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
@@ -1997,8 +2027,7 @@ password and
 expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in
-CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
-fails the run) attaches a
+CI, where every skipped scenario fails the run) attaches a
 `tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
 `swtpm_setup` when the TPM is new) and boots one installed disk
 ([installer](installer.md)) in place of the ESP drive and scratch disk: the
@@ -2029,7 +2058,9 @@ volume and still expects the attempt limit, and the right password afterwards.
 The time of the last failure is kept in memory for the last eight accounts
 that failed. Every other account waits from the latest time dropped from
 that list, or from the start of `users`, so failing on other accounts or
-restarting `users` never cuts a wait short (`adkos_vault::attempts`).
+restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
+order lives in `adkos_vault::account`, apart from the service's system
+calls, so host tests check it on files in memory.
 
 ### Sessions, the powerbox and confirmations
 
@@ -2060,9 +2091,9 @@ and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<
 file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
-that can be changed, TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery
-key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
-cannot unseal again until a reboot.
+that can be changed, a recovery
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A killed `users`
+is not restarted, so its accounts stay closed until a reboot.
 
 ## Network
 

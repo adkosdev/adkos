@@ -176,7 +176,7 @@ fn handles_travel_as_indices_and_each_is_used_exactly_once() {
         Err(Error::Handle)
     );
     assert_eq!(
-        decode::<Handle>(&[64, 0, 0, 0], &[0; 64], 1),
+        decode::<Handle>(&[16, 0, 0, 0], &[0; MAX_HANDLES], 1),
         Err(Error::Handle)
     );
     assert_eq!(
@@ -184,7 +184,10 @@ fn handles_travel_as_indices_and_each_is_used_exactly_once() {
         Err(Error::UnusedHandle)
     );
     assert_eq!(decode::<u8>(&[0], &[5], 1), Err(Error::UnusedHandle));
-    assert_eq!(decode::<u8>(&[0], &[0; 65], 1), Err(Error::TooManyHandles));
+    assert_eq!(
+        decode::<u8>(&[0], &[0; MAX_HANDLES + 1], 1),
+        Err(Error::TooManyHandles)
+    );
     assert_eq!(
         decode::<Handle>(&[0xFF, 0xFF, 0xFF, 0xFF], &[5], 1),
         Err(Error::Handle)
@@ -202,17 +205,18 @@ fn handles_travel_as_indices_and_each_is_used_exactly_once() {
 }
 
 #[test]
-fn an_encoder_never_writes_more_than_sixty_four_handles() {
-    let mut handles = [0; 65];
-    let mut bytes = [0; 4 * 65];
+fn an_encoder_never_writes_more_than_sixteen_handles() {
+    assert_eq!(MAX_HANDLES, 16);
+    let mut handles = [0; MAX_HANDLES + 1];
+    let mut bytes = [0; 4 * (MAX_HANDLES + 1)];
     let mut encoder = Encoder::new(&mut bytes, &mut handles, 1);
-    for handle in 0..64 {
+    for handle in 0..16 {
         encoder.handle(handle).unwrap();
     }
-    assert_eq!(encoder.handle(64), Err(Error::TooManyHandles));
-    assert_eq!(encoder.finish(), (4 * 64, 64));
-    let mut decoder = Decoder::new(&bytes[..4 * 64], &handles[..64], 1).unwrap();
-    for handle in 0..64 {
+    assert_eq!(encoder.handle(16), Err(Error::TooManyHandles));
+    assert_eq!(encoder.finish(), (4 * 16, 16));
+    let mut decoder = Decoder::new(&bytes[..4 * 16], &handles[..16], 1).unwrap();
+    for handle in 0..16 {
         assert_eq!(decoder.handle(), Ok(handle));
     }
     assert_eq!(decoder.finish(), Ok(()));

@@ -418,6 +418,11 @@ impl adkos_gpt::Disk for BlockDisk {
         }
     }
 
+    fn flush(&mut self) -> bool {
+        // SAFETY: `io` is the firmware's block protocol for this disk.
+        unsafe { ((*self.io).flush_blocks)(self.io).result().is_ok() }
+    }
+
     fn last_block(&self) -> u64 {
         self.last
     }
@@ -519,6 +524,8 @@ pub enum MemoryType {
     Unusable,
     AcpiReclaim,
     AcpiNonVolatile,
+    /// Device registers, which some firmware lists for PCI windows; never memory.
+    DeviceRegisters,
     Other,
 }
 
@@ -535,6 +542,7 @@ impl MemoryType {
             8 => Self::Unusable,
             9 => Self::AcpiReclaim,
             10 => Self::AcpiNonVolatile,
+            11 | 12 => Self::DeviceRegisters,
             _ => Self::Other,
         }
     }

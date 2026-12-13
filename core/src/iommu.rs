@@ -15,7 +15,6 @@ use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 use crate::arch::{self, IommuEngine as Engine};
 use crate::sync::SpinLock;
 
-const PROBE_BAR: u8 = 0x10;
 const PROBE_SOURCE: u64 = 0x80;
 const PROBE_TARGET: u64 = 0x88;
 const PROBE_COUNT: u64 = 0x90;
@@ -67,6 +66,8 @@ struct State {
     lost: Lost,
     topology: Option<Topology>,
     present: bool,
+    /// A probe saw the units let a stray DMA through.
+    distrusted: bool,
     remapping: bool,
     isolated: Vec<u16>,
     rules: DmaRules,
@@ -84,6 +85,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     lost: Lost::new(),
     topology: None,
     present: false,
+    distrusted: false,
     remapping: false,
     isolated: Vec::new(),
     rules: DmaRules::Strict,
@@ -386,15 +388,27 @@ pub fn found() -> (bool, bool) {
 pub fn only_relaxed(pci: &Pci) -> bool {
     let state = IOMMU.lock();
     state.rules == DmaRules::Relaxed
-        && (!state.present || !state.remapping || state.shared.contains(&source(pci)))
+        && (state.distrusted
+            || !state.present
+            || !state.remapping
+            || state.shared.contains(&source(pci)))
 }
 
 /// Whether `pci` gets DMA under the [`DmaRules`] in force: test mode
 /// ([`relax`]) or the `no-iommu` install mode ([`allow_without_iommu`]).
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
+    if state.distrusted {
+        return state.rules == DmaRules::Relaxed;
+    }
     let isolated = state.isolated.contains(&source(pci));
     state.rules.allow(state.present, state.remapping, isolated)
+}
+
+/// A probe saw the units let a stray DMA through: from now on only test
+/// mode gives DMA, as on a machine without an IOMMU.
+pub fn distrust() {
+    IOMMU.lock().distrusted = true;
 }
 
 /// Test mode only, for diagnosing machines the base does not support: lets
@@ -472,13 +486,16 @@ pub fn clear(pci: &Pci) -> bool {
 
 pub type ProbeFailure = (&'static str, u64);
 
+/// Drives QEMU's `edu` device through its registers at `bar`, which the
+/// kernel claimed as a driver's, to check that the IOMMU lets a mapped DMA
+/// through and blocks a stray one.
 pub fn probe(
     pci: &Pci,
+    bar: u64,
     config: &mut impl FnMut(u8, Option<u32>) -> u32,
 ) -> Option<(Result<(), ProbeFailure>, Result<(), ProbeFailure>)> {
-    let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0
-        || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
+        || bar.saturating_add(0x1000) > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
         || !(isolate(pci) && allows_dma(pci))
     {
         return None;
@@ -535,13 +552,10 @@ pub fn probe(
         unsafe { window::<u64>(STRAY).read_volatile() }
     };
     let fault = || {
-        with_domain(pci, |engine, unit| {
-            let fault = engine.fault(unit);
-            let expected = engine.is_fault_at(fault, source(pci), STRAY);
-            (
-                expected,
-                fault.map_or(0, |(source, address)| u64::from(source) << 48 | address),
-            )
+        let address = blocked_dma(pci).ok().flatten()?;
+        let at = Some((source(pci), address));
+        with_domain(pci, |engine, _| {
+            (engine.is_fault_at(at, source(pci), STRAY), address)
         })
     };
     let untouched = stray() != PATTERN;

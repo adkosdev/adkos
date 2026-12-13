@@ -29,6 +29,10 @@ impl Disk for Memory {
         stored.map(|stored| stored.copy_from_slice(data)).is_some()
     }
 
+    fn flush(&mut self) -> bool {
+        true
+    }
+
     fn last_block(&self) -> u64 {
         u64::try_from(self.0.len() / BLOCK)
             .unwrap()

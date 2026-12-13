@@ -176,11 +176,11 @@ list that already exists.
 - **Installing runs nothing**: a package is signed data. Installing checks it,
   writes the blobs and moves one pointer; no script of the package ever runs.
   A WebAssembly module is compiled there by a base service, which runs none
-  of its code (roadmap stage 3).
+  of its code; a package never carries compiled code (roadmap stage 3).
 - **No dependencies between apps**: every package is complete, so removing
   one never breaks another, and a blob two apps share is downloaded once. A
   package may name only a runtime the project ships, with its lowest version:
-  the WebAssembly capsule of
+  the WebAssembly runtime of
   [stage 3](roadmap.md#stage-3-servers-and-virtual-machines) or the reference
   monitor, each a package of its own, or a guest image of
   [item 28](roadmap.md#on-top-of-the-base), built and signed outside the base; the runtime stays while any installed package names it.

@@ -297,7 +297,11 @@ impl Machine {
             None => None,
         };
         let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
+        let resets = reset_log(&socket(&self.esp, "monitor")?);
+        let _ = fs::remove_file(&resets);
         let mut child = command
+            .args(["-d", "cpu_reset", "-D"])
+            .arg(resets)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -420,6 +424,7 @@ impl Machine {
                     escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
+
             .args([
                 "-drive",
                 &format!(
@@ -576,12 +581,24 @@ fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
 /// and the kernel, which trusts its hypervisor, runs it as it runs TCG. A
 /// model that removes the controls or the hypervisor bit is left as it is.
 fn cpu_for_kvm(model: &str, host_has_controls: bool) -> String {
+    let model = &without_svm(model);
     if model.contains("-spec-ctrl") || model.contains("-hypervisor") {
         model.to_owned()
     } else if !host_has_controls {
         format!("{model},hv-relaxed,hv-vendor-id=TCGTCGTCGTCG")
     } else if model.starts_with("qemu64") {
         format!("{model},+spec-ctrl,+md-clear")
+    } else {
+        model.to_owned()
+    }
+}
+
+/// `qemu64` asks for AMD's SVM, which KVM gives only on an AMD host with
+/// nested virtualization; elsewhere QEMU warns and the scenarios that look
+/// for warnings cannot run. The kernel does not use SVM.
+fn without_svm(model: &str) -> String {
+    if model.starts_with("qemu64") {
+        format!("{model},-svm")
     } else {
         model.to_owned()
     }
@@ -717,8 +734,9 @@ pub fn has_secure_boot_firmware() -> bool {
     Firmware::locate().is_ok_and(|firmware| firmware.secure_code().is_some())
 }
 
-/// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, are
-/// installed.
+/// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, can be
+/// run. Their exit code says nothing: `swtpm_setup --version` exits with 1
+/// in its 0.7 releases.
 #[must_use]
 pub fn has_tpm() -> bool {
     ["swtpm", "swtpm_setup"].iter().all(|program| {
@@ -727,7 +745,7 @@ pub fn has_tpm() -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|status| status.success())
+            .is_ok()
     })
 }
 
@@ -810,7 +828,8 @@ impl Session {
                 }
                 Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.failure(pattern, "QEMU exited"));
+                    let reason = self.exit_reason();
+                    return Err(self.failure(pattern, &reason));
                 }
             }
         }
@@ -904,6 +923,17 @@ impl Session {
         }
     }
 
+    /// Why QEMU ended: its exit code or the signal that killed it, and
+    /// whether the guest triple faulted first.
+    fn exit_reason(&mut self) -> String {
+        let status = match self.child.wait() {
+            Ok(status) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        let resets = fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default();
+        describe_exit(&status, &resets)
+    }
+
     fn failure(&self, pattern: &str, reason: &str) -> Box<dyn std::error::Error + Send + Sync> {
         format!("{reason} waiting for {pattern:?}\n{}", self.log()).into()
     }
@@ -916,6 +946,25 @@ impl Session {
     }
 }
 
+/// Where a session's QEMU logs its CPU resets, beside its monitor socket.
+fn reset_log(monitor: &Path) -> PathBuf {
+    monitor.with_extension("log")
+}
+
+/// With `-no-reboot` a triple fault ends QEMU with code 0 and no message.
+/// Under TCG the log of CPU resets names it; under KVM nothing does, so a
+/// clean exit there says that it may be one.
+fn describe_exit(status: &str, resets: &str) -> String {
+    let cause = if resets.contains("Triple fault") {
+        ", after a triple fault of the guest"
+    } else if status == "exit status: 0" && accelerator() == "kvm" {
+        ", as after a triple fault of the guest, which KVM does not log"
+    } else {
+        ""
+    };
+    format!("QEMU exited ({status}{cause})")
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -926,6 +975,7 @@ impl Drop for Session {
         }
         for path in [
             self.monitor.with_extension("ppm"),
+            reset_log(&self.monitor),
             self.monitor.with_extension("tpm.sock"),
             self.monitor.clone(),
         ] {
@@ -1126,6 +1176,16 @@ mod tests {
     }
 
     #[test]
+    fn under_kvm_every_qemu64_model_drops_svm() {
+        for controls in [true, false] {
+            for model in ["qemu64", "qemu64,-hypervisor", "qemu64,vendor=GenuineIntel"] {
+                assert!(cpu_for_kvm(model, controls).starts_with(&format!("{model},-svm")));
+            }
+            assert!(!cpu_for_kvm("max", controls).contains("svm"));
+        }
+    }
+
+    #[test]
     fn printable_strips_terminal_escapes_and_control_characters() {
         assert_eq!(
             printable("\u{1b}[2J\u{1b}[01;01Hadkos: hello\r\n"),
@@ -1152,6 +1212,18 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert!(path.as_os_str().len() < 108, "{}", path.display());
         assert_ne!(path, other);
+    }
+
+    #[test]
+    fn an_exit_names_its_status_and_a_triple_fault() {
+        assert_eq!(
+            describe_exit("signal: 9 (SIGKILL)", ""),
+            "QEMU exited (signal: 9 (SIGKILL))"
+        );
+        assert_eq!(
+            describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
+            "QEMU exited (exit status: 0, after a triple fault of the guest)"
+        );
     }
 
     #[test]
