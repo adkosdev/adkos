@@ -362,11 +362,23 @@ the shared check once instead of every scenario.
 
 ## Test mode
 
-- Test mode starts no disk driver, `files` or `users`, turns every undriven
-  disk off, and its shell waits for the report; a normal boot starts them:
+- Test mode starts no `files` or `users` and serves no disk, turns every
+  disk off but NVMe ones, and its shell waits for the report; a normal boot
+  starts them:
   `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
   `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- In test mode `xhci` and `nvme` show the IOMMU blocking a DMA of their
+  controller at an address no domain maps; `nvme` starts only for that,
+  makes it with the admin queue so no command runs, and leaves the disk
+  unread and unchanged; a controller no IOMMU serves is never sent there;
+  the report counts, for each kind of driver, those that showed it:
+  `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,
+  `user/src/driver.rs::without_an_iommu_or_a_reset_the_device_is_never_sent`,
+  `kernel/src/lib.rs::test_mode_drives_an_nvme_disk_only_to_prove_its_dma_blocked`,
+  `kernel/src/lib.rs::test_mode_starts_nvme_with_the_test_flag_and_no_files`,
+  `libs/report/src/tests.rs::the_dma_proof_counts_each_kind_of_driver_and_names_those_that_showed_nothing`,
+  `scenario proves_nvme_dma_blocked_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

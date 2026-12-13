@@ -386,7 +386,7 @@ account.
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
-| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
+| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](#self-test)) |
 
 Install mode is not a boot option: the loader reports in the boot information
 that the disk it booted a slot from has no data partition, the install image
@@ -403,9 +403,10 @@ the install image into PCR 13, so the TPM keeps the machine secret from it
 The `selftest` option boots in test mode, which is for diagnosing a machine
 and the kernel, not for using the system. The kernel writes `adkos: test
 mode, not secure: for diagnosis only; disks and accounts stay closed` right
-after the boot's origin, and starts no disk driver, `files` or `users`, so no
-disk, account or key is opened; each disk controller's decoding and bus
-mastering are turned off. The shell says the same, then waits until
+after the boot's origin, and starts no `files` or `users` and serves no disk,
+so no disk, account or key is opened; each disk controller's decoding and
+bus mastering are turned off, but an NVMe controller's, whose `nvme` driver
+starts only to show the IOMMU blocking its DMA (below) and then stops. The shell says the same, then waits until
 `selftest` writes to a channel the kernel gave both (the shell's handle 7)
 or ends, and only then says `shell ready, type help`; its argument is 1 in
 test mode. Commands that need the disk or the accounts fail. Since `files`
@@ -488,8 +489,10 @@ the verdict and the fixes on the screen. `[proofs]` says how this boot checked e
 `user-mode` check passed, as its `fault` programs try to read the kernel,
 run a privileged instruction and write their own code, and its
 `page-tables` check passed too; `dma`
-counts the USB controllers whose driver saw the IOMMU block the DMA it was
-told to make outside its memory, the only driver that tries one yet;
+counts, for each kind of driver the kernel started, those that saw the
+IOMMU block the DMA they were told to make outside their memory, as
+`xhci 1/2`, and names the kinds none of which showed it (only `xhci` and
+`nvme` try one yet);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
@@ -625,6 +628,20 @@ when the controller did not reset or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
+
+In test mode the kernel also starts `nvme` for each NVMe controller, with
+the same flag, and the driver does only that proof (`adkos_user::driver`,
+shared with `xhci`): it resets the controller, points the admin submission
+queue at that same address, enables it and rings the queue's doorbell, so
+the first command the controller fetches is the stray DMA and no command
+ever runs, reads the fault the same way, says `nvme iommu
+blocked-dma=<outcome>`, disables the controller and exits. It never sends a
+command, so it reads nothing from the disk, and nothing serves it; the
+kernel then turns the controller's bus mastering off and clears its domain,
+as for any driver that exits. SATA and virtio disks stay off in test mode.
+The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an
+NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the report's
+`dma` naming `nvme 1/1`, and the disk image unchanged.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`

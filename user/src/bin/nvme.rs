@@ -5,7 +5,7 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    clock, deadline,
+    blocked_dma, clock, deadline,
     driver::{self, Failure, Step},
     nvme, pause,
 };
@@ -17,6 +17,10 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
 const INTERRUPT: u64 = 4;
+/// Set in the argument, above the interrupt count, in test mode: the driver
+/// only shows the IOMMU blocking the controller's DMA, and never reads the
+/// disk or serves it.
+const TEST_MODE: u64 = 1 << 8;
 const CAPABILITIES: usize = 0x00;
 const CONFIGURATION: usize = 0x14;
 const STATUS: usize = 0x1c;
@@ -343,7 +347,82 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
     }
 }
 
+/// Test mode's controller: its admin submission queue at
+/// [`driver::STRAY`], so that the first command it fetches is a stray DMA,
+/// and no command ever runs.
+struct Stray {
+    registers: Registers,
+    completions: u64,
+    timeout: u64,
+}
+
+impl Stray {
+    fn open() -> Result<(Self, Dma), Failure> {
+        let registers = Registers::map(REGISTERS).step("registers")?;
+        let capabilities = u64::from(registers.read(CAPABILITIES));
+        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
+        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
+        let completions = memory.bus(0).step("memory")?;
+        let stray = Self {
+            registers,
+            completions,
+            timeout: timeout.max(MIN_TIMEOUT),
+        };
+        Ok((stray, memory))
+    }
+}
+
+impl driver::StrayDma for Stray {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.stop();
+        settle(&self.registers, 0, self.timeout)?;
+        self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
+        for (offset, address) in [
+            (ADMIN_SUBMISSIONS, driver::STRAY),
+            (ADMIN_COMPLETIONS, self.completions),
+        ] {
+            let [low, high] = halves(address);
+            self.registers.write(offset, low);
+            self.registers.write(offset.saturating_add(4), high);
+        }
+        self.registers.write(CONFIGURATION, ENTRY_SIZES | ENABLE);
+        settle(&self.registers, READY, self.timeout)
+    }
+
+    fn stray(&mut self) {
+        barrier();
+        self.registers.write(DOORBELLS, 1);
+    }
+
+    fn stop(&mut self) {
+        self.registers.write(CONFIGURATION, 0);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the controller's stray DMA,
+/// and leaves the controller off.
+fn prove_blocked_dma() -> u64 {
+    let (mut stray, _memory) = match Stray::open() {
+        Ok(opened) => opened,
+        Err(failure) => {
+            driver::report(CONSOLE, "nvme", failure);
+            return 1;
+        }
+    };
+    let blocked = driver::prove_blocked_dma(&mut stray);
+    driver::StrayDma::stop(&mut stray);
+    driver::say_blocked(CONSOLE, "nvme", blocked);
+    0
+}
+
 fn main(argument: u64) -> u64 {
+    if argument & TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     let mut controller = match Controller::open(argument == 1) {
         Ok(controller) => controller,
         Err(failure) => {

@@ -36,19 +36,6 @@ const INTERRUPT: u64 = 4;
 /// handle after the interrupt is a channel to serve the stick's reports
 /// zone on.
 const TEST_MODE: u64 = 1 << 8;
-/// A bus address the controller's IOMMU domain never maps: the kernel never
-/// hands out the first MiB, so no DMA buffer lies there.
-const STRAY: u64 = 0x8_0000;
-/// How long the controller has to fetch from [`STRAY`] and the IOMMU to log
-/// it, in milliseconds.
-const STRAY_WAIT: u64 = 200;
-/// The most DMA of the controller blocked before the proof that
-/// [`iommu_cleared`] reads away.
-const STALE_FAULTS: usize = 16;
-/// How many times the proof runs the stray fetch before it says `no`: a
-/// unit whose few fault records another device's fault fills drops the
-/// controller's, so one attempt alone can miss it.
-const STRAY_ATTEMPTS: usize = 3;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -456,7 +443,8 @@ impl Controller {
             failed_code: 0,
         };
         if test_mode {
-            controller.prove_blocked_dma();
+            let blocked = driver::prove_blocked_dma(&mut controller);
+            driver::say_blocked(CONSOLE, "xhci", blocked);
         }
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
@@ -542,51 +530,6 @@ impl Controller {
             .write(self.interrupter_at(0), PENDING | ENABLED);
         self.operational(COMMAND, RUN | INTERRUPTS_ON);
         wait(None, LIMIT, || self.status() & HALTED == 0)
-    }
-
-    /// Test mode only: points the reset controller's command ring at
-    /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
-    /// the fetch: `yes` when it logged it at that address, `elsewhere` at
-    /// another, `no` without a fault in [`STRAY_ATTEMPTS`] tries,
-    /// `untested` when the controller did not reset or no IOMMU serves it,
-    /// which leaves the command ring unrung. [`Self::start`] resets the
-    /// controller again after it.
-    fn prove_blocked_dma(&mut self) {
-        let mut blocked = None;
-        for _ in 0..STRAY_ATTEMPTS {
-            if self.halt_and_reset().is_err() || !iommu_cleared() {
-                say(format_args!("xhci iommu blocked-dma=untested"));
-                return;
-            }
-            blocked = self.fetch_stray();
-            if blocked.is_some() {
-                break;
-            }
-        }
-        let outcome = match blocked {
-            Some(STRAY) => "yes",
-            Some(_) => "elsewhere",
-            None => "no",
-        };
-        say(format_args!("xhci iommu blocked-dma={outcome}"));
-    }
-
-    /// Rings a command ring at [`STRAY`] and returns the address of the
-    /// controller's DMA the IOMMU blocked within [`STRAY_WAIT`], if any.
-    fn fetch_stray(&mut self) -> Option<u64> {
-        self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
-        self.operational(COMMAND, RUN);
-        self.doorbell(0, 0);
-        let limit = deadline(STRAY_WAIT);
-        let blocked = loop {
-            match blocked_dma(MEMORY) {
-                Ok(Some(address)) => break Some(address),
-                _ if clock() >= limit => break None,
-                _ => sleep(1),
-            }
-        };
-        self.operational(COMMAND, 0);
-        blocked
     }
 
     /// Halts and resets the controller.
@@ -1493,6 +1436,29 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
     Ok(())
 }
 
+/// Test mode's stray DMA: a command ring at [`driver::STRAY`], run and rung.
+/// [`Controller::start`] resets the controller again after it.
+impl driver::StrayDma for Controller {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.halt_and_reset()
+    }
+
+    fn stray(&mut self) {
+        let ring = driver::STRAY | u64::from(CYCLE);
+        self.wide(self.operational_at(COMMAND_RING), ring);
+        self.operational(COMMAND, RUN);
+        self.doorbell(0, 0);
+    }
+
+    fn stop(&mut self) {
+        self.operational(COMMAND, 0);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
 fn say_text(text: &Text<96>) {
     let _ = write(CONSOLE, text.as_bytes());
 }
@@ -1538,14 +1504,6 @@ fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     let Skipped { stage, error, code } = skipped;
     let _ = write!(line, " skipped at {stage}: {error:?} code={code}");
     say_text(&line);
-}
-
-/// Whether an IOMMU serves the controller, once the DMA of it that the
-/// IOMMU blocked before, at most [`STALE_FAULTS`], is read away.
-fn iommu_cleared() -> bool {
-    (0..STALE_FAULTS)
-        .map_while(|_| blocked_dma(MEMORY).ok())
-        .any(|blocked| blocked.is_none())
 }
 
 fn say(line: core::fmt::Arguments<'_>) {

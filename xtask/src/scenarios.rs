@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+const SCENARIOS: [(&str, Check); 40] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -184,6 +184,10 @@ const SCENARIOS: [(&str, Check); 39] = [
     (
         "saves_the_report_without_an_iommu_in_test_mode",
         saves_the_report_without_an_iommu_in_test_mode,
+    ),
+    (
+        "proves_nvme_dma_blocked_in_test_mode",
+        proves_nvme_dma_blocked_in_test_mode,
     ),
     (
         "keeps_users_encrypted_with_a_tpm",
@@ -1284,7 +1288,7 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
-/// starts no disk driver, `files` or `users`, and `selftest` reads the boot
+/// serves no disk, starts no `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
 /// the stick of the second of two USB controllers, and its summary written to
@@ -1434,6 +1438,36 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
+    Ok(())
+}
+
+/// In test mode the `nvme` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the admin queue at an address no domain
+/// maps and rings it, so no command ever runs, then stops; the disk is
+/// left as it was and nothing serves it.
+fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = Machine::new(esp.to_path_buf())
+        .nvme_behind_a_root_port()
+        .kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    session.expect("adkos: driver nvme for ")?;
+    session.expect("adkos: process 10 says nvme iommu blocked-dma=yes")?;
+    session.expect("adkos: process 19 says dma=attack: blocked for nvme 1/1")?;
+    session.expect("shell ready, type help")?;
+    session.reject("nvme failed")?;
+    session.reject("adkos: process 14 says files")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the NVMe disk".into());
+    }
     Ok(())
 }
 

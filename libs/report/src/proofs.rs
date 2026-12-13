@@ -7,6 +7,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::devices::is_address;
+
 /// The keys of the proofs section.
 pub const PROOF_KEYS: [&str; 5] = ["memory", "dma", "boot-log", "interrupts", "cpu"];
 
@@ -48,20 +50,65 @@ fn memory(log: &str) -> String {
     }
 }
 
-/// How many USB controllers saw the IOMMU block the DMA they were told to
-/// make outside their memory; no other driver tries one yet.
+/// For each kind of driver the kernel started, how many saw the IOMMU block
+/// the DMA they were told to make outside their memory, as `xhci 1/2`, and
+/// the kinds none of which showed it.
 fn dma(log: &str) -> String {
-    let usb = crate::usb(log);
-    let controllers = usb.iter().filter(|(key, _)| !key.contains('/'));
-    let tried = controllers.clone().count();
-    let blocked = controllers
-        .filter(|(_, said)| said.split(' ').any(|word| word == "blocked-dma=yes"))
-        .count();
-    if blocked > 0 {
-        format!("attack: blocked on {blocked} of {tried} USB controllers, other drivers untested")
-    } else {
-        String::from("untested: no driver showed the IOMMU blocking its DMA")
+    let mut kinds: Vec<(&str, usize, usize)> = Vec::new();
+    for (kind, said) in drivers(log) {
+        let blocked = usize::from(log.lines().any(|line| {
+            line.strip_prefix(said.as_str())
+                .and_then(|rest| rest.strip_prefix("iommu "))
+                .is_some_and(|rest| rest.split(' ').any(|word| word == "blocked-dma=yes"))
+        }));
+        match kinds.iter_mut().find(|entry| entry.0 == kind) {
+            Some(entry) => {
+                entry.1 = entry.1.saturating_add(blocked);
+                entry.2 = entry.2.saturating_add(1);
+            }
+            None => kinds.push((kind, blocked, 1)),
+        }
     }
+    let shown: Vec<String> = kinds
+        .iter()
+        .filter(|entry| entry.1 > 0)
+        .map(|(kind, blocked, all)| format!("{kind} {blocked}/{all}"))
+        .collect();
+    if shown.is_empty() {
+        return String::from("untested: no driver showed the IOMMU blocking its DMA");
+    }
+    let unshown: Vec<&str> = kinds
+        .iter()
+        .filter(|entry| entry.1 == 0)
+        .map(|entry| entry.0)
+        .collect();
+    let shown = shown.join(" ");
+    if unshown.is_empty() {
+        format!("attack: blocked for {shown}")
+    } else {
+        format!(
+            "attack: blocked for {shown}, not shown for {}",
+            unshown.join(" ")
+        )
+    }
+}
+
+/// Each device driver's kind and line prefix, `adkos: process <id> says
+/// <kind> `, from the kernel's `adkos: driver <kind> for <address>
+/// process=<id>` lines.
+fn drivers(log: &str) -> Vec<(&str, String)> {
+    log.lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("adkos: driver ")?;
+            let (kind, rest) = rest.split_once(" for ")?;
+            let (address, rest) = rest.split_once(' ')?;
+            let process = rest
+                .split(' ')
+                .find_map(|word| word.strip_prefix("process="))?;
+            let named = !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase());
+            (named && is_address(address)).then_some((kind, crate::said_by(process, kind)?))
+        })
+        .collect()
 }
 
 /// Whether the TPM event log replayed to the PCRs the TPM holds.
