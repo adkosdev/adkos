@@ -718,8 +718,8 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 /// The devices to drive, the number of disks and whether there is a network
 /// card. Test mode relaxes the DMA rules; it and a closed boot serve no
 /// disk, and turn the decoding and bus mastering of each one off, but for
-/// the disks whose driver in test mode only shows the IOMMU blocking its
-/// DMA and never reads the disk ([`proves_blocked_dma`]).
+/// `NVMe` disks, whose driver in test mode only shows the IOMMU blocking its
+/// DMA and never reads the disk.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
@@ -734,7 +734,7 @@ fn drivable(
         return (hardware, blocks, net);
     }
     let stays_off = |entry: &Driven| {
-        is_disk(entry.0) && !(mode == Mode::SelfTest && proves_blocked_dma(&entry.2))
+        is_disk(entry.0) && !(mode == Mode::SelfTest && entry.2.class == NVME_CLASS)
     };
     for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
         pci::allow_dma(platform, pci, false);
@@ -743,12 +743,6 @@ fn drivable(
     }
     hardware.retain(|entry| !stays_off(entry));
     (hardware, 0, net)
-}
-
-/// Whether the driver of the disk `pci`, given [`TEST_MODE`], only shows
-/// the IOMMU blocking its DMA, before it reads anything, and stops.
-fn proves_blocked_dma(pci: &process::Pci) -> bool {
-    pci.class == NVME_CLASS
 }
 
 /// Grants the shell the channel on which `selftest` says it is done, and
@@ -2271,9 +2265,6 @@ mod tests {
                 .contains("adkos: driver nvme for 00:04.0 off");
             assert_eq!(off, !driven);
         }
-        let mut sata = nvme;
-        sata.class = AHCI_CLASS;
-        assert!(proves_blocked_dma(&nvme) && !proves_blocked_dma(&sata));
     }
 
     #[test]

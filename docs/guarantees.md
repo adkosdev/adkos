@@ -370,9 +370,10 @@ the shared check once instead of every scenario.
   `scenario shows_every_check_in_selftest`.
 - In test mode `xhci` and `nvme` show the IOMMU blocking a DMA of their
   controller at an address no domain maps; `nvme` starts only for that,
-  makes it with the admin queue and sends no command, so it reads nothing,
-  and leaves the disk unchanged; a controller no IOMMU serves is never even
-  reset;
+  makes it with the completion of one `GET FEATURES` command, which moves
+  no data, so nothing touches the disk, which stays unchanged; a controller
+  no IOMMU serves, or whose IOMMU the kernel's probe saw let a stray DMA
+  through, is never even reset;
   the report counts, for each kind of driver that tries, those that showed
   it:
   `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,

@@ -634,14 +634,21 @@ In test mode the kernel also starts `nvme` for each NVMe controller, with
 the same flag, and the driver does only that proof (`adkos_user::driver`,
 shared with `xhci`, which also checks once that an IOMMU serves the device
 before it touches it, so without one the controller is never even reset):
-it resets the controller, points the admin submission queue at that same
-address, enables it and rings the queue's doorbell, so the first command
-the controller fetches is the stray DMA and no command ever runs, reads the
-fault the same way, says `nvme iommu blocked-dma=<outcome>`, gives a ready
-controller a normal shutdown notification as before power-off, disables it
-and exits. An `untested` comes only before any stray DMA; once one was
-sent, a reset that then fails gives `no`. The driver never sends a command,
-so it reads nothing from the disk, and nothing serves it; the kernel then
+it resets the controller, puts one `GET FEATURES` command for the
+arbitration feature, which moves no data, on a submission queue in its own
+memory, points the admin completion queue at that same address, enables
+the controller and rings the queue's doorbell, so the stray DMA is the
+completion the controller writes; it reads the fault the same way, says
+`nvme iommu blocked-dma=<outcome>`, gives a ready controller a normal
+shutdown notification as before power-off, disables it and exits. An
+`untested` comes only before any stray DMA; once one was sent, a reset that
+then fails gives `no`. The controller only ever runs that command, so
+nothing reads or writes the disk, and even an IOMMU that let the stray DMA
+through would only get 16 bytes written in the first MiB, which the kernel
+never hands out, rather than a command fetched from memory nobody chose.
+The kernel also answers `blocked_dma` as if no IOMMU served the device once
+its own probe saw the units let a stray DMA through, so no driver sends a
+device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. SATA and virtio disks stay off in test mode. The
 `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an

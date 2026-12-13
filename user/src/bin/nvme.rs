@@ -45,6 +45,10 @@ const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
 const PAGES: u64 = 5;
 const IDENTIFY: u8 = 0x06;
+const GET_FEATURES: u8 = 0x0a;
+/// The feature `GET_FEATURES` reads in test mode: arbitration, which every
+/// controller has.
+const ARBITRATION: u32 = 0x01;
 /// The `IDENTIFY` data structure that describes the controller.
 const IDENTIFY_CONTROLLER: u32 = 1;
 /// Where the controller's serial number and model number start in it.
@@ -355,27 +359,32 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
     }
 }
 
-/// Test mode's controller: its admin submission queue at
-/// [`driver::STRAY`], so that the first command it fetches is a stray DMA,
-/// and no command ever runs.
+/// Test mode's controller: its admin completion queue at
+/// [`driver::STRAY`], and its submission queue on a page of its own that
+/// holds one command, `GET FEATURES` for the arbitration feature, which
+/// moves no data. The stray DMA is the completion the controller writes, so
+/// even an IOMMU that let it through would get 16 bytes written in the
+/// first MiB, and the controller never runs a command it did not get from
+/// the driver.
 struct Stray {
     registers: Registers,
-    completions: u64,
+    memory: Dma,
+    submissions: u64,
     timeout: u64,
 }
 
 impl Stray {
-    fn open() -> Result<(Self, Dma), Failure> {
+    fn open() -> Result<Self, Failure> {
         let registers = Registers::map(REGISTERS).step("registers")?;
         let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
         let memory = Dma::allocate(MEMORY, 1).step("memory")?;
-        let completions = memory.bus(0).step("memory")?;
-        let stray = Self {
+        let submissions = memory.bus(0).step("memory")?;
+        Ok(Self {
             registers,
-            completions,
+            memory,
+            submissions,
             timeout,
-        };
-        Ok((stray, memory))
+        })
     }
 }
 
@@ -383,10 +392,16 @@ impl driver::StrayDma for Stray {
     fn reset(&mut self) -> Result<(), Error> {
         self.registers.write(CONFIGURATION, 0);
         settle(&self.registers, 0, self.timeout)?;
+        let mut command = [0; COMMAND];
+        command[0] = GET_FEATURES;
+        command[40..44].copy_from_slice(&ARBITRATION.to_le_bytes());
+        if !self.memory.write(0, &command) {
+            return Err(Error::BadAddress);
+        }
         self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
         for (offset, address) in [
-            (ADMIN_SUBMISSIONS, driver::STRAY),
-            (ADMIN_COMPLETIONS, self.completions),
+            (ADMIN_SUBMISSIONS, self.submissions),
+            (ADMIN_COMPLETIONS, driver::STRAY),
         ] {
             let [low, high] = halves(address);
             self.registers.write(offset, low);
@@ -397,6 +412,7 @@ impl driver::StrayDma for Stray {
     }
 
     fn stray(&mut self) {
+        barrier();
         self.registers.write(DOORBELLS, 1);
     }
 
@@ -422,9 +438,10 @@ impl driver::StrayDma for Stray {
 }
 
 /// Test mode: says whether the IOMMU blocked the controller's stray DMA,
-/// and leaves the controller shut down and off; it never sends a command.
+/// and leaves the controller shut down and off; it sends no command that
+/// moves data.
 fn prove_blocked_dma() -> u64 {
-    let (mut stray, _memory) = match Stray::open() {
+    let mut stray = match Stray::open() {
         Ok(opened) => opened,
         Err(failure) => {
             driver::report(CONSOLE, "nvme", failure);
