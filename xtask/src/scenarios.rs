@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 42] = [
+const SCENARIOS: [(&str, Check); 43] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -196,6 +196,10 @@ const SCENARIOS: [(&str, Check); 42] = [
     (
         "proves_ahci_dma_blocked_in_test_mode",
         proves_ahci_dma_blocked_in_test_mode,
+    ),
+    (
+        "sends_no_stray_ahci_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_ahci_dma_without_an_iommu_in_test_mode,
     ),
     (
         "keeps_users_encrypted_with_a_tpm",
@@ -1480,6 +1484,15 @@ fn proves_ahci_dma_blocked_in_test_mode(esp: &Path) -> Result {
     disk_in_test_mode(machine, "ahci iommu blocked-dma=yes", |session| {
         session.sees("dma=attack: blocked for ahci 1/1")?;
         Ok(())
+    })
+}
+
+/// Without an IOMMU `ahci` never even takes the controller from the
+/// firmware, and says the proof was not made.
+fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
     })
 }
 

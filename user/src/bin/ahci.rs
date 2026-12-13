@@ -29,6 +29,11 @@ const CAPABILITIES_2: usize = 0x24;
 const HANDOFF: usize = 0x28;
 const AHCI_ENABLE: u32 = 1 << 31;
 const WIDE_ADDRESSES: u32 = 1 << 31;
+/// `CAP.FBSS`: the controller supports FIS-based switching.
+const FIS_SWITCHING: u32 = 1 << 16;
+/// `PxFBS`, and its enable bit.
+const SWITCHING: usize = 0x40;
+const SWITCHING_ON: u32 = 1;
 const HANDOFF_SUPPORTED: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1;
 const SYSTEM_OWNED: u32 = 1 << 1;
@@ -100,10 +105,7 @@ impl Port {
         let Some(index) = disk_port(&registers) else {
             return Ok(None);
         };
-        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
-        if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
-            return Err(Error::NoMemory).step("memory");
-        }
+        let memory = allocate(&registers, PAGES).step("memory")?;
         let mut port = Self {
             registers,
             memory,
@@ -133,11 +135,8 @@ impl Port {
 
     fn start(&mut self) -> Result<(), Error> {
         halt(&mut self.registers, self.index)?;
-        for (offset, at) in [(LIST, LIST_AT), (RECEIVED, RECEIVED_AT)] {
-            let [low, high] = halves(self.address(at)?);
-            self.write(offset, low);
-            self.write(offset.saturating_add(4), high);
-        }
+        let (list, received) = (self.address(LIST_AT)?, self.address(RECEIVED_AT)?);
+        point(&mut self.registers, self.index, list, received);
         self.write(ERRORS, u32::MAX);
         self.write(PORT_INTERRUPTS, u32::MAX);
         let command = self.read(COMMAND);
@@ -195,24 +194,12 @@ impl Port {
         if self.stuck {
             return Err(Error::WouldBlock);
         }
-        let regions = if count == 0 { 0 } else { ONE_REGION };
-        let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
-        let mut header = [0; 32];
-        header[..4].copy_from_slice(&flags.to_le_bytes());
-        header[8..16].copy_from_slice(&self.address(TABLE_AT)?.to_le_bytes());
-        let lba = sector.to_le_bytes();
-        let mut fis = [0; 20];
-        fis[..4].copy_from_slice(&[HOST_TO_DEVICE, COMMAND_FIS, opcode, 0]);
-        fis[4..8].copy_from_slice(&[lba[0], lba[1], lba[2], LBA_MODE]);
-        fis[8..11].copy_from_slice(&lba[3..6]);
-        fis[12..14].copy_from_slice(&count.to_le_bytes());
         let mut region = [0; 16];
         region[..8].copy_from_slice(&self.address(DATA)?.to_le_bytes());
         if let Some(last) = (SECTOR_BYTES * u32::from(count)).checked_sub(1) {
             region[12..].copy_from_slice(&last.to_le_bytes());
         }
-        let ready = self.memory.write(LIST_AT, &header)
-            && self.memory.write(TABLE_AT, &fis)
+        let ready = put_command(&mut self.memory, opcode, sector, count, writes).is_ok()
             && (count == 0 || self.memory.write(REGION_AT, &region));
         if !ready {
             return Err(Error::BadAddress);
@@ -331,7 +318,8 @@ fn halt(registers: &mut Registers, index: u32) -> Result<(), Error> {
 /// [`driver::STRAY`]. The stray DMA is the FIS the controller writes there,
 /// when its receive engine starts or when the disk answers, so even an
 /// IOMMU that let it through would get at most 256 bytes written in the
-/// first MiB, and the disk only ever gets that command.
+/// first MiB (FIS-based switching, which would make it 4 KiB, is turned
+/// off), and the disk only ever gets that command.
 struct Stray {
     registers: Registers,
     memory: Dma,
@@ -339,52 +327,62 @@ struct Stray {
 }
 
 impl Stray {
-    fn write(&mut self, offset: usize, value: u32) {
-        self.registers
-            .write(port_register(self.index, offset), value);
+    /// The first port with a disk, `None` when there is none; touches the
+    /// controller only when an IOMMU serves it.
+    fn open() -> Result<Option<Self>, Failure> {
+        if blocked_dma(MEMORY).is_err() {
+            return Ok(None);
+        }
+        let (registers, _) = take_controller()?;
+        let Some(index) = disk_port(&registers) else {
+            return Ok(None);
+        };
+        let memory = allocate(&registers, 1).step("memory")?;
+        Ok(Some(Self {
+            registers,
+            memory,
+            index,
+        }))
     }
 
     fn read(&self, offset: usize) -> u32 {
         self.registers.read(port_register(self.index, offset))
     }
 
-    /// The command list's one header and the table's command FIS.
-    fn prepare(&mut self) -> Result<(), Error> {
-        let mut header = [0; 32];
-        header[..4].copy_from_slice(&FIS_WORDS.to_le_bytes());
-        header[8..16].copy_from_slice(&self.memory.bus(TABLE_AT)?.to_le_bytes());
-        let fis = [HOST_TO_DEVICE, COMMAND_FIS, CHECK_POWER_MODE, 0];
-        let written = self.memory.write(LIST_AT, &header) && self.memory.write(TABLE_AT, &fis);
-        if written {
-            Ok(())
-        } else {
-            Err(Error::BadAddress)
-        }
+    fn write(&mut self, offset: usize, value: u32) {
+        self.registers
+            .write(port_register(self.index, offset), value);
     }
 }
 
 impl driver::StrayDma for Stray {
     fn reset(&mut self) -> Result<(), Error> {
         halt(&mut self.registers, self.index)?;
-        self.prepare()?;
-        for (offset, address) in [(LIST, self.memory.bus(LIST_AT)?), (RECEIVED, driver::STRAY)] {
-            let [low, high] = halves(address);
-            self.write(offset, low);
-            self.write(offset.saturating_add(4), high);
+        if self.registers.read(CAPABILITIES) & FIS_SWITCHING != 0 {
+            let switching = self.read(SWITCHING);
+            self.write(SWITCHING, switching & !SWITCHING_ON);
         }
+        put_command(&mut self.memory, CHECK_POWER_MODE, 0, 0, false)?;
+        let list = self.memory.bus(LIST_AT)?;
+        point(&mut self.registers, self.index, list, driver::STRAY);
         self.write(ERRORS, u32::MAX);
         self.write(PORT_INTERRUPTS, u32::MAX);
-        wait(None, SETTLE, || {
-            self.read(TASK_FILE) & (BUSY | REQUEST) == 0
-        })
+        Ok(())
     }
 
+    /// Starts the receive engine, which may write at once, then, once the
+    /// disk is idle, the port and the command, as the normal start does.
     fn stray(&mut self) {
         barrier();
         let command = self.read(COMMAND);
         self.write(COMMAND, command | RECEIVE);
-        self.write(COMMAND, command | RECEIVE | START);
-        self.write(ISSUED, 1);
+        let idle = wait(None, SETTLE, || {
+            self.read(TASK_FILE) & (BUSY | REQUEST) == 0
+        });
+        if idle.is_ok() {
+            self.write(COMMAND, command | RECEIVE | START);
+            self.write(ISSUED, 1);
+        }
     }
 
     fn stop(&mut self) {
@@ -397,18 +395,10 @@ impl driver::StrayDma for Stray {
 }
 
 /// Test mode: says whether the IOMMU blocked the controller's stray DMA,
-/// and leaves the port stopped; the disk gets no command that moves data.
+/// `untested` without an IOMMU or a disk, and leaves the port stopped; the
+/// disk gets no command that moves data.
 fn prove_blocked_dma() -> u64 {
-    let opened = take_controller().and_then(|(registers, _)| {
-        let index = disk_port(&registers);
-        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
-        Ok(index.map(|index| Stray {
-            registers,
-            memory,
-            index,
-        }))
-    });
-    let blocked = match opened {
+    let blocked = match Stray::open() {
         Ok(Some(mut stray)) => driver::prove_blocked_dma(&mut stray),
         Ok(None) => driver::Blocked::Untested,
         Err(failure) => {
@@ -418,6 +408,54 @@ fn prove_blocked_dma() -> u64 {
     };
     driver::say_blocked(CONSOLE, "ahci", blocked);
     0
+}
+
+/// `pages` of DMA memory the controller can reach: refused above 4 GiB when
+/// it only takes 32-bit addresses, whose upper halves it would drop.
+fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
+    let memory = Dma::allocate(MEMORY, pages)?;
+    if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
+        return Err(Error::NoMemory);
+    }
+    Ok(memory)
+}
+
+/// Points port `index`'s command list and received FIS area at `list` and
+/// `received`; the port must be stopped.
+fn point(registers: &mut Registers, index: u32, list: u64, received: u64) {
+    for (offset, address) in [(LIST, list), (RECEIVED, received)] {
+        let [low, high] = halves(address);
+        registers.write(port_register(index, offset), low);
+        registers.write(port_register(index, offset.saturating_add(4)), high);
+    }
+}
+
+/// Writes the command list's one header and its table's command FIS for
+/// `opcode` on `count` sectors from `sector`, with one data region when
+/// `count` is not 0.
+fn put_command(
+    memory: &mut Dma,
+    opcode: u8,
+    sector: u64,
+    count: u16,
+    writes: bool,
+) -> Result<(), Error> {
+    let regions = if count == 0 { 0 } else { ONE_REGION };
+    let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
+    let mut header = [0; 32];
+    header[..4].copy_from_slice(&flags.to_le_bytes());
+    header[8..16].copy_from_slice(&memory.bus(TABLE_AT)?.to_le_bytes());
+    let lba = sector.to_le_bytes();
+    let mut fis = [0; 20];
+    fis[..4].copy_from_slice(&[HOST_TO_DEVICE, COMMAND_FIS, opcode, 0]);
+    fis[4..8].copy_from_slice(&[lba[0], lba[1], lba[2], LBA_MODE]);
+    fis[8..11].copy_from_slice(&lba[3..6]);
+    fis[12..14].copy_from_slice(&count.to_le_bytes());
+    if memory.write(LIST_AT, &header) && memory.write(TABLE_AT, &fis) {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
+    }
 }
 
 fn halves(value: u64) -> [u32; 2] {

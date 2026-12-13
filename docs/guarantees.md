@@ -385,7 +385,8 @@ the shared check once instead of every scenario.
   `libs/report/src/tests.rs::the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing`,
   `scenario proves_nvme_dma_blocked_in_test_mode`,
   `scenario sends_no_stray_nvme_dma_without_an_iommu_in_test_mode`,
-  `scenario proves_ahci_dma_blocked_in_test_mode`.
+  `scenario proves_ahci_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its

@@ -652,20 +652,24 @@ its own probe saw the units let a stray DMA through, so no driver sends a
 device there then. Nothing serves the disk; the kernel then
 turns the controller's bus mastering off and clears its domain, as for any
 driver that exits. `ahci` does the same for the first port with an ATA
-disk: it stops the port, puts one `CHECK POWER MODE`, which moves no data,
-on a command list in its own memory, points the port's received FIS area at
-that address, starts the FIS receive engine and the port and issues the
+disk, and touches the controller only once it knows an IOMMU serves it: it
+takes the controller from the firmware, stops the port, turns FIS-based
+switching off, puts one `CHECK POWER MODE`, which moves no data, on a
+command list in its own memory (below 4 GiB when the controller only takes
+32-bit addresses), points the port's received FIS area at that address,
+starts the FIS receive engine and, once the disk is idle, the port and the
 command, so the stray DMA is the FIS the controller writes there (QEMU's
 controller already tries when the receive engine starts); even an IOMMU
 that let it through would get at most 256 bytes written in the first MiB.
 It says `untested` when no port has a disk. virtio disks stay off in test
-mode. The
-`proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an
-NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the report's
-`dma` naming `nvme 1/1`, and the disk image unchanged;
+mode. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
+with an NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the
+report's `dma` naming `nvme 1/1`, and the disk image unchanged;
 `sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
 IOMMU and expects `blocked-dma=untested` and the disk unchanged;
-`proves_ahci_dma_blocked_in_test_mode` does the first with a SATA disk.
+`proves_ahci_dma_blocked_in_test_mode` and
+`sends_no_stray_ahci_dma_without_an_iommu_in_test_mode` do the same with a
+SATA disk.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
