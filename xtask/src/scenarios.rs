@@ -251,7 +251,10 @@ const SCENARIOS: [(&str, Check); 39] = [
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SCENARIOS.iter().map(|(name, _)| *name)
+    SCENARIOS
+        .iter()
+        .chain(&SHIPPED_SCENARIOS)
+        .map(|(name, _)| *name)
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
@@ -2591,11 +2594,7 @@ mod tests {
 
     #[test]
     fn no_two_scenarios_share_a_name() {
-        let mut names: Vec<&str> = SCENARIOS
-            .iter()
-            .chain(&SHIPPED_SCENARIOS)
-            .map(|(name, _)| *name)
-            .collect();
+        let mut names: Vec<&str> = names().collect();
         let count = names.len();
         names.sort_unstable();
         names.dedup();
