@@ -298,8 +298,21 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
-    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
-    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let shipped = build::system(profile, false)?;
+    let (quiet, unprobed) = (
+        prepare(&shipped, "shipped")?,
+        prepare(&shipped, "unprobed")?,
+    );
+    let (quiet, unprobed) = thread::scope(|scope| {
+        let unprobed = scope.spawn(|| runs_no_dma_probe(&unprobed));
+        let quiet = keeps_the_serial_port_quiet(&quiet);
+        (
+            quiet,
+            unprobed
+                .join()
+                .unwrap_or_else(|_| Err("scenario thread panicked".into())),
+        )
+    });
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
@@ -319,7 +332,10 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
+    let shipped_result = [
+        ("keeps_the_serial_port_quiet", quiet),
+        ("runs_no_dma_probe", unprobed),
+    ];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -382,6 +398,18 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
 /// counts the wait as its own work, and [`stays_idle`] fails.
 fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
     if kvm { cores } else { (cores / 2).max(1) }
+}
+
+/// The image that ships never runs the DMA probe, even with QEMU's `edu`
+/// present: the probe writes to the registers a device declares, and any
+/// device can report `edu`'s IDs.
+fn runs_no_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu")
+        .boot()?;
+    session.expect("adkos: drivers started")?;
+    session.reject("adkos: iommu mapped dma")?;
+    session.reject("adkos: iommu probe")
 }
 
 fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
@@ -1722,8 +1750,8 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
 }
 
 /// Bob's first unlock: a wrong code is refused, and the right one lets him
-/// set his own password and shows him his recovery key.
-fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
+/// set his own password and shows him his recovery key, and answers that key.
+fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial(&format!(
         "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
@@ -1736,7 +1764,33 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    shown_code(session, &says("recovery key "), 49).map(drop)
+    shown_code(session, &says("recovery key "), 49)
+}
+
+/// Bob replaces his recovery key `old` with his password: a wrong password
+/// is refused, and afterwards only the new key recovers the account.
+fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(
+        "do /user/bob new-recovery\rbobpass3\rdo /user/bob new-recovery\rbobpass1\r",
+    )?;
+    for line in [
+        "to replace the recovery key of bob, their password:",
+        "error: wrong password",
+        "new recovery key for bob, the old one no longer works",
+    ] {
+        session.expect(&says(line))?;
+    }
+    let new = shown_code(session, &says("recovery key "), 49)?;
+    if new == old {
+        return Err("the recovery key was not replaced".into());
+    }
+    session.type_serial(&format!(
+        "do /user/bob recover\r{old}\rbobpass3\rbobpass3\rdo /user/bob recover\r{new}\rbobpass1\rbobpass1\r"
+    ))?;
+    session.expect(&says("error: wrong password"))?;
+    session.expect(&says("recovered bob"))?;
+    Ok(())
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -1830,6 +1884,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "swordfish",
         "bobpass1",
         "bobpass2",
+        "bobpass3",
         "panic",
     ] {
         session.reject(secret)?;
@@ -1869,7 +1924,8 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
-    claims_a_new_account(session, &first)?;
+    let recovery = claims_a_new_account(session, &first)?;
+    renews_the_recovery_key(session, &recovery)?;
     session.type_serial(
         "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
     )?;
@@ -2498,8 +2554,8 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 }
 
 /// The kernel's own checks of its page tables: a process space adds and
-/// removes tables and gives every frame back, and KASLR left the relocated
-/// data read only.
+/// removes tables and gives every frame back, a system call refuses to copy
+/// through a device page, and KASLR left the relocated data read only.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;

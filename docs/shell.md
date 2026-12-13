@@ -599,6 +599,16 @@ slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
+The grammar above, but for the script keywords, is already parsed, without
+running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+verb or action, its object, fields, options, `with` list, filters and
+`> file`, refuses a bad line with what to type instead, and writes a line
+back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
+`libs/shell/src/units.rs` reads sizes, durations and dates.
+`libs/shell/src/records.rs` runs the filters over records, comparing a
+value with a unit as what it measures. The commands below move onto it kind
+by kind.
+
 The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
@@ -623,7 +633,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

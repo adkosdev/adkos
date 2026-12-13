@@ -139,7 +139,8 @@ would otherwise have to do twice:
   any path through which the base, a service or the machine's owner could read
   a user's data. Each finding is fixed with a regression test, or becomes a row
   of [Known debt](debt.md#known-debt).
-- Reproducible builds with vendored host crates: two builds of the same commit
+- Reproducible builds, offline, from crates checked against `Cargo.lock` and
+  archived outside git: two builds of the same commit
   give the same bytes, and the build takes a stored profile as an input, so
   profile-guided optimisation (PGO) stays reproducible.
 - The legacy PC hardware of [Known debt](debt.md#known-debt) removed: timer
