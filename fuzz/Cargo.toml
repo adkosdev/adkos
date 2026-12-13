@@ -20,6 +20,7 @@ adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
+adkos-secure-boot = { path = "../libs/secure-boot" }
 adkos-serve = { path = "../libs/serve" }
 adkos-shell = { path = "../libs/shell" }
 adkos-ring = { path = "../libs/ring" }
@@ -145,6 +146,13 @@ bench = false
 [[bin]]
 name = "shell_records"
 path = "fuzz_targets/shell_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tpm_event_log"
+path = "fuzz_targets/tpm_event_log.rs"
 test = false
 doc = false
 bench = false
