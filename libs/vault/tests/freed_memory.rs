@@ -26,11 +26,12 @@ const LARGE: usize = 32 * 1024;
 /// Only one test watches the heap at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-// SAFETY: every call is passed on to the system allocator unchanged.
+// SAFETY: every call is passed on to the system allocator; blocks are handed
+// out zeroed so that reading a freed block never reads uninitialized bytes.
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract is the one `System` needs.
-        unsafe { System.alloc(layout) }
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
