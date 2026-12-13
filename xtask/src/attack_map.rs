@@ -242,6 +242,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/tpm/src/endorsement.rs", MUTANTS_LATER),
     ("libs/tpm/src/lib.rs", Attacked(&["fuzz tpm_responses", "libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use"])),
     ("libs/tpm/src/probe.rs", MUTANTS_LATER),
+    ("libs/vault/src/account.rs", Attacked(&["mutants libs/vault/src/account.rs"])),
     ("libs/vault/src/area.rs", Attacked(&["fuzz vault_header", "libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one"])),
     ("libs/vault/src/attempts.rs", ACCOUNTS),
     ("libs/vault/src/lib.rs", VAULT),
