@@ -105,6 +105,27 @@ impl Firmware {
 /// the kernel gives drivers DMA only behind one.
 const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
 
+/// The transport of a machine's virtio ESP, network card and other disk.
+/// The kernel drives legacy ones, but gives them DMA only where a device the
+/// IOMMU cannot isolate would get it: in test mode, or in an install or
+/// `no-iommu` boot of a machine without an IOMMU. No driver takes modern
+/// ones.
+#[derive(Debug, Clone, Copy)]
+enum Virtio {
+    Modern,
+    Legacy,
+}
+
+impl Virtio {
+    /// QEMU's `disable-legacy` property for this transport.
+    const fn disable_legacy(self) -> &'static str {
+        match self {
+            Self::Modern => "on",
+            Self::Legacy => "off",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Machine {
     esp: PathBuf,
@@ -113,6 +134,8 @@ pub struct Machine {
     cpus: u32,
     options: Vec<&'static str>,
     scratch: &'static str,
+    /// The transport of the ESP, the network card and the other disk.
+    virtio: Virtio,
     /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
     tpm: Option<(&'static str, &'static str)>,
     installed: bool,
@@ -132,7 +155,8 @@ impl Machine {
             memory_mib: 256,
             cpus: 1,
             options: Vec::new(),
-            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off,serial=adkos",
+            scratch: "nvme,drive=scratch,serial=adkos",
+            virtio: Virtio::Modern,
             tpm: None,
             installed: false,
             kept: false,
@@ -199,9 +223,18 @@ impl Machine {
         .option("-device", "ahci,id=sata")
     }
 
-    pub fn nvme(self) -> Self {
+    /// A legacy virtio ESP, network card and other disk: see [`Virtio`].
+    pub fn legacy_virtio(self) -> Self {
         Self {
-            scratch: "nvme,drive=scratch,serial=adkos",
+            virtio: Virtio::Legacy,
+            ..self
+        }
+    }
+
+    /// A legacy virtio scratch disk, which gets DMA as [`Virtio`] says.
+    pub fn virtio_disk(self) -> Self {
+        Self {
+            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off,serial=adkos",
             ..self
         }
     }
@@ -357,27 +390,44 @@ impl Machine {
         Ok(self.disk())
     }
 
+    /// The scratch disk's device, which an installed machine boots first.
+    /// The boot order is given to the firmware, since its own boot entries
+    /// name PCI slots, which move when another disk comes or goes.
+    fn scratch_device(&self) -> String {
+        if self.installed {
+            format!("{},bootindex=1", self.scratch)
+        } else {
+            self.scratch.to_owned()
+        }
+    }
+
     fn other_drive(&self) -> Vec<String> {
         self.other_disk.as_ref().map_or(Vec::new(), |path| {
             vec![
                 "-drive".to_owned(),
                 format!("if=none,id=other,format=raw,file={}", escape(path)),
                 "-device".to_owned(),
-                "virtio-blk-pci,drive=other,serial=target01".to_owned(),
+                format!(
+                    "virtio-blk-pci,drive=other,serial=target01,disable-legacy={}",
+                    self.virtio.disable_legacy()
+                ),
             ]
         })
     }
 
-    /// The ESP drive the firmware boots from, unless the installed disk
-    /// holds the ESP.
+    /// The ESP drive the firmware boots from first, unless the installed
+    /// disk holds the ESP.
     fn esp_drive(&self) -> Result<Vec<String>> {
         if self.installed {
             return Ok(Vec::new());
         }
         let esp = escape(&esp_image(&self.esp)?);
+        let legacy = self.virtio.disable_legacy();
         Ok(vec![
             "-drive".to_owned(),
-            format!("if=virtio,format=raw,readonly=on,file={esp}"),
+            format!("if=none,id=esp,format=raw,readonly=on,file={esp}"),
+            "-device".to_owned(),
+            format!("virtio-blk-pci,drive=esp,disable-legacy={legacy},bootindex=0"),
         ])
     }
 
@@ -454,7 +504,10 @@ impl Machine {
                     "user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7,hostfwd=tcp:127.0.0.1:{stream_port}-:7"
                 ),
                 "-device",
-                "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
+                &format!(
+                    "virtio-net-pci,netdev=net,disable-legacy={},romfile=",
+                    self.virtio.disable_legacy()
+                ),
             ])
             .args(self.iommu.map_or(Vec::new(), |device| {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
@@ -476,7 +529,7 @@ impl Machine {
                 "-drive".to_owned(),
                 format!("if=none,id=scratch,format=raw,file={}", escape(&self.scratch_drive()?)),
                 "-device".to_owned(),
-                self.scratch.to_owned(),
+                self.scratch_device(),
             ]);
         Ok((command, [echo_port, stream_port]))
     }
@@ -610,6 +663,12 @@ fn host_has_branch_controls() -> bool {
             .find(|line| line.starts_with("flags"))
             .is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "ibpb"))
     })
+}
+
+/// Whether QEMU runs the guest's CPUs on the host's, with KVM, instead of
+/// emulating them.
+pub fn has_kvm() -> bool {
+    accelerator() == "kvm"
 }
 
 fn accelerator() -> &'static str {
