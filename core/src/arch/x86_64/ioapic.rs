@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::Topology;
+use adkos_acpi::io_apic::VERSION_REGISTER;
 
 use super::PAGE;
 use crate::sync::SpinLock;
@@ -19,8 +20,6 @@ use crate::sync::SpinLock;
 const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
-const VERSION: u32 = 1;
-const REDIRECTIONS: u32 = 0x10;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
@@ -71,11 +70,7 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
             continue;
         };
         let apic = IoApic(with_exposed_provenance_mut(window as usize));
-        let entries = (apic.read(VERSION) >> 16 & 0xff).saturating_add(1);
-        let Some(index) = route
-            .gsi
-            .checked_sub(controller.base)
-            .filter(|&index| index < entries)
+        let Some(redirection) = controller.redirection(apic.read(VERSION_REGISTER), route.gsi)
         else {
             continue;
         };
@@ -94,7 +89,6 @@ pub fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         } else {
             (entry >> 32) as u32
         };
-        let redirection = REDIRECTIONS.saturating_add(index.saturating_mul(2));
         apic.write(redirection.saturating_add(1), high);
         apic.write(redirection, low | entry as u32);
         return Some(vector);
