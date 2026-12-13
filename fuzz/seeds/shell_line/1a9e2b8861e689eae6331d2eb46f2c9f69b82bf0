@@ -1,0 +1,1 @@
+restart service web --dry | where state = failed with ls disk ping search grep "a b" --json --append > out sort cpu desc first 5 pick name count where age > 7d like *.log has --keep proc net sys
