@@ -248,6 +248,8 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/vault/src/account.rs", Attacked(&["mutants libs/vault/src/account.rs"])),
     ("libs/vault/src/area.rs", Attacked(&["fuzz vault_header", "libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one"])),
     ("libs/vault/src/attempts.rs", ACCOUNTS),
+    ("libs/vault/src/items.rs", Attacked(&["fuzz vault_items", "mutants libs/vault/src/items.rs"])),
+    ("libs/vault/src/keyring.rs", Attacked(&["mutants libs/vault/src/keyring.rs", "libs/vault/tests/keys_leave_wiped.rs::keys_that_leave_the_ring_leave_no_copy"])),
     ("libs/vault/src/lib.rs", VAULT),
     ("libs/vault/src/volume.rs", VAULT),
     ("libs/wire/src/arbitrary.rs", NoOutsideInput("builds fuzz inputs; compiled only with the `arbitrary` feature")),
