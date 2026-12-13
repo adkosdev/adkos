@@ -15,7 +15,6 @@ use adkos_kernel::topology::{self, Bridge, Function, Lost, Scope, Topology};
 use crate::arch::{self, IommuEngine as Engine};
 use crate::sync::SpinLock;
 
-const PROBE_BAR: u8 = 0x10;
 const PROBE_SOURCE: u64 = 0x80;
 const PROBE_TARGET: u64 = 0x88;
 const PROBE_COUNT: u64 = 0x90;
@@ -487,13 +486,16 @@ pub fn clear(pci: &Pci) -> bool {
 
 pub type ProbeFailure = (&'static str, u64);
 
+/// Drives QEMU's `edu` device through its registers at `bar`, which the
+/// kernel claimed as a driver's, to check that the IOMMU lets a mapped DMA
+/// through and blocks a stray one.
 pub fn probe(
     pci: &Pci,
+    bar: u64,
     config: &mut impl FnMut(u8, Option<u32>) -> u32,
 ) -> Option<(Result<(), ProbeFailure>, Result<(), ProbeFailure>)> {
-    let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0
-        || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
+        || bar.saturating_add(0x1000) > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
         || !(isolate(pci) && allows_dma(pci))
     {
         return None;

@@ -30,7 +30,7 @@ const FORMS: [&str; 6] = [
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the line (for a `let ... else`, of the `let` line), and why.
-const ALLOWED: [(&str, &str, &str); 31] = [
+const ALLOWED: [(&str, &str, &str); 33] = [
     (
         "boot/src/slots.rs",
         "map_or(true, |len| len > capacity)",
@@ -73,8 +73,8 @@ const ALLOWED: [(&str, &str, &str); 31] = [
     ),
     (
         "kernel/src/lib.rs",
-        "let Some(probe) =",
-        "no probe device or no IOMMU: nothing to probe, and the report counts DMA isolation as untested",
+        "let trusted = probe.is_none_or(",
+        "no probe device, or an image not built for the scenarios: nothing to probe, and the report counts DMA isolation as untested",
     ),
     (
         "kernel/src/process/ipc.rs",
@@ -125,6 +125,16 @@ const ALLOWED: [(&str, &str, &str); 31] = [
         "libs/report/src/verdict.rs",
         "iommu.is_none_or(|line| !line.starts_with(\"0 \"))",
         "no IOMMU line counts as listed, so strict then needs it started: fails closed",
+    ),
+    (
+        "libs/shell/src/records.rs",
+        "pick.is_none_or(",
+        "no field list picked: every field is shown, which hides nothing",
+    ),
+    (
+        "libs/shell/src/grammar.rs",
+        "self.items.first().is_none_or(",
+        "no first item: the list is empty",
     ),
     (
         "libs/shell/src/lib.rs",
