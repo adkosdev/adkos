@@ -7,6 +7,13 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    # Held until the newer line has an audit that docs/dependencies.md
+    # accepts; its Ed25519 row says when the hold is looked at again.
+    ignore:
+      - dependency-name: ed25519-dalek
+        versions: [">=3"]
+      - dependency-name: sha2
+        versions: [">=0.11"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
