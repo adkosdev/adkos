@@ -1341,7 +1341,10 @@ claim it as a BAR.
   and move each request in one command. `identity`, asked on the channel
   and never on the lane, answers the model and serial number each driver
   read once at start: `nvme` from the Identify Controller data, `ahci` from
-  `IDENTIFY DEVICE`, and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
+  `IDENTIFY DEVICE` on the first port whose link is up and whose device
+  signs as an ATA disk once FIS receive is on (some controllers, QEMU's
+  among them, take the signature only then, so a disk the firmware never
+  touched is still found), and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
   gives a serial number and no model (none if the device refuses it); the
   scenarios give every scratch disk the serial number `adkos`. `flush` answers once the disk's
   write cache is on stable storage: a virtio flush request when the device
