@@ -5,7 +5,7 @@
 use adkos_user::{
     Dma, Error,
     block::{self, Bus, Identity, SERIAL},
-    clock, deadline, pause, port_read,
+    blocked_dma, clock, deadline, driver, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
 
@@ -122,7 +122,69 @@ impl Disk {
     }
 }
 
+/// Test mode's device: one `GET_ID` request, which moves no disk data,
+/// whose status byte goes to [`driver::STRAY`]. The stray DMA is that byte,
+/// so even an IOMMU that let it through would get one byte written in the
+/// first MiB.
+struct Stray {
+    queue: Option<Queue>,
+    buffer: Dma,
+}
+
+impl driver::StrayDma for Stray {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.queue = None;
+        virtio::begin(DEVICE, 0)?;
+        let mut queue = Queue::open(DEVICE, MEMORY, 0, false)?;
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&GET_ID.to_le_bytes());
+        let (header_at, data_at) = (self.buffer.bus(HEADER)?, self.buffer.bus(DATA)?);
+        let ready = self.buffer.write(HEADER, &header)
+            && queue.describe(0, header_at, 16, NEXT)
+            && queue.describe(1, data_at, 20, NEXT | DEVICE_WRITES)
+            && queue.describe(2, driver::STRAY, 1, DEVICE_WRITES);
+        if !ready {
+            return Err(Error::BadAddress);
+        }
+        virtio::ready(DEVICE)?;
+        self.queue = Some(queue);
+        Ok(())
+    }
+
+    fn stray(&mut self) {
+        if let Some(queue) = &mut self.queue {
+            let _ = queue.offer(0);
+        }
+    }
+
+    fn stop(&mut self) {
+        let _ = virtio::reset(DEVICE);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the device's stray DMA, and
+/// leaves the device reset; it reads no sector.
+fn prove_blocked_dma() -> u64 {
+    let Ok(buffer) = Dma::allocate(MEMORY, 2) else {
+        return 1;
+    };
+    let mut stray = Stray {
+        queue: None,
+        buffer,
+    };
+    let blocked = driver::prove_blocked_dma(&mut stray);
+    driver::say_blocked(CONSOLE, "block", blocked);
+    0
+}
+
 fn main(argument: u64) -> u64 {
+    if argument & driver::TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     let code = serve(argument == 1);
     if virtio::reset(DEVICE).is_err() {
         return 6;
