@@ -32,10 +32,6 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const KEYS: u64 = 3;
 const INTERRUPT: u64 = 4;
-/// Set in the argument, above the interrupt count, in test mode, when the
-/// handle after the interrupt is a channel to serve the stick's reports
-/// zone on.
-const TEST_MODE: u64 = 1 << 8;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -1514,8 +1510,9 @@ fn say(line: core::fmt::Arguments<'_>) {
 }
 
 fn main(argument: u64) -> u64 {
-    let interrupts = argument & !TEST_MODE;
-    let mut controller = match Controller::open(interrupts == 1, argument & TEST_MODE != 0) {
+    let interrupts = argument & !driver::TEST_MODE;
+    let mut controller = match Controller::open(interrupts == 1, argument & driver::TEST_MODE != 0)
+    {
         Ok(controller) => controller,
         Err(failure) => {
             driver::report(CONSOLE, "xhci", failure);
@@ -1569,7 +1566,7 @@ fn main(argument: u64) -> u64 {
     if typing.is_none() {
         say(format_args!("xhci found no keyboard"));
     }
-    let zone = (argument & TEST_MODE != 0)
+    let zone = (argument & driver::TEST_MODE != 0)
         .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
         .flatten();
     let code = u64::from(controller.run(typing, zone).is_err());

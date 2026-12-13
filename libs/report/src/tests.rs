@@ -889,7 +889,7 @@ fn proofs_never_claim_what_did_not_happen() {
 }
 
 #[test]
-fn the_dma_proof_counts_each_kind_of_driver_and_names_those_that_showed_nothing() {
+fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing() {
     let log = format!(
         "{USB_LOG}adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
         adkos: driver nvme for 00:05.0 process=10 isolated=yes\n\
@@ -902,7 +902,16 @@ fn the_dma_proof_counts_each_kind_of_driver_and_names_those_that_showed_nothing(
     );
     assert_eq!(
         proofs(&log, &[])[1].1,
-        "attack: blocked for xhci 1/2 nvme 1/2, not shown for net"
+        "attack: blocked for xhci 1/2 nvme 1/2"
+    );
+    let failed = format!(
+        "{USB_LOG}adkos: process 17 says xhci iommu blocked-dma=no\n\
+        adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=no\n"
+    );
+    assert_eq!(
+        proofs(&failed, &[])[1].1,
+        "attack: blocked for xhci 1/2, not shown for nvme"
     );
     let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
         adkos: driver nvme for 4 process=9\n\

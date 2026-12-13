@@ -489,9 +489,10 @@ the verdict and the fixes on the screen. `[proofs]` says how this boot checked e
 `user-mode` check passed, as its `fault` programs try to read the kernel,
 run a privileged instruction and write their own code, and its
 `page-tables` check passed too; `dma`
-counts, for each kind of driver the kernel started, those that saw the
+counts, for each kind of driver that tries the proof (one of its drivers
+says `iommu blocked-dma=`), how many of those the kernel started saw the
 IOMMU block the DMA they were told to make outside their memory, as
-`xhci 1/2`, and names the kinds none of which showed it (only `xhci` and
+`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci` and
 `nvme` try one yet);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
@@ -631,17 +632,23 @@ controller and starts it as in a normal boot.
 
 In test mode the kernel also starts `nvme` for each NVMe controller, with
 the same flag, and the driver does only that proof (`adkos_user::driver`,
-shared with `xhci`): it resets the controller, points the admin submission
-queue at that same address, enables it and rings the queue's doorbell, so
-the first command the controller fetches is the stray DMA and no command
-ever runs, reads the fault the same way, says `nvme iommu
-blocked-dma=<outcome>`, disables the controller and exits. It never sends a
-command, so it reads nothing from the disk, and nothing serves it; the
-kernel then turns the controller's bus mastering off and clears its domain,
-as for any driver that exits. SATA and virtio disks stay off in test mode.
-The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an
+shared with `xhci`, which also checks once that an IOMMU serves the device
+before it touches it, so without one the controller is never even reset):
+it resets the controller, points the admin submission queue at that same
+address, enables it and rings the queue's doorbell, so the first command
+the controller fetches is the stray DMA and no command ever runs, reads the
+fault the same way, says `nvme iommu blocked-dma=<outcome>`, gives a ready
+controller a normal shutdown notification as before power-off, disables it
+and exits. An `untested` comes only before any stray DMA; once one was
+sent, a reset that then fails gives `no`. The driver never sends a command,
+so it reads nothing from the disk, and nothing serves it; the kernel then
+turns the controller's bus mastering off and clears its domain, as for any
+driver that exits. SATA and virtio disks stay off in test mode. The
+`proves_nvme_dma_blocked_in_test_mode` scenario boots test mode with an
 NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the report's
-`dma` naming `nvme 1/1`, and the disk image unchanged.
+`dma` naming `nvme 1/1`, and the disk image unchanged;
+`sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
+IOMMU and expects `blocked-dma=untested` and the disk unchanged.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`

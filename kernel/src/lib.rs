@@ -666,8 +666,8 @@ const REPORTS_COUNT: u32 = 16;
 const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci`, `net`, `display` and the disk drivers,
-/// above their interrupt count, in test mode: `xhci` is then handed a
+/// Set in the argument of `xhci`, `net`, `display` and `nvme`, above their
+/// interrupt count, in test mode: `xhci` is then handed a
 /// channel to serve the reports zone of a USB stick on, `net` asks for an
 /// address at once, to check the network, `display` times its drawing, and
 /// `nvme` only shows the IOMMU blocking its DMA.
@@ -733,15 +733,15 @@ fn drivable(
     if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
-    let off = |entry: &Driven| {
+    let stays_off = |entry: &Driven| {
         is_disk(entry.0) && !(mode == Mode::SelfTest && proves_blocked_dma(&entry.2))
     };
-    for (id, _, pci) in hardware.iter().filter(|entry| off(entry)) {
+    for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
         pci::allow_dma(platform, pci, false);
         let (name, address) = (driver(*id, pci), Address(pci));
         let _ = writeln!(platform, "adkos: driver {name} for {address} off");
     }
-    hardware.retain(|entry| !off(entry));
+    hardware.retain(|entry| !stays_off(entry));
     (hardware, 0, net)
 }
 
@@ -1346,8 +1346,8 @@ fn selftest_argument(reports: usize, tpm: Option<tpm::Tpm>) -> u64 {
     u64::from(SHELL) | (reports as u64) << REPORTS_COUNT | tpm << SELFTEST_TPM
 }
 
-/// The argument of `xhci`, `net`, `display` and the disk drivers: their
-/// interrupt count, with [`TEST_MODE`] in test mode.
+/// The argument of each driver and of `display`: its interrupt count, with
+/// [`TEST_MODE`] in test mode.
 fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
     let interrupts = interrupts as u64;
     if mode == Mode::SelfTest {
@@ -2213,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_leaves_every_disk_off() {
+    fn test_mode_leaves_every_disk_but_nvme_off() {
         let disk = process::Pci {
             bus: 0,
             device: 2,
@@ -2316,7 +2316,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_starts_no_disk_driver_files_or_users() {
+    fn test_mode_starts_no_files_or_users() {
         let ids = |mode| {
             services(&[], false, false, mode)
                 .into_iter()

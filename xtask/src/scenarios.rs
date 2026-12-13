@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 40] = [
+const SCENARIOS: [(&str, Check); 41] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -188,6 +188,10 @@ const SCENARIOS: [(&str, Check); 40] = [
     (
         "proves_nvme_dma_blocked_in_test_mode",
         proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
+        "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
     ),
     (
         "keeps_users_encrypted_with_a_tpm",
@@ -1443,13 +1447,35 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
 
 /// In test mode the `nvme` driver only shows the IOMMU blocking its
 /// controller's DMA: it points the admin queue at an address no domain
-/// maps and rings it, so no command ever runs, then stops; the disk is
-/// left as it was and nothing serves it.
+/// maps and rings it, so no command ever runs, then shuts the controller
+/// down; the disk is left as it was and nothing serves it.
 fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
-    fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
-    let machine = Machine::new(esp.to_path_buf())
-        .nvme_behind_a_root_port()
-        .kept_disk();
+    let machine = Machine::new(esp.to_path_buf()).nvme_behind_a_root_port();
+    nvme_in_test_mode(machine, "blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for nvme 1/1")?;
+        Ok(())
+    })
+}
+
+/// Without an IOMMU test mode still gives the NVMe controller DMA, so
+/// `nvme` never even resets it, and says the proof was not made.
+fn sends_no_stray_nvme_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None).nvme();
+    nvme_in_test_mode(machine, "blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
+    })
+}
+
+/// Boots `machine`, with an NVMe disk of known bytes, in test mode, and
+/// checks that `nvme` says `iommu <said>`, then `check`, that nothing
+/// serves the disk and that the disk is unchanged.
+fn nvme_in_test_mode(
+    machine: Machine,
+    said: &str,
+    check: impl FnOnce(&mut Session) -> Result,
+) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = machine.kept_disk();
     let disk: Vec<u8> = (0..=u8::MAX)
         .cycle()
         .take(qemu::SCRATCH_SECTORS * 512)
@@ -1459,9 +1485,9 @@ fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
     let mut session = machine.boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: driver nvme for ")?;
-    session.expect("adkos: process 10 says nvme iommu blocked-dma=yes")?;
-    session.expect("adkos: process 19 says dma=attack: blocked for nvme 1/1")?;
+    session.expect(&format!("says nvme iommu {said}"))?;
     session.expect("shell ready, type help")?;
+    check(&mut session)?;
     session.reject("nvme failed")?;
     session.reject("adkos: process 14 says files")?;
     drop(session);

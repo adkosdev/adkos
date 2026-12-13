@@ -50,47 +50,53 @@ fn memory(log: &str) -> String {
     }
 }
 
-/// For each kind of driver the kernel started, how many saw the IOMMU block
-/// the DMA they were told to make outside their memory, as `xhci 1/2`, and
-/// the kinds none of which showed it.
+/// For each kind of driver that tries the proof, how many of those the
+/// kernel started saw the IOMMU block the DMA they were told to make outside
+/// their memory, as `xhci 1/2`; a kind tries when one of its drivers says
+/// `iommu blocked-dma=`, and those none of which said `yes` are named apart.
 fn dma(log: &str) -> String {
-    let mut kinds: Vec<(&str, usize, usize)> = Vec::new();
-    for (kind, said) in drivers(log) {
-        let blocked = usize::from(log.lines().any(|line| {
-            line.strip_prefix(said.as_str())
-                .and_then(|rest| rest.strip_prefix("iommu "))
-                .is_some_and(|rest| rest.split(' ').any(|word| word == "blocked-dma=yes"))
-        }));
-        match kinds.iter_mut().find(|entry| entry.0 == kind) {
-            Some(entry) => {
-                entry.1 = entry.1.saturating_add(blocked);
-                entry.2 = entry.2.saturating_add(1);
-            }
-            None => kinds.push((kind, blocked, 1)),
+    let drivers = drivers(log);
+    let mut kinds: Vec<&str> = Vec::new();
+    for (kind, _) in &drivers {
+        if !kinds.contains(kind) {
+            kinds.push(kind);
         }
     }
-    let shown: Vec<String> = kinds
-        .iter()
-        .filter(|entry| entry.1 > 0)
-        .map(|(kind, blocked, all)| format!("{kind} {blocked}/{all}"))
-        .collect();
-    if shown.is_empty() {
-        return String::from("untested: no driver showed the IOMMU blocking its DMA");
+    let mut shown = Vec::new();
+    let mut unshown = Vec::new();
+    for kind in kinds {
+        let outcomes: Vec<Option<&str>> = drivers
+            .iter()
+            .filter(|(other, _)| *other == kind)
+            .map(|(_, said)| blocked_dma(log, said))
+            .collect();
+        let blocked = outcomes.iter().filter(|seen| **seen == Some("yes")).count();
+        if blocked > 0 {
+            shown.push(format!("{kind} {blocked}/{}", outcomes.len()));
+        } else if outcomes.iter().any(Option::is_some) {
+            unshown.push(kind);
+        }
     }
-    let unshown: Vec<&str> = kinds
-        .iter()
-        .filter(|entry| entry.1 == 0)
-        .map(|entry| entry.0)
-        .collect();
-    let shown = shown.join(" ");
-    if unshown.is_empty() {
-        format!("attack: blocked for {shown}")
-    } else {
-        format!(
-            "attack: blocked for {shown}, not shown for {}",
+    match (shown.is_empty(), unshown.is_empty()) {
+        (true, _) => String::from("untested: no driver showed the IOMMU blocking its DMA"),
+        (false, true) => format!("attack: blocked for {}", shown.join(" ")),
+        (false, false) => format!(
+            "attack: blocked for {}, not shown for {}",
+            shown.join(" "),
             unshown.join(" ")
-        )
+        ),
     }
+}
+
+/// What the driver whose lines start with `said` saw of its stray DMA: the
+/// value of `blocked-dma=` on its first `iommu` line.
+fn blocked_dma<'a>(log: &'a str, said: &str) -> Option<&'a str> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix(said)?.strip_prefix("iommu "))
+        .find_map(|rest| {
+            rest.split(' ')
+                .find_map(|word| word.strip_prefix("blocked-dma="))
+        })
 }
 
 /// Each device driver's kind and line prefix, `adkos: process <id> says

@@ -9,15 +9,13 @@ use adkos_console::{
     WIDTH, coverage, glyph, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
-use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, protocol, write};
+use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
 
 adkos_user::entry!(main);
 
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
-/// Set in the argument in test mode, which also times the drawing.
-const TEST_MODE: u64 = 1 << 8;
 /// How many times test mode scrolls the empty grid to time it.
 const SCROLLS: u64 = 16;
 
@@ -129,7 +127,7 @@ fn main(argument: u64) -> u64 {
         scale,
         rows,
     };
-    if argument & TEST_MODE != 0 {
+    if argument & driver::TEST_MODE != 0 {
         time_drawing(&mut cells, columns, paint);
     }
     grid.write(b"", &mut cells);

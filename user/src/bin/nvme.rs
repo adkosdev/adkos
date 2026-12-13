@@ -17,10 +17,6 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
 const INTERRUPT: u64 = 4;
-/// Set in the argument, above the interrupt count, in test mode: the driver
-/// only shows the IOMMU blocking the controller's DMA, and never reads the
-/// disk or serves it.
-const TEST_MODE: u64 = 1 << 8;
 const CAPABILITIES: usize = 0x00;
 const CONFIGURATION: usize = 0x14;
 const STATUS: usize = 0x1c;
@@ -31,6 +27,11 @@ const DOORBELLS: usize = 0x1000;
 const ENABLE: u32 = 1;
 const READY: u32 = 1;
 const FATAL: u32 = 1 << 1;
+/// `CC.SHN`: a normal shutdown notification.
+const SHUTDOWN_NORMAL: u32 = 1 << 14;
+/// `CSTS.SHST`, and its value once shutdown processing is complete.
+const SHUTDOWN_STATUS: u32 = 3 << 2;
+const SHUTDOWN_DONE: u32 = 2 << 2;
 const ENTRY_SIZES: u32 = 6 << 16 | 4 << 20;
 const NVM_COMMANDS: u64 = 1 << 37;
 const DEPTH: u16 = 16;
@@ -113,8 +114,7 @@ impl Controller {
         let depth = nvme::queue_depth(capabilities, DEPTH)
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
-        let timeout = timeout.max(MIN_TIMEOUT);
+        let timeout = ready_timeout(capabilities);
         let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
@@ -325,6 +325,14 @@ impl block::Disk for Controller {
     }
 }
 
+/// How long the controller may take to become ready or not, from its
+/// capabilities, at least [`MIN_TIMEOUT`].
+fn ready_timeout(capabilities: u64) -> u64 {
+    (capabilities >> 24 & 0xff)
+        .saturating_mul(500)
+        .max(MIN_TIMEOUT)
+}
+
 fn halves(value: u64) -> [u32; 2] {
     let low = value & u64::from(u32::MAX);
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
@@ -359,14 +367,13 @@ struct Stray {
 impl Stray {
     fn open() -> Result<(Self, Dma), Failure> {
         let registers = Registers::map(REGISTERS).step("registers")?;
-        let capabilities = u64::from(registers.read(CAPABILITIES));
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
+        let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
         let memory = Dma::allocate(MEMORY, 1).step("memory")?;
         let completions = memory.bus(0).step("memory")?;
         let stray = Self {
             registers,
             completions,
-            timeout: timeout.max(MIN_TIMEOUT),
+            timeout,
         };
         Ok((stray, memory))
     }
@@ -374,7 +381,7 @@ impl Stray {
 
 impl driver::StrayDma for Stray {
     fn reset(&mut self) -> Result<(), Error> {
-        self.stop();
+        self.registers.write(CONFIGURATION, 0);
         settle(&self.registers, 0, self.timeout)?;
         self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
         for (offset, address) in [
@@ -390,12 +397,23 @@ impl driver::StrayDma for Stray {
     }
 
     fn stray(&mut self) {
-        barrier();
         self.registers.write(DOORBELLS, 1);
     }
 
+    /// Tells a ready controller it is shutting down, as before power-off,
+    /// and waits for it to finish, then disables it.
     fn stop(&mut self) {
+        if self.registers.read(STATUS) & READY == READY {
+            let shut_down = ENTRY_SIZES | ENABLE | SHUTDOWN_NORMAL;
+            self.registers.write(CONFIGURATION, shut_down);
+            let limit = deadline(self.timeout);
+            while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE && clock() < limit
+            {
+                pause(None, PAUSE);
+            }
+        }
         self.registers.write(CONFIGURATION, 0);
+        let _ = settle(&self.registers, 0, self.timeout);
     }
 
     fn blocked(&mut self) -> Result<Option<u64>, Error> {
@@ -404,7 +422,7 @@ impl driver::StrayDma for Stray {
 }
 
 /// Test mode: says whether the IOMMU blocked the controller's stray DMA,
-/// and leaves the controller off.
+/// and leaves the controller shut down and off; it never sends a command.
 fn prove_blocked_dma() -> u64 {
     let (mut stray, _memory) = match Stray::open() {
         Ok(opened) => opened,
@@ -414,13 +432,12 @@ fn prove_blocked_dma() -> u64 {
         }
     };
     let blocked = driver::prove_blocked_dma(&mut stray);
-    driver::StrayDma::stop(&mut stray);
     driver::say_blocked(CONSOLE, "nvme", blocked);
     0
 }
 
 fn main(argument: u64) -> u64 {
-    if argument & TEST_MODE != 0 {
+    if argument & driver::TEST_MODE != 0 {
         return prove_blocked_dma();
     }
     let mut controller = match Controller::open(argument == 1) {

@@ -6,6 +6,9 @@ use core::fmt;
 
 use crate::{Error, Text, clock, sleep, write};
 
+/// Set in a driver's argument, above its interrupt count, in test mode.
+pub const TEST_MODE: u64 = 1 << 8;
+
 /// A bus address no driver's IOMMU domain maps: the kernel never hands out
 /// the first MiB, so no DMA buffer lies there.
 pub const STRAY: u64 = 0x8_0000;
@@ -59,7 +62,7 @@ pub trait StrayDma {
     fn reset(&mut self) -> Result<(), Error>;
     /// Makes the device read from or write to [`STRAY`].
     fn stray(&mut self);
-    /// Stops what [`Self::stray`] started.
+    /// Stops the device for good.
     fn stop(&mut self);
     /// The address of the device's next DMA its IOMMU blocked, if any, and
     /// [`Error::NotFound`] when no IOMMU serves it.
@@ -81,9 +84,10 @@ pub enum Blocked {
     Yes,
     /// It logged a blocked DMA of the device at another address.
     Elsewhere,
-    /// It logged nothing in any attempt.
+    /// It logged nothing in any attempt, or the device did not reset again
+    /// after one.
     No,
-    /// The device did not reset, or no IOMMU serves it, so it was never sent.
+    /// No IOMMU serves the device, or it did not reset, so it was never sent.
     Untested,
 }
 
@@ -99,25 +103,31 @@ impl fmt::Display for Blocked {
 }
 
 /// Test mode only: sends `device` to [`STRAY`] until its IOMMU logs a
-/// blocked DMA, at most three times, and says what it saw.
-/// Each attempt first resets the device and reads away the faults left from
-/// before; a device that does not reset, or that no IOMMU serves, is never
-/// sent, so a machine without an IOMMU never makes the stray DMA.
+/// blocked DMA, at most three times, and says what it saw. A device that no
+/// IOMMU serves is never even reset, so a machine without one never makes
+/// the stray DMA; each attempt resets the device and first reads away the
+/// faults left from before. The device is stopped on every path.
 pub fn prove_blocked_dma(device: &mut impl StrayDma) -> Blocked {
+    if device.blocked().is_err() {
+        return Blocked::Untested;
+    }
+    let mut seen = Blocked::Untested;
     for _ in 0..STRAY_ATTEMPTS {
         if device.reset().is_err() || !cleared(device) {
-            return Blocked::Untested;
+            break;
         }
         device.stray();
-        let found = first_blocked(device);
-        device.stop();
-        match found {
-            Some(STRAY) => return Blocked::Yes,
-            Some(_) => return Blocked::Elsewhere,
-            None => {}
+        seen = match first_blocked(device) {
+            Some(STRAY) => Blocked::Yes,
+            Some(_) => Blocked::Elsewhere,
+            None => Blocked::No,
+        };
+        if seen != Blocked::No {
+            break;
         }
     }
-    Blocked::No
+    device.stop();
+    seen
 }
 
 /// Whether reading away at most [`STALE_FAULTS`] old faults of `device`
@@ -166,6 +176,8 @@ mod tests {
     /// A device whose IOMMU logs, after each stray, the next of `logged`.
     struct Fake {
         resets: Result<(), Error>,
+        /// Resets that succeed before every later one fails.
+        resets_left: usize,
         /// Faults the IOMMU holds now; `Err` when none serves the device.
         faults: Result<std::vec::Vec<u64>, Error>,
         logged: std::vec::Vec<Option<u64>>,
@@ -178,6 +190,7 @@ mod tests {
         fn new(faults: &[u64], logged: &[Option<u64>]) -> Self {
             Self {
                 resets: Ok(()),
+                resets_left: usize::MAX,
                 faults: Ok(faults.to_vec()),
                 logged: logged.to_vec(),
                 strays: 0,
@@ -189,11 +202,15 @@ mod tests {
 
     impl StrayDma for Fake {
         fn reset(&mut self) -> Result<(), Error> {
+            if self.resets_left == 0 {
+                return Err(Error::BadAddress);
+            }
+            self.resets_left = self.resets_left.saturating_sub(1);
             self.resets
         }
 
         fn stray(&mut self) {
-            assert_eq!(self.strays, self.stopped, "a stray while one runs");
+            assert_eq!(self.stopped, 0, "a stray after the stop");
             let logged = self.logged.get(self.strays).copied().flatten();
             self.strays = self.strays.saturating_add(1);
             if let (Ok(faults), Some(address)) = (&mut self.faults, logged) {
@@ -234,15 +251,16 @@ mod tests {
 
     #[test]
     fn a_device_that_keeps_faulting_is_never_sent() {
-        let mut device = Fake::new(&[0x1000; STALE_FAULTS], &[Some(STRAY)]);
+        let mut device = Fake::new(&[0x1000; STALE_FAULTS + 1], &[Some(STRAY)]);
         assert_eq!(prove_blocked_dma(&mut device), Blocked::Untested);
-        assert_eq!(device.strays, 0);
+        assert_eq!((device.strays, device.stopped), (0, 1));
     }
 
     #[test]
     fn without_an_iommu_or_a_reset_the_device_is_never_sent() {
         let mut device = Fake::new(&[], &[Some(STRAY)]);
         device.faults = Err(Error::NotFound);
+        device.resets = Err(Error::BadAddress);
         assert_eq!(prove_blocked_dma(&mut device), Blocked::Untested);
         let mut device = Fake::new(&[], &[Some(STRAY)]);
         device.resets = Err(Error::WouldBlock);
@@ -257,11 +275,18 @@ mod tests {
         assert_eq!(device.strays, 2);
         let mut device = Fake::new(&[], &[]);
         assert_eq!(prove_blocked_dma(&mut device), Blocked::No);
-        assert_eq!(
-            (device.strays, device.stopped),
-            (STRAY_ATTEMPTS, STRAY_ATTEMPTS)
-        );
+        assert_eq!((device.strays, device.stopped), (STRAY_ATTEMPTS, 1));
         assert!(device.now() >= STRAY_WAIT * STRAY_ATTEMPTS as u64);
+    }
+
+    /// A reset that fails after a stray was sent cannot say it was never
+    /// sent.
+    #[test]
+    fn a_reset_that_fails_after_a_stray_is_a_no() {
+        let mut device = Fake::new(&[], &[]);
+        device.resets_left = 1;
+        assert_eq!(prove_blocked_dma(&mut device), Blocked::No);
+        assert_eq!((device.strays, device.stopped), (1, 1));
     }
 
     #[test]
