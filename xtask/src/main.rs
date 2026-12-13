@@ -758,11 +758,15 @@ fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
     let mut targets = Vec::new();
     for entry in std::fs::read_dir(fuzz.join("fuzz_targets"))? {
         let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "rs")
-            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
-        {
-            targets.push(name.to_owned());
+        if !path.is_file() || path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
         }
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|name| !name.starts_with('.'))
+            .ok_or_else(|| format!("{} is not a fuzz target name", path.display()))?;
+        targets.push(name.to_owned());
     }
     targets.sort_unstable();
     Ok(targets)
@@ -792,9 +796,9 @@ const SHORT_FUZZ_SECONDS: u32 = 10;
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
+    let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
     run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
         .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
-    let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
     let next = AtomicUsize::new(0);
     let workers = thread::available_parallelism().map_or(1, usize::from);
     let failures: Vec<String> = thread::scope(|scope| {
@@ -1209,7 +1213,7 @@ mod tests {
     fn the_fuzz_manifest_declares_every_target_in_name_order() -> Result {
         let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
         let manifest = std::fs::read_to_string(fuzz.join("Cargo.toml"))?;
-        let declared: Vec<(&str, &str)> = manifest
+        let declared: Vec<(String, String)> = manifest
             .split("[[bin]]")
             .skip(1)
             .map(|bin| (quoted_value(bin, "name"), quoted_value(bin, "path")))
@@ -1218,21 +1222,19 @@ mod tests {
             .into_iter()
             .map(|target| (target.clone(), format!("fuzz_targets/{target}.rs")))
             .collect();
-        let declared: Vec<(String, String)> = declared
-            .into_iter()
-            .map(|(name, path)| (name.to_owned(), path.to_owned()))
-            .collect();
         assert_eq!(declared, expected, "fuzz/Cargo.toml [[bin]] entries");
         Ok(())
     }
 
     /// The value of `key = "value"` in a block of a TOML file, or "".
-    fn quoted_value<'a>(block: &'a str, key: &str) -> &'a str {
+    fn quoted_value(block: &str, key: &str) -> String {
         block
             .lines()
             .filter_map(|line| line.split_once('='))
             .find(|(name, _)| name.trim() == key)
-            .map_or("", |(_, value)| value.trim().trim_matches('"'))
+            .map_or(String::new(), |(_, value)| {
+                value.trim().trim_matches('"').to_owned()
+            })
     }
 
     #[test]
