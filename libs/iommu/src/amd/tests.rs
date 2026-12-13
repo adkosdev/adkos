@@ -433,3 +433,39 @@ fn an_event_tail_off_the_entry_size_ends_the_read() {
     fake.registers.insert(EVENT_TAIL, u64::MAX);
     assert_eq!(iommu.fault(&mut fake), None);
 }
+
+/// Every head position the 256-entry log allows, every number of new events
+/// from one to 255, and a tail register with its reserved bits set.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "65 280 rounds over the whole log take too long under Miri"
+)]
+fn a_page_fault_is_found_from_any_head_after_any_number_of_events() {
+    const OTHER_EVENT: u64 = 1 << 60;
+    const RESERVED: u64 = !0x7_fff0;
+    const ENTRIES: u64 = RING / ENTRY;
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let log = fake.registers[&EVENT_LOG] & ADDRESS;
+    let at = |entry: u64| (entry % ENTRIES * ENTRY) as usize / 8;
+    for start in 0..ENTRIES {
+        for count in 1..ENTRIES {
+            fake.table(log)[..].fill(OTHER_EVENT);
+            fake.registers
+                .insert(EVENT_TAIL, (start * ENTRY) | RESERVED);
+            assert_eq!(iommu.fault(&mut fake), None);
+            let last = at(start + count - 1);
+            let source = (start << 8 | count) as u16;
+            let address = 0x20_0000 | count << 12 | 0x123;
+            fake.table(log)[last] = PAGE_FAULT << 60 | INTERRUPT_FAULT | u64::from(source);
+            fake.table(log)[last + 1] = address;
+            let tail = (start + count) % ENTRIES * ENTRY;
+            fake.registers.insert(EVENT_TAIL, tail | RESERVED);
+            let found = Some((source, address & ADDRESS));
+            assert_eq!(iommu.fault(&mut fake), found, "start {start} count {count}");
+            assert_eq!(fake.registers[&EVENT_HEAD], tail);
+        }
+    }
+}

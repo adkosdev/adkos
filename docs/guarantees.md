@@ -77,6 +77,13 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_handle_without_the_duplicate_right_is_not_copied`,
   `kernel/src/process/tests.rs::expired_handles_are_revoked_and_release_their_objects`,
   `kernel/src/process/tests.rs::duplicates_never_outlive_the_handle_they_come_from`.
+- A peer that reads slowly holds at most 16 of a sender's messages, so
+  the sender's other channels and the quota it lends its programs keep
+  working, and a sender that floods an end shared with others leaves them
+  their room; only a sender out of its whole quota is pushed back everywhere:
+  `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
+  `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
+  `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:
@@ -88,6 +95,10 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A system call never copies through a page of device registers or the
+  framebuffer, so a driver cannot make the kernel touch device memory
+  through the physical window, nor stop it with registers past its end:
+  `xtask/src/scenarios.rs::checks_kernel_page_tables`.
 - A device cannot make the kernel write past its own registers: the MSI-X
   entry the kernel programs must lie on registers of the device that no
   memory, kernel register or other device holds or decodes, and a refused
@@ -112,6 +123,18 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
+- Once the DMA probe sees an IOMMU let a stray DMA through, no driven
+  device gets DMA outside test mode, and every page fault in AMD-Vi's event
+  log is found from any position:
+  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
+  `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
+- The image that ships never runs the DMA probe, and the probe drives only
+  registers claimed as a driver's, never memory or another device's
+  registers:
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
+  `xtask/src/scenarios.rs::runs_no_dma_probe`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
   `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
@@ -442,6 +465,17 @@ the shared check once instead of every scenario.
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
   `fuzz dns_answer`.
+- Any text typed as a shell line never panics the parser of the
+  [shell's grammar](shell.md#grammar), and a line that parses reads back the
+  same from the canonical form the parser writes:
+  `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
+  `fuzz shell_line`.
+- The filters never panic, whatever records a service or a program hands
+  them, keep only records they were given and write each on one line, with
+  its control characters escaped:
+  `libs/shell/src/records/tests.rs::sorting_records_of_mixed_kinds_never_panics`,
+  `libs/shell/src/records/tests.rs::a_record_is_written_on_one_line_without_control_characters`,
+  `fuzz shell_records`.
 
 ## Identity and sessions
 
@@ -495,6 +529,9 @@ the shared check once instead of every scenario.
   `libs/vault/src/account/tests.rs::a_restarted_service_still_makes_the_next_attempt_wait`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
+- A killed `users` is not restarted, so a crash cannot make it forget the
+  wrong disk secrets and owner proofs it counts in memory:
+  `kernel/src/lib.rs::a_killed_users_is_not_restarted_but_other_services_are`.
 - The TPM's lockout counts wrong disk secrets, and it is reached through
   salted, encrypted sessions:
   `libs/tpm/src/tests.rs::the_lockout_limits_match_the_specification_encoding`,

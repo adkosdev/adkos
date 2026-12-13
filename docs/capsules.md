@@ -36,6 +36,13 @@ capsule manifest:
   degraded or failing: connections to it wait until it is ready, and repeated
   failures restart it under the same policy. Native, WebAssembly and `vm`
   capsules answer it alike; a guest answers through its agent.
+- **Runtime**: `native` (the program image), `wasm` (a component built for
+  WASI, run in the capsule's own process by the project's signed WebAssembly
+  runtime, a package outside the base,
+  [roadmap](roadmap.md#stage-3-servers-and-virtual-machines)) or `vm` (a
+  guest image, for a capsule of kind `vm`). WebAssembly is a runtime of an
+  ordinary capsule, not a kind: the kernel knows nothing of it beyond mapping
+  code that a base service compiled and tagged, a right the profile grants.
 - **Kind**: `app`, `launcher`, `service`, `driver` or `vm`. The kind only
   limits what may be asked for (only a driver, or a `vm` for its guest, may
   need a device, and only a `vm` may create virtual machines, planned for

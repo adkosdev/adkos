@@ -1,7 +1,7 @@
 # Protocols and the wire format
 
 Every system protocol is described once, in an `.adl` file under `idl/`, and
-`cargo xtask idl` turns it into Rust in `libs/proto` on top of the runtime in
+`cargo xtask idl` turns it into Rust in `libs/protocols` on top of the runtime in
 `libs/wire`. This document is the normative description of the format: any
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
@@ -15,8 +15,9 @@ are served on it when their drivers come.
 ## Messages
 
 A message is a 16-byte header followed by a body, at most 4096 bytes in all.
-Handles travel beside the bytes, in the list of handles of the system call
-that sends the message, never inside them. Every integer is little-endian.
+Handles travel beside the bytes, never inside them. The format allows at most
+16 per message (`MAX_HANDLES`), enough for any call; the kernel carries one
+handle per message today. Every integer is little-endian.
 
 | Bytes  | Field                                                                 |
 |--------|-----------------------------------------------------------------------|
@@ -65,7 +66,7 @@ anything longer than its maximum. Decoding and encoding again gives back the
 same bytes, which the fuzzer checks.
 
 Every container has a maximum, and the generator refuses a message whose
-largest value would not fit in 4080 bytes, so a decoder never allocates on the
+largest value would not fit in 4080 bytes or could hold more than 16 handles, so a decoder never allocates on the
 peer's word. Larger data moves through lanes or shared memory.
 
 ## Levels
@@ -157,18 +158,18 @@ and column of the first one broken.
 
 ## Generated Rust
 
-For each protocol, `libs/proto/src/<name>.rs` has `PROTOCOL`, one constant per
+For each protocol, `libs/protocols/src/<name>.rs` has `PROTOCOL`, one constant per
 method ordinal, one type per declaration, a `<Method>Request`,
 `<Method>Response` and `<Event>Event` type per method, and the enums `Request`
 and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
-Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/proto/sample.adl` uses every feature and is compiled only for tests.
+Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 
-Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-proto` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-proto` and `adkos-user` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
+Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-protocols` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-protocols` and `adkos-user` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
 
 Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the

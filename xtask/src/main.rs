@@ -9,11 +9,15 @@ mod build;
 mod fat;
 mod guarantees;
 mod idl;
+mod markers;
+mod power_cuts;
 mod qemu;
 mod report;
 mod scenarios;
 mod size;
 mod slots;
+#[cfg(test)]
+mod workflows;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
@@ -30,6 +34,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
+       cargo xtask vet [--update]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -39,7 +44,7 @@ commands:
   scenarios  run the boot scenarios in QEMU, without the host unit tests
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
-  idl        generate libs/proto from the protocols in idl/; `idl --check`
+  idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
@@ -53,7 +58,9 @@ commands:
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
-             exemption in supply-chain/ (needs cargo-vet and the network)
+             exemption in supply-chain/ (needs cargo-vet, and the network
+             only for crates of Cargo.lock not downloaded yet);
+             vet --update fetches the other auditors' audits again
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -71,7 +78,8 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    idl --check, size, guarantees, lint, deny, unused, vet and host
+  ci-fast    conflict markers, idl --check, size, guarantees, power cuts, lint,
+             deny, unused, vet and host
              unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
@@ -107,7 +115,10 @@ fn execute(args: &[String]) -> Result {
         shard = Shard::parse(options)?;
     } else {
         let allowed = |arg: &str| {
-            arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
+            arg == "--release"
+                || arg == "--kasan"
+                || (command == Some("idl") && arg == "--check")
+                || (command == Some("vet") && arg == "--update")
         };
         let checks_its_own_options = matches!(command, Some("semver" | "report"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
@@ -131,7 +142,7 @@ fn execute(args: &[String]) -> Result {
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
-        Some("vet") => vet(),
+        Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -171,16 +182,20 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
+    markers::check(&build::workspace())?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    power_cuts::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
-    vet()?;
+    vet(false)?;
     host_tests()
 }
 
+/// Runs the host unit tests, and the kernel's again as built for the boot
+/// scenarios, so that what that build changes is tested too.
 fn host_tests() -> Result {
     let mut host = build::cargo();
     host.arg("test").args(
@@ -188,7 +203,16 @@ fn host_tests() -> Result {
             .iter()
             .flat_map(|package| ["--package", package]),
     );
-    run(&mut host)
+    run(&mut host)?;
+    let mut scenario_kernel = build::cargo();
+    scenario_kernel.args([
+        "test",
+        "--package",
+        "adkos-kernel",
+        "--features",
+        "scenarios",
+    ]);
+    run(&mut scenario_kernel)
 }
 
 fn test(profile: Profile) -> Result {
@@ -284,6 +308,15 @@ fn portable_packages() -> Vec<&'static str> {
         .collect()
 }
 
+/// The packages with features. Clippy reads them with every feature on and
+/// again with none, so code behind `cfg(not(feature = ...))` is read too.
+const FEATURED_PACKAGES: [&str; 4] = [
+    "adkos-core",
+    "adkos-kernel",
+    "adkos-protocols",
+    "adkos-wire",
+];
+
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
@@ -293,6 +326,15 @@ fn lint() -> Result {
     run(build::cargo()
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
+        .args(["--", "-D", "warnings"]))?;
+    let featured_host: Vec<&str> = FEATURED_PACKAGES
+        .iter()
+        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .flat_map(|package| ["--package", package])
+        .collect();
+    run(build::cargo()
+        .args(["clippy", "--all-targets"])
+        .args(&featured_host)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
     run(build::cargo()
@@ -305,6 +347,12 @@ fn lint() -> Result {
             .arg("clippy")
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
+        if FEATURED_PACKAGES.contains(&package) {
+            run(build::cargo()
+                .args(["clippy", "--all-features"])
+                .args(package_and_target)
+                .args(["--", "-D", "warnings"]))?;
+        }
         run(documentation().args(package_and_target))?;
     }
     run(&mut build::kasan_lint())
@@ -341,21 +389,67 @@ fn unused_dependencies() -> Result {
 }
 
 /// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
-/// The imports from other auditors are fetched again on every run and not
-/// kept in the repository, since they name the auditors' email addresses.
-fn vet() -> Result {
+/// The other auditors' audits are kept in `imports.lock`, so a check reads
+/// nothing from the network but the crates its `Cargo.lock` names; `update`
+/// fetches the audits again and drops the auditors' email addresses, which
+/// the repository does not keep.
+fn vet(update: bool) -> Result {
     for directory in ["", "fuzz", "loom"] {
         let directory = build::workspace().join(directory);
-        std::fs::write(directory.join("supply-chain/imports.lock"), "")?;
+        let imports = directory.join("supply-chain/imports.lock");
         let vet = |args: &[&str]| {
             run(build::cargo().current_dir(&directory).arg("vet").args(args)).map_err(|error| {
-                format!("{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet")
+                format!(
+                    "{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet;\n\
+                     if a crate needs an audit not imported yet: cargo xtask vet --update"
+                )
             })
         };
-        vet(&["regenerate", "imports"])?;
-        vet(&["--locked"])?;
+        if update {
+            std::fs::write(&imports, "")?;
+            vet(&["regenerate", "imports"])?;
+            std::fs::write(
+                &imports,
+                without_emails(&std::fs::read_to_string(&imports)?),
+            )?;
+        }
+        if std::fs::read_to_string(&imports)?.contains('@') {
+            return Err(format!(
+                "{} names an email address; run cargo xtask vet --update",
+                imports.display()
+            )
+            .into());
+        }
+        run(build::cargo()
+            .current_dir(&directory)
+            .args(["fetch", "--locked"]))?;
+        vet(&["--locked", "--frozen"])?;
     }
     Ok(())
+}
+
+/// Drops every email address in `text`, with the angle brackets and the
+/// space before it, keeping the names beside them.
+fn without_emails(text: &str) -> String {
+    let mut kept = text.to_owned();
+    for email in emails(text) {
+        kept = kept
+            .replace(&format!(" <{email}>"), "")
+            .replace(&format!("<{email}>"), "")
+            .replace(email, "");
+    }
+    kept
+}
+
+/// The words of `text` shaped like an email address: something, `@`, then a
+/// dotted host, with no `/`, so `@login` and `owner/repo@rev` are not.
+fn emails(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "\"'<>,[]()".contains(c))
+        .filter(|word| {
+            word.split_once('@').is_some_and(|(name, host)| {
+                !name.is_empty() && host.contains('.') && !word.contains('/')
+            })
+        })
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
@@ -437,7 +531,7 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-initrd",
     "adkos-iommu",
     "adkos-net",
-    "adkos-proto",
+    "adkos-protocols",
     "adkos-report",
     "adkos-ring",
     "adkos-serve",
@@ -641,7 +735,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 13] = [
+const FUZZ_TARGETS: [&str; 15] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -651,6 +745,8 @@ const FUZZ_TARGETS: [&str; 13] = [
     "serve_block",
     "serve_file",
     "serve_socket",
+    "shell_line",
+    "shell_records",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",
@@ -740,9 +836,12 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
         .collect())
 }
 
-/// Crates whose public API apps build against: the app library and the
-/// protocols generated from the IDL.
-const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-proto"];
+/// Crates whose public API apps build against, with their folders: the app
+/// library and the protocols generated from the IDL.
+const PUBLIC_API: [(&str, &str); 2] = [
+    ("adkos-user", "user"),
+    ("adkos-protocols", "libs/protocols"),
+];
 
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
@@ -760,15 +859,20 @@ fn semver(options: &[String]) -> Result {
         return Err(format!("no merge base of HEAD and {since}; fetch it first").into());
     }
     let base = String::from_utf8(base.stdout)?;
+    let base = base.trim();
     let mut check = build::cargo();
-    check.args([
-        "semver-checks",
-        "check-release",
-        "--baseline-rev",
-        base.trim(),
-    ]);
-    for package in PUBLIC_API {
-        check.args(["--package", package]);
+    check.args(["semver-checks", "check-release", "--baseline-rev", base]);
+    let mut compared = false;
+    for (package, folder) in PUBLIC_API {
+        if existed(base, package, folder)? {
+            check.args(["--package", package]);
+            compared = true;
+        } else {
+            println!("semver: {package} is new since {base}, nothing to compare");
+        }
+    }
+    if !compared {
+        return Ok(());
     }
     run(&mut check).map_err(|error| {
         format!(
@@ -778,7 +882,22 @@ fn semver(options: &[String]) -> Result {
     })
 }
 
-/// The property tests, with many more cases than the host tests run.
+/// Whether `package` already had its name in `folder` at `base`: a crate that
+/// is new, or was renamed, has no earlier API to break.
+fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
+    let manifest = Command::new("git")
+        .args(["show", &format!("{base}:{folder}/Cargo.toml")])
+        .output()?;
+    let named = format!("name = \"{package}\"");
+    Ok(manifest.status.success()
+        && String::from_utf8_lossy(&manifest.stdout)
+            .lines()
+            .any(|line| line.trim() == named))
+}
+
+/// The property tests, with many more cases than the host tests run, and
+/// the slot table's power cuts with every subset of up to eight cached
+/// writes at each cut.
 fn long_properties() -> Result {
     run(build::cargo()
         .args([
@@ -790,7 +909,16 @@ fn long_properties() -> Result {
             "adkos-vault",
             "props::",
         ])
-        .env("PROPTEST_CASES", "200000"))
+        .env("PROPTEST_CASES", "200000"))?;
+    run(build::cargo()
+        .args([
+            "test",
+            "--release",
+            "--package",
+            "adkos-gpt",
+            "power_cuts::",
+        ])
+        .env("POWER_CUT_MASKS", "256"))
 }
 
 /// Which files are mutated is set in `.cargo/mutants.toml`.
@@ -815,6 +943,122 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Each `cfg` the workspace declares in `check-cfg`, and the pass that reads
+    /// the code behind it. A new `cfg` needs a pass before it lands.
+    const CFG_PASSES: [(&str, &str); 3] = [
+        (
+            "kasan",
+            "clippy of the kernel under `--cfg kasan` (`build::kasan_lint`)",
+        ),
+        (
+            "chacha20_backend",
+            "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal targets; the host passes read it unset",
+        ),
+        (
+            "kani",
+            "`cargo xtask verify` compiles it; clippy cannot, as the `kani` crate exists only under Kani",
+        ),
+    ];
+
+    /// The text of the root `Cargo.toml`.
+    fn workspace_manifest() -> Result<String> {
+        Ok(std::fs::read_to_string(
+            build::workspace().join("Cargo.toml"),
+        )?)
+    }
+
+    #[test]
+    fn every_declared_cfg_has_a_lint_pass() -> Result {
+        let manifest = workspace_manifest()?;
+        let (_, declared) = manifest
+            .split_once("check-cfg = [")
+            .ok_or("no check-cfg list")?;
+        let (declared, _) = declared.split_once(']').ok_or("unclosed check-cfg")?;
+        let names: Vec<&str> = declared
+            .split("cfg(")
+            .skip(1)
+            .filter_map(|cfg| cfg.split([')', ',']).next())
+            .collect();
+        assert!(!names.is_empty());
+        for name in &names {
+            assert!(
+                CFG_PASSES.iter().any(|(cfg, _)| cfg == name),
+                "cfg({name}) has no lint pass in CFG_PASSES"
+            );
+        }
+        for (cfg, _) in CFG_PASSES {
+            assert!(
+                names.contains(&cfg),
+                "CFG_PASSES names cfg({cfg}), which is not declared"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a package manifest gives the package features: a
+    /// `[features]` table, dotted `features.` keys, or an optional
+    /// dependency, which is a feature of its own.
+    fn has_features(manifest: &str) -> bool {
+        manifest.lines().map(str::trim_start).any(|line| {
+            line.starts_with("[features]")
+                || line.starts_with("features.")
+                || line.replace(' ', "").contains("optional=true")
+        })
+    }
+
+    #[test]
+    fn features_are_found_however_the_manifest_writes_them() {
+        for manifest in [
+            "[package]\n[features]",
+            "[features]  # what the build may add\r\nx = []",
+            "[package]\nfeatures.x = []",
+            "[dependencies]\nlog = { version = \"1\", optional = true }",
+        ] {
+            assert!(has_features(manifest), "{manifest:?}");
+        }
+        assert!(!has_features(
+            "[package]\nname = \"x\"\n[dependencies]\nlog = \"1\""
+        ));
+    }
+
+    #[test]
+    fn every_package_with_features_is_linted_with_and_without_them() -> Result {
+        let manifest = workspace_manifest()?;
+        let (_, members) = manifest.split_once("members = [").ok_or("no members")?;
+        let (members, _) = members.split_once(']').ok_or("unclosed members")?;
+        let mut featured = Vec::new();
+        let members = members
+            .split(',')
+            .map(|member| member.trim().trim_matches('"'))
+            .filter(|member| !member.is_empty());
+        for member in members {
+            let crate_manifest =
+                std::fs::read_to_string(build::workspace().join(member).join("Cargo.toml"))?;
+            if has_features(&crate_manifest) {
+                let name = crate_manifest
+                    .lines()
+                    .find_map(|line| line.strip_prefix("name = "))
+                    .ok_or("no package name")?;
+                featured.push(name.trim_matches('"').to_owned());
+            }
+        }
+        featured.sort();
+        assert_eq!(featured, FEATURED_PACKAGES);
+        Ok(())
+    }
+
+    #[test]
+    fn imports_keep_auditor_names_but_not_their_emails() {
+        let imports = "who = \"Ann Lee <ann@example.org>\"\nwho = [\"Bo<b@x.y>\", \"c@d.e\"]\n\
+                       notes = \"a <b> c, see @login and owner/repo@v1.2\"\n";
+        let kept = without_emails(imports);
+        assert_eq!(
+            kept,
+            "who = \"Ann Lee\"\nwho = [\"Bo\", \"\"]\nnotes = \"a <b> c, see @login and owner/repo@v1.2\"\n"
+        );
+        assert_eq!(emails(&kept).next(), None);
     }
 
     #[test]

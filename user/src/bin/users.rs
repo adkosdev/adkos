@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_gpt::installed::Mode;
-use adkos_proto::account::Request;
+use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
 use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement};
 use adkos_user::tpm::{self, PATIENCE};
@@ -2879,6 +2879,13 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
         | Request::RenewRecovery(account::RenewRecoveryRequest { name, .. }) => name.0,
         _ => "",
     }
+}
+
+/// The machine secret a `recovery` record is wrapped with: none for an
+/// account that records its machine (see `bound_to`), so the code outlives a
+/// TPM change, and `machine` for an older account that does not.
+fn recovery_tie(bound: Option<bool>, machine: &[u8]) -> &[u8] {
+    if bound.is_some() { &[] } else { machine }
 }
 
 /// The code the shell gets for a failure; the detailed reason stays here.

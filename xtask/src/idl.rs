@@ -1,4 +1,4 @@
-//! `cargo xtask idl`: generates `libs/proto` from the `.adl` files in `idl/`,
+//! `cargo xtask idl`: generates `libs/protocols` from the `.adl` files in `idl/`,
 //! and `--check` fails when the generated code is not up to date.
 
 mod check;
@@ -20,6 +20,8 @@ use parse::Position;
 const CONTROL: u32 = 0xFFFF_0000;
 /// The largest body (`adkos_wire::MAX_BODY`).
 const MAX_BODY: u64 = 4096 - 16;
+/// The most handles a message carries (`adkos_wire::MAX_HANDLES`).
+const MAX_HANDLES: u64 = 16;
 /// Protocol identifiers from here up are only for tests, never registered.
 const TEST_IDS: u32 = 0xF000_0000;
 
@@ -119,13 +121,16 @@ fn sources(dir: &Path) -> crate::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Every file `libs/proto/src` should have, with its contents.
+/// Every file `libs/protocols/src` should have, with its contents.
 fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     let registered = registry(&fs::read_to_string(root.join("idl/registry"))?)?;
-    let out = root.join("libs/proto/src");
+    let out = root.join("libs/protocols/src");
     let mut files = Vec::new();
     let mut modules = String::new();
-    let inputs = [(root.join("idl"), false), (root.join("libs/proto"), true)];
+    let inputs = [
+        (root.join("idl"), false),
+        (root.join("libs/protocols"), true),
+    ];
     for (dir, testing) in inputs {
         for path in sources(&dir)? {
             let file = path.strip_prefix(root)?.display().to_string();
@@ -150,7 +155,7 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     Ok(files)
 }
 
-/// Writes `libs/proto/src`, or with `check` only compares it.
+/// Writes `libs/protocols/src`, or with `check` only compares it.
 pub fn run(root: &Path, check: bool) -> crate::Result {
     let files = expected(root)?;
     let mut stale = Vec::new();
@@ -162,7 +167,7 @@ pub fn run(root: &Path, check: bool) -> crate::Result {
             }
         }
     }
-    for entry in fs::read_dir(root.join("libs/proto/src"))? {
+    for entry in fs::read_dir(root.join("libs/protocols/src"))? {
         let path = entry?.path();
         let generated = fs::read_to_string(&path).is_ok_and(|text| text.starts_with(MARK));
         if generated && !files.iter().any(|(file, _)| *file == path) {
