@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -64,7 +64,7 @@ fn is_test_file(path: &Path) -> bool {
 
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
-fn code_lines(source: &str) -> usize {
+pub(crate) fn code_lines(source: &str) -> usize {
     let mut lines = source.lines().map(str::trim).peekable();
     let mut count = 0;
     while let Some(line) = lines.next() {
