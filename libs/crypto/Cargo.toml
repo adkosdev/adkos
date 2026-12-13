@@ -12,6 +12,7 @@ libcrux-blake2.workspace = true
 libcrux-hmac.workspace = true
 libcrux-p256.workspace = true
 libcrux-secrets.workspace = true
+subtle.workspace = true
 
 [lints]
 workspace = true

@@ -62,11 +62,16 @@ mod tests {
         assert_eq!(UNIT.redirection(version, 48), None);
     }
 
+    /// The interrupts past the unit's base that the test below asks for:
+    /// more than any count the version register can report. Miri gets fewer,
+    /// as it runs them some thousand times slower.
+    const OFFSETS: u32 = if cfg!(miri) { 0x1ff } else { 0xffff };
+
     #[test]
     fn no_reported_count_reaches_past_the_select_register() {
         for last in 0..=0xff_u32 {
             let version = last << 16 | 0xff00_ffff;
-            let served = (0..=u32::from(u16::MAX))
+            let served = (0..=OFFSETS)
                 .filter_map(|offset| UNIT.redirection(version, UNIT.base.saturating_add(offset)));
             let mut count = 0;
             for register in served {
