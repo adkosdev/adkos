@@ -12,7 +12,7 @@ use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use adkos_crypto::blake2b;
+use adkos_crypto::{blake2b, same_bytes};
 
 use super::{BLOCK, Device, Error, Fs, Result, superblock};
 
@@ -112,7 +112,7 @@ impl Seal {
     /// Whether `first` is a superblock of this volume under this key.
     pub(crate) fn genuine(&self, first: &[u8; BLOCK]) -> bool {
         first[superblock::MAGIC] == SEALED_MAGIC
-            && first[superblock::SEAL..] == self.super_tag(first)
+            && same_bytes(&first[superblock::SEAL..], &self.super_tag(first))
     }
 
     pub(crate) fn generation(first: &[u8; BLOCK]) -> u64 {
@@ -203,7 +203,7 @@ impl<D: Device> Fs<D> {
         if expected == ZERO {
             *data = [0; BLOCK];
             Ok(())
-        } else if seal.tag(block, data) == expected {
+        } else if same_bytes(&seal.tag(block, data), &expected) {
             Ok(())
         } else {
             Err(Error::Corrupt)
@@ -233,7 +233,7 @@ impl<D: Device> Fs<D> {
             self.raw_get(at, &mut data)?;
         }
         let seal = self.seal.as_mut().ok_or(Error::Corrupt)?;
-        if seal.tag(at, &data) != expected {
+        if !same_bytes(&seal.tag(at, &data), &expected) {
             return Err(Error::Corrupt);
         }
         seal.remember(at, &data);
