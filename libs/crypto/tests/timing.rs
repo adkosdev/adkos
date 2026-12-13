@@ -107,11 +107,9 @@ fn t_over<const N: usize>(
 /// Fails when the operation's times differ between the classes. Interrupts and frequency changes on
 /// a shared runner can push one measurement past the limit, so a measurement past it is repeated
 /// with other random inputs, and only a difference that shows in both fails: a real leak does.
-/// `measure` takes the measurement's number as its seed; checks with a scattered fixed key also
-/// draw that key from it, because on some AMD runners one key value ran faster than random keys on
-/// both measurements of a job while the same code under other keys, and the same key on other
-/// runners of the same model, did not (docs/debt.md). A branch or table lookup on the key shows
-/// under both keys.
+/// `measure` takes the measurement's number as its seed. Checks with a scattered fixed key draw it
+/// from the seed too, so a gap tied to one key value on one CPU is not confirmed, while a branch on
+/// the key shows under both keys (docs/debt.md).
 fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
     let t = measure(1);
     println!("{name}: t = {t:.2}");
