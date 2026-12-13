@@ -411,8 +411,9 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn, then maps a borrowed page there, reserves it and
-/// releases it. The entry must stay until the last page is gone, the user
+/// and unmaps them in turn, then maps a borrowed page there, copies into it,
+/// maps it uncached as a device page that a copy must refuse, then reserves
+/// and releases it. The entry must stay until the last page is gone, the user
 /// root must match the root below the kernel half throughout, and every frame
 /// must come back.
 pub fn check_page_tables() -> bool {
@@ -437,6 +438,18 @@ pub fn check_page_tables() -> bool {
     let borrowed = crate::allocate_frame();
     let shared = borrowed.is_some_and(|frame| {
         space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_physical(
+                TOP,
+                frame,
+                PAGE,
+                (false, Caching::Uncached),
+                crate::allocate_frame,
+            )
+            && !space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_shared(TOP, &[frame], true, crate::allocate_frame)
             && space.reserve_shared(TOP, 1)
             && space.top_entries() == Some(1)
             && space.release_shared(TOP, 1, crate::free_frame)

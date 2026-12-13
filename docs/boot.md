@@ -1046,6 +1046,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
@@ -1987,7 +1992,9 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
+`new-recovery` (a new recovery key, proved by the password, replacing the old one)
+and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
