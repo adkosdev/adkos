@@ -20,7 +20,7 @@ const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsa
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
 
 pub fn check(workspace: &Path) -> Result {
-    let (mut kernel, mut allowed) = (0, 0);
+    let (mut kernel, mut allowed) = (0, 0_usize);
     let mut problems = Vec::new();
     for crate_path in KERNEL_CRATES {
         for file in rust_files(&workspace.join(crate_path))? {
@@ -33,7 +33,7 @@ pub fn check(workspace: &Path) -> Result {
             kernel += lines;
             match written_limit(&source) {
                 Ok(limit) => {
-                    allowed += limit;
+                    allowed = allowed.saturating_add(limit);
                     if lines > limit {
                         problems.push(format!(
                             "{}: {lines} code lines, over its `{SIZE} at most {limit} code lines`",
