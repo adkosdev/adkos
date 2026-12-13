@@ -39,6 +39,7 @@ exceptions = [
     { crate = "libcrux-intrinsics", allow = ["Apache-2.0"] },
     { crate = "libcrux-macros", allow = ["Apache-2.0"] },
     { crate = "libcrux-ml-dsa", allow = ["Apache-2.0"] },
+    { crate = "libcrux-p256", allow = ["Apache-2.0"] },
     { crate = "libcrux-platform", allow = ["Apache-2.0"] },
     { crate = "libcrux-secrets", allow = ["Apache-2.0"] },
     { crate = "libcrux-sha2", allow = ["Apache-2.0"] },
