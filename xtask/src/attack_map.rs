@@ -95,7 +95,7 @@ const VAULT: Answer = Attacked(&["fuzz vault_header"]);
 
 /// One answer for each production source file, sorted by path.
 #[rustfmt::skip]
-const FILES: [(&str, Answer); 191] = [
+const FILES: &[(&str, Answer)] = &[
     ("boot/src/arena.rs", NoOutsideInput("a bump allocator over memory the loader owns")),
     ("boot/src/enrol.rs", SECURE_BOOT),
     ("boot/src/handoff.rs", RELEASE),
@@ -232,6 +232,7 @@ const FILES: [(&str, Answer); 191] = [
     ("libs/serve/src/socket.rs", Attacked(&["fuzz serve_socket"])),
     ("libs/shell/src/grammar.rs", Attacked(&["fuzz shell_line"])),
     ("libs/shell/src/lib.rs", SERVICE),
+    ("libs/shell/src/records.rs", Attacked(&["fuzz shell_records"])),
     ("libs/shell/src/units.rs", Attacked(&["fuzz shell_line"])),
     ("libs/sign/src/ed25519.rs", MUTANTS_LATER),
     ("libs/sign/src/lib.rs", MUTANTS_LATER),
@@ -292,7 +293,7 @@ const FILES: [(&str, Answer); 191] = [
 /// One answer for each format in `docs/naming.md`: a fuzz target that reads
 /// it, why the system never reads it, or the row that will fuzz it.
 #[rustfmt::skip]
-const FORMATS: [(&str, Answer); 13] = [
+const FORMATS: &[(&str, Answer)] = &[
     ("adkfs", Attacked(&["fuzz fs_image"])),
     ("GPT", FIRMWARE_TABLES),
     ("adkos-crypt4", VAULT),
@@ -439,7 +440,7 @@ pub fn check(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
     let exists =
         |path: &str, attack: &str| attack_exists(workspace, &tree.mutant_globs, path, attack);
-    let problems = problems(&tree, &FILES, &FORMATS, &STARTING_PENDING, &exists);
+    let problems = problems(&tree, FILES, FORMATS, &STARTING_PENDING, &exists);
     if problems.is_empty() {
         Ok(())
     } else {
@@ -461,7 +462,7 @@ pub fn report(workspace: &Path) -> Result {
     let (mut attacked, mut closed, mut pending) = (0, 0, 0);
     for (path, source) in &tree.sources {
         let lines = size::code_lines(source);
-        match answer_for(&FILES, path) {
+        match answer_for(FILES, path) {
             Some(Attacked(_)) => attacked += lines,
             Some(NoOutsideInput(_)) => closed += lines,
             Some(Pending(..)) | None => pending += lines,
