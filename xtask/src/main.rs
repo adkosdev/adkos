@@ -60,7 +60,8 @@ commands:
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   vet        fail if an external crate has no audit, trusted publisher or
-             exemption in supply-chain/ (needs cargo-vet, not the network);
+             exemption in supply-chain/ (needs cargo-vet, and the network
+             only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
@@ -402,9 +403,10 @@ fn unused_dependencies() -> Result {
 }
 
 /// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
-/// The other auditors' audits are kept in `imports.lock`, so a check needs no
-/// network; `update` fetches them again and drops the auditors' email
-/// addresses, which the repository does not keep.
+/// The other auditors' audits are kept in `imports.lock`, so a check reads
+/// nothing from the network but the crates its `Cargo.lock` names; `update`
+/// fetches the audits again and drops the auditors' email addresses, which
+/// the repository does not keep.
 fn vet(update: bool) -> Result {
     for directory in ["", "fuzz", "loom"] {
         let directory = build::workspace().join(directory);
@@ -432,6 +434,9 @@ fn vet(update: bool) -> Result {
             )
             .into());
         }
+        run(build::cargo()
+            .current_dir(&directory)
+            .args(["fetch", "--locked"]))?;
         vet(&["--locked", "--frozen"])?;
     }
     Ok(())
@@ -744,7 +749,7 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 14] = [
+const FUZZ_TARGETS: [&str; 15] = [
     "dns_answer",
     "fs_image",
     "net_frames",
@@ -755,6 +760,7 @@ const FUZZ_TARGETS: [&str; 14] = [
     "serve_file",
     "serve_socket",
     "shell_line",
+    "shell_records",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",

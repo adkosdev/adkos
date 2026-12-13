@@ -1046,6 +1046,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it

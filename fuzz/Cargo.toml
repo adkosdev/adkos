@@ -127,3 +127,10 @@ path = "fuzz_targets/shell_line.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "shell_records"
+path = "fuzz_targets/shell_records.rs"
+test = false
+doc = false
+bench = false
