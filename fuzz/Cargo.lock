@@ -38,6 +38,7 @@ dependencies = [
  "adkos-protocols",
  "adkos-ring",
  "adkos-serve",
+ "adkos-shell",
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
@@ -103,6 +104,10 @@ dependencies = [
  "adkos-protocols",
  "adkos-wire",
 ]
+
+[[package]]
+name = "adkos-shell"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-sign"
