@@ -39,6 +39,7 @@ dependencies = [
  "adkos-net",
  "adkos-protocols",
  "adkos-ring",
+ "adkos-secure-boot",
  "adkos-serve",
  "adkos-shell",
  "adkos-tpm",
@@ -95,6 +96,14 @@ version = "0.1.0"
 [[package]]
 name = "adkos-ring"
 version = "0.1.0"
+
+[[package]]
+name = "adkos-secure-boot"
+version = "0.1.0"
+dependencies = [
+ "adkos-bootinfo",
+ "adkos-crypto",
+]
 
 [[package]]
 name = "adkos-serve"

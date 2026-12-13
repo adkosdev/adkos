@@ -1438,12 +1438,18 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
 }
 
 /// Runs the DMA probe on `pci`'s registers at `base` before any driver gets
-/// DMA, and says whether the IOMMU may be trusted: not once a stray DMA was
-/// not seen blocked.
+/// DMA, and says whether the IOMMU may be trusted: only once the probe saw a
+/// stray DMA blocked. A probe that could not run with an IOMMU present proves
+/// nothing, so it fails closed like a stray DMA let through; without an IOMMU
+/// there is nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
         let _ = writeln!(platform, "adkos: iommu probe unavailable");
-        return true;
+        if !platform.iommu().0 {
+            return true;
+        }
+        platform.distrust_iommu();
+        return false;
     };
     if !blocked {
         platform.distrust_iommu();
@@ -3405,7 +3411,7 @@ mod tests {
     }
 
     #[test]
-    fn only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through() {
+    fn only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run() {
         let pci = |device, id, class| process::Pci {
             bus: 0,
             device,
@@ -3419,7 +3425,9 @@ mod tests {
         let command = 0x8000_2004;
         let hardware = [(1, process::Object::Console, disk)];
         for (probed, rules, allowed) in [
-            (None, DmaRules::Strict, true),
+            (None, DmaRules::Strict, false),
+            (None, DmaRules::WithoutIommu, false),
+            (None, DmaRules::Relaxed, true),
             (Some((true, true)), DmaRules::Strict, true),
             (Some((true, false)), DmaRules::Strict, false),
             (Some((false, false)), DmaRules::Strict, false),
@@ -3440,15 +3448,50 @@ mod tests {
                 Some((&probe, PROBE_REGISTERS)),
                 false,
             );
-            let distrusted = probed.is_some_and(|(_, blocked)| !blocked);
+            let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(isolated, usize::from(!distrusted));
             assert_eq!(
                 platform.console.contains("dma refused for 00:04.0"),
                 !allowed
             );
-            assert_eq!(platform.console.contains("blocked=no"), distrusted);
+            assert_eq!(
+                platform.console.contains("blocked=no"),
+                probed.is_some() && distrusted
+            );
+            assert_eq!(
+                platform.console.contains("probe unavailable"),
+                probed.is_none()
+            );
         }
+    }
+
+    #[test]
+    fn a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working() {
+        let disk = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let probe = dma_probe_at(5);
+        let command = 0x8000_2004;
+        let mut platform = FakePlatform {
+            dma: DmaRules::WithoutIommu,
+            ..FakePlatform::new()
+        };
+        platform.config.insert(command, 0x0010_0002);
+        protect(
+            &mut platform,
+            &mut pci::Claims::new(&[], Vec::new()),
+            &[(1, process::Object::Console, disk)],
+            Some((&probe, PROBE_REGISTERS)),
+            false,
+        );
+        assert!(platform.config[&command] & 4 != 0);
+        assert!(platform.dma == DmaRules::WithoutIommu);
     }
 
     #[test]

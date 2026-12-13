@@ -36,6 +36,13 @@ one is not used, and the part stays in our code.
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
    reason stated in the pull request that brings it. The first crate in an
    image also updates the supply chain row of [Known debt](debt.md#known-debt).
+   A normal dependency stays on its latest stable release: the weekly `dependencies` workflow
+   (`cargo xtask outdated`) fails once a newer one has been out for more than
+   30 days. A crate kept below a version on purpose is listed in
+   `supply-chain/held-back.txt` with the day the decision is reviewed: until
+   then the held releases do not count, and from that day the check fails
+   until the hold is renewed or removed, as it does for a hold that no
+   longer keeps anything back.
 
 Each crate sits behind the module of ours that used to hold the code, so the rest of the
 base does not change when a crate is switched, and one that later loses its
