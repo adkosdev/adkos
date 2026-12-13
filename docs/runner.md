@@ -11,10 +11,16 @@ those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
+The setup mounts `target/scenarios`, where the scenarios keep their machines'
+disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+for a new TPM's first answer; on a runner whose disk is slow to sync that
+fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
+to a disk time out.
+
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -27,10 +33,12 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios, and none when the
-pull request changes only Markdown files (`*.md`); lint and host tests are
-`ci-fast`'s. The scenarios under KASAN, coverage, Miri, Loom, timing, fuzzing
-and Kani run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
+On pull requests, `ci-full` runs only the boot scenarios and the short fuzz,
+and neither when the pull request changes only Markdown files (`*.md`); lint
+and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
+change that breaks one shows on its pull request; there it starts from an
+empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
+run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 25 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
@@ -80,8 +88,17 @@ request could run its own code on that machine.
 - **Settings → Actions → General** requires approval before running workflows
   from outside collaborators and from pull requests from forks.
 - The workflows only read the repository (`permissions: contents: read`), keep
-  no credentials in the checkout and use no secrets.
-- `contribution-gate` is the one exception: it may comment on and close pull
+  no credentials in the checkout and use no secrets. `ci-fast` may also read
+  issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
+  if a workflow names `secrets` in any form, sets no top-level permissions,
+  writes `permissions` in a form it cannot read, or asks for a permission not
+  listed there with its reason.
+- `sources` may write releases: on each change of a lock file in `main` it
+  uploads every crates.io package that a lock file of `main` has named and
+  that is not kept yet, as the `.crate` checked against the lock's SHA-256,
+  to the `sources-*` releases (see [dependencies](dependencies.md#sources-archive)).
+  It only downloads; no crate's code runs there.
+- `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
   It does not use `pull_request_target`, which GitHub blocks by default in
