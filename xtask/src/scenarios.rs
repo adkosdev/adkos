@@ -35,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 41] = [
+const SCENARIOS: [(&str, Check); 43] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -1515,7 +1515,7 @@ fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
 /// Without an IOMMU test mode still gives the `NVMe` controller DMA, so
 /// `nvme` never even resets it, and says the proof was not made.
 fn sends_no_stray_nvme_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
-    let machine = Machine::new(esp.to_path_buf()).iommu(None).nvme();
+    let machine = Machine::new(esp.to_path_buf()).iommu(None);
     nvme_in_test_mode(machine, "blocked-dma=untested", |session| {
         session.reject("dma=attack:")
     })
