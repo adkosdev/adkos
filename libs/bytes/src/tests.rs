@@ -63,3 +63,13 @@ fn a_field_at_its_largest_value_reads_whole() {
     assert_eq!(most.u32_be(4), Some(u32::MAX));
     assert_eq!(most.u64_le(0), Some(u64::MAX));
 }
+
+#[test]
+fn the_length_counts_every_byte_and_only_no_bytes_is_empty() {
+    assert_eq!(Fields::new(&BYTES).len(), 9);
+    assert!(!Fields::new(&BYTES).is_empty());
+    assert_eq!(Fields::new(&[]).len(), 0);
+    assert!(Fields::new(&[]).is_empty());
+    assert_eq!(Fields::new(&BYTES[..1]).len(), 1);
+    assert!(!Fields::new(&BYTES[..1]).is_empty());
+}
