@@ -8,7 +8,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{CONFIG_BYTES, Error, Image, Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
@@ -232,6 +232,15 @@ impl UserAccess for Access<'_> {
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
         crate::iommu::blocked_dma(&device)
+    }
+
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES] {
+        let source = crate::iommu::source(&device);
+        let mut bytes = [0; CONFIG_BYTES];
+        for (offset, dword) in (0..).step_by(4).zip(bytes.as_chunks_mut::<4>().0) {
+            *dword = crate::pci::read(source, offset).to_le_bytes();
+        }
+        bytes
     }
 }
 

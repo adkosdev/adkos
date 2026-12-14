@@ -1,9 +1,9 @@
 //! A hostile PCI configuration space: any number of functions, each dword with
 //! any value and any writable bits, as a PCIe or Thunderbolt device chooses.
-//! The kernel scans it, sizes every BAR, walks the MSI and MSI-X capabilities
-//! and checks every range against the bridges above. It must not panic, must
-//! end, must only write to the function it works on, and must only hand out
-//! ranges and capability offsets that fit.
+//! The kernel scans it, sizes every BAR, walks the MSI, MSI-X and virtio
+//! capabilities and checks every range against the bridges above. It must not
+//! panic, must end, must only write to the function it works on, and must only
+//! hand out ranges, BARs and capability offsets that fit.
 //!
 //! Each 12-byte record sets one dword: bus, device, function, offset, then the
 //! value and the mask of bits a write changes, both little-endian. A function
@@ -108,10 +108,8 @@ fn fits(at: u8, size: u16) -> bool {
 
 fn check_function(config: &mut HostileConfig, pci: &Pci) {
     let mut found = config.on(Some(pci), |config| pci::ranges(config, pci));
-    if let Some((base, count)) = config.on(Some(pci), |config| pci::size_io(config, pci)) {
-        assert!(base >= 0x1000 && count.is_power_of_two());
-        assert!(u32::from(base) + u32::from(count) <= 0x1_0000);
-        found.push((Space::Io, base.into(), count.into()));
+    if let Some((bar, _, _)) = config.on(Some(pci), |config| pci::virtio_common(config, pci)) {
+        assert!((FIRST_BAR..=LAST_BAR).contains(&bar) && bar % 4 == 0);
     }
     for bar in (FIRST_BAR..=LAST_BAR).step_by(4) {
         if let Some((base, size)) =

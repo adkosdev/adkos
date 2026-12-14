@@ -1,52 +1,252 @@
-//! The legacy virtio PCI transport over I/O ports: feature negotiation,
-//! device status and split virtqueues.
+//! The modern virtio PCI transport (Virtio 1.2, 4.1): the device's
+//! structures that the capabilities of its configuration space locate in its
+//! registers, feature negotiation, device status and split virtqueues. A
+//! device driven through it offers `VIRTIO_F_ACCESS_PLATFORM`, so that a
+//! hypervisor sends its DMA through the IOMMU, or the kernel gives it none
+//! outside test mode.
 //!
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
-use super::{Dma, Error, barrier, port_read, port_write};
+use super::{Dma, Error, Registers, barrier, clock, deadline, read_record, yield_now};
 
 pub const NEXT: u16 = 1;
 pub const DEVICE_WRITES: u16 = 2;
-const HOST_FEATURES: u64 = 0x00;
-const GUEST_FEATURES: u64 = 0x04;
-const QUEUE_ADDRESS: u64 = 0x08;
-const QUEUE_SIZE: u64 = 0x0c;
-const QUEUE_SELECT: u64 = 0x0e;
-const QUEUE_NOTIFY: u64 = 0x10;
-const STATUS: u64 = 0x12;
-const QUEUE_VECTOR: u64 = 0x16;
-const ACKNOWLEDGE: u32 = 1;
-const DRIVER: u32 = 2;
-const DRIVER_OK: u32 = 4;
 const PAGE: usize = 4096;
+/// The entries a queue holds at most, so that its ring takes a few pages
+/// whatever size the device offers.
+const MOST_ENTRIES: u16 = 256;
+/// How long a reset may take before the device counts as stuck.
+const RESET_LIMIT: u64 = 1000;
 
-pub fn begin(device: u64, wanted: u32) -> Result<u32, Error> {
-    reset(device)?;
-    port_write(device, STATUS, ACKNOWLEDGE, 1)?;
-    port_write(device, STATUS, ACKNOWLEDGE | DRIVER, 1)?;
-    let features = port_read(device, HOST_FEATURES, 4)? & wanted;
-    port_write(device, GUEST_FEATURES, features, 4)?;
-    Ok(features)
+const CONFIG_BYTES: usize = 256;
+const STATUS_REGISTER: usize = 0x06;
+const HAS_CAPABILITIES: u8 = 1 << 4;
+const CAPABILITY_POINTER: usize = 0x34;
+const VENDOR_SPECIFIC: u8 = 0x09;
+const MAX_CAPABILITIES: usize = 48;
+const COMMON: u8 = 1;
+const NOTIFY: u8 = 2;
+const DEVICE: u8 = 4;
+/// A notify capability carries its multiplier after the common 16 bytes.
+const NOTIFY_CAPABILITY: u8 = 20;
+
+const DEVICE_FEATURE_SELECT: usize = 0x00;
+const DEVICE_FEATURE: usize = 0x04;
+const DRIVER_FEATURE_SELECT: usize = 0x08;
+const DRIVER_FEATURE: usize = 0x0c;
+const STATUS: usize = 0x14;
+const GENERATION: usize = 0x15;
+const QUEUE_SELECT: usize = 0x16;
+const QUEUE_SIZE: usize = 0x18;
+const QUEUE_VECTOR: usize = 0x1a;
+const QUEUE_ENABLE: usize = 0x1c;
+const QUEUE_NOTIFY_OFF: usize = 0x1e;
+const QUEUE_DESCRIPTORS: usize = 0x20;
+const QUEUE_DRIVER: usize = 0x28;
+const QUEUE_DEVICE: usize = 0x30;
+const COMMON_SIZE: usize = 0x38;
+
+const ACKNOWLEDGE: u8 = 1;
+const DRIVER: u8 = 2;
+const DRIVER_OK: u8 = 4;
+const FEATURES_OK: u8 = 8;
+/// `VIRTIO_F_VERSION_1` and `VIRTIO_F_ACCESS_PLATFORM`, feature bits 32 and
+/// 33, in the second feature word.
+const VERSION_1: u32 = 1;
+const ACCESS_PLATFORM: u32 = 1 << 1;
+
+/// Where one of the device's structures lies: its BAR, and its offset and
+/// length there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub bar: u8,
+    pub offset: usize,
+    pub len: usize,
 }
 
-#[must_use]
-pub const fn config(interrupts: bool) -> u64 {
-    if interrupts { 0x18 } else { 0x14 }
+/// The structures a device's configuration space locates: the common
+/// configuration, the notification area with its multiplier, and the
+/// device-specific configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub common: Region,
+    pub notify: (Region, u32),
+    pub device: Region,
 }
 
-pub fn ready(device: u64) -> Result<u64, Error> {
-    port_write(device, STATUS, ACKNOWLEDGE | DRIVER | DRIVER_OK, 1)
+impl Layout {
+    /// Reads the layout from the first 256 bytes of a configuration space,
+    /// which the device chose: each structure must be listed, lie in the
+    /// BAR of the common configuration and inside its `registers` bytes.
+    #[must_use]
+    pub fn find(config: &[u8; CONFIG_BYTES], registers: usize) -> Option<Self> {
+        let common = capability(config, COMMON)?;
+        let notify = capability(config, NOTIFY)?;
+        let device = capability(config, DEVICE)?;
+        let multiplier = (config.get(notify.0.saturating_add(2)).copied()? >= NOTIFY_CAPABILITY)
+            .then(|| dword(config, notify.0.saturating_add(16)))
+            .flatten()?;
+        let fits = |region: Region| {
+            region.bar == common.1.bar
+                && region
+                    .offset
+                    .checked_add(region.len)
+                    .is_some_and(|end| end <= registers)
+        };
+        (common.1.len >= COMMON_SIZE && [common.1, notify.1, device.1].into_iter().all(fits))
+            .then_some(Self {
+                common: common.1,
+                notify: (notify.1, multiplier),
+                device: device.1,
+            })
+    }
 }
 
-pub fn reset(device: u64) -> Result<u64, Error> {
-    port_write(device, STATUS, 0, 1)
+/// The first virtio capability of `kind` and its offset in `config`.
+fn capability(config: &[u8; CONFIG_BYTES], kind: u8) -> Option<(usize, Region)> {
+    if config[STATUS_REGISTER] & HAS_CAPABILITIES == 0 {
+        return None;
+    }
+    let mut at = usize::from(config[CAPABILITY_POINTER] & 0xfc);
+    for _ in 0..MAX_CAPABILITIES {
+        let header = config.get(at..at.checked_add(16)?).filter(|_| at >= 0x40)?;
+        if header.first() == Some(&VENDOR_SPECIFIC) && header.get(3) == Some(&kind) {
+            let region = Region {
+                bar: *header.get(4)?,
+                offset: usize::try_from(dword(header, 8)?).ok()?,
+                len: usize::try_from(dword(header, 12)?).ok()?,
+            };
+            return Some((at, region));
+        }
+        at = usize::from(header.get(1)? & 0xfc);
+    }
+    None
+}
+
+fn dword(config: &[u8], at: usize) -> Option<u32> {
+    let bytes = config.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// A virtio device: its mapped registers and where its structures lie in
+/// them.
+#[derive(Debug)]
+pub struct Device {
+    registers: Registers,
+    layout: Layout,
+}
+
+impl Device {
+    /// Maps the device's `registers` and finds its structures through the
+    /// configuration space read with the `config` record.
+    pub fn open(registers: u64, config: u64) -> Result<Self, Error> {
+        let mut space = [0; CONFIG_BYTES];
+        if read_record(config, 0, &mut space)? != CONFIG_BYTES {
+            return Err(Error::NotFound);
+        }
+        let registers = Registers::map(registers)?;
+        let layout = Layout::find(&space, registers.bytes()).ok_or(Error::NotFound)?;
+        Ok(Self { registers, layout })
+    }
+
+    /// Resets the device, then accepts the features it offers out of
+    /// `wanted` (the first 32), with `VIRTIO_F_VERSION_1`, which it must
+    /// offer, and `VIRTIO_F_ACCESS_PLATFORM` where it does. Returns the
+    /// features of `wanted` accepted.
+    pub fn begin(&mut self, wanted: u32) -> Result<u32, Error> {
+        self.reset()?;
+        self.set_status(ACKNOWLEDGE);
+        self.set_status(ACKNOWLEDGE | DRIVER);
+        let offered = [0, 1].map(|word| {
+            self.write_common(DEVICE_FEATURE_SELECT, word);
+            self.registers.read(self.common(DEVICE_FEATURE))
+        });
+        if offered[1] & VERSION_1 == 0 {
+            return Err(Error::NotFound);
+        }
+        let accepted = [
+            offered[0] & wanted,
+            offered[1] & (VERSION_1 | ACCESS_PLATFORM),
+        ];
+        for (word, features) in (0..).zip(accepted) {
+            self.write_common(DRIVER_FEATURE_SELECT, word);
+            self.write_common(DRIVER_FEATURE, features);
+        }
+        self.set_status(ACKNOWLEDGE | DRIVER | FEATURES_OK);
+        if self.status() & FEATURES_OK == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(accepted[0])
+    }
+
+    pub fn ready(&mut self) {
+        self.set_status(ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
+    }
+
+    /// Resets the device and waits until it says it has, so that it no
+    /// longer touches the memory it was given.
+    pub fn reset(&mut self) -> Result<(), Error> {
+        self.set_status(0);
+        let limit = deadline(RESET_LIMIT);
+        while self.status() != 0 {
+            if clock() >= limit {
+                return Err(Error::TimedOut);
+            }
+            yield_now();
+        }
+        Ok(())
+    }
+
+    /// A byte of the device-specific configuration.
+    pub fn config_byte(&self, offset: usize) -> Result<u8, Error> {
+        let at = self.config(offset, 1)?;
+        Ok(self.registers.read_byte(at))
+    }
+
+    /// A 64-bit field of the device-specific configuration, read as two
+    /// dwords until the device's configuration generation holds still.
+    pub fn config_wide(&self, offset: usize) -> Result<u64, Error> {
+        let at = self.config(offset, 8)?;
+        for _ in 0..3 {
+            let before = self.registers.read_byte(self.common(GENERATION));
+            let low = self.registers.read(at);
+            let high = self.registers.read(at.saturating_add(4));
+            if self.registers.read_byte(self.common(GENERATION)) == before {
+                return Ok(u64::from(high) << 32 | u64::from(low));
+            }
+        }
+        Err(Error::WouldBlock)
+    }
+
+    fn config(&self, offset: usize, len: usize) -> Result<usize, Error> {
+        let device = self.layout.device;
+        (offset.saturating_add(len) <= device.len)
+            .then(|| device.offset.saturating_add(offset))
+            .ok_or(Error::BadAddress)
+    }
+
+    const fn common(&self, offset: usize) -> usize {
+        self.layout.common.offset.saturating_add(offset)
+    }
+
+    fn write_common(&mut self, offset: usize, value: u32) {
+        self.registers.write(self.common(offset), value);
+    }
+
+    fn status(&self) -> u8 {
+        self.registers.read_byte(self.common(STATUS))
+    }
+
+    fn set_status(&mut self, status: u8) {
+        self.registers.write_byte(self.common(STATUS), status);
+    }
 }
 
 #[derive(Debug)]
 pub struct Queue {
-    device: u64,
     index: u16,
+    notify: usize,
     ring: Dma,
     size: u16,
     avail: usize,
@@ -56,33 +256,52 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Sets up queue `index` with at most 256 entries in DMA
+    /// memory from the `memory` handle, with interrupt vector 0 when
+    /// `interrupts`, and enables it.
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        reason = "a queue of at most MOST_ENTRIES entries keeps every offset small"
     )]
-    pub fn open(device: u64, memory: u64, index: u16, interrupts: bool) -> Result<Self, Error> {
-        port_write(device, QUEUE_SELECT, index.into(), 2)?;
-        if interrupts {
-            port_write(device, QUEUE_VECTOR, 0, 2)?;
-            if port_read(device, QUEUE_VECTOR, 2)? != 0 {
-                return Err(Error::NotFound);
-            }
-        }
-        let size =
-            u16::try_from(port_read(device, QUEUE_SIZE, 2)?).map_err(|_| Error::BadAddress)?;
+    pub fn open(
+        device: &mut Device,
+        memory: u64,
+        index: u16,
+        interrupts: bool,
+    ) -> Result<Self, Error> {
+        let common = device.layout.common.offset;
+        let at = |offset: usize| common + offset;
+        device.registers.write_u16(at(QUEUE_SELECT), index);
+        let size = device.registers.read_u16(at(QUEUE_SIZE)).min(MOST_ENTRIES);
         if size == 0 {
             return Err(Error::NotFound);
+        }
+        device.registers.write_u16(at(QUEUE_SIZE), size);
+        if interrupts {
+            device.registers.write_u16(at(QUEUE_VECTOR), 0);
+            if device.registers.read_u16(at(QUEUE_VECTOR)) != 0 {
+                return Err(Error::NotFound);
+            }
         }
         let entries = usize::from(size);
         let avail = 16 * entries;
         let used = (avail + 6 + 2 * entries).next_multiple_of(PAGE);
         let pages = (used + 6 + 8 * entries).div_ceil(PAGE);
         let ring = Dma::allocate(memory, pages as u64)?;
-        let frame = u32::try_from(ring.physical / PAGE as u64).map_err(|_| Error::BadAddress)?;
-        port_write(device, QUEUE_ADDRESS, frame, 4)?;
+        for (register, offset) in [
+            (QUEUE_DESCRIPTORS, 0),
+            (QUEUE_DRIVER, avail),
+            (QUEUE_DEVICE, used),
+        ] {
+            let [low, high] = halves(ring.bus(offset)?);
+            device.registers.write(at(register), low);
+            device.registers.write(at(register) + 4, high);
+        }
+        let notify = notify_at(device, device.registers.read_u16(at(QUEUE_NOTIFY_OFF)))?;
+        device.registers.write_u16(at(QUEUE_ENABLE), 1);
         Ok(Self {
-            device,
             index,
+            notify,
             ring,
             size,
             avail,
@@ -97,20 +316,21 @@ impl Queue {
         self.size
     }
 
-    pub fn describe(&mut self, slot: u16, physical: u64, len: u32, flags: u16) -> bool {
+    pub fn describe(&mut self, slot: u16, address: u64, len: u32, flags: u16) -> bool {
         let mut entry = [0; 16];
-        entry[..8].copy_from_slice(&physical.to_le_bytes());
+        entry[..8].copy_from_slice(&address.to_le_bytes());
         entry[8..12].copy_from_slice(&len.to_le_bytes());
         entry[12..14].copy_from_slice(&flags.to_le_bytes());
         entry[14..].copy_from_slice(&slot.wrapping_add(1).to_le_bytes());
         slot < self.size && self.ring.write(16 * usize::from(slot), &entry)
     }
 
+    /// Offers the chain that starts at `head` to `device` and notifies it.
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        reason = "a queue of at most MOST_ENTRIES entries keeps every offset small, and its size is not zero"
     )]
-    pub fn offer(&mut self, head: u16) -> Result<(), Error> {
+    pub fn offer(&mut self, device: &mut Device, head: u16) -> Result<(), Error> {
         let at = self.avail + 4 + 2 * usize::from(self.offered % self.size);
         if !self.ring.write(at, &head.to_le_bytes()) {
             return Err(Error::BadAddress);
@@ -121,12 +341,13 @@ impl Queue {
             return Err(Error::BadAddress);
         }
         barrier();
-        port_write(self.device, QUEUE_NOTIFY, self.index.into(), 2).map(drop)
+        device.registers.write_u16(self.notify, self.index);
+        Ok(())
     }
 
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "a queue of at most u16::MAX entries keeps every offset small, and its size is not zero"
+        reason = "a queue of at most MOST_ENTRIES entries keeps every offset small, and its size is not zero"
     )]
     pub fn take(&mut self) -> Option<(u16, usize)> {
         barrier();
@@ -141,4 +362,24 @@ impl Queue {
         let len = u32::from_le_bytes([element[4], element[5], element[6], element[7]]);
         Some((u16::try_from(head).ok()?, usize::try_from(len).ok()?))
     }
+}
+
+/// The low and the high dword of `value`.
+fn halves(value: u64) -> [u32; 2] {
+    [value & u64::from(u32::MAX), value >> 32].map(|half| u32::try_from(half).unwrap_or(u32::MAX))
+}
+
+/// Where in the device's registers a queue whose `notify_off` is `offset` is
+/// notified; the 16-bit write must fit in the notification area.
+fn notify_at(device: &Device, offset: u16) -> Result<usize, Error> {
+    let (area, multiplier) = device.layout.notify;
+    let within = usize::try_from(
+        u32::from(offset)
+            .checked_mul(multiplier)
+            .ok_or(Error::BadAddress)?,
+    )
+    .map_err(|_| Error::BadAddress)?;
+    (within.saturating_add(2) <= area.len)
+        .then(|| area.offset.saturating_add(within))
+        .ok_or(Error::BadAddress)
 }

@@ -255,8 +255,23 @@ impl Platform for Machine {
         ranges
     }
 
-    fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        CHIPSET_PORTS.lock().to_vec()
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> u32 {
+        map_register_page(select).map_or(u32::MAX, |select| {
+            let select = with_exposed_provenance_mut::<u32>(select as usize);
+            // SAFETY: the kernel checked that both registers lie in one page of the device's claimed registers, mapped uncached.
+            unsafe {
+                select.write_volatile(index.to_le());
+                u32::from_le(select.add(1).read_volatile())
+            }
+        })
+    }
+
+    fn bypass_iommu(&mut self, pci: &adkos_kernel::process::Pci) {
+        iommu::bypass(pci);
+    }
+
+    fn bypasses_iommu(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::bypasses(pci)
     }
 
     fn interrupt(
@@ -298,8 +313,6 @@ const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
-/// The chipset's power management, timer and event ports the FADT lists.
-static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -376,9 +389,6 @@ fn discover(
         });
     arch::keep_routing(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
-        *CHIPSET_PORTS.lock() = ports;
-    }
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
             Some(found) => start_tpm(found, memory).map_err(tpm::Missing::Refused),

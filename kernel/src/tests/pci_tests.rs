@@ -99,38 +99,27 @@ fn bus_master_sets_or_clears_only_its_bit() {
 }
 
 #[test]
-fn size_io_sizes_the_port_range_and_refuses_chipset_ports_odd_sizes_or_wrapping() {
+fn virtio_common_skips_other_vendor_capabilities_and_refuses_a_bar_past_the_last() {
     let pci = function(0, 3, 0);
-    let mut platform = config_space(&[
-        (pci, 0x04, 0x0010_0001, 0),
-        (pci, 0x10, 0xc041, 0xffff_ffe1),
-    ]);
-    assert_eq!(pci::size_io(&mut platform, &pci), Some((0xc040, 0x20)));
-    assert_eq!(platform.config[&at(&pci, 0x10)], 0xc041);
-    assert_eq!(platform.config[&at(&pci, 0x04)], 0);
-    pci::decode_io(&mut platform, &pci);
-    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0001);
-    for (bar, mask, claimed) in [
-        (0x1001, 0xffff_ffe1, (0x1000, 0x20)),
-        (0xffe1, 0xffff_ffe1, (0xffe0, 0x20)),
-    ] {
-        let mut platform = config_space(&[(pci, 0x04, 0, 0), (pci, 0x10, bar, mask)]);
-        assert_eq!(pci::size_io(&mut platform, &pci), Some(claimed), "{bar:#x}");
-    }
-    for (bar, mask) in [
-        (0xfebd_0000, 0xffff_f000),
-        (0x1_0001, 0xffff_ffe1),
-        (0xc001, 0x0000_0001),
-        (0x0cf9, 0xffff_fff9),
-        (0x0fe1, 0xffff_ffe1),
-        (0xfff1, 0xffff_ffe1),
-        (0xc001, 0xffff_ffa1),
-    ] {
-        let mut platform = config_space(&[(pci, 0x04, 1, 0), (pci, 0x10, bar, mask)]);
-        assert_eq!(pci::size_io(&mut platform, &pci), None, "{bar:#x}");
-        let decoding = u32::from(bar & 1 == 0);
-        assert_eq!(platform.config[&at(&pci, 0x04)], decoding, "{bar:#x}");
-    }
+    let common = |bar: u32| {
+        let mut platform = config_space(&[
+            (pci, 0x04, 0x0010_0000, 0),
+            (pci, 0x34, 0x40, 0),
+            (pci, 0x40, 0x0310_5009, 0),
+            (pci, 0x44, 4, 0),
+            (pci, 0x50, 0x0110_0009, 0),
+            (pci, 0x54, bar, 0),
+            (pci, 0x58, 0x1000, 0),
+            (pci, 0x5c, 0x38, 0),
+        ]);
+        pci::virtio_common(&mut platform, &pci)
+    };
+    assert_eq!(common(4), Some((0x20, 0x1000, 0x38)));
+    assert_eq!(common(5), Some((0x24, 0x1000, 0x38)));
+    assert_eq!(common(6), None);
+    assert_eq!(common(0xff), None);
+    let mut legacy = config_space(&[(pci, 0x04, 0x0010_0000, 0), (pci, 0x34, 0x40, 0)]);
+    assert_eq!(pci::virtio_common(&mut legacy, &pci), None);
 }
 
 #[test]
@@ -395,16 +384,19 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
         (past_gap, 0x20, 0x0000_efa1, 0xffff_ffe1),
         (past_gap, 0x24, 0, 0),
         (past_gap, 0x30, 0xfeba_0000, 0xffff_0001),
-        (disk, 0x10, 0x0000_1801, 0xffff_ffe1),
-        (disk, 0x04, 0, 0),
+        (disk, 0x04, 0x0010_0000, 0),
+        (disk, 0x10, 0xfebd_0000, 0xffff_c000),
+        (disk, 0x34, 0x40, 0),
+        (disk, 0x40, 0x0110_0009, 0),
+        (disk, 0x44, 0, 0),
+        (disk, 0x48, 0, 0),
+        (disk, 0x4c, 0x38, 0),
     ]);
-    platform.chipset_ports = Vec::from([(0x1800, 0x80)]);
     let mut functions = [idle, disk];
     functions[1].vendor = 0x1af4;
-    functions[1].id = 0x1001;
+    functions[1].id = 0x1042;
     let mut claims = pci::Claims::new(&[], Vec::new());
-    let ports = crate::reserve(&mut platform, &mut claims);
-    assert_eq!(ports, [(0x1800, 0x80), (0xc000, 0x20), (0xefa0, 0x20)]);
+    crate::reserve(&mut platform, &mut claims);
     assert!(
         !claims.take(0xfebd_0000, 0x1000),
         "the idle function's registers"
@@ -431,9 +423,11 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
         0xfeb8_0001,
         "ROM BAR restored"
     );
-    let mut taken = ports;
-    let claimed = crate::claim(&mut platform, &functions, (0x1001, 4), &mut taken);
-    assert!(claimed.is_empty(), "a disk over the chipset's ports");
+    let claimed = crate::claim_virtio(&mut platform, &mut claims, &functions, ([0, 0x1042], 4));
+    assert!(
+        claimed.is_empty(),
+        "a disk over another function's registers"
+    );
 }
 
 /// A bridge at `pci` leading to `buses` (secondary and subordinate) with

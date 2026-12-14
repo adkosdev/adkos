@@ -140,8 +140,17 @@ pub trait Platform: Write + pci::Config {
     fn distrust_iommu(&mut self);
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
-    /// The chipset's own I/O ports above `0x1000` that no device may claim.
-    fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
+    /// Writes `index` to the device register at physical address `select`
+    /// and reads the register after it, as a device's select and window
+    /// registers work. The kernel checked that both lie in one page of the
+    /// device's claimed registers.
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> u32;
+    /// Records that `pci`'s DMA goes around the IOMMU, so that it is never
+    /// isolated and gets DMA only where a device the IOMMU cannot isolate
+    /// would: in test mode, or without an IOMMU in an install or `no-iommu`
+    /// boot.
+    fn bypass_iommu(&mut self, pci: &process::Pci);
+    fn bypasses_iommu(&mut self, pci: &process::Pci) -> bool;
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -678,8 +687,18 @@ const MAX_BLOCKS: usize = 4;
 /// the records of the others.
 const RECORD_PAGE_SHARE: u64 = process::RECORDS_PER_PAGE + 1;
 const VIRTIO: u16 = 0x1af4;
-const VIRTIO_BLOCK: u16 = 0x1001;
-const VIRTIO_NET: u16 = 0x1000;
+/// The transitional and the modern device ids of a virtio disk and network
+/// card; either is driven through the modern transport.
+const VIRTIO_BLOCK: [u16; 2] = [0x1001, 0x1042];
+const VIRTIO_NET: [u16; 2] = [0x1000, 0x1041];
+/// The bytes of a virtio device's common configuration the drivers use,
+/// up to and including `queue_device`.
+const VIRTIO_COMMON_SIZE: u64 = 0x38;
+/// `device_feature_select`, in the common configuration; `device_feature`
+/// follows it.
+const VIRTIO_FEATURE_SELECT: u64 = 0x00;
+/// `VIRTIO_F_ACCESS_PLATFORM`, feature bit 33, in the second feature word.
+const ACCESS_PLATFORM: u32 = 1 << 1;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
@@ -784,42 +803,52 @@ fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], U
         .unwrap_or(Err(UserCheckError::MissingProgram(name)))
 }
 
-/// Claims the ports of up to `limit` virtio devices of one kind and turns
-/// their I/O decoding on. A device whose ports overlap ports already `taken`
-/// loses its decoding and bus mastering instead.
-fn claim(
+/// Claims, for up to `limit` virtio devices of one kind, the registers that
+/// hold their common configuration (Virtio 1.2, 4.1.4.3), which must fit in
+/// them. A device that does not offer `VIRTIO_F_ACCESS_PLATFORM` is
+/// recorded as bypassing the IOMMU, since a hypervisor such as QEMU then
+/// sends its DMA around it.
+fn claim_virtio(
     platform: &mut impl Platform,
+    claims: &mut pci::Claims,
     functions: &[process::Pci],
-    (device, limit): (u16, usize),
-    taken: &mut Vec<(u16, u16)>,
-) -> Vec<((u16, u16), process::Pci)> {
-    let overlaps = |(base, count): (u16, u16), &(start, size): &(u16, u16)| {
-        u32::from(base) < u32::from(start).saturating_add(u32::from(size))
-            && u32::from(start) < u32::from(base).saturating_add(u32::from(count))
-    };
-    let mut claimed = Vec::new();
-    for pci in functions
+    (ids, limit): ([u16; 2], usize),
+) -> Vec<(process::Object, process::Pci)> {
+    functions
         .iter()
-        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, device))
-    {
-        if claimed.len() == limit {
-            break;
-        }
-        let Some(ports) = pci::size_io(platform, pci) else {
-            continue;
-        };
-        let space = (pci::Space::Io, u64::from(ports.0), u64::from(ports.1));
-        if taken.iter().any(|other| overlaps(ports, other))
-            || !pci::inside_bridges(platform, pci, space)
-        {
-            pci::allow_dma(platform, pci, false);
-            continue;
-        }
-        pci::decode_io(platform, pci);
-        taken.push(ports);
-        claimed.push((ports, *pci));
+        .filter(|pci| pci.vendor == VIRTIO && ids.contains(&pci.id))
+        .filter_map(|pci| Some((claim_common(platform, claims, pci)?, *pci)))
+        .take(limit)
+        .collect()
+}
+
+fn claim_common(
+    platform: &mut impl Platform,
+    claims: &mut pci::Claims,
+    pci: &process::Pci,
+) -> Option<process::Object> {
+    let (bar, offset, length) = pci::virtio_common(platform, pci)?;
+    let registers = claim_registers(platform, claims, pci, bar)?;
+    let process::Object::Registers { base, size } = registers else {
+        return None;
+    };
+    let select = base
+        .saturating_add(offset)
+        .saturating_add(VIRTIO_FEATURE_SELECT);
+    let fits = length >= VIRTIO_COMMON_SIZE
+        && offset.is_multiple_of(4)
+        && offset
+            .checked_add(VIRTIO_COMMON_SIZE)
+            .is_some_and(|end| end <= size)
+        && select % PAGE_SIZE <= PAGE_SIZE - 8;
+    if !fits {
+        pci::allow_dma(platform, pci, false);
+        return None;
     }
-    claimed
+    if platform.read_indexed_register(select, 1) & ACCESS_PLATFORM == 0 {
+        platform.bypass_iommu(pci);
+    }
+    Some(registers)
 }
 
 /// Keeps what the boot archive, the loader and the machine tell programs:
@@ -939,9 +968,10 @@ fn start_drivers(
 
 /// Grants each driver its device, DMA and the console, and a channel to the
 /// service it serves: `xhci` sends keys, `net` serves `echo` and the
-/// sockets, and the disk drivers serve `files`. In test mode a driver may
-/// also read through its DMA handle the DMA of its device that the IOMMU
-/// blocked, to show that the IOMMU does block it.
+/// sockets, and the disk drivers serve `files`. A virtio driver also reads
+/// its device's configuration space, to find its registers. In test mode a
+/// driver may also read through its DMA handle the DMA of its device that the
+/// IOMMU blocked, to show that the IOMMU does block it.
 fn grant_hardware(
     system: &mut process::System,
     hardware: &[Driven],
@@ -951,7 +981,7 @@ fn grant_hardware(
 ) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
-    for &(id, object, _) in hardware {
+    for &(id, object, pci) in hardware {
         let rights = if let Object::Registers { .. } = object {
             Rights::MAP
         } else {
@@ -974,6 +1004,9 @@ fn grant_hardware(
         system.grant(if id == NET { ECHO } else { FILES }, peer, both);
         if id == NET {
             system.grant(id, sockets, both);
+        }
+        if is_virtio(&pci) {
+            system.grant(id, Object::Record(process::Record::Config), Rights::READ);
         }
     }
 }
@@ -1220,31 +1253,31 @@ fn claim_registers(
     None
 }
 
-/// Whether a driver may take a function of this kind.
+/// Whether a driver may take a function of this kind: a virtio device only
+/// through the modern transport.
 fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
-    bypasses_iommu(pci)
+    is_virtio(pci) && pci::virtio_common(platform, pci).is_some()
         || [NVME_CLASS, AHCI_CLASS].contains(&pci.class)
         || pci::is_xhci(platform, pci)
 }
 
-/// The chipset's ports, and the ports and registers of every function no
-/// driver takes, those past a gap in a device's functions included, so that
-/// no driven device can claim them.
-fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
-    let mut ports = platform.chipset_ports();
+fn is_virtio(pci: &process::Pci) -> bool {
+    pci.vendor == VIRTIO && (VIRTIO_BLOCK.contains(&pci.id) || VIRTIO_NET.contains(&pci.id))
+}
+
+/// Reserves the registers of every function no driver takes, those past a
+/// gap in a device's functions included, so that no driven device can claim
+/// them.
+fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) {
     let mut functions = pci::enumerate(platform, true);
     functions.retain(|pci| !has_driver(platform, pci));
     for pci in &functions {
         for (space, base, size) in pci::ranges(platform, pci) {
-            match space {
-                pci::Space::Memory => claims.reserve(base, size),
-                pci::Space::Io => {
-                    ports.extend(u16::try_from(base).ok().zip(u16::try_from(size).ok()));
-                }
+            if space == pci::Space::Memory {
+                claims.reserve(base, size);
             }
         }
     }
-    ports
 }
 
 fn hardware(
@@ -1252,18 +1285,8 @@ fn hardware(
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
-    use process::Object;
-    let mut ports_taken = reserve(platform, claims);
-    let ports = |(base, count)| Object::Ports { base, count };
-    let mut disks: Vec<(Object, process::Pci)> = claim(
-        platform,
-        functions,
-        (VIRTIO_BLOCK, MAX_BLOCKS),
-        &mut ports_taken,
-    )
-    .into_iter()
-    .map(|(range, pci)| (ports(range), pci))
-    .collect();
+    reserve(platform, claims);
+    let mut disks = claim_virtio(platform, claims, functions, (VIRTIO_BLOCK, MAX_BLOCKS));
     for (class, bar) in [(NVME_CLASS, NVME_BAR), (AHCI_CLASS, AHCI_BAR)] {
         let found = functions
             .iter()
@@ -1279,9 +1302,9 @@ fn hardware(
         .map(|((object, pci), id)| (id, object, pci))
         .collect();
     let blocks = hardware.len();
-    let net = claim(platform, functions, (VIRTIO_NET, 1), &mut ports_taken)
+    let net = claim_virtio(platform, claims, functions, (VIRTIO_NET, 1))
         .pop()
-        .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
+        .map(|(registers, pci)| hardware.push((NET, registers, pci)))
         .is_some();
     let controllers = usb_controllers(platform, &hardware, claims);
     for ((registers, pci), id) in controllers.into_iter().zip(usb_ids()) {
@@ -1374,21 +1397,9 @@ fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> Strin
 
 type Driven = (u32, process::Object, process::Pci);
 
-/// Whether `pci`'s DMA goes around the IOMMU, so that no domain holds it
-/// back and it is isolated by nothing: a legacy virtio disk or network
-/// card, which its driver runs through the legacy transport. That transport
-/// cannot ask for DMA through the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past
-/// its 32 feature bits), so QEMU lets the device bypass the IOMMU. Such a
-/// device gets DMA only where one the IOMMU cannot isolate would: in test
-/// mode, or without an IOMMU in an install or `no-iommu` boot.
-#[must_use]
-pub fn bypasses_iommu(pci: &process::Pci) -> bool {
-    [(VIRTIO, VIRTIO_BLOCK), (VIRTIO, VIRTIO_NET)].contains(&(pci.vendor, pci.id))
-}
-
 /// Puts each driven device in a domain of its own, gives it DMA by the
 /// mode's rules and an interrupt, and counts those the IOMMU isolates; one
-/// that [`bypasses_iommu`] never counts.
+/// that bypasses the IOMMU ([`Platform::bypass_iommu`]) never counts.
 fn protect(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
@@ -1399,7 +1410,7 @@ fn protect(
     let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
-        let own_domain = platform.isolate(pci) && trusted && !bypasses_iommu(pci);
+        let own_domain = platform.isolate(pci) && trusted && !platform.bypasses_iommu(pci);
         isolated = isolated.saturating_add(usize::from(own_domain));
         let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
         let _ = writeln!(
@@ -1825,8 +1836,10 @@ mod tests {
         probe: Option<(bool, bool)>,
         /// The registers the DMA probe was run on.
         probed_at: Option<u64>,
-        chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
+        /// Device registers by physical address.
+        registers: HashMap<u64, u32>,
+        bypassing: Vec<process::Pci>,
     }
 
     #[derive(Default, PartialEq)]
@@ -2030,7 +2043,7 @@ mod tests {
         }
 
         fn isolate(&mut self, pci: &process::Pci) -> bool {
-            (!bypasses_iommu(pci) || self.dma == DmaRules::Relaxed)
+            (!self.bypassing.contains(pci) || self.dma == DmaRules::Relaxed)
                 && self
                     .iommu
                     .as_ref()
@@ -2049,7 +2062,7 @@ mod tests {
         }
 
         fn only_relaxed(&mut self, pci: &process::Pci) -> bool {
-            self.dma == DmaRules::Relaxed && (self.iommu.is_none() || bypasses_iommu(pci))
+            self.dma == DmaRules::Relaxed && (self.iommu.is_none() || self.bypassing.contains(pci))
         }
 
         fn iommu(&mut self) -> (bool, bool) {
@@ -2077,8 +2090,18 @@ mod tests {
             self.kernel_registers.clone()
         }
 
-        fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-            self.chipset_ports.clone()
+        fn read_indexed_register(&mut self, select: u64, index: u32) -> u32 {
+            self.registers.insert(select, index);
+            let window = select.saturating_add(4);
+            self.registers.get(&window).copied().unwrap_or(u32::MAX)
+        }
+
+        fn bypass_iommu(&mut self, pci: &process::Pci) {
+            self.bypassing.push(*pci);
+        }
+
+        fn bypasses_iommu(&mut self, pci: &process::Pci) -> bool {
+            self.bypassing.contains(pci)
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
@@ -2229,20 +2252,10 @@ mod tests {
 
     #[test]
     fn test_mode_leaves_every_disk_off() {
-        let disk = process::Pci {
-            bus: 0,
-            device: 2,
-            function: 0,
-            vendor: VIRTIO,
-            id: VIRTIO_BLOCK,
-            class: 0,
-        };
         let command = 0x8000_1004;
-        for (mode, decoding) in [(Mode::Normal, 1), (Mode::SelfTest, 0), (Mode::Closed, 0)] {
+        for (mode, decoding) in [(Mode::Normal, 2), (Mode::SelfTest, 0), (Mode::Closed, 0)] {
             let mut platform = FakePlatform::new();
-            platform.config.insert(0x8000_1010, 0xc001);
-            platform.masks.insert(0x8000_1010, 0xffff_ffe1);
-            platform.config.insert(command, 0);
+            let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
             let claims = &mut pci::Claims::new(&[], Vec::new());
             let (driven, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
             let disks = usize::from(mode == Mode::Normal);
@@ -2793,7 +2806,7 @@ mod tests {
             device,
             function: 0,
             vendor: VIRTIO,
-            id: VIRTIO_NET,
+            id: VIRTIO_NET[1],
             class: 0,
         };
         let ports = process::Object::Ports {
@@ -3215,34 +3228,102 @@ mod tests {
         assert!(!claims.take(0xfebd_0000, 0x4000));
     }
 
-    #[test]
-    fn a_virtio_device_whose_ports_overlap_a_claimed_one_gets_no_driver() {
-        let device = |device| process::Pci {
+    /// A modern virtio disk at `device` on bus 0, with 16 KiB of registers
+    /// at `base` that start with its common configuration, and whether it
+    /// offers `VIRTIO_F_ACCESS_PLATFORM`.
+    fn virtio_disk(
+        platform: &mut FakePlatform,
+        device: u8,
+        base: u32,
+        offers: bool,
+    ) -> process::Pci {
+        let address = 0x8000_0000 | u32::from(device) << 11;
+        for (offset, value) in [
+            (0x04, 0x0010_0000),
+            (0x10, base),
+            (0x34, 0x40),
+            (0x40, 0x0110_0009),
+            (0x44, 0),
+            (0x48, 0),
+            (0x4c, 0x38),
+        ] {
+            platform.config.insert(address | offset, value);
+        }
+        platform.masks.insert(address | 0x10, 0xffff_c000);
+        let features = if offers { ACCESS_PLATFORM } else { 0 };
+        platform.registers.insert(u64::from(base) + 4, features);
+        process::Pci {
             bus: 0,
             device,
             function: 0,
             vendor: VIRTIO,
-            id: VIRTIO_BLOCK,
-            class: 0,
-        };
-        let functions = [device(2), device(3), device(4)];
-        let mut platform = FakePlatform::new();
-        for (device, base) in [(2_u32, 0xc001), (3, 0xc011), (4, 0xc041)] {
-            platform.config.insert(0x8000_0010 | device << 11, base);
-            platform
-                .masks
-                .insert(0x8000_0010 | device << 11, 0xffff_ffe1);
-            platform.config.insert(0x8000_0004 | device << 11, 0);
+            id: VIRTIO_BLOCK[1],
+            class: 0x0100,
         }
-        let mut taken = Vec::new();
-        let claimed = claim(&mut platform, &functions, (VIRTIO_BLOCK, 4), &mut taken);
+    }
+
+    #[test]
+    fn a_virtio_device_whose_registers_overlap_claimed_ones_gets_no_driver() {
+        let mut platform = FakePlatform::new();
+        let functions = [
+            virtio_disk(&mut platform, 2, 0xfeb0_0000, true),
+            virtio_disk(&mut platform, 3, 0xfeb0_0000, true),
+            virtio_disk(&mut platform, 4, 0xfeb1_0000, true),
+        ];
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_virtio(&mut platform, claims, &functions, (VIRTIO_BLOCK, 4));
+        let registers = |base| process::Object::Registers { base, size: 0x4000 };
         assert_eq!(
             claimed,
-            [((0xc000, 0x20), device(2)), ((0xc040, 0x20), device(4))]
+            [
+                (registers(0xfeb0_0000), functions[0]),
+                (registers(0xfeb1_0000), functions[2])
+            ]
         );
-        for (device, decoding) in [(2, 1), (3, 0), (4, 1)] {
+        for (device, decoding) in [(2_u32, 2), (3, 0), (4, 2)] {
             assert_eq!(platform.config[&(0x8000_0004 | device << 11)], decoding);
         }
+        assert_eq!(
+            platform.registers[&0xfeb0_0000], 1,
+            "feature word 1 selected"
+        );
+    }
+
+    #[test]
+    fn a_legacy_only_virtio_device_gets_no_driver_and_keeps_its_registers_reserved() {
+        let mut platform = FakePlatform::new();
+        let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
+        platform.config.insert(0x8000_1004, 0);
+        assert!(!has_driver(&mut platform, &disk));
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        assert!(claim_virtio(&mut platform, claims, &[disk], (VIRTIO_BLOCK, 4)).is_empty());
+    }
+
+    #[test]
+    fn virtio_common_configuration_must_fit_its_registers() {
+        for (offset, length) in [(0x3fd0, 0x38), (0, 0x30), (2, 0x38), (0xffc, 0x38)] {
+            let mut platform = FakePlatform::new();
+            let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
+            platform.config.insert(0x8000_1048, offset);
+            platform.config.insert(0x8000_104c, length);
+            let claims = &mut pci::Claims::new(&[], Vec::new());
+            let claimed = claim_virtio(&mut platform, claims, &[disk], (VIRTIO_BLOCK, 4));
+            assert!(claimed.is_empty(), "{offset:#x}+{length:#x}");
+            assert_eq!(platform.config[&0x8000_1004] & 6, 0, "{offset:#x}");
+        }
+    }
+
+    #[test]
+    fn only_a_virtio_device_without_access_platform_is_marked_as_bypassing_the_iommu() {
+        let mut platform = FakePlatform::new();
+        let functions = [
+            virtio_disk(&mut platform, 2, 0xfeb0_0000, true),
+            virtio_disk(&mut platform, 3, 0xfeb1_0000, false),
+        ];
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_virtio(&mut platform, claims, &functions, (VIRTIO_BLOCK, 4));
+        assert_eq!(claimed.len(), 2);
+        assert_eq!(platform.bypassing, [functions[1]]);
     }
 
     #[test]
@@ -3517,35 +3598,48 @@ mod tests {
     /// its DMA can bypass the IOMMU, and gets DMA behind one only in test
     /// mode, in neither the strict nor the `no-iommu` mode.
     #[test]
-    fn a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode() {
+    fn a_virtio_device_that_bypasses_the_iommu_is_never_called_isolated_and_gets_dma_only_in_test_mode()
+     {
         let disk = process::Pci {
             bus: 0,
             device: 4,
             function: 0,
             vendor: VIRTIO,
-            id: VIRTIO_BLOCK,
+            id: VIRTIO_BLOCK[1],
             class: 0x0100,
         };
-        for (dma, said) in [
-            (DmaRules::Strict, "dma refused for 00:04.0"),
-            (DmaRules::WithoutIommu, "dma refused for 00:04.0"),
-            (DmaRules::Relaxed, "dma only in test mode for 00:04.0"),
+        for (bypasses, dma, isolated, said) in [
+            (true, DmaRules::Strict, 0, "dma refused for 00:04.0"),
+            (true, DmaRules::WithoutIommu, 0, "dma refused for 00:04.0"),
+            (
+                true,
+                DmaRules::Relaxed,
+                0,
+                "dma only in test mode for 00:04.0",
+            ),
+            (false, DmaRules::Strict, 1, "isolated=yes"),
         ] {
+            let relaxed = dma == DmaRules::Relaxed;
             let mut platform = FakePlatform {
                 iommu: Some(vec![4]),
                 dma,
                 ..FakePlatform::new()
             };
+            platform.config.insert(0x8000_2004, 0);
+            if bypasses {
+                platform.bypass_iommu(&disk);
+            }
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (isolated, _) = protect(&mut platform, claims, &hardware, None, false);
-            assert_eq!(isolated, 0);
-            assert!(
-                platform
-                    .console
-                    .contains("driver block for 00:04.0 process=10 isolated=no")
+            let (counted, _) = protect(&mut platform, claims, &hardware, None, false);
+            assert_eq!(counted, isolated);
+            let line = format!(
+                "driver block for 00:04.0 process=10 isolated={}",
+                yes(!bypasses)
             );
+            assert!(platform.console.contains(&line), "{}", platform.console);
             assert!(platform.console.contains(said), "{}", platform.console);
+            assert_eq!(platform.config[&0x8000_2004] & 4 != 0, !bypasses || relaxed);
         }
     }
 

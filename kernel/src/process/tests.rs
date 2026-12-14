@@ -172,6 +172,10 @@ impl UserAccess for User {
         Ok(at.map(|at| self.blocked.remove(at).1))
     }
 
+    fn device_config(&mut self, device: Pci) -> [u8; CONFIG_BYTES] {
+        core::array::from_fn(|at| at.to_le_bytes()[0] ^ device.device)
+    }
+
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
         self.frames.push((physical, offset, bytes.to_vec()));
     }
@@ -3701,4 +3705,43 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     user.no_iommu = true;
     let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
     assert_eq!(unserved, Error::NotFound.code());
+}
+
+#[test]
+fn a_driver_reads_only_its_own_devices_configuration_and_never_past_its_end() {
+    let (mut system, mut user) = system();
+    let pci = Pci {
+        bus: 0,
+        device: 4,
+        function: 0,
+        vendor: 0x1af4,
+        id: 0x1042,
+        class: 0x0100,
+    };
+    let config = system
+        .grant(A, Object::Record(Record::Config), Rights::READ)
+        .unwrap();
+    let mut read = |system: &mut System, offset: u64, len: u64| {
+        user.memory.remove(&0x3000);
+        let result = call(
+            system,
+            &mut user,
+            A,
+            call::READ,
+            [config, offset, 0x3000, len],
+        );
+        (
+            result,
+            user.memory.get(&0x3000).cloned().unwrap_or_default(),
+        )
+    };
+    assert_eq!(read(&mut system, 0, 4).0, Error::WrongObject.code());
+    system.supervise(A, Some(pci), 2);
+    assert_eq!(
+        read(&mut system, 0x40, 4),
+        (4, vec![0x44, 0x45, 0x46, 0x47])
+    );
+    assert_eq!(read(&mut system, 0xfe, 8), (2, vec![0xfa, 0xfb]));
+    assert_eq!(read(&mut system, 0x100, 8), (0, Vec::new()));
+    assert_eq!(read(&mut system, u64::MAX, 8), (0, Vec::new()));
 }

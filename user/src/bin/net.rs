@@ -21,8 +21,8 @@ use adkos_user::{
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
-    pause, port_in, protocol, receive, send,
-    virtio::{self, DEVICE_WRITES, Queue},
+    pause, protocol, receive, send,
+    virtio::{DEVICE_WRITES, Device, Queue},
     wait_any, write, yield_now,
 };
 use adkos_wire::{Header, Kind, status};
@@ -33,6 +33,7 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const FIXED: [u64; 2] = [3, 4];
+const CONFIG: u64 = 5;
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -47,14 +48,16 @@ const EPHEMERAL_PORTS: u32 = u16::MAX as u32 + 1 - EPHEMERAL;
 const WAITING: usize = 264;
 const LONGEST_WAIT: u64 = 30_000;
 const MAC_FEATURE: u32 = 1 << 5;
-const HEADER: usize = 10;
+/// A `virtio_net_hdr` with its `num_buffers` field, always there once
+/// `VIRTIO_F_VERSION_1` is accepted.
+const HEADER: usize = 12;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
 /// Set in the argument, above the interrupt count, in test mode.
 const TEST_MODE: u64 = 1 << 8;
-const INTERRUPT: u64 = 5;
+const INTERRUPT: u64 = 6;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
 
@@ -80,6 +83,7 @@ impl Display for Ip {
 }
 
 struct Card {
+    device: Device,
     receive: Queue,
     transmit: Queue,
     slots: Dma,
@@ -89,16 +93,17 @@ struct Card {
 
 impl Card {
     fn open(interrupts: bool) -> Result<(Self, Mac), driver::Failure> {
-        let features = virtio::begin(DEVICE, MAC_FEATURE).step("features")?;
+        let mut device = Device::open(DEVICE, CONFIG).step("registers")?;
+        let features = device.begin(MAC_FEATURE).step("features")?;
         if features & MAC_FEATURE == 0 {
             return Err(Error::NotFound).step("features");
         }
         let mut mac = [0; 6];
-        for (offset, byte) in (virtio::config(interrupts)..).zip(&mut mac) {
-            *byte = port_in(DEVICE, offset).step("address")?;
+        for (offset, byte) in (0..).zip(&mut mac) {
+            *byte = device.config_byte(offset).step("address")?;
         }
-        let mut receive = Queue::open(DEVICE, MEMORY, 0, interrupts).step("queues")?;
-        let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts).step("queues")?;
+        let mut receive = Queue::open(&mut device, MEMORY, 0, interrupts).step("queues")?;
+        let transmit = Queue::open(&mut device, MEMORY, 1, interrupts).step("queues")?;
         let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
         let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
         let count = u16::try_from(slots.len / SLOT)
@@ -112,11 +117,12 @@ impl Card {
             if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
                 return Err(Error::BadAddress).step("receive buffers");
             }
-            receive.offer(slot).step("receive buffers")?;
+            receive.offer(&mut device, slot).step("receive buffers")?;
         }
-        virtio::ready(DEVICE).step("ready")?;
+        device.ready();
         Ok((
             Self {
+                device,
                 receive,
                 transmit,
                 slots,
@@ -132,14 +138,14 @@ impl Card {
             .checked_add(frame.len())
             .and_then(|len| u32::try_from(len).ok())
             .ok_or(Error::BadAddress)?;
-        let physical = self.outgoing.physical;
+        let address = self.outgoing.bus(0)?;
         if !(self.outgoing.write(0, &[0; HEADER])
             && self.outgoing.write(HEADER, frame)
-            && self.transmit.describe(0, physical, len, 0))
+            && self.transmit.describe(0, address, len, 0))
         {
             return Err(Error::BadAddress);
         }
-        self.transmit.offer(0)?;
+        self.transmit.offer(&mut self.device, 0)?;
         let limit = deadline(LIMIT);
         while clock() < limit {
             if self.transmit.take().is_some() {
@@ -160,7 +166,7 @@ impl Card {
             .saturating_add(HEADER);
         #[expect(clippy::indexing_slicing, reason = "len is at most FRAME")]
         let read = self.slots.read_into(start, &mut frame[..len]);
-        self.receive.offer(slot)?;
+        self.receive.offer(&mut self.device, slot)?;
         Ok(read.then_some(len))
     }
 }
@@ -231,14 +237,7 @@ impl Pool {
 /// DHCP only once a program sends a request, or at once in test mode
 /// (`wanted`); until then received frames are dropped unread, so a machine
 /// nobody uses the network on sends nothing.
-fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
-    let (mut card, mac) = match Card::open(interrupts) {
-        Ok(opened) => opened,
-        Err(failure) => {
-            driver::report(CONSOLE, "net", failure);
-            return Err(failure.error);
-        }
-    };
+fn run(card: &mut Card, mac: Mac, mut wanted: bool) -> Result<(), Error> {
     let mut pool = Pool {
         bytes: [0; 256],
         used: 256,
@@ -273,12 +272,12 @@ fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
         if len > 0 {
             card.send(filled(&outgoing, len))?;
         }
-        report(event, mac, &stack, &mut card, &mut outgoing)?;
-        resolver.poll(now, &mut stack, &mut card, &mut outgoing);
+        report(event, mac, &stack, card, &mut outgoing)?;
+        resolver.poll(now, &mut stack, card, &mut outgoing);
         let mut served = false;
         let mut net = Net {
             stack: &mut stack,
-            card: &mut card,
+            card,
             pool: &mut pool,
             out: &mut outgoing,
             resolver: &mut resolver,
@@ -314,7 +313,7 @@ fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
         if reply > 0 {
             card.send(filled(&outgoing, reply))?;
         }
-        report(event, mac, &stack, &mut card, &mut outgoing)?;
+        report(event, mac, &stack, card, &mut outgoing)?;
     }
 }
 
@@ -813,8 +812,15 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let failed = run(argument & !TEST_MODE == 1, argument & TEST_MODE != 0).is_err();
-    if virtio::reset(DEVICE).is_err() || failed {
+    let (mut card, mac) = match Card::open(argument & !TEST_MODE == 1) {
+        Ok(opened) => opened,
+        Err(failure) => {
+            driver::report(CONSOLE, "net", failure);
+            return 1;
+        }
+    };
+    let failed = run(&mut card, mac, argument & TEST_MODE != 0).is_err();
+    if card.device.reset().is_err() || failed {
         return 1;
     }
     0
