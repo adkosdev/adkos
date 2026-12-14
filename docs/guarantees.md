@@ -444,7 +444,7 @@ the shared check once instead of every scenario.
   disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
   starts them:
   `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
+  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
   `scenario shows_every_check_in_selftest`.
 - In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
   their controller at an address no domain maps; `nvme` and `ahci` start
