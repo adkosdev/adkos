@@ -7,7 +7,9 @@
 
 mod attack_map;
 mod build;
+mod build_time;
 mod chaos;
+mod fail_open;
 mod fat;
 mod guarantees;
 mod hidden_chars;
@@ -63,6 +65,8 @@ commands:
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+  fail-open  fail if production code turns a missing value into `true`
+             without being listed with a reason in xtask/src/fail_open.rs
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
@@ -77,6 +81,8 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  build-time fail if an external crate whose code runs while building is
+             missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
@@ -99,8 +105,8 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, idl --check, size,
-             guarantees, power cuts, attack map, lint, deny, unused, vet
-             and host unit tests: minutes, for every pull request
+             guarantees, power cuts, attack map, lint, deny, unused, vet,
+             build-time and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -172,6 +178,7 @@ fn execute(args: &[String]) -> Result {
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
+        Some("fail-open") => fail_open::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
@@ -182,6 +189,7 @@ fn execute(args: &[String]) -> Result {
         Some("unused") => unused_dependencies(),
         Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("outdated") => outdated::check(),
+        Some("build-time") => build_time::check(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -227,12 +235,14 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    fail_open::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     attack_map::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
     vet(false)?;
+    build_time::check()?;
     host_tests()
 }
 

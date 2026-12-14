@@ -920,10 +920,7 @@ fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
     let fields = proofs(&log, &tpm);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
-    assert_eq!(
-        fields[1].1,
-        "attack: blocked on 1 of 2 USB controllers, other drivers untested"
-    );
+    assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
     assert!(fields[2].1.starts_with("computed: "));
     assert!(fields[3].1.starts_with("read: "));
     assert!(fields[4].1.starts_with("read: "));
@@ -942,6 +939,38 @@ fn proofs_never_claim_what_did_not_happen() {
     assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
     assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
+}
+
+#[test]
+fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing() {
+    let log = format!(
+        "{USB_LOG}adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: driver nvme for 00:05.0 process=10 isolated=yes\n\
+        adkos: driver net for 00:03.0 process=15 isolated=yes\n\
+        adkos: driver ahci for 00:1f.2 off\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n\
+        adkos: process 10 says nvme iommu blocked-dma=untested\n\
+        adkos: process 15 says xhci iommu blocked-dma=yes\n\
+        adkos: process 15 says net blocked-dma=yes\n"
+    );
+    assert_eq!(
+        proofs(&log, &[])[1].1,
+        "attack: blocked for xhci 1/2 nvme 1/2"
+    );
+    let failed = format!(
+        "{USB_LOG}adkos: process 17 says xhci iommu blocked-dma=no\n\
+        adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=no\n"
+    );
+    assert_eq!(
+        proofs(&failed, &[])[1].1,
+        "attack: blocked for xhci 1/2, not shown for nvme"
+    );
+    let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
+        adkos: driver nvme for 4 process=9\n\
+        adkos: process 9 says Nvme iommu blocked-dma=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n";
+    assert!(proofs(forged, &[])[1].1.starts_with("untested: "));
 }
 
 #[test]
