@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
 use core::num::NonZeroU64;

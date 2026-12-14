@@ -1,5 +1,8 @@
 //! The USB controllers, and the devices on their ports, that the `xhci`
 //! drivers describe in a boot log.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::format;
 use alloc::string::String;

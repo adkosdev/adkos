@@ -1,6 +1,8 @@
 //! Values with units ([docs/shell.md](../../../docs/shell.md#grammar)):
 //! sizes such as `10M`, durations such as `15m` and dates such as
 //! `2026-12-01T14:30`.
+//!
+//! Attack: `fuzz shell_line`
 
 /// A size in bytes: digits, then `K`, `M`, `G` or `T` for powers of 1024,
 /// or nothing for bytes.

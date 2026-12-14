@@ -1,3 +1,5 @@
+//! Attack: pending COB-4, fuzz the boot handoff and the release index
+
 use core::fmt::Write;
 use core::ops::Range;
 

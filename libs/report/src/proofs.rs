@@ -2,6 +2,9 @@
 //! stopped (`attack`), by a computation over real data (`computed`), only by
 //! reading what the kernel set (`read`), or not at all (`untested`), each
 //! with what it covers, so that a report never claims more than it showed.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::format;
 use alloc::string::String;
