@@ -834,6 +834,16 @@ fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Ma
     system.keep_machine(machine);
 }
 
+/// Whether the firmware says there is a PS/2 keyboard controller, logged
+/// when it says there is none.
+fn keyboard_controller(platform: &mut impl Platform) -> bool {
+    let keyboard = platform.keyboard_controller();
+    if !keyboard {
+        let _ = writeln!(platform, "adkos: no ps/2 controller");
+    }
+    keyboard
+}
+
 fn start_drivers(
     platform: &mut impl Platform,
     boot: &Boot<'_>,
@@ -859,10 +869,7 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let keyboard = platform.keyboard_controller();
-    if !keyboard {
-        let _ = writeln!(platform, "adkos: no ps/2 controller");
-    }
+    let keyboard = keyboard_controller(platform);
     let legacy = [keyboard, testing(mode)];
     let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
     let usb: Vec<u32> = hardware
