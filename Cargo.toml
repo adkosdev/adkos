@@ -50,6 +50,7 @@ subtle = { version = "=2.6.1", default-features = false }
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "forbid"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]
