@@ -252,6 +252,7 @@ fn the_fadt_says_whether_there_is_a_keyboard_controller() {
     };
     assert_eq!(with(3, KEYBOARD_CONTROLLER, 0), Ok(true));
     assert_eq!(with(6, 0, 0), Ok(false));
+    assert_eq!(with(3, 0, 0), Ok(false));
     assert_eq!(with(2, 0, 0), Ok(true));
     assert_eq!(with(6, KEYBOARD_CONTROLLER, HARDWARE_REDUCED), Ok(false));
     assert_eq!(
