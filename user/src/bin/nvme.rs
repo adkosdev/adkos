@@ -8,7 +8,7 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    clock, deadline,
+    blocked_dma, clock, deadline,
     driver::{self, Failure, Step},
     nvme, pause,
 };
@@ -30,6 +30,11 @@ const DOORBELLS: usize = 0x1000;
 const ENABLE: u32 = 1;
 const READY: u32 = 1;
 const FATAL: u32 = 1 << 1;
+/// `CC.SHN`: a normal shutdown notification.
+const SHUTDOWN_NORMAL: u32 = 1 << 14;
+/// `CSTS.SHST`, and its value once shutdown processing is complete.
+const SHUTDOWN_STATUS: u32 = 3 << 2;
+const SHUTDOWN_DONE: u32 = 2 << 2;
 const ENTRY_SIZES: u32 = 6 << 16 | 4 << 20;
 const NVM_COMMANDS: u64 = 1 << 37;
 const DEPTH: u16 = 16;
@@ -43,6 +48,10 @@ const COMPLETION_AT: usize = 3 * PAGE;
 const DATA: usize = 4 * PAGE;
 const PAGES: u64 = 5;
 const IDENTIFY: u8 = 0x06;
+const GET_FEATURES: u8 = 0x0a;
+/// The feature `GET_FEATURES` reads in test mode: arbitration, which every
+/// controller has.
+const ARBITRATION: u32 = 0x01;
 /// The `IDENTIFY` data structure that describes the controller.
 const IDENTIFY_CONTROLLER: u32 = 1;
 /// Where the controller's serial number and model number start in it.
@@ -112,8 +121,7 @@ impl Controller {
         let depth = nvme::queue_depth(capabilities, DEPTH)
             .ok_or(Error::WrongObject)
             .step("capabilities")?;
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(500);
-        let timeout = timeout.max(MIN_TIMEOUT);
+        let timeout = ready_timeout(capabilities);
         let stride = 4 << (capabilities >> 32 & 0xf);
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         let (submissions, completions) = (
@@ -324,6 +332,14 @@ impl block::Disk for Controller {
     }
 }
 
+/// How long the controller may take to become ready or not, from its
+/// capabilities, at least [`MIN_TIMEOUT`].
+fn ready_timeout(capabilities: u64) -> u64 {
+    (capabilities >> 24 & 0xff)
+        .saturating_mul(500)
+        .max(MIN_TIMEOUT)
+}
+
 fn halves(value: u64) -> [u32; 2] {
     let low = value & u64::from(u32::MAX);
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
@@ -346,7 +362,104 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
     }
 }
 
+/// Test mode's controller: its admin completion queue at
+/// [`driver::STRAY`], and its submission queue on a page of its own that
+/// holds one command, `GET FEATURES` for the arbitration feature, which
+/// moves no data. The stray DMA is the completion the controller writes, so
+/// even an IOMMU that let it through would get 16 bytes written in the
+/// first MiB, and the controller never runs a command it did not get from
+/// the driver.
+struct Stray {
+    registers: Registers,
+    memory: Dma,
+    submissions: u64,
+    timeout: u64,
+}
+
+impl Stray {
+    fn open() -> Result<Self, Failure> {
+        let registers = Registers::map(REGISTERS).step("registers")?;
+        let timeout = ready_timeout(u64::from(registers.read(CAPABILITIES)));
+        let memory = Dma::allocate(MEMORY, 1).step("memory")?;
+        let submissions = memory.bus(0).step("memory")?;
+        Ok(Self {
+            registers,
+            memory,
+            submissions,
+            timeout,
+        })
+    }
+}
+
+impl driver::StrayDma for Stray {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.registers.write(CONFIGURATION, 0);
+        settle(&self.registers, 0, self.timeout)?;
+        let mut command = [0; COMMAND];
+        command[0] = GET_FEATURES;
+        command[40..44].copy_from_slice(&ARBITRATION.to_le_bytes());
+        if !self.memory.write(0, &command) {
+            return Err(Error::BadAddress);
+        }
+        self.registers.write(ADMIN_DEPTHS, 1 << 16 | 1);
+        for (offset, address) in [
+            (ADMIN_SUBMISSIONS, self.submissions),
+            (ADMIN_COMPLETIONS, driver::STRAY),
+        ] {
+            let [low, high] = halves(address);
+            self.registers.write(offset, low);
+            self.registers.write(offset.saturating_add(4), high);
+        }
+        self.registers.write(CONFIGURATION, ENTRY_SIZES | ENABLE);
+        settle(&self.registers, READY, self.timeout)
+    }
+
+    fn stray(&mut self) {
+        barrier();
+        self.registers.write(DOORBELLS, 1);
+    }
+
+    /// Tells a ready controller it is shutting down, as before power-off,
+    /// and waits for it to finish, then disables it.
+    fn stop(&mut self) {
+        if self.registers.read(STATUS) & READY == READY {
+            let shut_down = ENTRY_SIZES | ENABLE | SHUTDOWN_NORMAL;
+            self.registers.write(CONFIGURATION, shut_down);
+            let limit = deadline(self.timeout);
+            while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE && clock() < limit
+            {
+                pause(None, PAUSE);
+            }
+        }
+        self.registers.write(CONFIGURATION, 0);
+        let _ = settle(&self.registers, 0, self.timeout);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the controller's stray DMA,
+/// and leaves the controller shut down and off; it sends no command that
+/// moves data.
+fn prove_blocked_dma() -> u64 {
+    let mut stray = match Stray::open() {
+        Ok(opened) => opened,
+        Err(failure) => {
+            driver::report(CONSOLE, "nvme", failure);
+            return 1;
+        }
+    };
+    let blocked = driver::prove_blocked_dma(&mut stray);
+    driver::say_blocked(CONSOLE, "nvme", blocked);
+    0
+}
+
 fn main(argument: u64) -> u64 {
+    if argument & driver::TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     let mut controller = match Controller::open(argument == 1) {
         Ok(controller) => controller,
         Err(failure) => {
