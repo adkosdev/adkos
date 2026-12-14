@@ -9,6 +9,9 @@
 //! or none, has no records a report reads, so what they would show counts
 //! as missing, never guessed. Lines that programs wrote start with
 //! `adkos: process` and are never records.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use core::fmt;
 

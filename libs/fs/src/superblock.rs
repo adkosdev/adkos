@@ -4,6 +4,8 @@
 //! volume (format 6) adds the root of its tag tree, a generation, the boot
 //! epoch, a digest of the blocks written with it and its own tag in the last
 //! bytes. All integers are little-endian.
+//!
+//! Attack: `fuzz fs_image`, `fuzz serve_file`
 
 use core::ops::Range;
 

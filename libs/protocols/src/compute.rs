@@ -2,6 +2,9 @@
 //! GPUs and accelerators: memory buffers, command queues and fences.
 //! Programs submit work without knowing the vendor; the commands themselves
 //! are in a buffer the device defines.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 
