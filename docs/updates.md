@@ -100,8 +100,10 @@ list that already exists.
   record before any signature, into `target/payload/` with its SHA-512 sums
   in `target/payload.sha512`. Cargo runs with a clean environment and its own
   target directory, the paths of the checkout and of Cargo's home are
-  rewritten to `/adkos` and `/cargo`, and the loader is linked with no time
-  stamp and no debug file, so two checkouts of one commit at different paths
+  rewritten to `/adkos` and `/cargo` and the toolchain's `rust-src` to
+  `/rustc/<commit>`, and the loader is linked with no time stamp and no debug
+  file. It refuses a checkout with changes and a Cargo configuration from
+  outside the checkout. Two checkouts of one commit at different paths
   build the same bytes. Comparing two builds in CI, checking the toolchain's
   commit and signing outside CI are not done yet; see the Supply chain row
   of [Known debt](debt.md#known-debt).)

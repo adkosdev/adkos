@@ -370,10 +370,17 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
 /// machine: Cargo runs with a clean environment and its own target
 /// directory, the paths of the checkout and of Cargo's home are rewritten to
 /// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
-/// debug file. Returns the paths of the payload's files, relative to it.
+/// debug file. It refuses to build from a checkout with changes, outside
+/// git, or under a Cargo configuration from outside the checkout. Returns the
+/// paths of the payload's files, relative to it.
 pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
+    if !matches!(commit(), Some((_, "clean"))) {
+        return Err("a release builds from a git checkout with no changes to tracked files".into());
+    }
+    let cargo_home = cargo_home()?;
+    outside_configs_absent(&cargo_home)?;
     let target = target_directory().join("payload-build");
-    let remap = remapped_paths()?;
+    let remap = remapped_paths(&cargo_home)?;
     if payload.exists() {
         fs::remove_dir_all(payload)?;
     }
@@ -416,6 +423,8 @@ const KEPT_VARIABLES: [&str; 5] = [
     "RUSTUP_TOOLCHAIN",
 ];
 
+/// Cargo with only `KEPT_VARIABLES` from the environment, and the root public
+/// key that the loader trusts.
 fn clean_cargo(root_public: &Path) -> Command {
     let mut command = cargo();
     command.env_clear();
@@ -428,20 +437,84 @@ fn clean_cargo(root_public: &Path) -> Command {
     command
 }
 
-/// `--remap-path-prefix` for the checkout and for Cargo's home, whose paths
-/// differ from one machine to the next.
-fn remapped_paths() -> Result<Vec<String>> {
-    let cargo_home = match std::env::var_os("CARGO_HOME") {
-        Some(home) => PathBuf::from(home),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").ok_or("neither CARGO_HOME nor HOME is set")?)
-                .join(".cargo")
+fn cargo_home() -> Result<PathBuf> {
+    match std::env::var_os("CARGO_HOME") {
+        Some(home) => Ok(PathBuf::from(home)),
+        None => Ok(PathBuf::from(
+            std::env::var_os("HOME").ok_or("neither CARGO_HOME nor HOME is set")?,
+        )
+        .join(".cargo")),
+    }
+}
+
+/// Fails if a Cargo configuration file that is not the checkout's own, in
+/// `cargo_home` or in a `.cargo/` above the checkout, could change the build.
+fn outside_configs_absent(cargo_home: &Path) -> Result {
+    let workspace = workspace();
+    let above = workspace
+        .ancestors()
+        .skip(1)
+        .map(|directory| directory.join(".cargo"));
+    for directory in std::iter::once(cargo_home.to_path_buf()).chain(above) {
+        for name in ["config", "config.toml"] {
+            let file = directory.join(name);
+            if file.exists() {
+                return Err(format!(
+                    "{} could change a release build; move it away to build one",
+                    file.display()
+                )
+                .into());
+            }
         }
-    };
-    Ok([(cargo_home, "/cargo"), (workspace(), "/adkos")]
+    }
+    Ok(())
+}
+
+/// `--remap-path-prefix` for the paths that differ from one machine to the
+/// next: the checkout, Cargo's home and the toolchain's `rust-src`, which
+/// becomes the `/rustc/<commit>` the standard library is built with. rustc
+/// applies the last prefix that matches, so the longest comes last.
+fn remapped_paths(cargo_home: &Path) -> Result<Vec<String>> {
+    let (sysroot, commit) = toolchain()?;
+    let mut prefixes = [
+        (workspace(), "/adkos".to_owned()),
+        (cargo_home.to_path_buf(), "/cargo".to_owned()),
+        (
+            sysroot.join("lib/rustlib/src/rust"),
+            format!("/rustc/{commit}"),
+        ),
+    ];
+    prefixes.sort_by_key(|(path, _)| path.as_os_str().len());
+    prefixes
         .iter()
-        .map(|(path, to)| format!("--remap-path-prefix={}={to}", path.display()))
-        .collect())
+        .map(|(path, to)| {
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+            Ok(format!("--remap-path-prefix={path}={to}"))
+        })
+        .collect()
+}
+
+/// The pinned toolchain's sysroot and the commit its `rustc` was built from.
+fn toolchain() -> Result<(PathBuf, String)> {
+    let rustc = |argument: &str| -> Result<String> {
+        let output = Command::new("rustc")
+            .current_dir(workspace())
+            .args(argument.split(' '))
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("rustc {argument} failed with {}", output.status).into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let sysroot = PathBuf::from(rustc("--print sysroot")?.trim());
+    let commit = rustc("-vV")?
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+        .ok_or("rustc -vV names no commit")?
+        .to_owned();
+    Ok((sysroot, commit))
 }
 
 /// `values` as a TOML array of strings, for Cargo's `--config`.
@@ -453,15 +526,15 @@ fn toml_list(values: &[String]) -> String {
     format!("[{}]", quoted.join(","))
 }
 
-/// Builds `artifact` with `command`, a Cargo command that holds only what
-/// the caller adds, and `arguments`, into `target`, and returns the path of
-/// the file built.
+/// Builds `artifact` with `command`, a Cargo command set up by the caller
+/// but given no subcommand yet, and with `features`, into `target`; returns
+/// the path of the file built.
 fn compile(
     command: &mut Command,
     artifact: &Artifact,
     profile: Profile,
     target: &Path,
-    arguments: &[&str],
+    features: &[&str],
 ) -> Result<PathBuf> {
     command
         .args([
@@ -471,7 +544,7 @@ fn compile(
             "--target",
             artifact.target,
         ])
-        .args(arguments);
+        .args(features);
     if !matches!(profile, Profile::Debug) {
         command.arg("--release");
     }
@@ -502,8 +575,8 @@ fn portable_only(output: &Path) -> Result {
     Ok(())
 }
 
-/// Builds the user programs with `command`, a Cargo command that holds only
-/// what the caller adds, into `target`, and archives them.
+/// Builds the user programs with `command`, a Cargo command set up by the
+/// caller but given no subcommand yet, into `target`, and archives them.
 fn initrd(
     command: &mut Command,
     profile: Profile,
