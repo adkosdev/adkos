@@ -38,7 +38,7 @@ pub fn run(stages: &[Stage]) -> Result {
     let directory = build::target_directory().join("nightly");
     fs::create_dir_all(&directory)?;
     let history_file = directory.join("history.tsv");
-    let mut nights = history::load(&history_file);
+    let mut nights = history::load(&history_file)?;
     let mut outcomes = Vec::new();
     for stage in stages {
         outcomes.push(timed(stage));
@@ -52,8 +52,9 @@ pub fn run(stages: &[Stage]) -> Result {
     fs::write(directory.join("report.md"), &report)?;
     print!("{report}");
     nights.push(tonight);
-    history::save(&history_file, &nights)?;
-    verdict(&outcomes)
+    let saved = history::save(&history_file, &nights);
+    verdict(&outcomes)?;
+    Ok(saved?)
 }
 
 /// The night as the history keeps it.
@@ -104,15 +105,16 @@ fn comparison(tonight: &Night, earlier: &[Night]) -> String {
 fn changes(tonight: &Night, earlier: &[Night]) -> Vec<String> {
     let mut changes = Vec::new();
     for stage in &tonight.stages {
-        let usual = history::usual_seconds(earlier, &tonight.cpu, &stage.name);
         if !stage.passed {
             if history::passed_last(earlier, &stage.name) {
                 changes.push(format!(
-                    "{} failed, and it passed the night before",
+                    "{} failed, and it passed the last time it ran",
                     stage.name
                 ));
             }
-        } else if let Some(usual) = usual.filter(|&usual| is_slow(stage.seconds, usual)) {
+        } else if let Some(usual) = history::usual_seconds(earlier, &tonight.cpu, &stage.name)
+            .filter(|&usual| is_slow(stage.seconds, usual))
+        {
             changes.push(format!(
                 "{} took {}, and on this CPU it usually takes {}",
                 stage.name,
@@ -126,7 +128,7 @@ fn changes(tonight: &Night, earlier: &[Night]) -> Vec<String> {
 
 /// Whether `seconds` is much longer than the `usual` time.
 fn is_slow(seconds: u64, usual: u64) -> bool {
-    seconds * 100 > usual * SLOW_PERCENT
+    u128::from(seconds) * 100 > u128::from(usual) * u128::from(SLOW_PERCENT)
 }
 
 /// Runs one stage and says at once if it failed, beside its own output.
@@ -341,13 +343,26 @@ mod tests {
     }
 
     #[test]
+    fn the_first_night_is_one_clean_night_if_it_is_clean() {
+        let tonight = earlier_night(&[("fuzz", true, 120)]);
+        assert_eq!(comparison(&tonight, &[]), "\nClean nights in a row: 1\n");
+    }
+
+    #[test]
+    fn a_stage_is_slow_only_past_a_fifth_over_its_usual_time() {
+        assert!(!is_slow(120, 100));
+        assert!(is_slow(121, 100));
+        assert!(is_slow(u64::MAX, u64::MAX / 2));
+    }
+
+    #[test]
     fn the_report_points_at_a_new_failure_and_at_a_slow_stage() {
         let earlier = [earlier_night(&[("fuzz", true, 100), ("kasan", true, 100)])];
         let tonight = earlier_night(&[("fuzz", false, 5), ("kasan", true, 121)]);
         assert_eq!(
             comparison(&tonight, &earlier),
             "\nClean nights in a row: 0\n\nWorth a look:\n\n\
-             - fuzz failed, and it passed the night before\n\
+             - fuzz failed, and it passed the last time it ran\n\
              - kasan took 0 h 02 min 01 s, and on this CPU it usually takes 0 h 01 min 40 s\n"
         );
         let again = earlier_night(&[("fuzz", false, 5), ("kasan", true, 100)]);

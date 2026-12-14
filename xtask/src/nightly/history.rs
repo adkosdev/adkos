@@ -6,9 +6,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-/// How many nights the file keeps.
-const KEPT_NIGHTS: usize = 60;
-
 /// How many earlier passes of a stage its usual time is taken from.
 const USUAL_OVER: usize = 7;
 
@@ -42,11 +39,8 @@ impl Night {
     }
 
     fn line(&self) -> String {
-        let stages = self.stages.iter().map(StageRun::field);
-        let fields: Vec<String> = [self.commit.clone(), self.cpu.clone()]
-            .into_iter()
-            .chain(stages)
-            .collect();
+        let mut fields = vec![self.commit.clone(), self.cpu.clone()];
+        fields.extend(self.stages.iter().map(StageRun::field));
         fields.join("\t")
     }
 
@@ -70,14 +64,14 @@ impl StageRun {
     }
 
     fn parse(field: &str) -> Option<Self> {
-        let mut parts = field.split(':');
-        let name = parts.next()?.to_owned();
+        let mut parts = field.rsplitn(3, ':');
+        let seconds = parts.next()?.parse().ok()?;
         let passed = match parts.next()? {
             "ok" => true,
             "failed" => false,
             _ => return None,
         };
-        let seconds = parts.next()?.parse().ok()?;
+        let name = parts.next()?.to_owned();
         Some(Self {
             name,
             passed,
@@ -88,22 +82,25 @@ impl StageRun {
 
 /// The nights `path` keeps, oldest first; none if there is no file. A line
 /// that cannot be read is left out.
-pub fn load(path: &Path) -> Vec<Night> {
-    read(&fs::read_to_string(path).unwrap_or_default())
+pub fn load(path: &Path) -> io::Result<Vec<Night>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(read(&text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 fn read(text: &str) -> Vec<Night> {
     text.lines().filter_map(Night::parse).collect()
 }
 
-/// Writes the newest nights of `nights` to `path`.
+/// Writes `nights` to `path`.
 pub fn save(path: &Path, nights: &[Night]) -> io::Result<()> {
     fs::write(path, written(nights))
 }
 
 fn written(nights: &[Night]) -> String {
-    let newest = &nights[nights.len().saturating_sub(KEPT_NIGHTS)..];
-    newest.iter().map(|night| night.line() + "\n").collect()
+    nights.iter().map(|night| night.line() + "\n").collect()
 }
 
 /// How long `stage` took the last time it passed on `cpu`.
@@ -182,13 +179,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_nights_are_kept() {
-        let nights: Vec<Night> = (0..KEPT_NIGHTS as u64 + 2)
-            .map(|seconds| night("cpu", &[("fuzz", true, seconds)]))
-            .collect();
-        let kept = read(&written(&nights));
-        assert_eq!(kept.len(), KEPT_NIGHTS);
-        assert_eq!(kept[0].stages[0].seconds, 2);
+    fn a_stage_name_may_hold_a_colon() {
+        let nights = [night("cpu", &[("fuzz: wire", true, 1)])];
+        assert_eq!(read(&written(&nights)), nights);
+    }
+
+    #[test]
+    fn the_usual_time_of_an_even_number_of_passes_is_the_upper_middle() {
+        let nights = [
+            night("a", &[("fuzz", true, 10)]),
+            night("a", &[("fuzz", true, 30)]),
+        ];
+        assert_eq!(usual_seconds(&nights, "a", "fuzz"), Some(30));
     }
 
     #[test]

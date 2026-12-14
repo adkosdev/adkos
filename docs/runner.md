@@ -80,16 +80,17 @@ shows what it finished.
 
 The report also compares the night with the ones before it. `cargo xtask
 nightly` keeps one line per night in `target/nightly/history.tsv` (the
-commit, the CPU, and each stage with how it ended and its seconds), the
-newest 60, and the workflow carries the file from one night to the next in
+commit, the CPU, and each stage with how it ended and its seconds), and the
+workflow carries the file from one night to the next in
 the Actions cache and uploads it with the report. Beside the time of each
 stage the report gives the time of its last pass and its usual time, the
 median of its last seven passes. A stage's time is only comparable between
 nights on the same CPU, so both come from nights on the CPU of this one. The
 report ends with the number of clean nights in a row and with what is worth
-a look: a stage that failed after passing the night before, and a stage that
-took over 20 % longer than usual. A night cut short before its last stage is
-not added to the history.
+a look: a stage that failed after passing the last time it ran, and a stage
+that took over 20 % longer than usual. A night cut short before its last
+stage is not added to the history, so the count of clean nights is of the
+nights the history holds.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
