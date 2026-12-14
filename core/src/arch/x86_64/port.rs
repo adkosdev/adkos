@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+
 use core::arch::asm;
 
 #[derive(Debug, Clone, Copy)]
