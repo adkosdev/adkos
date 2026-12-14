@@ -20,7 +20,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -40,7 +40,7 @@ change that breaks one shows on its pull request; there it starts from an
 empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
-and a full `ci-full` takes about 25 of them, so running it on every push of
+and a full `ci-full` takes about 20 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
@@ -64,10 +64,12 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
-Kani checks a crate's harnesses at once, one per core, on a runner with
-16 GB, so each harness keeps its unwinding bound as low as its loops need: a
-bound of 40 on the ring's harnesses once took about 10 GB for one of them and
-the runner went down.
+Kani runs on three runners, each proving a few crates one after another;
+the crates are grouped so that each runner takes about the same time. It
+checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
+each harness keeps its unwinding bound as low as its loops need: a bound of
+40 on the ring's harnesses once took about 10 GB for one of them and the
+runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
@@ -110,7 +112,10 @@ request could run its own code on that machine.
   write access. It skips owners,
   members, collaborators, anyone with write access, bots and drafts, and
   closes any other pull request whose template "What and why" is missing or
-  shorter than 40 characters, that changes more than 500 lines (`Cargo.lock`
-  files and `supply-chain/` aside) or 50 files, that touches `.github/`, or
-  with a commit that its author has not signed off (`sign-off.mjs`), with a
+  shorter than 40 characters, that changes more than 500 lines or 50 files,
+  that touches a file that decides how the code is checked, built or which
+  crates it trusts (`.github/`, `xtask/`, any `.cargo/` or `supply-chain/`,
+  manifests, lock files, build and linker scripts, toolchain and tool
+  settings, and the lists the checks read; see `MAINTAINER_ONLY`), or with a
+  commit that its author has not signed off (`sign-off.mjs`), with a
   comment that lists what it missed.
