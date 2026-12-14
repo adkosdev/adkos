@@ -8,6 +8,7 @@
 mod attack_map;
 mod build;
 mod chaos;
+mod fail_open;
 mod fat;
 mod guarantees;
 mod hidden_chars;
@@ -63,6 +64,8 @@ commands:
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+  fail-open  fail if production code turns a missing value into `true`
+             without being listed with a reason in xtask/src/fail_open.rs
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
@@ -172,6 +175,7 @@ fn execute(args: &[String]) -> Result {
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
+        Some("fail-open") => fail_open::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
@@ -227,6 +231,7 @@ fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
+    fail_open::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     attack_map::check(&build::workspace())?;
     lint()?;
