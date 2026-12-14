@@ -495,7 +495,8 @@ impl Ecam {
             && offset.is_multiple_of(4))
         .then(|| {
             self.base
-                .checked_add(u64::from(source) << 12 | u64::from(offset))
+                .checked_add(u64::from(source) << 12)?
+                .checked_add(u64::from(offset))
         })
         .flatten()
     }

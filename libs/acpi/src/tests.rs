@@ -962,6 +962,7 @@ fn the_spcr_table_names_no_uart_it_cannot_reach() {
         spcr(0x12, 0, 0, 2, 0xfe03_2000, 7),
         spcr(0x12, 0, 32, 3, u64::MAX - 8, 7),
         spcr(0, 2, 8, 1, 0x3f8, 7),
+        spcr(0x12, 0, 32, 3, 0, 7),
     ];
     for table in refused {
         assert_eq!(
@@ -976,6 +977,31 @@ fn the_spcr_table_names_no_uart_it_cannot_reach() {
     short[4..8].copy_from_slice(&len.to_le_bytes());
     checksum(&mut short, 9);
     assert_eq!(console_uart(&with_spcr(short), RSDP), Ok(None));
+}
+
+#[test]
+fn an_spcr_table_ending_at_its_base_address_still_names_the_uart() {
+    use spcr::{UartRegisters, console_uart};
+    let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+    table.truncate(52);
+    table[4..8].copy_from_slice(&52u32.to_le_bytes());
+    checksum(&mut table, 9);
+    let uart = console_uart(&with_spcr(table), RSDP).unwrap().unwrap();
+    assert_eq!(uart.registers, UartRegisters::Ports(0x3f8));
+    assert_eq!((uart.divisor, uart.line), (None, None));
+}
+
+#[test]
+fn an_spcr_line_past_the_pc_at_lines_is_left_out() {
+    use spcr::console_uart;
+    let line = |irq: u8| {
+        let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+        table[53] = irq;
+        checksum(&mut table, 9);
+        console_uart(&with_spcr(table), RSDP).unwrap().unwrap().line
+    };
+    assert_eq!(line(15), Some(15));
+    assert_eq!(line(16), None);
 }
 
 #[test]
@@ -995,6 +1021,7 @@ fn the_spcr_baud_rate_gives_the_divisor_of_its_clock() {
             .divisor
     };
     assert_eq!(divisor(2, 3, 0, 0), Some(12));
+    assert_eq!(divisor(2, 4, 0, 0), Some(6));
     assert_eq!(
         divisor(2, 6, 48_000_000, 0),
         Some(2),

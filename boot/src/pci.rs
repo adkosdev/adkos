@@ -3,8 +3,8 @@
 //! enters the kernel. Without such a region every function reads as absent: the legacy
 //! `0xcf8`/`0xcfc` ports are never used.
 //!
-//! Attack: pending AUD-3, logic moved to pure functions with host tests and
-//! Miri
+//! Attack: none, reaches only configuration space inside the regions `adkos_acpi::SegmentZero`
+//! checked, whose tests cover them; what a device answers is read by the code that drives it
 
 #![expect(
     clippy::cast_possible_truncation,
