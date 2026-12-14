@@ -1,6 +1,4 @@
-# cargo-nextest settings for `cargo xtask miri`.
-
-# Under Miri a test of these libraries takes minutes, the others seconds.
+# Under Miri some tests of these packages take minutes, the others seconds.
 # Starting the slow ones first keeps a runner from finishing on one of them
 # alone while its other cores sit idle.
 [[profile.default-miri.overrides]]
