@@ -179,7 +179,7 @@ cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its nam
 cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model)
 ```
 
-Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
+Add `--release` to `build`, `run`, `test` or `chaos` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI

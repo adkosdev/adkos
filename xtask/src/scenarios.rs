@@ -283,9 +283,10 @@ fn skip(reason: &str) -> Result {
     Err(Box::new(Skipped { reason }))
 }
 
-/// Whether `error` says the check could not run here.
+/// Whether `error` says the check could not run here, where that is allowed
+/// ([`skips_fail`]).
 pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
-    error.downcast_ref::<Skipped>().is_some()
+    !skips_fail() && error.downcast_ref::<Skipped>().is_some()
 }
 
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
@@ -394,12 +395,11 @@ pub fn run_one(profile: Profile, name: &str) -> Result {
 
 /// Prints how each scenario ended and the totals; fails if one failed.
 fn report(results: &[(&str, Result)]) -> Result {
-    let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
     for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+            Err(error) if is_skipped(error.as_ref()) => {
                 not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
@@ -439,7 +439,7 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
 /// emulates each CPU of a guest on a thread of the host and most machines
 /// here have two, so half as many run: a guest that waits for the host
 /// counts the wait as its own work, and [`stays_idle`] fails.
-pub fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
+fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
     if kvm { cores } else { (cores / 2).max(1) }
 }
 
