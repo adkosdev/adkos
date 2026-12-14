@@ -20,10 +20,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use adkos_protocols::lane::{OpenRequest, Request, SINCE};
 use adkos_user::app::{Network, PARENT};
-use adkos_user::{Error, MAX_MESSAGE, call, checked, clock, close, protocol, say, socket, wait};
-use adkos_wire::Handle;
+use adkos_user::lane::Lane;
+use adkos_user::{Error, MAX_MESSAGE, call, checked, clock, close, say, socket, wait};
 
 adkos_user::entry!(main);
 
@@ -75,11 +74,8 @@ fn bad_lane_is_ended() -> bool {
     let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
         return false;
     };
-    let open = Request::Open(OpenRequest::default().with_memory(Handle(memory)));
-    let sent = protocol::send_with(channel, |bytes, handles| {
-        open.encode(0, SINCE, bytes, handles)
-    });
-    let ended = sent.is_ok() && wait(channel, &mut [0; MAX_MESSAGE]) == Err(Error::PeerClosed);
+    let ended = Lane::offer(channel, memory).is_ok()
+        && wait(channel, &mut [0; MAX_MESSAGE]) == Err(Error::PeerClosed);
     let _ = close(channel);
     ended
 }

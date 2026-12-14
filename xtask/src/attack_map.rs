@@ -259,6 +259,7 @@ const FILES: &[(&str, Answer)] = &[
     ("user/src/arch/x86_64.rs", NoOutsideInput("the system call instruction, with the kernel's numbers")),
     ("user/src/bin/ahci.rs", DEVICE),
     ("user/src/bin/block.rs", DEVICE),
+    ("user/src/bin/crowd.rs", NoOutsideInput("a scenario-only test program that hears only from the shell and `net`, the services it tests")),
     ("user/src/bin/display.rs", PROTOCOL_FUZZ),
     ("user/src/bin/echo.rs", DEMO),
     ("user/src/bin/fault.rs", DEMO),
