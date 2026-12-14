@@ -101,9 +101,7 @@ pub trait Platform: Write + pci::Config {
     /// the last call (a call that blocks takes it again when it wakes) and
     /// how the cycles they spent waiting for and holding it spread, when
     /// this boot times them; `None` otherwise.
-    fn take_lock_cycles(&mut self) -> Option<LockCycles> {
-        None
-    }
+    fn take_lock_cycles(&mut self) -> Option<LockCycles>;
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
