@@ -30,9 +30,11 @@ use adkos_secure_boot::replay;
 use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
-use adkos_user::report::{self, Fault};
-use adkos_user::tpm;
-use adkos_user::{ARCH, Error, MAX_MESSAGE, clock, read_record, screen, send, sleep, write};
+use adkos_user::report::{self, Fault, Marks};
+use adkos_user::{
+    ARCH, Error, MAX_MESSAGE, clock, entropy, read_record, screen, send, sleep, write,
+};
+use adkos_user::{measure, tpm};
 
 adkos_user::entry!(main);
 
@@ -100,14 +102,25 @@ fn main(argument: u64) -> u64 {
             tally.checks, tally.failed
         ),
     );
+    let (mut tpm, pcrs) = read_tpm(tpm_argument, reports.end, event_log);
+    let verdict = adkos_report::verdict(&String::from_utf8_lossy(&log), tpm_started(&tpm));
+    show_verdict(screen, &verdict);
     show(screen, "saving the report");
-    let tpm = read_tpm(tpm_argument, reports.end, event_log);
     let quiet = quiet_log();
     let described = quiet.as_deref().unwrap_or(&log);
-    let summary = report::scrub(summary(described, &tally, time, tpm).as_bytes());
+    let mut stick = reports.clone().find_map(stick);
+    let marks = stick
+        .as_mut()
+        .zip(pcrs)
+        .and_then(|(stick, pcrs)| mark(stick, described, &pcrs));
+    if let Some((_, [pcr4, pcr7])) = marks {
+        tpm.extend([("pcr4", String::from(pcr4)), ("pcr7", String::from(pcr7))]);
+    }
+    let summary = report::scrub(summary(described, &tally, time, tpm, &verdict).as_bytes());
+    let marks = marks.map(|(marks, _)| marks);
     let saved = quiet
         .map_err(|_| Saving::Log)
-        .and_then(|quiet| save(&summary, &quiet, shell, reports));
+        .and_then(|quiet| save(&summary, &quiet, shell, stick, marks.as_ref()));
     let saved = match saved {
         Ok(()) => "report saved",
         Err(Saving::NoStick) => "report not saved: no stick with a reports zone",
@@ -122,6 +135,11 @@ fn main(argument: u64) -> u64 {
     0
 }
 
+/// Report fields, by key.
+type Fields = Vec<(&'static str, String)>;
+/// The SHA-256 values of PCRs 0 to 7.
+type BootPcrs = [[u8; 32]; replay::BOOT_PCRS];
+
 /// Why the report was not saved.
 enum Saving {
     NoStick,
@@ -130,10 +148,16 @@ enum Saving {
 }
 
 /// The summary of this boot: the header, each check, the totals, the
-/// processor, the boot's timing and memory, the TPM, the devices, the USB devices,
+/// verdict, the processor, the boot's timing and memory, the TPM, the devices, the USB devices,
 /// the screen and the devices without a driver. A key a section does not
 /// allow is left out.
-fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)>) -> String {
+fn summary(
+    log: &[u8],
+    tally: &Tally,
+    time: u64,
+    tpm: Vec<(&'static str, String)>,
+    verdict: &[(&'static str, String)],
+) -> String {
     let mut summary = Summary::new();
     let _ = summary.section(Section::Header);
     let build = [
@@ -156,9 +180,22 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
     let _ = summary.field("checks", &format!("{}", tally.checks));
     let _ = summary.field("failed", &format!("{}", tally.failed));
     let _ = summary.field("time-ms", &format!("{time}"));
+    let _ = summary.section(Section::Verdict);
+    for (key, value) in verdict {
+        let _ = summary.field(key, value);
+    }
     let log = String::from_utf8_lossy(log);
+    add(
+        &mut summary,
+        Section::Proofs,
+        adkos_report::proofs(&log, &tpm),
+    );
     add(&mut summary, Section::Cpu, adkos_report::cpu(&log));
-    add(&mut summary, Section::Timing, adkos_report::timing(&log));
+    let timing = adkos_report::timing(&log)
+        .into_iter()
+        .chain(adkos_report::round_trips(&log))
+        .chain(measure());
+    add(&mut summary, Section::Timing, timing.collect());
     add(&mut summary, Section::Memory, adkos_report::memory(&log));
     let interface = adkos_report::tpm_interface(&log).map(|interface| ("interface", interface));
     add(
@@ -170,28 +207,67 @@ fn summary(log: &[u8], tally: &Tally, time: u64, tpm: Vec<(&'static str, String)
     String::from(summary.text())
 }
 
+/// What the TPM said in `fields` about whether the firmware started it.
+fn tpm_started(fields: &[(&'static str, String)]) -> Option<bool> {
+    let started = fields.iter().find(|(key, _)| *key == "started")?;
+    Some(started.1 == "yes")
+}
+
+/// Shows whether the machine meets the minimums of each install mode, and
+/// how to fix each one it misses.
+fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
+    let is_mode = |key: &str| key == "strict" || key == "no-iommu";
+    let modes: Vec<String> = verdict
+        .iter()
+        .filter(|(key, _)| is_mode(key))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    show(screen, &format!("verdict {}", modes.join(" ")));
+    for (key, fix) in verdict.iter().filter(|(key, _)| !is_mode(key)) {
+        show(screen, &format!("  {key}: {fix}"));
+    }
+}
+
 /// What the TPM the kernel described in `argument`, with its pages granted
 /// from handle `first`, answers to the report's questions, and whether the
-/// event log at handle `event_log` replays to its PCRs 0 to 7; nothing
-/// without a TPM or when it cannot be reached.
-fn read_tpm(argument: u64, first: u64, event_log: u64) -> Vec<(&'static str, String)> {
+/// event log at handle `event_log` replays to its PCRs 0 to 7, with the
+/// values of those PCRs, kept only to mark the report; nothing without a
+/// TPM. When the TPM cannot be opened or answers no question,
+/// `unreachable` says at which step it failed.
+fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPcrs>) {
     if tpm::handle_count(argument) == 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let handles = tpm::Handles {
         registers: first,
         command: first.saturating_add(1),
         response: first.saturating_add(2),
     };
-    let Ok(mut tpm) = tpm::ReadOnly::open(argument, handles) else {
-        return Vec::new();
+    let log = read_all(event_log).unwrap_or_default();
+    let mut tpm = match tpm::ReadOnly::open(argument, handles) {
+        Ok(tpm) => tpm,
+        Err(step) => return (unreachable(step, &log), None),
     };
-    let answers = probe::questions().map(|question| tpm.read(&question).ok());
-    let mut fields = probe::describe(&answers);
+    let answers = probe::questions().map(|question| tpm.read(&question));
+    if let [Err(step), ..] = &answers
+        && answers.iter().all(Result::is_err)
+    {
+        return (unreachable(step, &log), None);
+    }
+    let mut fields = probe::describe(&answers.map(Result::ok));
+    let certificates = probe::certificate_questions().map(|question| tpm.read(&question).ok());
+    fields.extend(probe::describe_certificates(&certificates));
     let answer = tpm.read(&probe::read_boot_pcrs()).ok();
     let pcrs = answer.as_deref().and_then(probe::boot_pcr_values);
-    let log = read_all(event_log).unwrap_or_default();
     fields.extend(replay_fields(&log, pcrs.as_ref()));
+    (fields, pcrs)
+}
+
+/// The fields of a TPM that failed at `step`, with what the event `log`
+/// says without the TPM's PCRs to check it against.
+fn unreachable(step: &str, log: &[u8]) -> Fields {
+    let mut fields = Vec::from([("unreachable", String::from(step))]);
+    fields.extend(replay_fields(log, None));
     fields
 }
 
@@ -223,6 +299,24 @@ fn replay_fields(
         ("events", format!("{}", replayed.events)),
         ("replay", outcome),
     ])
+}
+
+/// How many times each measurement runs its operation.
+const TRIES: usize = 10_000;
+
+/// The cycle counter's rate and how long an empty system call takes, in
+/// nanoseconds; nothing on an architecture without a counter.
+fn measure() -> Fields {
+    let Some(rate) = measure::cycles_per_microsecond() else {
+        return Vec::new();
+    };
+    let mut fields = Vec::from([("cycles-per-us", format!("{rate}"))]);
+    if let Some(syscall) = measure::cycles_of(TRIES, || {
+        core::hint::black_box(adkos_user::version());
+    }) {
+        fields.push(("syscall-ns", format!("{}", syscall.nanoseconds(rate))));
+    }
+    fields
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the
@@ -274,15 +368,42 @@ fn save(
     summary: &[u8],
     log: &[u8],
     shell: u64,
-    mut reports: core::ops::Range<u64>,
+    stick: Option<Stick>,
+    marks: Option<&Marks>,
 ) -> Result<(), Saving> {
     let log = report::leave_out(log, shell);
     let mut text = Vec::from(summary);
     text.extend_from_slice(adkos_report::LOG.as_bytes());
     text.push(b'\n');
     text.extend_from_slice(&report::scrub(&log));
-    let mut stick = reports.find_map(stick).ok_or(Saving::NoStick)?;
-    report::append(&mut stick, &text).map_err(Saving::Report)
+    let mut stick = stick.ok_or(Saving::NoStick)?;
+    report::append_marked(&mut stick, &text, marks).map_err(Saving::Report)
+}
+
+/// The marks of this boot on `stick`, under the salt its reports keep or a
+/// fresh one, and whether PCR 4 and PCR 7 (in `pcrs`) are the same as on
+/// this machine's previous report there; the machine is named by the
+/// kernel's `machine`, `board` and `cpu` lines in `log`. `None` when the
+/// stick cannot be read or no fresh salt can be drawn.
+fn mark(stick: &mut Stick, log: &[u8], values: &BootPcrs) -> Option<(Marks, [&'static str; 2])> {
+    let named: Vec<String> = adkos_report::header_from_log(log)
+        .into_iter()
+        .filter(|(key, _)| ["machine", "board", "cpu"].contains(key))
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect();
+    let machine = named.concat();
+    let [_, _, _, _, pcr4, _, _, pcr7] = values;
+    let tag = |salt| Marks::new(salt, machine.as_bytes(), pcr4, pcr7).machine;
+    let found = report::marks(stick, tag).ok()?;
+    let (salt, before) = if let Some(found) = found {
+        (found.salt, found.newest)
+    } else {
+        let mut salt = [0; report::MARK];
+        entropy(&mut salt).ok()?;
+        (salt != [0; report::MARK]).then_some((salt, None))?
+    };
+    let now = Marks::new(salt, machine.as_bytes(), pcr4, pcr7);
+    Some((now, report::compared(before.as_ref(), &now)))
 }
 
 /// The reports zone served on `channel`, unless its driver found none.
@@ -292,20 +413,30 @@ fn stick(channel: u64) -> Option<Stick> {
     Some(Stick { client, sectors })
 }
 
-/// The boot log once it has not changed for `QUIET` milliseconds, or after
-/// `MOST` milliseconds.
+/// The boot log once it has not changed for `QUIET` milliseconds and the
+/// display driver, if the kernel started one, has said what it drives, or
+/// after `MOST` milliseconds.
 fn quiet_log() -> Result<Vec<u8>, Error> {
     let until = clock().saturating_add(MOST);
     let mut log = read_all(LOG)?;
     while clock() < until {
         sleep(QUIET);
         let now = read_all(LOG)?;
-        if now.len() == log.len() {
+        if now.len() == log.len() && display_said(&now) {
             return Ok(now);
         }
         log = now;
     }
     Ok(log)
+}
+
+/// Whether `log` has the display driver's own line, or no display driver.
+fn display_said(log: &[u8]) -> bool {
+    let log = String::from_utf8_lossy(log);
+    let started = log
+        .lines()
+        .any(|line| line.starts_with("adkos: driver display process="));
+    !started || !adkos_report::display(&log).is_empty()
 }
 
 /// The reports zone, served by the USB driver.

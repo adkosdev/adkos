@@ -222,7 +222,7 @@ built yet ([Known debt](debt.md#known-debt)).
 ## Disks
 
 Disks are named by their bus and order: `nvme0`, `sata0`, `usb0`,
-`virtio0`, the same on x86-64 and AArch64. The order can change between
+`virtio0`, the same on x86-64 and, once it is built, AArch64. The order can change between
 boots, so a name is good for reading, and an irreversible step on a disk
 asks for the end of its serial number, which belongs to the disk itself.
 `ls disk` shows a disk's model, size, free space and the end of its
@@ -472,7 +472,7 @@ owning service grants with some rights.
 9. **Aliases are optional.** Unix aliases (`cat`, `ps`, `kill`) can be turned
    on, and they only expand to the native verbs and actions.
 
-## Packages and `adk`
+## Packages and `cargo adkos`
 
 On the machine, packages are objects of the shell, like everything else:
 `search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`, `update
@@ -492,59 +492,47 @@ another publisher key is another capsule ([names](naming.md#capsules)) and is
 listed apart. `rm pkg nginx` removes the app and its data, after showing how
 much data that is; `rm pkg nginx data=keep` keeps the data. The base is the
 package `base`, and its new version applies at the next restart
-([updates](updates.md)). There is no separate package tool: `adk` is the
+([updates](updates.md)). There is no separate package tool: `cargo adkos` is the
 developer's tool on top of cargo ([developing](developers.md)), and it runs on
 the developer's machine, not in the base.
 
 ## Scripts
 
-A script is shell lines saved in a file, for the jobs a server administrator
-repeats: backups, log rotation, health checks and deployments, run by hand or
-on a schedule. It is the same language as the prompt, so there is nothing
-else to learn and no other interpreter to trust. Seven keywords are added;
-they control the lines and are not commands, so the common verbs stay the
-only ones. A keyword counts only at the start of a line or block, so
-`set net if eth0` is still a command.
+A script is shell lines saved in a file, for jobs repeated on any machine,
+from a laptop to a server: backups, cleanups and health checks, run by hand or
+on a schedule. It is a list of commands, not a language: anything that needs
+values, conditions or loops is a program, written in Rust or for WASI from the
+`cli` template of [`cargo adkos`](developers.md), so the base keeps one way to write
+logic and no interpreter of its own. Three keywords are added; they control
+the lines and are not commands, so the common verbs stay the only ones. A
+keyword counts only at the start of a line or block.
 
 | Keyword | Meaning |
 | --- | --- |
-| `params <name>...` | first line only: the arguments `run` must give, as `name=value` |
-| `let <name> = <line>` | keep a value: text, a number with its unit, a record or a list of records |
-| `if <a> <op> <b> { } else { }` | the comparisons of `where` |
-| `for <name> in <pipeline> { }` | once per record of a list; the only loop |
-| `fn <name> <param>... { }` | a group of lines; it may call only functions defined before it, and its name is not a verb, filter, keyword or alias |
+| `params <name>...` | first line only: the arguments `run` must give, as `name=value`, read as `$name` |
 | `try { } else { }` | the only way to go on after a failed line |
 | `exit <code>` | end with this code; `try` does not catch it |
 
-`$name` reads a value and `$name.field` one field of a record.
-
 ```
-params dir days
-fn old path {
-    ls $path | where age > $days
-}
-for f in old $dir {
-    rm $f.path --force
-}
-let free = get sys mem free
-if $free < 100M {
-    try { restart svc cache } else { exit 2 }
-}
+params dir
+rm $dir/*.gz --force
+try { restart svc cache } else { exit 2 }
 ```
 
-- **Every script ends.** There is no `while`, no recursion and no `eval`, and
-  `watch` is refused, since its stream never ends. The number of steps is
-  bounded by the text and the lists it reads. A loop that must run forever is
-  a service, not a script. The process quota bounds the memory a script holds.
-- **A script is a program.** `run ./clean.ash dir=/srv/logs days=7d with
-  /srv/logs, sys mem, svc cache` starts a new shell process holding only
+- **Every script ends.** There is no loop, no function and no `eval`, and
+  `watch` is refused, since its stream never ends. The number of steps is the
+  number of lines. Work that must run forever is a service, not a script.
+- **A script runs as a process.** `run ./clean.ash dir=/srv/logs with
+  /srv/logs, svc cache` starts a new shell process holding only
   those handles, which runs the file. An argument that names a path grants
   nothing; only `with` does. An object not reached through a handle fails and
   is written to `log audit`.
-- **Signed.** A script runs only with a signature (`clean.ash.sig`) by the
-  device owner ([authority](authority.md)) who signs the [profile](capsules.md#profiles), not by a
-  program key, under its own domain string so that a script signature never
-  passes for a program's. The new shell checks it before it reads a line.
+- **Signed.** A script runs only with a signature (`clean.ash.sig`) by an
+  owner of the machine ([authority](authority.md)), the same owners who sign
+  the [profile](capsules.md#profiles), not by a program key. The signature
+  names the script's hash and the machines it may run on, under its own domain
+  string, so it never passes for a program's and never replays on another
+  machine. The new shell checks it before it reads a line.
 - **Unattended.** A script never waits for a person: a destructive line
   without `--force` fails instead of asking, and it has no powerbox. `--dry`
   on `run` passes `--dry` to every destructive line.
@@ -555,7 +543,7 @@ if $free < 100M {
   with `new log text=<text>`, the one handle it gets without `with`.
 - **Scheduled.** A scheduled script is an object under `svc`, declared in the
   signed profile or created with `new svc clean script=/srv/clean.ash
-  every=1d at=03:00 dir=/srv/logs days=7d with /srv/logs, sys mem, svc cache`.
+  every=1d at=03:00 dir=/srv/logs with /srv/logs, svc cache`.
   Its handles are fixed when it is created: the person confirms them on the
   trusted path, as for `run ... with`. It has a time limit and the fields
   `last`, `code` and `next`. A run still going when the
@@ -611,6 +599,16 @@ slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
+The grammar above, but for the script keywords, is already parsed, without
+running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+verb or action, its object, fields, options, `with` list, filters and
+`> file`, refuses a bad line with what to type instead, and writes a line
+back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
+`libs/shell/src/units.rs` reads sizes, durations and dates.
+`libs/shell/src/records.rs` runs the filters over records, comparing a
+value with a unit as what it measures. The commands below move onto it kind
+by kind.
+
 The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
@@ -635,7 +633,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

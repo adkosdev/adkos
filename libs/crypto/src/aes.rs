@@ -1,8 +1,11 @@
-//! AES-256 in constant time: no table is indexed and no branch is taken on key or data. The
-//! S-box is the Boyar–Peralta circuit run over the bits of every byte of the state at once.
+//! AES-128 and AES-256 in constant time: no table is indexed and no branch is taken on key or
+//! data. The S-box is the Boyar–Peralta circuit run over the bits of every byte of the state at
+//! once.
 
-const ROUNDS: usize = 14;
-const WORDS: usize = 4 * (ROUNDS + 1);
+/// The round keys of AES-256: 14 rounds and the initial key.
+const KEYS_256: usize = 15;
+/// The round keys of AES-128: 10 rounds and the initial key.
+const KEYS_128: usize = 11;
 
 const fn double(byte: u8) -> u8 {
     (byte << 1) ^ (0x1b & 0u8.wrapping_sub(byte >> 7))
@@ -182,39 +185,48 @@ impl core::fmt::Debug for Aes256 {
     }
 }
 
+impl core::fmt::Debug for Aes128 {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.debug_struct("Aes128").finish_non_exhaustive()
+    }
+}
+
 impl core::fmt::Debug for Xts {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         out.debug_struct("Xts").finish_non_exhaustive()
     }
 }
 
-pub struct Aes256 {
-    keys: [[u8; 16]; ROUNDS + 1],
+/// The round keys of AES with `KEYS - 1` rounds, expanded from a key of `N` bytes (FIPS-197,
+/// 5.2): 16 bytes for AES-128, 32 for AES-256.
+struct Schedule<const KEYS: usize> {
+    keys: [[u8; 16]; KEYS],
 }
 
-impl Aes256 {
-    #[must_use]
-    pub fn new(key: &[u8; 32]) -> Self {
-        let mut words = [[0u8; 4]; WORDS];
-        for (index, word) in words.iter_mut().take(8).enumerate() {
-            word.copy_from_slice(&key[4 * index..4 * index + 4]);
+impl<const KEYS: usize> Schedule<KEYS> {
+    fn new<const N: usize>(key: &[u8; N]) -> Self {
+        const { assert!(4 * KEYS <= 60 && (N == 16 || N == 32)) };
+        let length = N / 4;
+        let mut words = [[0u8; 4]; 60];
+        for (word, bytes) in words.iter_mut().zip(key.chunks_exact(4)) {
+            word.copy_from_slice(bytes);
         }
         let mut constant = 1u8;
-        for index in 8..WORDS {
+        for index in length..4 * KEYS {
             let mut word = words[index - 1];
-            if index % 8 == 0 {
+            if index % length == 0 {
                 word = substitute([word[1], word[2], word[3], word[0]]);
                 word[0] ^= constant;
                 constant = double(constant);
-            } else if index % 8 == 4 {
+            } else if length > 6 && index % length == 4 {
                 word = substitute(word);
             }
-            for (byte, earlier) in word.iter_mut().zip(words[index - 8]) {
+            for (byte, earlier) in word.iter_mut().zip(words[index - length]) {
                 *byte ^= earlier;
             }
             words[index] = word;
         }
-        let mut keys = [[0; 16]; ROUNDS + 1];
+        let mut keys = [[0; 16]; KEYS];
         for (round, key) in keys.iter_mut().enumerate() {
             for column in 0..4 {
                 key[4 * column..4 * column + 4].copy_from_slice(&words[4 * round + column]);
@@ -223,13 +235,13 @@ impl Aes256 {
         Self { keys }
     }
 
-    #[must_use]
-    pub fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+    fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        let rounds = KEYS - 1;
         let mut state = add(block, &self.keys[0]);
-        for round in 1..=ROUNDS {
+        for round in 1..=rounds {
             state = substitute(state);
             state = shift(&state, 1);
-            if round != ROUNDS {
+            if round != rounds {
                 state = mix(&state, [2, 3, 1, 1]);
             }
             state = add(&state, &self.keys[round]);
@@ -237,10 +249,10 @@ impl Aes256 {
         state
     }
 
-    #[must_use]
-    pub fn decrypt(&self, block: &[u8; 16]) -> [u8; 16] {
-        let mut state = add(block, &self.keys[ROUNDS]);
-        for round in (0..ROUNDS).rev() {
+    fn decrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        let rounds = KEYS - 1;
+        let mut state = add(block, &self.keys[rounds]);
+        for round in (0..rounds).rev() {
             state = shift(&state, 3);
             state = substitute_back(state);
             state = add(&state, &self.keys[round]);
@@ -249,6 +261,41 @@ impl Aes256 {
             }
         }
         state
+    }
+}
+
+pub struct Aes256(Schedule<KEYS_256>);
+
+impl Aes256 {
+    #[must_use]
+    pub fn new(key: &[u8; 32]) -> Self {
+        Self(Schedule::new(key))
+    }
+
+    #[must_use]
+    pub fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        self.0.encrypt(block)
+    }
+
+    #[must_use]
+    pub fn decrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        self.0.decrypt(block)
+    }
+}
+
+/// AES-128, which only encrypts: the TPM's endorsement key wraps a credential with it in CFB
+/// mode, where decryption also runs the cipher forward.
+pub struct Aes128(Schedule<KEYS_128>);
+
+impl Aes128 {
+    #[must_use]
+    pub fn new(key: &[u8; 16]) -> Self {
+        Self(Schedule::new(key))
+    }
+
+    #[must_use]
+    pub fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        self.0.encrypt(block)
     }
 }
 

@@ -25,6 +25,7 @@ const GO: u8 = 0x20;
 const AVAILABLE: u8 = 0x10;
 const EXPECT: u8 = 0x08;
 const HEADER: usize = 10;
+const CRB_LOCALITY_STATE: usize = 0x00;
 const CRB_LOCALITY: usize = 0x08;
 const CRB_LOCALITY_STATUS: usize = 0x0c;
 /// The CRB control area's registers, from its start.
@@ -48,6 +49,9 @@ const ACPI_STARTED_TPM: u64 = 3;
 const INTERFACE_BITS: u64 = 0xffff;
 const CONTROL_SHIFT: u32 = 16;
 const GRANTED: u32 = 1;
+const LOCALITY_ASSIGNED: u32 = 1 << 1;
+const ACTIVE_LOCALITY: u32 = 0b111 << 2;
+const CRB_REGISTERS_VALID: u32 = 1 << 7;
 const COMMAND_READY: u32 = 1;
 const GO_IDLE: u32 = 1 << 1;
 const CRB_ERROR: u32 = 1;
@@ -154,8 +158,15 @@ impl Tpm {
         if localities {
             registers.write(CRB_LOCALITY, GRANTED);
             let tpm = Self(registers, None);
-            tpm.until(|tpm| tpm.0.read(CRB_LOCALITY_STATUS) & GRANTED != 0)
-                .ok_or("locality")?;
+            let owned = |tpm: &Self| {
+                crb_locality(
+                    tpm.0.read(CRB_LOCALITY_STATE),
+                    tpm.0.read(CRB_LOCALITY_STATUS),
+                )
+            };
+            if tpm.until(|tpm| owned(tpm).is_ok()).is_none() {
+                owned(&tpm)?;
+            }
             registers = tpm.0;
         }
         let first = if localities { CRB_BUFFERS } else { 0 };
@@ -335,5 +346,41 @@ pub const fn handle_count(argument: u64) -> u64 {
         FIFO_TPM => 1,
         CRB_TPM | ACPI_STARTED_TPM => 3,
         _ => 0,
+    }
+}
+
+/// Whether a CRB gave us locality 0, from its locality state and status
+/// registers: the status register's granted bit, or the state register
+/// valid with locality 0 assigned and active, which is all some firmware
+/// TPMs show. Otherwise which part of the state is missing.
+fn crb_locality(state: u32, status: u32) -> Result<(), Failure> {
+    if status & GRANTED != 0 {
+        Ok(())
+    } else if state & CRB_REGISTERS_VALID == 0 {
+        Err("locality-invalid")
+    } else if state & LOCALITY_ASSIGNED == 0 {
+        Err("locality-unassigned")
+    } else if state & ACTIVE_LOCALITY != 0 {
+        Err("locality-other")
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crb_locality;
+
+    #[test]
+    fn takes_locality_from_either_register() {
+        assert_eq!(crb_locality(0, 1), Ok(()));
+        assert_eq!(crb_locality(0x82, 0), Ok(()));
+    }
+
+    #[test]
+    fn says_what_the_locality_state_lacks() {
+        assert_eq!(crb_locality(0x02, 0), Err("locality-invalid"));
+        assert_eq!(crb_locality(0x80, 0), Err("locality-unassigned"));
+        assert_eq!(crb_locality(0x86, 0), Err("locality-other"));
     }
 }

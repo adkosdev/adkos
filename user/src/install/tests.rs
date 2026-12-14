@@ -4,7 +4,7 @@ use core::fmt::Write;
 
 use adkos_gpt::Slot;
 use adkos_gpt::installed::{self, ALIGN, Mode, SLOT_BLOCKS, STAGING_BLOCKS};
-use adkos_proto::block::Bus;
+use adkos_protocols::block::Bus;
 use adkos_serve::block::Identity;
 
 use super::{Found, Text, confirms, layout, parts, sole};

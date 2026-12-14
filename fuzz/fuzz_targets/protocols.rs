@@ -3,7 +3,7 @@
 //! and encode again to the same bytes and handles.
 #![no_main]
 
-use adkos_proto::{
+use adkos_protocols::{
     account, audio, block, clock, compute, device, echo, file, input, install, lane, power_source,
     screen, sensor, serial, socket, volume,
 };

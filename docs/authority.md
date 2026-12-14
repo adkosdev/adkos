@@ -6,7 +6,9 @@ stage 2 (roadmap item 10). What is built today is in the
 
 Authority over a machine is not an account. It has three parts:
 
-- **The device phrase**: 24 words shown once at setup, written on paper and
+- **The device phrase**: 24 words shown once at setup (a server installed
+  without a screen writes them encrypted to its administrator instead, see
+  [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu) item 10), written on paper and
   kept away from the machine. It recovers authority; it is not used to
   administer, and it never opens a user's files.
 - **Owners**: people, or an administrator's hybrid key, each holding
@@ -77,7 +79,8 @@ whose TPM changed but never one that was reset.
   [capsules](capsules.md#profiles) and [scripts](shell.md#scripts). Each owner
   has a signing key (ML-DSA-65 + Ed25519) held by `users` under that owner's
   account key and used only after a confirmation on the trusted path; once the
-  volume is open, `users` checks a profile or script signature against the
+  volume is open, `users` checks a profile or script signature (a script's
+  covers its hash and the machines it may run on) against the
   list before the profile is applied and measured. The device key stands above
   them all.
 - Authority is a handle, not an identity. An owner confirms on the trusted
@@ -92,7 +95,10 @@ whose TPM changed but never one that was reset.
   security delay does for stolen devices. Replacing it rewraps the recovery
   slot and the machine-secret slot, derives a new device key and replaces its
   public half; a copy of the old header still opens with the old
-  phrase, so after a theft a new volume key is offered too.
+  phrase, so after a theft a new volume key is offered too. The installation
+  id that profiles and scripts name their machines by is random and kept by
+  `users`, so it outlives a new phrase and device key; only a reset of the
+  machine draws a new one.
 - Removing an account that holds data waits seven days by default, a period
   the profile may change: the account stays locked and its user cancels by
   logging in.

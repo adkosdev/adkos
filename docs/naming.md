@@ -29,7 +29,7 @@ released level never changes. A level is retired only as
 
 ## System calls
 
-`libs/abi::VERSION` (today 20) is an internal counter that goes up with every
+`libs/abi::VERSION` (today 21) is an internal counter that goes up with every
 change while everything is at level 0. From adkos 1 on, system calls belong to
 the level: calls, numbers, rights and errors are only added, never renumbered
 or changed, and a level's calls keep working while the level is supported.
@@ -51,8 +51,11 @@ key, is decided with the first edition that asks for it.
 Every format carries its own number in its magic or domain string,
 independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-2`, `adkos-boot-3`, `adkos-slot-2`, `adkos-program-1`, the
+envelope of capsule, profile, catalog and script records `adkos-signed-1`
+(planned, [capsules](capsules.md#encoding)), the
 USB stick's boot reports `adkos-report-1`, the
-encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`. A format is
+encrypted disk `adkos-crypt4` and its key slots `adkos-slots-1`, and the
+standard `GPT` that holds the base slots. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
 not convert a volume in place, so a volume made before an update is still read
@@ -61,8 +64,13 @@ by the previous release, which a rollback may return to (`adkfs` mounts format
 exceptions are a format that breaks a principle, such as the first encrypted
 disk, `adkos-crypt`, whose key came from the TPM alone, and the encrypted
 disks made before the installer writes real ones (`adkos-crypt2` and
-`adkos-crypt3`): `files` refuses them all, and such a disk is installed
+`adkos-crypt3`): all of them are refused, and such a disk is installed
 again.
+
+Each format names, in `xtask/src/power_cuts.rs`, the host tests that
+cut power while it is rewritten in place, under a disk whose unflushed writes
+land in any subset, or why it is never rewritten in place; `cargo xtask
+ci-fast` fails for a format listed here without one.
 
 ## Capsules
 
@@ -106,7 +114,7 @@ in full. Waves of the staged rollout happen inside `stable`.
 | route, session | who serves each protocol to whom, and the tree a login starts |
 | protocol | an IDL interface, a lowercase name (`file`, `power_source`) with an identifier in `idl/registry` that is never reused; third-party protocols take the publisher's reverse domain as prefix |
 | level | an API level, as above |
-| `adk` | the developer tool ([developing](developers.md)) |
+| `cargo adkos` | the developer tool ([developing](developers.md)) |
 | `adkos-*` | the Rust crates of the repository, except the `xtask` build tool |
 
 ## Lessons

@@ -75,12 +75,32 @@ the key list version, then the floor, each a big-endian `u64`.
   new values, `users` seals the machine secret again to the index as it
   stands with one branch, and `files` stores that header, so the format byte
   is 1 again and the previous release reads the volume
-  ([naming](naming.md#on-disk-and-signed-formats)). A raise that fails on
-  every boot (the Secure Boot key's blob missing, a key that is not the
-  index's writer, or a device on the TPM bus failing the write) leaves the
-  index at the held values, so the seal keeps opening under them, and the
-  console shows only `users release kept reason=...`. Someone who deletes
-  the index with the owner hierarchy (whose auth is empty) can define it
+  ([naming](naming.md#on-disk-and-signed-formats)). The writer's blob
+  lives in the volume header beside its name, under the header's MAC, so a
+  power loss or a failed write cannot lose the key that raises the index.
+  The TPM also keeps the writer as a persistent object at `0x8102ad01`, in
+  the owner's range above the storage primaries and endorsement keys the
+  TCG reserves (`0x81000000` to `0x8101ffff`). Before every use `users`
+  reads that object's public area and computes its name from it; when the
+  name is the writer's, which the header's MAC covers, it raises the
+  index, signs and certifies with the persistent object, salting its
+  sessions to the primary the seal pins, and never parses the header's
+  blob, so a compromised `files`, which holds the volume key and so can
+  store a header whose blob keeps the name but does not load, no longer
+  stops a raise. A planted object with another name is never used, so it
+  costs no lockout try, and the HMAC sessions cover the key's name, so the
+  TPM refuses one swapped in between. Without the object, as on the first
+  boot after this change or after another system evicted it, `users` loads
+  the header's blob and makes it persistent, evicting any other object at
+  the handle; it does so only on a boot whose seal released its secret or
+  that makes a new writer, and only once the release index's public area
+  shows it is written with that key, so a header naming another key cannot
+  evict the writer (`reason=not the release writer`). A TPM that refuses, such as one with no room
+  left (`users secure boot key not persistent reason=...`), is used with
+  the blob as before and the seal is not affected; while it holds no
+  persistent copy the attack on the blob works again (the release index
+  row of [Known debt](debt.md#known-debt) about another system). Someone
+  who deletes the index with the owner hierarchy (whose auth is empty) can define it
   again, but never write it: an index that was never written fails
   `PolicyNV`, so the TPM refuses the secret, as it does when the index is
   deleted and not defined again. A seal at setup or after a new TPM makes a
@@ -97,6 +117,24 @@ the key list version, then the floor, each a big-endian `u64`.
   the accounts bound to the old machine secret unavailable; after enrolment
   the key the firmware trusts is then lost, and enrolment is done again in
   setup mode.
+- **A raise that fails closes the accounts.** To tell whether an update
+  asks for a raise, `users` reads the index through an HMAC session salted
+  to the primary the seal pins, so a device on the bus cannot make it look
+  raised. When that read fails twice, the header's writer or seal does not
+  check, the raised seal cannot be made, or the raise itself fails (`users
+  release kept reason=...`), `users` withholds the machine secret that boot
+  (`users unavailable reason=release not raised`). So does a boot whose
+  loader enforced values below those the index holds, which only a forged
+  read of the index on the bus can cause, and a reseal with the recovery
+  code that keeps a writer whose index holds other values than the
+  loader's. The disk is open, but no account opens under a release whose
+  values the TPM does not hold, and the header stays sealed to the values
+  the index holds, so the next boot opens with the password and tries
+  again. A device on the TPM bus that fails every raise can therefore keep
+  the index at the held values, and with the UEFI variables cleared the
+  release before the update still opens, but the updated release never
+  runs an account while the index lags it, and says why on every boot (the
+  TPM bus row of [Known debt](debt.md#known-debt)).
 - **First boot.** When the index does not exist, the loader takes the UEFI
   variables, as today, and `users` defines the index with those values when
   it seals.
@@ -122,7 +160,8 @@ sealed from now on, as far as the TPM allows:
    nothing without the disk secret, and each wrong guess counts towards the
    TPM's dictionary-attack lockout, so it cannot be guessed offline. When it
    seals, `users` sets the lockout limits and gives the lockout hierarchy a
-   random auth value that it forgets, so that no one can reset the count.
+   random auth value that it forgets, so that no one can reset the count
+   (until the final volume keeps it, item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
    still opens the disk, without releasing the secret that boot. A disk
    sealed before seals had an auth value is refused and installed again
@@ -141,10 +180,35 @@ who had the machine before it was installed, can still answer for the TPM
 and offer a primary of its own, and so learn the machine secret. This is
 accepted until stage 2: it gets only the TPM's half, and the disk still
 needs the password through Argon2id; a firmware TPM has no bus to reach. It
-closes in item 11, with remote attestation, by checking the TPM's
-endorsement key certificate against its manufacturer's and proving that the
-storage primary lives in that TPM (`TPM2_ActivateCredential`) before the
-first seal.
+closes in item 11 in two steps:
+
+1. **The primary lives beside the endorsement key.** *Done:* before the
+   first seal (whenever `users` seals to a TPM that does not hold the
+   release index the header records, and so makes a new writer), `users`
+   creates the endorsement key (EK) from the TCG EK Credential Profile's
+   ECC P-256 template (L-2), makes a random credential for it bound to the
+   storage primary's name (`TPM2_MakeCredential`, computed by `users`, with
+   the AES-128 the template fixes, which wraps only that one-use credential), and
+   asks the TPM to give it back with `TPM2_ActivateCredential`, the EK
+   authorized by `PolicySecret` with the endorsement hierarchy's empty auth
+   value. Only a TPM that holds both the EK's private key and an object of
+   that name can. When the credential comes back different or the TPM
+   refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
+   A TPM that will not create the EK cannot be checked, so the seal goes
+   on with `users tpm unverified reason=no endorsement key`; a device that
+   refuses the EK on purpose gains only what it has today.
+   The Secure Boot key and the seal are then made only under a primary of
+   the proved name. This is done for every TPM, CRB ones too.
+2. **The EK is a real TPM's.** *Open:* the proof above means nothing until
+   the EK's certificate is checked against its manufacturer's CA, since a
+   device answering for the whole TPM can make an EK of its own and answer
+   the credential with it. The check goes where `users` parses the EK
+   (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
+   NV index; it comes with remote attestation, which also needs it, and
+   firmware TPMs, which have no bus, can then be told apart. A device can
+   also refuse to make the EK, which today only gives a warning (step 1);
+   once the certificate is checked, a discrete TPM that makes no EK is
+   refused instead, so that refusing it cannot skip the check.
 
 ## Order of work
 
@@ -170,6 +234,19 @@ first seal.
    holds (an update raised them), `users` seals the same machine secret to
    them as the disk opens, `files` stores that header, and once the volume
    is mounted `users` writes the index with the key whose name the header's
-   MAC covers (`users release raised keys=K floor=F`). Done for encrypted
-   disks sealed from now on; the rest is the release index row of
+   MAC covers, held by the TPM as a persistent object, or else loaded from
+   the blob the header holds beside its name and made persistent
+   (`users release raised keys=K floor=F`). Done for encrypted disks sealed
+   from now on; what is left is the TPM bus row of
    [Known debt](debt.md#known-debt).
+5. Before the first seal, the proof with `TPM2_ActivateCredential` that the
+   storage primary lives in the TPM of the endorsement key
+   ([The TPM bus](#the-tpm-bus), step 1). (done)
+6. The endorsement key's certificate checked against its manufacturer's CA
+   ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
+   nothing against a device that answers for the whole TPM.
+7. The lockout hierarchy's auth value kept in the final volume's header,
+   so `users` resets the count after a right disk secret and the owner can
+   clear the TPM from the shell
+   ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
+   final volume.

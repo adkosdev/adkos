@@ -14,11 +14,11 @@ come with the rest of item 10.
 A test machine boots an installed disk when it has a TPM or tests the base
 slots; the others have the loader on an ESP drive and their volume on a
 second disk, whole. An installed machine has one GPT disk
-with a protective MBR, the same on x86-64 and AArch64:
+with a protective MBR, the same on x86-64 and, once its loader exists, AArch64:
 
 | Partition | Type | Size | Holds |
 | --- | --- | --- | --- |
-| ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI` or `BOOTAA64.EFI`) and nothing else |
+| ESP | EFI system | 64 MiB | FAT32 with the loader at the removable-media path (`\EFI\BOOT\BOOTX64.EFI`; `BOOTAA64.EFI` once the AArch64 loader exists) and nothing else |
 | Base slot A, B | adkos base slot | 256 MiB each | A signed release, as [base slots](boot.md#base-slots-ab) describe, now with its loader |
 | Staging | adkos staging | 4 MiB | What the running system leaves for the loader to apply (below) |
 | Data | adkos data | the rest | The encrypted volume (`adkos-crypt4`), as on a whole disk today |
@@ -33,7 +33,7 @@ own; nothing else ever has to understand them.
 
 The running system has no FAT driver and never gets one. The installer does
 not format the ESP: the install image carries the ESP as a finished FAT32
-image, built by `cargo xtask` for each architecture, and the installer
+image, built by `cargo xtask` (for x86-64 today, AArch64 with roadmap item 26), and the installer
 copies its bytes into the partition. Only the loader ever changes a file on
 the ESP afterwards, through the firmware's own file system, while boot
 services run.
@@ -112,8 +112,8 @@ in QEMU, from a virtual disk.
   `adkos_gpt::installed`, so its ESP and slot start where they start on the
   installed disk and copy as they are. Its ESP holds no boot options, so
   the copy on the installed disk holds none either and the TPM still keeps
-  the machine secret for it (PCR 13). `cargo xtask` builds it for each
-  architecture.
+  the machine secret for it (PCR 13). `cargo xtask` builds it for
+  x86-64 (AArch64 with roadmap item 26).
 - **Install mode.** When the disk the loader booted a slot from has no data
   partition, the loader says so in the boot information
   (`BootInfo::install_image`), and the kernel starts the `install` service

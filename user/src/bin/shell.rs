@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_console::{Editor, MAX_LINE, printable};
-use adkos_proto::file::Request as FileRequest;
-use adkos_proto::install;
+use adkos_protocols::file::Request as FileRequest;
+use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
@@ -40,7 +40,7 @@ const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
-const SECTOR: u64 = adkos_proto::block::SECTOR as u64;
+const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -760,6 +760,11 @@ fn account_call<'r>(
                 .with_code(Text(old.0))
                 .with_new(new),
         ),
+        Account::RenewRecovery => accounts::Request::RenewRecovery(
+            accounts::RenewRecoveryRequest::default()
+                .with_name(name)
+                .with_password(old),
+        ),
         Account::Lock => return None,
     };
     Some(call)
@@ -830,6 +835,11 @@ fn user(
     let (mut old, mut new, mut again) = ([0; LINE], [0; LINE], [0; LINE]);
     let old = match request.action {
         Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
+        Account::RenewRecovery => ask_secret(
+            console,
+            format_args!("to replace the recovery key of {name}, their password:"),
+            &mut old,
+        )?,
         Account::Password => {
             ask_secret(console, format_args!("old password for {name}:"), &mut old)?
         }
@@ -957,6 +967,16 @@ fn answer_account(
                 .unwrap_or("<binary>")
                 .lines()
                 .try_for_each(|line| writeln!(console, "{line}"))
+        }
+        Account::RenewRecovery => {
+            let renewed = accounts::call::<accounts::RenewRecoveryResponse<'_>>(
+                channel, call, reply, &mut slot,
+            )?;
+            writeln!(
+                console,
+                "new recovery key for {name}, the old one no longer works\nrecovery key {}",
+                renewed.recovery.0
+            )
         }
         Account::Set | Account::Keep => {
             let set = accounts::call::<accounts::SetResponse>(channel, call, reply, &mut slot)?;
