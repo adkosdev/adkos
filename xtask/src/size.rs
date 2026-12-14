@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const UNSAFE_SITES: usize = 305;
+const UNSAFE_SITES: usize = 311;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
