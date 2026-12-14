@@ -431,11 +431,31 @@ the shared check once instead of every scenario.
 
 ## Test mode
 
-- Test mode starts no disk driver, `files` or `users`, turns every undriven
-  disk off, and its shell waits for the report; a normal boot starts them:
-  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+- Test mode starts no `files` or `users` and serves no disk, turns every
+  disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
+  starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
+  their controller at an address no domain maps; `nvme` and `ahci` start
+  only for that, and make it with what the controller writes back for one
+  command that moves no data (`GET FEATURES`, `CHECK POWER MODE`), so
+  nothing touches the disk, which stays unchanged; a controller
+  no IOMMU serves, or whose IOMMU the kernel's probe saw let a stray DMA
+  through, is never even reset;
+  the report counts, for each kind of driver that tries, those that showed
+  it:
+  `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,
+  `user/src/driver.rs::without_an_iommu_or_a_reset_the_device_is_never_sent`,
+  `user/src/driver.rs::a_reset_that_fails_after_a_stray_is_a_no`,
+  `kernel/src/lib.rs::test_mode_drives_nvme_and_ahci_disks_only_to_prove_their_dma_blocked`,
+  `kernel/src/lib.rs::test_mode_starts_nvme_with_the_test_flag_and_no_files`,
+  `libs/report/src/tests.rs::the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing`,
+  `scenario proves_nvme_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_nvme_dma_without_an_iommu_in_test_mode`,
+  `scenario proves_ahci_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
