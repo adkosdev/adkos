@@ -15,9 +15,5 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let written = line.to_string();
-    assert_eq!(
-        Line::parse(&written),
-        Ok(line),
-        "{text:?} was written back as {written:?}"
-    );
+    assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");
 });

@@ -19,11 +19,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert!(view.len <= given.len());
-    assert!(
-        kept.iter()
-            .take(view.len)
-            .all(|record| given.contains(record))
-    );
+    assert!(kept.iter().take(view.len).all(|record| given.contains(record)));
     let mut out = String::new();
     records::write(&kept, view, &mut out).expect("writing to a String");
     let records_written = if view.count { 1 } else { view.len };
