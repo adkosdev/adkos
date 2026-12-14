@@ -96,6 +96,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "crowd"
+test = false
+bench = false
+
+[[bin]]
 name = "stress"
 test = false
 bench = false
