@@ -176,6 +176,13 @@ the shared check once instead of every scenario.
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
 
+- Planned: with hot plug, a device plugged in while the session is locked
+  stays in a blocked domain with no driver until the session is unlocked, a
+  row of [Known debt](debt.md#known-debt).
+- Planned: page tables and IOMMU tables in a physical zone of their own,
+  with guard rows against user memory, and memory encryption where the
+  firmware offers it, a row of [Known debt](debt.md#known-debt).
+
 ## Transient execution mitigations
 
 - Each CPU gets the mitigations its identification and microcode call for:
@@ -194,6 +201,9 @@ the shared check once instead of every scenario.
 - No program runs on a CPU that would leave the kernel open to it:
   `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
   `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
+
+- Planned: an NMI or machine check that lands inside another entry repeats
+  its barriers, a row of [Known debt](debt.md#known-debt).
 
 ## Hardware control-flow protection
 
@@ -291,6 +301,10 @@ the shared check once instead of every scenario.
   `scenario enforces_the_base_security_floor`.
 - The loader measures its root key and the release index into the TPM:
   `scenario keeps_users_encrypted_with_a_tpm`.
+
+- Planned: the seal also covers the firmware's PCRs 0 and 2 through signed
+  policies, so a firmware update keeps it, a row of
+  [Known debt](debt.md#known-debt).
 
 ## Encrypted users and disks
 
@@ -417,11 +431,31 @@ the shared check once instead of every scenario.
 
 ## Test mode
 
-- Test mode starts no disk driver, `files` or `users`, turns every undriven
-  disk off, and its shell waits for the report; a normal boot starts them:
-  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+- Test mode starts no `files` or `users` and serves no disk, turns every
+  disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
+  starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
+  their controller at an address no domain maps; `nvme` and `ahci` start
+  only for that, and make it with what the controller writes back for one
+  command that moves no data (`GET FEATURES`, `CHECK POWER MODE`), so
+  nothing touches the disk, which stays unchanged; a controller
+  no IOMMU serves, or whose IOMMU the kernel's probe saw let a stray DMA
+  through, is never even reset;
+  the report counts, for each kind of driver that tries, those that showed
+  it:
+  `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,
+  `user/src/driver.rs::without_an_iommu_or_a_reset_the_device_is_never_sent`,
+  `user/src/driver.rs::a_reset_that_fails_after_a_stray_is_a_no`,
+  `kernel/src/lib.rs::test_mode_drives_nvme_and_ahci_disks_only_to_prove_their_dma_blocked`,
+  `kernel/src/lib.rs::test_mode_starts_nvme_with_the_test_flag_and_no_files`,
+  `libs/report/src/tests.rs::the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing`,
+  `scenario proves_nvme_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_nvme_dma_without_an_iommu_in_test_mode`,
+  `scenario proves_ahci_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
@@ -449,7 +483,7 @@ the shared check once instead of every scenario.
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 - Outside test mode the launcher starts none of the test programs of the
   boot archive, only signed programs from disk; the image that ships leaves
-  `shout` and `fetch` out of the archive:
+  `shout`, `fetch` and `crowd` out of the archive:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
 - Each `xhci` serves the reports zone on a channel of its own, so no two
   drivers answer on one channel (`selftest` saves to the first channel that
