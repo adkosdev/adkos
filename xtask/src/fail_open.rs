@@ -29,7 +29,17 @@ const FORMS: [&str; 6] = [
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the line (for a `let ... else`, of the `let` line), and why.
-const ALLOWED: [(&str, &str, &str); 33] = [
+const ALLOWED: [(&str, &str, &str); 35] = [
+    (
+        "libs/acpi/src/lib.rs",
+        "is_none_or(|(fadt, _)| has_keyboard_controller(fadt))",
+        "without a FADT the PS/2 controller is driven as before ACPI said anything; it only hands the trusted input driver two fixed ports",
+    ),
+    (
+        "libs/acpi/src/lib.rs",
+        "flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)",
+        "a FADT too short to hold the 8042 flag does not say, and is read like one older than ACPI 2.0",
+    ),
     (
         "boot/src/slots.rs",
         "map_or(true, |len| len > capacity)",
