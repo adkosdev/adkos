@@ -1,6 +1,8 @@
 //! Boots the system on machines drawn from a seed, to find the failures
 //! that show up only once in many boots. Each boot runs the checks of an
-//! ordinary boot scenario with the `stress` option. The run ends with one
+//! ordinary boot scenario with the `stress` option; one boot of two is first
+//! reset at a moment the seed draws, and the boot after the reset is the one
+//! checked. The run ends with one
 //! line a script can count, and a failed boot prints the command that boots
 //! its machine again.
 
@@ -8,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::build::{self, Profile};
@@ -48,6 +50,10 @@ const MEMORY_MIB: [u32; 4] = [128, 256, 512, 1024];
 /// `qemu64` has no RDRAND, the others do: both sources of the address
 /// layout get their boots.
 const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
+/// A reset comes within this long of the start, in steps of a tenth of a
+/// second: from inside the firmware to a kernel that waits for the disk's
+/// password.
+const LATEST_RESET_TENTHS: u64 = 300;
 
 /// The machine one seed draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +61,8 @@ struct Draw {
     topology: Topology,
     memory_mib: u32,
     cpu: &'static str,
+    /// When the machine is reset into a second boot, in one boot of two.
+    reset_after: Option<Duration>,
 }
 
 impl Draw {
@@ -64,6 +72,9 @@ impl Draw {
             topology: pick(&TOPOLOGIES, &mut state),
             memory_mib: pick(&MEMORY_MIB, &mut state),
             cpu: pick(&CPU_MODELS, &mut state),
+            reset_after: next(&mut state)
+                .is_multiple_of(2)
+                .then(|| Duration::from_millis(100 * (next(&mut state) % LATEST_RESET_TENTHS))),
         }
     }
 
@@ -91,7 +102,11 @@ impl fmt::Display for Draw {
             formatter,
             "cpus={cpus} online={online} memory={} cpu={}",
             self.memory_mib, self.cpu
-        )
+        )?;
+        match self.reset_after {
+            Some(after) => write!(formatter, " reset-after={}ms", after.as_millis()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -215,8 +230,13 @@ enum End {
 /// Boots the machine `seed` draws and prints how it ended.
 fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
     let draw = Draw::from_seed(seed);
-    let result = scenarios::prepare(esp, &format!("chaos-{worker}"))
-        .and_then(|copy| scenarios::boots(draw.machine(copy), &draw.hardware()));
+    let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
+        let (machine, hardware) = (draw.machine(copy), draw.hardware());
+        match draw.reset_after {
+            Some(after) => scenarios::boots_after_a_reset(machine, &hardware, after),
+            None => scenarios::boots(machine, &hardware),
+        }
+    });
     match result {
         Ok(()) => {
             println!("chaos boot seed={seed} {draw} ... ok");
@@ -246,6 +266,10 @@ mod tests {
             Draw::from_seed(5).to_string(),
             "cpus=3 online=3 memory=256 cpu=max"
         );
+        assert_eq!(
+            Draw::from_seed(202).to_string(),
+            "cpus=2 online=2 memory=256 cpu=qemu64,+smep,+smap,+umip,+rdrand reset-after=6600ms"
+        );
     }
 
     #[test]
@@ -273,6 +297,11 @@ mod tests {
                 .iter()
                 .all(|cpu| draws.iter().any(|draw| draw.cpu == *cpu))
         );
+        let resets = draws
+            .iter()
+            .filter(|draw| draw.reset_after.is_some())
+            .count();
+        assert!((400..600).contains(&resets));
     }
 
     #[test]
