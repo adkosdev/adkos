@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+//!
 //! Size: at most 344 code lines
 
 use core::arch::x86_64::{__cpuid, __cpuid_count};

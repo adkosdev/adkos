@@ -14,6 +14,8 @@
 //! The checks read their state through `arch::plain_load`, never through `core`: `core`
 //! is instrumented too, and its calls would come straight back here.
 //!
+//! Attack: none, shadow memory for kernel accesses, a debug build only
+//!
 //! Size: at most 401 code lines
 
 #![expect(

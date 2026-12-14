@@ -1,3 +1,5 @@
+//! Attack: none, orders threads by the kernel's own state
+//!
 //! Size: at most 276 code lines
 
 use alloc::boxed::Box;

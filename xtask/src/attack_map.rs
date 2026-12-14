@@ -1,8 +1,9 @@
-//! Every production source file of the system says how it is attacked: the
-//! fuzz targets, mutant globs, power-cut tests, loom tests or Kani proofs
-//! that throw hostile input at it, or why nothing from outside reaches it, or
-//! the queued work that will attack it. Every on-disk format in
-//! `docs/naming.md` names its fuzz target in the same way. A file or a format
+//! Every production source file of the system says, in its own `//! Attack:`
+//! line ([`ATTACK`]), how it is attacked: the fuzz targets, mutant globs,
+//! power-cut tests, loom tests or Kani proofs that throw hostile input at it,
+//! or why nothing from outside reaches it, or the queued work that will attack
+//! it. Every on-disk format in `docs/naming.md` names its fuzz target in
+//! [`formats`]. A file or a format
 //! without an answer fails `ci-fast`, and so does an answer whose attack is
 //! gone.
 //!
@@ -42,281 +43,135 @@ const OUTSIDE_INPUT: [&str; 11] = [
 const QUEUES: [&str; 5] = ["COB-", "AUD-", "LF-", "PRE-", "FR-"];
 
 /// How a file or a format meets hostile input.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
     /// The attacks: `fuzz <target>`, `mutants <glob>` or `<file>::<test>`.
-    Attacked(&'static [&'static str]),
+    Attacked(Vec<String>),
     /// Why nothing from outside the trusted code reaches it.
-    NoOutsideInput(&'static str),
+    NoOutsideInput(String),
     /// The row of the work queue that will attack it, and how.
-    Pending(&'static str, &'static str),
+    Pending(String, String),
 }
 
 use Answer::{Attacked, NoOutsideInput, Pending};
 
-const CPU_ONLY: Answer = NoOutsideInput("drives the processor or firmware state it set up itself");
-const MODULES: Answer = NoOutsideInput("declares modules and re-exports, with no logic");
-const REPORT: Answer =
-    NoOutsideInput("formats values the system measured itself into the test-mode report");
-const DEMO: Answer = Pending("LF-9", "test programs leave the release image");
-const DEVICE: Answer = Pending(
-    "COB-2",
-    "fuzz what a hostile disk, USB controller or network card answers",
-);
-const SERVICE: Answer = Pending(
-    "COB-3",
-    "logic moved to libraries with host tests, fuzz and mutants",
-);
-const LOADER: Answer = Pending(
-    "AUD-3",
-    "logic moved to pure functions with host tests and Miri",
-);
-const RELEASE: Answer = Pending("COB-4", "fuzz the boot handoff and the release index");
-const MUTANTS_LATER: Answer = Pending("COB-6", "mutants over the crate, every survivor killed");
-const PROTOCOL_FUZZ: Answer = Pending(
-    "PRE-2",
-    "the IDL generates a fuzz target and a proof per protocol",
-);
-const ACCOUNTS: Answer = Pending("AUD-2", "account logic moved to a library with host tests");
-const OWN_CRYPTO: Answer = Pending("AUD-1", "replaced by audited libraries");
-const SECURE_BOOT: Answer = Pending("LF-11", "mutants over the crate, every survivor killed");
-const FIRMWARE_TABLES: Answer = Pending("LF-8", "fuzz the firmware and disk tables");
-const REGISTER_FIELDS: Answer = Pending(
-    "LF-4",
-    "register fields in library functions tested over their whole range",
-);
-const FS: Answer = Attacked(&["fuzz fs_image", "fuzz serve_file"]);
-const NET_TCP: Answer = Attacked(&["fuzz net_frames", "mutants libs/net/src/tcp/*.rs"]);
-const PROCESS: Answer = Attacked(&[
-    "mutants kernel/src/process/*.rs",
-    "kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak",
-]);
-const VAULT: Answer = Attacked(&["fuzz vault_header"]);
+/// How each source file starts its answer, in its own module documentation:
+///
+/// - ``//! Attack: `fuzz <target>`, `<file>::<test>` `` for the attacks;
+/// - `//! Attack: none, <why nothing from outside reaches it>`;
+/// - `//! Attack: pending <row>, <how it will be attacked>`.
+///
+/// The answer may go on over the following doc lines, up to a blank one.
+/// Keeping it in the file means that a new file brings its answer and a
+/// removed one takes it away, with no shared list to edit.
+const ATTACK: &str = "//! Attack:";
 
-/// One answer for each production source file, sorted by path.
-#[rustfmt::skip]
-const FILES: &[(&str, Answer)] = &[
-    ("boot/src/arena.rs", NoOutsideInput("a bump allocator over memory the loader owns")),
-    ("boot/src/enrol.rs", SECURE_BOOT),
-    ("boot/src/handoff.rs", RELEASE),
-    ("boot/src/iommu.rs", LOADER),
-    ("boot/src/main.rs", LOADER),
-    ("boot/src/release.rs", RELEASE),
-    ("boot/src/slots.rs", RELEASE),
-    ("boot/src/uefi.rs", LOADER),
-    ("boot/src/usb.rs", LOADER),
-    ("boot/src/x86_64.rs", CPU_ONLY),
-    ("core/src/arch/mod.rs", MODULES),
-    ("core/src/arch/x86_64/apic.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/context.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/entry.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/gdt.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/interrupts.rs", LOADER),
-    ("core/src/arch/x86_64/ioapic.rs", REGISTER_FIELDS),
-    ("core/src/arch/x86_64/iommu.rs", LOADER),
-    ("core/src/arch/x86_64/isolation.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/mod.rs", LOADER),
-    ("core/src/arch/x86_64/port.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/processor.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/serial.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/smp.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/speculation.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/trampoline.rs", CPU_ONLY),
-    ("core/src/arch/x86_64/user.rs", LOADER),
-    ("core/src/entropy.rs", NoOutsideInput("feeds the kernel's layout pool from the CPU's own generators and jitter")),
-    ("core/src/heap.rs", NoOutsideInput("the kernel's own allocator, fed only by kernel code")),
-    ("core/src/iommu.rs", LOADER),
-    ("core/src/kasan.rs", NoOutsideInput("shadow memory for kernel accesses, a debug build only")),
-    ("core/src/log.rs", NoOutsideInput("writes kernel messages out, reads nothing")),
-    ("core/src/main.rs", LOADER),
-    ("core/src/pci.rs", LOADER),
-    ("core/src/scheduler.rs", NoOutsideInput("orders threads by the kernel's own state")),
-    ("core/src/screen.rs", LOADER),
-    ("core/src/sync.rs", NoOutsideInput("locks used by kernel code only")),
-    ("core/src/user.rs", LOADER),
-    ("kernel/src/cores.rs", NoOutsideInput("counts the processors the kernel started")),
-    ("kernel/src/lib.rs", Pending("AUD-4", "the boot split from the self-test, then host tests")),
-    ("kernel/src/lock_times.rs", NoOutsideInput("measures the kernel's own lock hold times")),
-    ("kernel/src/memory.rs", Attacked(&["kernel/src/memory.rs::large_runs_are_aligned_free_and_taken_whole"])),
-    ("kernel/src/pci.rs", Attacked(&["fuzz pci_config", "kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space"])),
-    ("kernel/src/process.rs", Attacked(&["mutants kernel/src/process.rs", "kernel/src/process/proofs.rs::check_grants_only_held_rights"])),
-    ("kernel/src/process/calls.rs", PROCESS),
-    ("kernel/src/process/collect.rs", PROCESS),
-    ("kernel/src/process/handles.rs", PROCESS),
-    ("kernel/src/process/ipc.rs", PROCESS),
-    ("kernel/src/process/launch.rs", PROCESS),
-    ("kernel/src/process/memory.rs", PROCESS),
-    ("kernel/src/process/query.rs", PROCESS),
-    ("kernel/src/random.rs", NoOutsideInput("mixes processor and TPM entropy into a generator; parses nothing")),
-    ("kernel/src/speculation.rs", NoOutsideInput("chooses CPU mitigations from the processor's own feature bits")),
-    ("kernel/src/topology.rs", REGISTER_FIELDS),
-    ("kernel/src/tpm.rs", REGISTER_FIELDS),
-    ("libs/abi/src/lib.rs", Attacked(&["mutants libs/abi/src/lib.rs"])),
-    ("libs/acpi/src/io_apic.rs", Attacked(&["libs/acpi/src/io_apic.rs::no_reported_count_reaches_past_the_select_register"])),
-    ("libs/acpi/src/lib.rs", Attacked(&["mutants libs/acpi/src/lib.rs", "libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun"])),
-    ("libs/acpi/src/smbios.rs", FIRMWARE_TABLES),
-    ("libs/bootinfo/src/lib.rs", Attacked(&["libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range"])),
-    ("libs/console/src/editor.rs", SERVICE),
-    ("libs/console/src/font.rs", NoOutsideInput("a built-in bitmap font")),
-    ("libs/console/src/lib.rs", SERVICE),
-    ("libs/crypto/src/aes.rs", OWN_CRYPTO),
-    ("libs/crypto/src/argon2.rs", OWN_CRYPTO),
-    ("libs/crypto/src/blake2b.rs", OWN_CRYPTO),
-    ("libs/crypto/src/lib.rs", OWN_CRYPTO),
-    ("libs/crypto/src/p256.rs", OWN_CRYPTO),
-    ("libs/crypto/src/sha256.rs", OWN_CRYPTO),
-    ("libs/elf/src/lib.rs", Attacked(&["mutants libs/elf/src/lib.rs"])),
-    ("libs/fs/src/cache.rs", FS),
-    ("libs/fs/src/journal.rs", FS),
-    ("libs/fs/src/lib.rs", Attacked(&["fuzz fs_image", "libs/fs/src/props.rs::a_power_cut_keeps_whole_operations", "libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal"])),
-    ("libs/fs/src/names.rs", FS),
-    ("libs/fs/src/seal.rs", MUTANTS_LATER),
-    ("libs/fs/src/superblock.rs", FS),
-    ("libs/gpt/src/device_path.rs", FIRMWARE_TABLES),
-    ("libs/gpt/src/installed.rs", MUTANTS_LATER),
-    ("libs/gpt/src/lib.rs", Attacked(&["libs/gpt/src/proofs.rs::the_chosen_slot_is_bootable_and_highest", "libs/gpt/src/power_cuts.rs::a_cut_while_files_confirms_a_slot_keeps_a_table"])),
-    ("libs/heap/src/lib.rs", NoOutsideInput("an allocator fed only by the program that links it")),
-    ("libs/hid/src/lib.rs", Attacked(&["fuzz usb_descriptors", "libs/hid/src/proofs.rs::a_hostile_keyboard_never_gets_the_control_endpoint_or_empty_packets"])),
-    ("libs/initrd/src/lib.rs", Attacked(&["mutants libs/initrd/src/lib.rs", "libs/initrd/src/proofs.rs::octal_fields_never_overflow"])),
-    ("libs/iommu/src/amd.rs", MUTANTS_LATER),
-    ("libs/iommu/src/amd/format.rs", MUTANTS_LATER),
-    ("libs/iommu/src/amd/registers.rs", Attacked(&["libs/iommu/src/amd/registers.rs::every_pointer_lands_on_an_entry_inside_the_ring", "libs/iommu/src/amd/registers.rs::every_ring_length_is_read_from_its_own_bits"])),
-    ("libs/iommu/src/entry.rs", MUTANTS_LATER),
-    ("libs/iommu/src/faults.rs", MUTANTS_LATER),
-    ("libs/iommu/src/lib.rs", MUTANTS_LATER),
-    ("libs/keys/src/lib.rs", Attacked(&["libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun"])),
-    ("libs/net/src/dns.rs", Attacked(&["fuzz dns_answer", "mutants libs/net/src/dns.rs"])),
-    ("libs/net/src/lib.rs", Attacked(&["fuzz net_frames", "libs/net/src/proofs.rs::hostile_ipv4_headers_stay_inside_the_frame"])),
-    ("libs/net/src/tcp.rs", Attacked(&["fuzz net_frames", "mutants libs/net/src/tcp.rs"])),
-    ("libs/net/src/tcp/receive.rs", NET_TCP),
-    ("libs/net/src/tcp/segment.rs", NET_TCP),
-    ("libs/protocols/src/account.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/audio.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/block.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/clock.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/compute.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/device.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/echo.rs", Attacked(&["fuzz wire_echo"])),
-    ("libs/protocols/src/file.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/input.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/install.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/lane.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/lib.rs", MODULES),
-    ("libs/protocols/src/power_source.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/process.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/screen.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/sensor.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/serial.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/socket.rs", PROTOCOL_FUZZ),
-    ("libs/protocols/src/volume.rs", PROTOCOL_FUZZ),
-    ("libs/report/src/cpu.rs", REPORT),
-    ("libs/report/src/devices.rs", REPORT),
-    ("libs/report/src/display.rs", REPORT),
-    ("libs/report/src/lib.rs", NoOutsideInput("formats the test-mode report; its parser runs only in `cargo xtask report`, on reports a developer chose")),
-    ("libs/report/src/proofs.rs", REPORT),
-    ("libs/report/src/spread.rs", REPORT),
-    ("libs/report/src/timing.rs", REPORT),
-    ("libs/report/src/tpm.rs", REPORT),
-    ("libs/report/src/usb.rs", REPORT),
-    ("libs/report/src/verdict.rs", REPORT),
-    ("libs/report/src/verdict/text.rs", REPORT),
-    ("libs/ring/src/lib.rs", MODULES),
-    ("libs/ring/src/ring.rs", Attacked(&["fuzz ring_ops", "libs/ring/src/proofs.rs::hostile_shared_words_never_break_the_ring", "loom/src/tests.rs::racing_producers_lose_nothing_and_never_tear_a_message"])),
-    ("libs/secure-boot/src/der.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/enrol.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/lib.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/measured.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/replay.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/sign.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/staging.rs", SECURE_BOOT),
-    ("libs/secure-boot/src/variable.rs", SECURE_BOOT),
-    ("libs/serve/src/block.rs", Attacked(&["fuzz serve_block"])),
-    ("libs/serve/src/file.rs", Attacked(&["fuzz serve_file"])),
-    ("libs/serve/src/lib.rs", MODULES),
-    ("libs/serve/src/socket.rs", Attacked(&["fuzz serve_socket"])),
-    ("libs/shell/src/grammar.rs", Attacked(&["fuzz shell_line"])),
-    ("libs/shell/src/lib.rs", SERVICE),
-    ("libs/shell/src/records.rs", Attacked(&["fuzz shell_records"])),
-    ("libs/shell/src/units.rs", Attacked(&["fuzz shell_line"])),
-    ("libs/sign/src/ed25519.rs", MUTANTS_LATER),
-    ("libs/sign/src/lib.rs", MUTANTS_LATER),
-    ("libs/sign/src/mldsa.rs", MUTANTS_LATER),
-    ("libs/sign/src/sha512.rs", MUTANTS_LATER),
-    ("libs/sign/src/slhdsa.rs", MUTANTS_LATER),
-    ("libs/tpm/src/endorsement.rs", MUTANTS_LATER),
-    ("libs/tpm/src/lib.rs", Attacked(&["fuzz tpm_responses", "libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use"])),
-    ("libs/tpm/src/probe.rs", MUTANTS_LATER),
-    ("libs/vault/src/account.rs", Attacked(&["mutants libs/vault/src/account.rs"])),
-    ("libs/vault/src/area.rs", Attacked(&["fuzz vault_header", "libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one"])),
-    ("libs/vault/src/attempts.rs", ACCOUNTS),
-    ("libs/vault/src/lib.rs", VAULT),
-    ("libs/vault/src/volume.rs", VAULT),
-    ("libs/wire/src/arbitrary.rs", NoOutsideInput("builds fuzz inputs; compiled only with the `arbitrary` feature")),
-    ("libs/wire/src/lib.rs", Attacked(&["fuzz protocols", "fuzz wire_echo", "mutants libs/wire/src/lib.rs", "libs/wire/src/proofs.rs::hostile_bytes_never_break_the_decoder"])),
-    ("user/src/account.rs", ACCOUNTS),
-    ("user/src/app.rs", PROTOCOL_FUZZ),
-    ("user/src/arch/mod.rs", MODULES),
-    ("user/src/arch/x86_64.rs", NoOutsideInput("the system call instruction, with the kernel's numbers")),
-    ("user/src/bin/ahci.rs", DEVICE),
-    ("user/src/bin/block.rs", DEVICE),
-    ("user/src/bin/display.rs", PROTOCOL_FUZZ),
-    ("user/src/bin/echo.rs", DEMO),
-    ("user/src/bin/fault.rs", DEMO),
-    ("user/src/bin/fetch.rs", DEMO),
-    ("user/src/bin/files.rs", SERVICE),
-    ("user/src/bin/hello.rs", DEMO),
-    ("user/src/bin/input.rs", DEVICE),
-    ("user/src/bin/install.rs", SERVICE),
-    ("user/src/bin/net.rs", DEVICE),
-    ("user/src/bin/nvme.rs", DEVICE),
-    ("user/src/bin/ping.rs", DEMO),
-    ("user/src/bin/pong.rs", DEMO),
-    ("user/src/bin/selftest.rs", DEMO),
-    ("user/src/bin/shell.rs", SERVICE),
-    ("user/src/bin/shout.rs", DEMO),
-    ("user/src/bin/stress.rs", DEMO),
-    ("user/src/bin/users.rs", ACCOUNTS),
-    ("user/src/bin/xhci.rs", DEVICE),
-    ("user/src/block.rs", SERVICE),
-    ("user/src/checks.rs", NoOutsideInput("assertions a program makes on its own state")),
-    ("user/src/driver.rs", NoOutsideInput("a driver's start-up handshake with the kernel")),
-    ("user/src/file.rs", PROTOCOL_FUZZ),
-    ("user/src/input.rs", PROTOCOL_FUZZ),
-    ("user/src/install.rs", SERVICE),
-    ("user/src/lane.rs", PROTOCOL_FUZZ),
-    ("user/src/lib.rs", LOADER),
-    ("user/src/measure.rs", NoOutsideInput("reads the processor's clock")),
-    ("user/src/nvme.rs", DEVICE),
-    ("user/src/protocol.rs", PROTOCOL_FUZZ),
-    ("user/src/report.rs", LOADER),
-    ("user/src/screen.rs", PROTOCOL_FUZZ),
-    ("user/src/socket.rs", PROTOCOL_FUZZ),
-    ("user/src/tpm.rs", DEVICE),
-    ("user/src/virtio.rs", DEVICE),
-];
+/// The answer `source` writes in its leading comments and attributes,
+/// `None` if it writes none there, or why it cannot be read.
+fn written_answer(source: &str) -> std::result::Result<Option<Answer>, String> {
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+        .collect();
+    let mut starts = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(ATTACK));
+    let Some((first, line)) = starts.next() else {
+        return Ok(None);
+    };
+    if starts.next().is_some() {
+        return Err(format!("has two `{ATTACK}` lines"));
+    }
+    let mut text = line[ATTACK.len()..].trim().to_owned();
+    for more in lines[first + 1..]
+        .iter()
+        .map_while(|line| line.strip_prefix("//! "))
+    {
+        text.push(' ');
+        text.push_str(more.trim());
+    }
+    parse_answer(text.trim()).map(Some)
+}
+
+/// An answer from the text after `Attack:`.
+fn parse_answer(text: &str) -> std::result::Result<Answer, String> {
+    if let Some(reason) = text.strip_prefix("none, ") {
+        return Ok(NoOutsideInput(reason.to_owned()));
+    }
+    if let Some(rest) = text.strip_prefix("pending ") {
+        let (row, plan) = rest
+            .split_once(", ")
+            .ok_or_else(|| format!("`{text}` needs a row and a plan"))?;
+        return Ok(Pending(row.to_owned(), plan.to_owned()));
+    }
+    let pieces: Vec<&str> = text.split('`').collect();
+    let attacks: Vec<String> = pieces
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|attack| (*attack).to_owned())
+        .collect();
+    let joints_are_commas = pieces.iter().step_by(2).enumerate().all(|(index, joint)| {
+        let outer = index == 0 || index == pieces.len() / 2;
+        if outer {
+            joint.is_empty()
+        } else {
+            *joint == ", "
+        }
+    });
+    if pieces.len().is_multiple_of(2) || !joints_are_commas {
+        return Err(format!(
+            "cannot read `{text}`: write `none, <why>`, `pending <row>, <how>` or attacks in backticks separated by commas"
+        ));
+    }
+    Ok(Attacked(attacks))
+}
+
+fn attacked(attacks: &[&str]) -> Answer {
+    Attacked(attacks.iter().map(|attack| (*attack).to_owned()).collect())
+}
+
+fn pending(row: &str, plan: &str) -> Answer {
+    Pending(row.to_owned(), plan.to_owned())
+}
 
 /// One answer for each format in `docs/naming.md`: a fuzz target that reads
 /// it, why the system never reads it, or the row that will fuzz it.
-#[rustfmt::skip]
-const FORMATS: &[(&str, Answer)] = &[
-    ("adkfs", Attacked(&["fuzz fs_image"])),
-    ("GPT", FIRMWARE_TABLES),
-    ("adkos-crypt4", VAULT),
-    ("adkos-slots-1", VAULT),
-    ("adkos-keys-2", RELEASE),
-    ("adkos-boot-3", RELEASE),
-    ("adkos-slot-2", RELEASE),
-    ("adkos-program-1", RELEASE),
-    ("adkos-signed-1", NoOutsideInput("planned; no code reads it yet, and its reader lands with its fuzz target")),
-    ("adkos-report-1", NoOutsideInput("written by the test mode for people; only `cargo xtask report` reads it, on a developer's machine")),
-    ("adkos-crypt", VAULT),
-    ("adkos-crypt2", VAULT),
-    ("adkos-crypt3", VAULT),
-];
+fn formats() -> Vec<(&'static str, Answer)> {
+    let release = || pending("COB-4", "fuzz the boot handoff and the release index");
+    let vault = || attacked(&["fuzz vault_header"]);
+    vec![
+        ("adkfs", attacked(&["fuzz fs_image"])),
+        ("GPT", pending("LF-8", "fuzz the firmware and disk tables")),
+        ("adkos-crypt4", vault()),
+        ("adkos-slots-1", vault()),
+        ("adkos-keys-2", release()),
+        ("adkos-boot-3", release()),
+        ("adkos-slot-2", release()),
+        ("adkos-program-1", release()),
+        (
+            "adkos-signed-1",
+            NoOutsideInput(
+                "planned; no code reads it yet, and its reader lands with its fuzz target".to_owned(),
+            ),
+        ),
+        (
+            "adkos-report-1",
+            NoOutsideInput(
+                "written by the test mode for people; only `cargo xtask report` reads it, on a developer's machine".to_owned(),
+            ),
+        ),
+        ("adkos-crypt", vault()),
+        ("adkos-crypt2", vault()),
+        ("adkos-crypt3", vault()),
+    ]
+}
 
 /// The files and formats that were waiting for an attack when this map
 /// began. Nothing joins it; an entry leaves when its attack lands.
-const STARTING_PENDING: [&str; 112] = [
+const STARTING_PENDING: &[&str] = &[
     "GPT",
     "adkos-boot-3",
     "adkos-keys-2",
@@ -445,7 +300,7 @@ pub fn check(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
     let exists =
         |path: &str, attack: &str| attack_exists(workspace, &tree.mutant_globs, path, attack);
-    let problems = problems(&tree, FILES, FORMATS, &STARTING_PENDING, &exists);
+    let problems = problems(&tree, &formats(), STARTING_PENDING, &exists);
     if problems.is_empty() {
         Ok(())
     } else {
@@ -453,24 +308,16 @@ pub fn check(workspace: &Path) -> Result {
     }
 }
 
-/// The row of `path`, if it has one.
-fn answer_for(files: &[(&str, Answer)], path: &str) -> Option<Answer> {
-    files
-        .iter()
-        .find(|(file, _)| *file == path)
-        .map(|(_, answer)| *answer)
-}
-
 /// Code lines per answer and the share that is attacked.
 pub fn report(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
     let (mut attacked, mut closed, mut pending) = (0, 0, 0);
-    for (path, source) in &tree.sources {
+    for (_, source) in &tree.sources {
         let lines = size::code_lines(source);
-        match answer_for(FILES, path) {
-            Some(Attacked(_)) => attacked += lines,
-            Some(NoOutsideInput(_)) => closed += lines,
-            Some(Pending(..)) | None => pending += lines,
+        match written_answer(source) {
+            Ok(Some(Attacked(_))) => attacked += lines,
+            Ok(Some(NoOutsideInput(_))) => closed += lines,
+            Ok(Some(Pending(..)) | None) | Err(_) => pending += lines,
         }
     }
     let exposed = attacked + pending;
@@ -647,39 +494,35 @@ fn crate_of(path: &str) -> &str {
     }
 }
 
-/// Every way the tree and the tables disagree.
+/// Every way the tree and the answers disagree.
 fn problems(
     tree: &Tree,
-    files: &[(&str, Answer)],
     formats: &[(&str, Answer)],
     starting_pending: &[&str],
     exists: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    let mut names: Vec<&str> = files.iter().chain(formats).map(|(name, _)| *name).collect();
+    let mut answers: Vec<(&str, Answer)> = Vec::new();
+    for (path, source) in &tree.sources {
+        match written_answer(source) {
+            Err(why) => problems.push(format!("{path}: {why}")),
+            Ok(None) => problems.push(format!(
+                "{path} has no `{ATTACK}` line: name its attack, or why nothing from outside reaches it"
+            )),
+            Ok(Some(answer)) => {
+                if matches!(answer, NoOutsideInput(_))
+                    && let Some(marker) = OUTSIDE_INPUT.iter().find(|marker| source.contains(*marker))
+                {
+                    problems.push(format!("{path} uses `{marker}`, so it reads outside input"));
+                }
+                answers.push((path, answer));
+            }
+        }
+    }
+    let mut names: Vec<&str> = formats.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
     for pair in names.windows(2).filter(|pair| pair[0] == pair[1]) {
         problems.push(format!("{} has two rows", pair[0]));
-    }
-    for (path, source) in &tree.sources {
-        match answer_for(files, path) {
-            None => problems.push(format!(
-                "{path} has no row in xtask/src/attack_map.rs: name its attack, or why nothing from outside reaches it"
-            )),
-            Some(NoOutsideInput(_)) => {
-                if let Some(marker) = OUTSIDE_INPUT.iter().find(|marker| source.contains(*marker)) {
-                    problems.push(format!("{path} uses `{marker}`, so it reads outside input"));
-                }
-            }
-            Some(_) => {}
-        }
-    }
-    for (file, _) in files {
-        if !tree.sources.iter().any(|(path, _)| path == file) {
-            problems.push(format!(
-                "{file} is in xtask/src/attack_map.rs but not in the tree"
-            ));
-        }
     }
     for name in &tree.formats {
         if !formats.iter().any(|(format, _)| format == name) {
@@ -693,9 +536,6 @@ fn problems(
             problems.push(format!("`{format}` is not listed in {NAMING}"));
         }
     }
-    for (name, answer) in files.iter().chain(formats) {
-        problems.extend(answer_problems(name, *answer, starting_pending, exists));
-    }
     for (format, answer) in formats {
         if let Attacked(attacks) = answer
             && let Some(other) = attacks.iter().find(|attack| !attack.starts_with("fuzz "))
@@ -703,10 +543,13 @@ fn problems(
             problems.push(format!("`{format}` needs a fuzz target, not `{other}`"));
         }
     }
+    answers.extend(formats.iter().cloned());
+    for (name, answer) in &answers {
+        problems.extend(answer_problems(name, answer, starting_pending, exists));
+    }
     for name in starting_pending {
-        let still = files
+        let still = answers
             .iter()
-            .chain(formats)
             .any(|(entry, answer)| entry == name && matches!(answer, Pending(..)));
         if !still {
             problems.push(format!(
@@ -719,12 +562,12 @@ fn problems(
 
 fn answer_problems(
     name: &str,
-    answer: Answer,
+    answer: &Answer,
     starting_pending: &[&str],
     exists: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<String> {
     match answer {
-        Attacked([]) => vec![format!("{name} is attacked by nothing")],
+        Attacked(attacks) if attacks.is_empty() => vec![format!("{name} is attacked by nothing")],
         Attacked(attacks) => attacks
             .iter()
             .filter(|attack| !exists(name, attack))
@@ -778,42 +621,80 @@ mod tests {
     fn a_matching_tree_has_no_problems() {
         let tree = tree(
             &[
-                ("libs/a/src/lib.rs", "use adkos_wire;"),
-                ("libs/a/src/b.rs", ""),
+                ("libs/a/src/lib.rs", "//! Attack: `fuzz a`\nuse adkos_wire;"),
+                (
+                    "libs/a/src/b.rs",
+                    "//! Parses.\n//!\n//! Attack: pending COB-2, fuzz the\n//! disk answers\n",
+                ),
             ],
             &["fmt-1"],
         );
-        let files = [
-            ("libs/a/src/lib.rs", Attacked(&["fuzz a"])),
-            ("libs/a/src/b.rs", Pending("COB-2", "fuzz the disk answers")),
-        ];
-        let formats = [("fmt-1", Attacked(&["fuzz a"]))];
-        let problems = problems(&tree, &files, &formats, &["libs/a/src/b.rs"], &only_fuzz_a);
+        let formats = [("fmt-1", attacked(&["fuzz a"]))];
+        let problems = problems(&tree, &formats, &["libs/a/src/b.rs"], &only_fuzz_a);
         assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]
-    fn a_file_without_a_row_fails() {
-        let tree = tree(&[("libs/a/src/new.rs", "")], &[]);
-        let problems = problems(&tree, &[], &[], &[], &only_fuzz_a);
-        assert!(problems[0].starts_with("libs/a/src/new.rs has no row"));
-    }
-
-    #[test]
-    fn a_row_without_a_file_fails() {
-        let files = [("libs/a/src/gone.rs", NoOutsideInput("a pure counter here"))];
-        let problems = problems(&tree(&[], &[]), &files, &[], &[], &only_fuzz_a);
+    fn answers_are_read_from_the_module_documentation() {
+        let read = |source: &str| written_answer(source);
         assert_eq!(
-            problems,
-            ["libs/a/src/gone.rs is in xtask/src/attack_map.rs but not in the tree"]
+            read("//! Attack: `fuzz a`, `b.rs::c`\n"),
+            Ok(Some(attacked(&["fuzz a", "b.rs::c"])))
+        );
+        assert_eq!(
+            read("//! Attack: `fuzz a`,\n//! `mutants b/*.rs`\n//!\n//! More.\n"),
+            Ok(Some(attacked(&["fuzz a", "mutants b/*.rs"])))
+        );
+        assert_eq!(
+            read("//! Attack: none, counts its own\n//! ticks only\n"),
+            Ok(Some(NoOutsideInput("counts its own ticks only".to_owned())))
+        );
+        assert_eq!(
+            read("//! Attack: pending LF-9, test programs leave\n"),
+            Ok(Some(pending("LF-9", "test programs leave")))
+        );
+        assert_eq!(
+            read("//! Attack:\n//! `fuzz a`\n"),
+            Ok(Some(attacked(&["fuzz a"])))
+        );
+        assert_eq!(read("//! Other docs.\nfn a() {}\n"), Ok(None));
+        assert_eq!(
+            read("fn a() {}\nmod b {\n    //! Attack: `fuzz a`\n}\n"),
+            Ok(None)
         );
     }
 
     #[test]
+    fn unreadable_answers_fail() {
+        for source in [
+            "//! Attack: fuzz a\n",
+            "//! Attack: `fuzz a` `fuzz b`\n",
+            "//! Attack: `fuzz a`, and more\n",
+            "//! Attack: `fuzz a\n",
+            "//! Attack: pending LF-9\n",
+            "//! Attack: `fuzz a`\n//! Attack: `fuzz a`\n",
+        ] {
+            assert!(written_answer(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_an_answer_fails() {
+        let tree = tree(&[("libs/a/src/new.rs", "")], &[]);
+        let problems = problems(&tree, &[], &[], &only_fuzz_a);
+        assert!(problems[0].starts_with("libs/a/src/new.rs has no `//! Attack:` line"));
+    }
+
+    #[test]
     fn a_file_that_imports_the_wire_format_reads_outside_input() {
-        let tree = tree(&[("user/src/a.rs", "use adkos_wire::Header;")], &[]);
-        let files = [("user/src/a.rs", NoOutsideInput("only its own state"))];
-        let problems = problems(&tree, &files, &[], &[], &only_fuzz_a);
+        let tree = tree(
+            &[(
+                "user/src/a.rs",
+                "//! Attack: none, only its own state\nuse adkos_wire::Header;",
+            )],
+            &[],
+        );
+        let problems = problems(&tree, &[], &[], &only_fuzz_a);
         assert_eq!(
             problems,
             ["user/src/a.rs uses `adkos_wire`, so it reads outside input"]
@@ -822,28 +703,28 @@ mod tests {
 
     #[test]
     fn a_removed_fuzz_target_fails() {
-        let tree = tree(&[("libs/a/src/lib.rs", "")], &[]);
-        let files = [("libs/a/src/lib.rs", Attacked(&["fuzz gone"]))];
-        let problems = problems(&tree, &files, &[], &[], &only_fuzz_a);
+        let tree = tree(&[("libs/a/src/lib.rs", "//! Attack: `fuzz gone`\n")], &[]);
+        let problems = problems(&tree, &[], &[], &only_fuzz_a);
         assert_eq!(problems, ["libs/a/src/lib.rs: no such attack: `fuzz gone`"]);
     }
 
     #[test]
     fn a_new_parser_cannot_wait_for_its_attack() {
-        let tree = tree(&[("libs/a/src/parse.rs", "")], &[]);
-        let files = [(
-            "libs/a/src/parse.rs",
-            Pending("COB-2", "fuzz the disk answers"),
-        )];
-        let problems = problems(&tree, &files, &[], &[], &only_fuzz_a);
+        let tree = tree(
+            &[(
+                "libs/a/src/parse.rs",
+                "//! Attack: pending COB-2, fuzz the disk answers\n",
+            )],
+            &[],
+        );
+        let problems = problems(&tree, &[], &[], &only_fuzz_a);
         assert!(problems[0].starts_with("libs/a/src/parse.rs cannot wait"));
     }
 
     #[test]
     fn the_starting_list_shrinks_when_an_attack_lands() {
-        let tree = tree(&[("libs/a/src/lib.rs", "")], &[]);
-        let files = [("libs/a/src/lib.rs", Attacked(&["fuzz a"]))];
-        let problems = problems(&tree, &files, &[], &["libs/a/src/lib.rs"], &only_fuzz_a);
+        let tree = tree(&[("libs/a/src/lib.rs", "//! Attack: `fuzz a`\n")], &[]);
+        let problems = problems(&tree, &[], &["libs/a/src/lib.rs"], &only_fuzz_a);
         assert_eq!(
             problems,
             ["libs/a/src/lib.rs is no longer pending: remove it from STARTING_PENDING"]
@@ -853,10 +734,10 @@ mod tests {
     #[test]
     fn a_format_without_a_fuzz_target_fails() {
         let tree = tree(&[], &["fmt-2"]);
-        let missing = problems(&tree, &[], &[], &[], &only_fuzz_a);
+        let missing = problems(&tree, &[], &[], &only_fuzz_a);
         assert!(missing[0].starts_with("`fmt-2` in docs/naming.md has no fuzz target"));
-        let formats = [("fmt-2", Pending("COB-4", "fuzz the boot handoff"))];
-        let waiting = problems(&tree, &[], &formats, &[], &only_fuzz_a);
+        let formats = [("fmt-2", pending("COB-4", "fuzz the boot handoff"))];
+        let waiting = problems(&tree, &formats, &[], &only_fuzz_a);
         assert!(waiting[0].starts_with("fmt-2 cannot wait"));
     }
 
@@ -918,21 +799,21 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_two_rows_fails() {
-        let tree = tree(&[("libs/a/src/lib.rs", "")], &[]);
-        let files = [
-            ("libs/a/src/lib.rs", Attacked(&["fuzz a"])),
-            ("libs/a/src/lib.rs", Attacked(&["fuzz a"])),
+    fn a_format_with_two_rows_fails() {
+        let tree = tree(&[], &["fmt-1"]);
+        let formats = [
+            ("fmt-1", attacked(&["fuzz a"])),
+            ("fmt-1", attacked(&["fuzz a"])),
         ];
-        let problems = problems(&tree, &files, &[], &[], &only_fuzz_a);
-        assert_eq!(problems, ["libs/a/src/lib.rs has two rows"]);
+        let problems = problems(&tree, &formats, &[], &only_fuzz_a);
+        assert_eq!(problems, ["fmt-1 has two rows"]);
     }
 
     #[test]
     fn a_format_is_attacked_only_by_a_fuzz_target() {
         let tree = tree(&[], &["fmt-3"]);
-        let formats = [("fmt-3", Attacked(&["fuzz a", "libs/a/src/proofs.rs::p"]))];
-        let problems = problems(&tree, &[], &formats, &[], &|_, _| true);
+        let formats = [("fmt-3", attacked(&["fuzz a", "libs/a/src/proofs.rs::p"]))];
+        let problems = problems(&tree, &formats, &[], &|_, _| true);
         assert_eq!(
             problems,
             ["`fmt-3` needs a fuzz target, not `libs/a/src/proofs.rs::p`"]

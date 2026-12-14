@@ -2,6 +2,9 @@
 //! the quotas charged to each process, the system call entry and handle
 //! checks. Each group of system calls lives in a module of its own.
 //!
+//! Attack: `mutants kernel/src/process.rs`,
+//! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
+//!
 //! Size: at most 737 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};

@@ -1,3 +1,5 @@
+//! Attack: pending AUD-4, the boot split from the self-test, then host tests
+//!
 //! Size: at most 1472 code lines
 
 #![no_std]

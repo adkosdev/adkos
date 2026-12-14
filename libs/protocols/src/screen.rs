@@ -2,6 +2,9 @@
 //! Text for the screen: the shell sends what it prints, and `display` draws
 //! it in a grid of colored cells, as a terminal. The channel runs one way, so `text` gets no
 //! answer and nobody sends `hello`.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

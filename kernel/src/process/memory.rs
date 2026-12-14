@@ -1,6 +1,9 @@
 //! Memory: mappings, shared memory, the heap, charging pages to a process's
 //! budget, pressure levels and revoking expired mappings.
 //!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
 //! Size: at most 361 code lines
 
 use alloc::vec::Vec;

@@ -1,5 +1,8 @@
 /// Sound output and input, whoever made the hardware. Samples travel in a
 /// shared ring per stream; messages only set up and report.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol audio = 12 @since(0) {
     const MAX_FORMATS = 16;
 

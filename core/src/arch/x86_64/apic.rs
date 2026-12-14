@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+//!
 //! Size: at most 298 code lines
 
 use core::arch::asm;

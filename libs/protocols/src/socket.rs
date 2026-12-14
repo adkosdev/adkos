@@ -4,6 +4,9 @@
 //! ports. Addresses are `u32` with the first octet in the low byte. Calls
 //! that take `patience` wait up to that many milliseconds (at most 30 s) for
 //! something to happen, and answer at once with 0.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

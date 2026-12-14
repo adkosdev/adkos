@@ -2,6 +2,8 @@
 //! what it reports. `core` reads the registers, applies the result on every
 //! CPU and acts on it at each change of trust domain.
 //!
+//! Attack: none, chooses CPU mitigations from the processor's own feature bits
+//!
 //! Size: at most 280 code lines
 
 use core::hint::black_box;

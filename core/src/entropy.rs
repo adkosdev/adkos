@@ -1,6 +1,9 @@
 //! Randomness for address layout: the kernel's `ChaCha20` pool, fed by the
 //! CPU's generators and counter jitter.
 //!
+//! Attack: none, feeds the kernel's layout pool from the CPU's own generators
+//! and jitter
+//!
 //! Size: at most 22 code lines
 
 use adkos_kernel::random::{Pool, Sources};

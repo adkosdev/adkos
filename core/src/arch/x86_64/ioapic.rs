@@ -2,6 +2,9 @@
 //! devices without message interrupts, and the chipset registers no device
 //! may claim.
 //!
+//! Attack: pending LF-4, register fields in library functions tested over their
+//! whole range
+//!
 //! Size: at most 71 code lines
 
 use alloc::vec::Vec;

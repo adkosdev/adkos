@@ -1,3 +1,5 @@
+//! Attack: none, declares modules and re-exports, with no logic
+//!
 //! Size: at most 15 code lines
 
 #[cfg(target_arch = "x86_64")]

@@ -1,6 +1,9 @@
 //! The system call entry: the call queue, and dispatching each call to the
 //! system call that serves it.
 //!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
 //! Size: at most 172 code lines
 
 use super::{

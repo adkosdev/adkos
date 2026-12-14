@@ -1,6 +1,9 @@
 //! What a process can ask about the system: entropy, handle descriptions,
 //! port access, system records and boot records.
 //!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
 //! Size: at most 256 code lines
 
 use alloc::string::String;

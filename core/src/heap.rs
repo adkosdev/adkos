@@ -1,3 +1,5 @@
+//! Attack: none, the kernel's own allocator, fed only by kernel code
+//!
 //! Size: at most 118 code lines
 
 use core::alloc::{GlobalAlloc, Layout};

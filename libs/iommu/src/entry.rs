@@ -3,6 +3,8 @@
 //! Directed I/O Architecture Specification describes them. Each type is one
 //! entry, built from what it means and stored as the raw words the unit reads.
 //!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//!
 //! Size: at most 70 code lines
 
 /// Bits 51:12 of an entry: the physical address of a 4 KiB frame.

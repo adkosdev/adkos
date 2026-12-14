@@ -3,6 +3,9 @@
 //! before that, or without such a region, the legacy `0xcf8`/`0xcfc` ports reach its first
 //! 256 bytes. One lock serializes every access, so two CPUs never interleave the port pair.
 //!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
 //! Size: at most 64 code lines
 
 use adkos_acpi::Ecam;

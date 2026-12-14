@@ -1,3 +1,5 @@
+//! Attack: `kernel/src/memory.rs::large_runs_are_aligned_free_and_taken_whole`
+//!
 //! Size: at most 204 code lines
 
 use core::ops::Range;

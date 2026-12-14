@@ -3,6 +3,8 @@
 //! microcode revision and what the firmware did to virtualization. No
 //! register that differs between two units of one model is logged.
 //!
+//! Attack: none, drives the processor or firmware state it set up itself
+//!
 //! Size: at most 78 code lines
 
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};

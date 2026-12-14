@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
 //! Size: at most 585 code lines
 
 #![no_std]

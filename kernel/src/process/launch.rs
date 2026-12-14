@@ -1,5 +1,8 @@
 //! Starting programs, and what happens when they exit or are killed.
 //!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
 //! Size: at most 385 code lines
 
 use alloc::sync::Arc;

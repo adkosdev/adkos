@@ -8,6 +8,9 @@
 //!
 //! This module only decides; [`text`] says it, with how to fix each miss,
 //! within a report value's limit.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 use alloc::vec::Vec;

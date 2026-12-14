@@ -9,6 +9,9 @@
 //! log ends. Drawing never waits: text that comes while this CPU or another
 //! draws, such as an exception's report, reaches only the serial port.
 //!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
 //! Size: at most 137 code lines
 
 use adkos_bootinfo::{Display, DisplayFormat};
