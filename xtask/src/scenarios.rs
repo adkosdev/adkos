@@ -581,8 +581,24 @@ pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
+/// As [`boots`], on a machine reset `after` that long into a first boot:
+/// the boot that follows finds the hardware as the first one left it.
+pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) -> Result {
+    boots_from(
+        machine.restarts(),
+        hardware,
+        "adkos: protections nx=",
+        |session| {
+            thread::sleep(after);
+            session.reset()
+        },
+    )
+}
+
+const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect(LOADING_KERNEL)?;
     session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     let placed = session.expect("adkos-boot: kernel at 0x")?;
     if rdrand && !placed.ends_with("kaslr=yes") {
@@ -639,6 +655,16 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
 }
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
+    boots_from(machine, hardware, protections, |_| Ok(()))
+}
+
+/// Checks a whole boot, from the lines that come after `start` returns.
+fn boots_from(
+    machine: Machine,
+    hardware: &str,
+    protections: &str,
+    start: impl FnOnce(&mut Session) -> Result,
+) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
     let disk = if machine.uses("ide-hd") {
@@ -654,6 +680,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let root_port = machine.uses(qemu::ROOT_PORT);
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
+    start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
@@ -722,6 +749,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
+    started_once(&session)?;
     let available_mib =
         available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
@@ -732,6 +760,15 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             format!("kernel reports {available_mib} MiB usable out of {installed} MiB installed")
                 .into(),
         )
+    }
+}
+
+/// A machine that [`Machine::restarts`] would boot again after a triple
+/// fault, and that boot could pass the checks the first one left.
+fn started_once(session: &Session) -> Result {
+    match session.saw_all(LOADING_KERNEL).count() {
+        1 => Ok(()),
+        starts => Err(format!("the machine restarted on its own: {starts} boots").into()),
     }
 }
 
