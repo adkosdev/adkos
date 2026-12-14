@@ -7,41 +7,42 @@ use super::{AtomicU64, Ordering};
 
 const HALTER: usize = 0;
 
-/// What the scheduler shares: the halted marks, the ready queue and, per
-/// CPU, whether a kick reached it.
+/// What the scheduler shares: the halted marks, the ready queue and
+/// whether a kick reached the halting CPU.
 struct Shared {
     halted: AtomicU64,
     ready: Mutex<Vec<u32>>,
-    kicked: [AtomicBool; 3],
+    kicked: AtomicBool,
 }
 
-/// What a waker on `cpu` does: queue a thread, then kick a halted CPU if
-/// the queue still holds work.
+/// What `kick_halted` on `cpu` does after queueing a thread: look at the
+/// queue again under its lock, then claim a halted CPU and kick it.
 fn wake(shared: &Shared, cpu: usize, thread: u32) {
     shared.ready.lock().unwrap().push(thread);
     if shared.ready.lock().unwrap().is_empty() {
         return;
     }
-    if let Some(target) = claim_other(&shared.halted, cpu) {
-        shared.kicked[target].store(true, Ordering::SeqCst);
+    if claim_other(&shared.halted, cpu) == Some(HALTER) {
+        shared.kicked.store(true, Ordering::SeqCst);
     }
 }
 
-/// What an idle CPU does before it halts; true if it halts.
+/// What `wait_for_work` does: mark, look at the queue, then either take a
+/// thread or halt; true if it halts.
 fn halts(shared: &Shared) -> bool {
     mark(&shared.halted, HALTER);
-    let empty = shared.ready.lock().unwrap().is_empty();
-    if !empty {
+    let taken = shared.ready.lock().unwrap().pop();
+    if taken.is_some() {
         clear(&shared.halted, HALTER);
     }
-    empty
+    taken.is_none()
 }
 
 fn shared() -> Arc<Shared> {
     Arc::new(Shared {
         halted: AtomicU64::new(0),
         ready: Mutex::new(Vec::new()),
-        kicked: core::array::from_fn(|_| AtomicBool::new(false)),
+        kicked: AtomicBool::new(false),
     })
 }
 
@@ -55,7 +56,7 @@ fn a_cpu_never_halts_past_a_thread_made_ready() {
         };
         let halted = halts(&shared);
         waker.join().unwrap();
-        assert!(!halted || shared.kicked[HALTER].load(Ordering::SeqCst));
+        assert!(!halted || shared.kicked.load(Ordering::SeqCst));
     });
 }
 

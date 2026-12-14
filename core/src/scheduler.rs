@@ -156,6 +156,7 @@ pub fn spawn(work: Work) -> bool {
         (*thread).rsp = rsp;
     }
     QUEUE.lock().ready.push_back((thread, None));
+    kick_halted();
     true
 }
 
@@ -229,15 +230,14 @@ fn wait_for_work() {
     let empty = QUEUE.lock().ready.is_empty();
     if empty {
         arch::wait_for_interrupt();
-    }
-    halted::clear(&HALTED, arch::cpu());
-    if !empty {
+        halted::clear(&HALTED, arch::cpu());
+    } else {
         schedule(After::Requeue);
     }
 }
 
-/// Called as a system call returns to its thread, with whether it made a
-/// thread ready. Most programs that wake a thread wait soon after, and this
+/// Called as a system call returns to its thread, with whether it woke a
+/// thread or left it a token. Most programs that wake a thread wait soon after, and this
 /// CPU then runs the woken one, so a halted CPU is kicked only at the
 /// `KICK_AT_RETURN`th return.
 pub fn returning(woke: bool) {
@@ -391,19 +391,30 @@ fn finish() {
             (*cpu).after,
         )
     };
-    match after {
-        After::Requeue => QUEUE.lock().ready.push_back((previous, None)),
+    let requeued = match after {
+        After::Requeue => {
+            QUEUE.lock().ready.push_back((previous, None));
+            true
+        }
         After::Block(id, deadline) => {
             let mut queue = QUEUE.lock();
-            if queue.tokens.remove(&id) {
+            let woken = queue.tokens.remove(&id);
+            if woken {
                 queue.ready.push_back((previous, None));
             } else {
                 queue.blocked.insert(id, (previous, deadline));
             }
+            woken
         }
-        // SAFETY: the thread finished and was switched away from, so nothing references it.
-        After::Exit => drop(unsafe { Box::from_raw(previous) }),
-        After::Keep => {}
+        After::Exit => {
+            // SAFETY: the thread finished and was switched away from, so nothing references it.
+            drop(unsafe { Box::from_raw(previous) });
+            false
+        }
+        After::Keep => false,
+    };
+    if requeued {
+        kick_other();
     }
 }
 

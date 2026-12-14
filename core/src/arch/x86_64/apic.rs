@@ -162,10 +162,10 @@ pub fn start_local_timer() {
 }
 
 fn prepare() {
-    if let Some(slot) = IDS.get(cpu()) {
-        slot.store(id(), Ordering::Release);
-    }
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
+    if let Some(slot) = IDS.get(cpu()) {
+        slot.store(id(), Ordering::Relaxed);
+    }
     write(DIVIDE, DIVIDE_BY_16);
 }
 
@@ -259,7 +259,7 @@ pub fn send(destination: u32, command: u32) {
 pub fn kick(cpu: usize) {
     if let Some(id) = IDS
         .get(cpu)
-        .map(|id| id.load(Ordering::Acquire))
+        .map(|id| id.load(Ordering::Relaxed))
         .filter(|&id| id != NO_ID)
     {
         send(id, ASSERT | u32::from(RESCHEDULE_VECTOR));
@@ -367,5 +367,5 @@ fn register(offset: u32) -> *mut u32 {
 
 pub fn wait_for_interrupt() {
     // SAFETY: interrupt handlers are installed; enabling interrupts only around `hlt` keeps the rest of the kernel uninterrupted.
-    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) }
+    unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }

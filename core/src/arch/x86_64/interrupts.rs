@@ -179,6 +179,10 @@ const DEVICES: usize = 16;
 /// Sent by `apic::kick` to a halted CPU when a thread becomes ready; its
 /// stub follows the device stubs.
 pub const RESCHEDULE_VECTOR: u8 = FIRST_DEVICE + DEVICES as u8;
+const _: () = assert!(
+    RESCHEDULE_VECTOR == 64,
+    "the device stubs' list ends with 64"
+);
 
 static OWNERS: [AtomicU32; DEVICES] = [const { AtomicU32::new(0) }; DEVICES];
 static PENDING: [AtomicBool; DEVICES] = [const { AtomicBool::new(false) }; DEVICES];

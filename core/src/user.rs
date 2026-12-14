@@ -572,6 +572,7 @@ pub extern "sysv64" fn dispatch(
         device: session.device,
         output: String::new(),
     };
+    let mut woke = false;
     loop {
         let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, wakes, got) = {
@@ -590,7 +591,7 @@ pub extern "sysv64" fn dispatch(
             (outcome, Events::take(&mut system), got)
         };
         let released = arch::timestamp();
-        let woke = wakes.apply();
+        woke |= wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
@@ -598,11 +599,11 @@ pub extern "sysv64" fn dispatch(
         if let Some(start) = start {
             count_call(start, got, released);
         }
-        if let Outcome::Return(_) = outcome {
-            scheduler::returning(woke);
-        }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
