@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 use adkos_bootinfo::{Clock, Display, DisplayFormat, SecureBoot};
 use adkos_gpt::device_path;
 use adkos_keys::RootKey;

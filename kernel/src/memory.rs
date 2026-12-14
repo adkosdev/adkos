@@ -1,3 +1,5 @@
+//! Attack: `kernel/src/memory.rs::large_runs_are_aligned_free_and_taken_whole`
+
 use core::ops::Range;
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE};

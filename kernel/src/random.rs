@@ -1,5 +1,8 @@
 //! The kernel's random generator: several sources are hashed into a pool
 //! that keys `ChaCha20`, and the key is replaced after each use.
+//!
+//! Attack: none, mixes processor and TPM entropy into a generator; parses
+//! nothing
 
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;

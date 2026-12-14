@@ -5,6 +5,9 @@
 //! highest generation, so a header can be replaced by writing over the older
 //! copy alone and survive a power loss in the middle of the write. A writer
 //! must not wrap the generation. The file system follows the area.
+//!
+//! Attack: `fuzz vault_header`,
+//! `libs/vault/src/area/props.rs::a_cut_replacement_leaves_the_old_header_or_the_new_one`
 
 use adkos_crypto::sha384;
 

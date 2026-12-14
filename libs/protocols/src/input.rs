@@ -2,6 +2,9 @@
 //! Keys as they are typed. `input` (PS/2 and serial) and `xhci` (USB) send
 //! them on the same one-way channel, so the shell reads keys without knowing
 //! where they come from.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 
