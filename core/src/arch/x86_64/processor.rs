@@ -2,6 +2,8 @@
 //! report decodes and, on bare metal with an Intel or AMD processor, the
 //! microcode revision and what the firmware did to virtualization. No
 //! register that differs between two units of one model is logged.
+//!
+//! Attack: none, drives the processor or firmware state it set up itself
 
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
 use core::fmt;

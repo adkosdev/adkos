@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]
@@ -9,6 +12,7 @@
 extern crate alloc;
 
 mod arch;
+mod entropy;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -545,9 +549,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
-    heap::place(arch::hardware_random());
-    scheduler::place_stacks(arch::hardware_random());
-    place_registers(arch::hardware_random());
+    heap::place(entropy::layout_word());
+    scheduler::place_stacks(entropy::layout_word());
+    place_registers(entropy::layout_word());
     let mut machine = Machine {
         serial,
         line: [0; LINE],

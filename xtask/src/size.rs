@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_648;
-const UNSAFE_SITES: usize = 305;
+const KERNEL_LINES: usize = 12_712;
+const UNSAFE_SITES: usize = 312;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -64,7 +64,7 @@ pub fn is_test_file(path: &Path) -> bool {
 
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
-fn code_lines(source: &str) -> usize {
+pub(crate) fn code_lines(source: &str) -> usize {
     production_lines(source)
         .into_iter()
         .filter(|line| !line.is_empty() && !line.starts_with("//"))
@@ -73,7 +73,7 @@ fn code_lines(source: &str) -> usize {
 
 /// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
 /// modules.
-pub fn production_lines(source: &str) -> Vec<&str> {
+pub(crate) fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().map(str::trim).peekable();
     let mut kept = Vec::new();
     while let Some(line) = lines.next() {
@@ -108,7 +108,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-pub fn unsafe_sites(source: &str) -> usize {
+pub(crate) fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)

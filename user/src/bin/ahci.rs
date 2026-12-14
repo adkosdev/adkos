@@ -1,3 +1,6 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -53,6 +56,10 @@ const FAILED: u32 = 1;
 const TASK_FILE_ERROR: u32 = 1 << 30;
 const LINK_UP: u32 = 3;
 const ATA_DISK: u32 = 0x0000_0101;
+/// The signature of a port whose device has sent no register FIS since a
+/// reset: some controllers, QEMU's among them, take it only once FIS
+/// receive is on, which firmware that never touched the disk left off.
+const NO_SIGNATURE: u32 = u32::MAX;
 const LIST_AT: usize = 0;
 const RECEIVED_AT: usize = 1024;
 const TABLE_AT: usize = 2048;
@@ -107,15 +114,13 @@ impl Port {
         let control = registers.read(CONTROL) | AHCI_ENABLE;
         registers.write(CONTROL, control);
         let implemented = registers.read(IMPLEMENTED);
-        let Some(index) = (0..32)
+        let linked = (0..32)
             .filter(|port| implemented & 1 << port != 0)
-            .find(|&port| {
-                registers.read(port_register(port, STATUS)) & 0xf == LINK_UP
-                    && registers.read(port_register(port, SIGNATURE)) == ATA_DISK
-            })
-        else {
+            .filter(|&port| registers.read(port_register(port, STATUS)) & 0xf == LINK_UP)
+            .fold(0_u32, |linked, port| linked | 1 << port);
+        if linked == 0 {
             return Ok(None);
-        };
+        }
         let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
         if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
             return Err(Error::NoMemory).step("memory");
@@ -123,13 +128,25 @@ impl Port {
         let mut port = Self {
             registers,
             memory,
-            index,
+            index: 0,
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
             line: None,
             stuck: false,
         };
-        port.start().step("port start")?;
+        let mut started = Err(Error::NotFound);
+        for index in (0..32).filter(|port| linked & 1 << port != 0) {
+            port.index = index;
+            started = port.start();
+            if !matches!(started, Err(Error::NotFound)) {
+                break;
+            }
+            port.stop();
+        }
+        match started {
+            Err(Error::NotFound) => return Ok(None),
+            started => started.step("port start")?,
+        }
         if interrupts {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
@@ -165,6 +182,10 @@ impl Port {
         wait(None, SETTLE, || {
             self.read(TASK_FILE) & (BUSY | REQUEST) == 0
         })?;
+        let signed = wait(None, SETTLE, || self.read(SIGNATURE) != NO_SIGNATURE);
+        if signed.is_err() || self.read(SIGNATURE) != ATA_DISK {
+            return Err(Error::NotFound);
+        }
         self.write(COMMAND, command | RECEIVE | START);
         self.issue(IDENTIFY, 0, 1, false)?;
         #[expect(

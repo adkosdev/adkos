@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+
 use crate::uefi::Status;
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.

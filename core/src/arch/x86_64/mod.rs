@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 mod apic;
 mod context;
 mod entry;
@@ -73,6 +76,7 @@ const INTERRUPT_FLAG: u64 = 1 << 9;
 
 const CPU_INDEX: u32 = 0xc000_0102;
 
+const CR4_PCE: u64 = 1 << 8;
 const CR4_UMIP: u64 = 1 << 11;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
@@ -115,17 +119,21 @@ fn protect() -> bool {
         .filter(|(register, bit, _)| register & bit != 0)
         .fold(0, |flags, (_, _, flag)| flags | flag)
     });
-    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses.
-    unsafe {
-        asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
-    }
+    let cr4 = (control_register_4() & !CR4_PCE) | wanted;
+    // SAFETY: only protections that the CPU reports are enabled, the kernel never touches user pages through user addresses, and a clear PCE only makes `rdpmc` fault in user mode.
+    unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags)) };
     speculation::apply()
 }
 
-pub fn protections() -> [(&'static str, bool); 4] {
+fn control_register_4() -> u64 {
     let cr4: u64;
     // SAFETY: reading CR4 has no side effects.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4
+}
+
+pub fn protections() -> [(&'static str, bool); 4] {
+    let cr4 = control_register_4();
     [
         ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
@@ -221,18 +229,6 @@ pub fn hardware_seed() -> Option<u64> {
         }
         (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
     })
-}
-
-/// A random word for layout choices, not for keys: from `RDRAND`, or a mixed
-/// time stamp counter without it.
-pub fn random() -> u64 {
-    if let Some(value) = hardware_random() {
-        return value;
-    }
-    let mut value = timestamp();
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
 }
 
 /// Time stamp counter ticks taken by a short walk over a stack buffer, whose

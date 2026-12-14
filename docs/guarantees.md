@@ -46,6 +46,11 @@ the shared check once instead of every scenario.
   inside their room:
   `libs/bootinfo/src/lib.rs::slides_are_aligned_and_stay_inside_the_room`,
   `libs/bootinfo/src/proofs.rs::slides_are_aligned_and_stay_inside_the_room`.
+- Layout randomness comes from the kernel's `ChaCha20` pool, seeded by
+  `RDSEED`, `RDRAND` or credited counter jitter; with no generator and a
+  counter that does not change, no program starts:
+  `kernel/src/random.rs::layout_words_never_repeat_with_or_without_cpu_generators`,
+  `kernel/src/random.rs::a_counter_without_jitter_gives_no_layout_word`.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
@@ -68,6 +73,11 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::boots_with`,
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
+  program that runs `rdpmc`:
+  `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
+  `xtask/src/scenarios.rs::boots_with`.
 - A handle is used only with the rights it holds, a copy never widens them
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
@@ -116,6 +126,11 @@ the shared check once instead of every scenario.
   `user/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA runs are whole frames that overlap neither each other, the kernel
+  image nor the allocator's own map, so two buffers, however small, never
+  share a frame:
+  `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
   `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
@@ -123,6 +138,11 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
+- A virtio device, whose DMA can bypass the IOMMU, is never counted as
+  isolated and gets DMA only in test mode or without an IOMMU:
+  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
+  `scenario uses_the_network_in_test_mode`.
 - Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
   on a machine with an IOMMU, no driven device gets DMA outside test mode
   (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
@@ -224,6 +244,16 @@ the shared check once instead of every scenario.
   `libs/keys/src/tests.rs::keys_have_purposes_and_revoked_keys_never_count`,
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
   `scenario rotates_and_revokes_signing_keys`.
+- Once the loader's signature and version checks have answered, a glitch
+  that skips a branch or flips a bit does not let an unsigned or rolled-back
+  key list or image through: each verdict is a value built by two branches
+  and compared twice, and the loader checks a tally of them (a fault inside
+  a verification is Known debt):
+  `libs/keys/src/tests.rs::a_verdict_is_accepted_only_when_both_branches_took_a_pass`,
+  `libs/keys/src/tests.rs::a_flipped_bit_of_an_accepted_verdict_is_not_accepted`,
+  `libs/keys/src/tests.rs::the_tally_needs_every_check_to_have_run_and_accepted`,
+  `libs/keys/src/tests.rs::a_hardened_list_check_agrees_with_the_plain_one`,
+  `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
   index is written only with the machine's writer key (a raise that keeps
   failing leaves the index at the held values, and another system can
@@ -269,6 +299,25 @@ the shared check once instead of every scenario.
   `libs/vault/src/tests.rs::the_user_key_needs_the_password_the_machine_secret_and_the_name`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario keeps_users_sealed_with_a_crb_tpm`.
+- The text of a `set` on a user, a new password, a wrong password and the
+  password at an unlock, typed in the shell, never reach the serial port,
+  and once the user is locked no copy of their text is left in the
+  guest's memory (copies kept in other forms are a row of
+  [Known debt](debt.md#known-debt)): `scenario forgets_what_was_typed_as_a_secret`.
+  The shell wipes a line, its replies and what it printed once they are
+  done, and the line editor leaves nothing past a line's end; a program
+  wipes each message it encoded once it is sent, `users` wipes each request
+  it served, and the kernel wipes each message, and the bytes it reads from
+  a program to queue or write them, when it frees them:
+  `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
+  `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
+  Unlocking frees neither Argon2id's work area nor the stretched password
+  with the machine secret, which would open the account without the
+  password, before wiping them:
+  `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
+  A line with a user's text is kept out of the log and the history:
+  `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
+  `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
 - The machine secret is sealed to the loader, the Secure Boot state, the
   boot options, the root key and the release index, so another loader or
   options cannot release it:
@@ -327,6 +376,12 @@ the shared check once instead of every scenario.
   trust adds SLH-DSA:
   `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
   `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`.
+- The chain lengths, FORS leaves and hypertree positions SLH-DSA
+  verification derives from any digest fall within FIPS 205's ranges, so no
+  step underflows and no checksum or position is truncated:
+  `libs/sign/src/slhdsa/proofs.rs::chains_stay_inside_their_length`,
+  `libs/sign/src/slhdsa/proofs.rs::fors_leaves_stay_inside_their_tree`,
+  `libs/sign/src/slhdsa/proofs.rs::hypertree_indices_stay_inside_their_tree`.
 - The primitives, ours and those of the crates behind our modules, match official vectors:
   `libs/sign/src/tests.rs::ed25519_matches_rfc_8032`,
   `libs/sign/src/tests.rs::sha384_matches_the_nist_examples`,
@@ -463,6 +518,11 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A hostile TPM event log, changed on disk or by code that ran before the
+  loader, never panics its readers, a loader passes only when its own hash
+  is the one measured, and a key taken from it is refused under any PCR 7
+  one bit away from the TPM's or any other staged `db` or `KEK`:
+  `fuzz tpm_event_log`.
 - Any bytes a peer sends as a request or an event of any protocol never
   panic the decoders the IDL generates, and whatever they accept encodes
   back to the same bytes and handles:

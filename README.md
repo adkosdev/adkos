@@ -176,14 +176,16 @@ cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
+cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset at some moment)
 ```
 
-Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
+Add `--release` to `build`, `run`, `test` or `chaos` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 (where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
-the run instead. Run
+the run instead. Without KVM half as many scenarios run at once, so that the
+emulated guests do not wait for the host. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
 (Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
@@ -195,7 +197,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | no conflict markers left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
+| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
 | `ci-full` | the merge queue and every night; pull requests run only its boot scenarios and short fuzzing | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
