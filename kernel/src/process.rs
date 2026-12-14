@@ -13,6 +13,7 @@ pub use adkos_abi::{
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
 use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use zeroize::{Zeroize, Zeroizing};
 
 mod calls;
 mod collect;
@@ -258,11 +259,19 @@ type Owner = (u32, u64);
 /// inbox keeps no buffer.
 type Inbox = LinkedList<Message>;
 
+/// A queued message. Its bytes are wiped when it is dropped, received or
+/// not, so a secret it carried is not left in the kernel's freed heap.
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+}
+
+impl Drop for Message {
+    fn drop(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+    }
 }
 
 /// Each queued message is a heap block of its own, so an inbox that drains
@@ -864,11 +873,12 @@ fn read_message(
     call: &mut Call<'_, impl UserAccess>,
     address: u64,
     len: u64,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     usize::try_from(len)
         .ok()
         .filter(|&len| len <= MAX_MESSAGE)
         .and_then(|len| call.user.read(address, len))
+        .map(Zeroizing::new)
         .ok_or(Error::BadAddress)
 }
 

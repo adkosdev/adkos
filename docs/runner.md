@@ -19,7 +19,7 @@ to a disk time out.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
@@ -107,5 +107,6 @@ request could run its own code on that machine.
   members, collaborators, anyone with write access, bots and drafts, and
   closes any other pull request whose template "What and why" is missing or
   shorter than 40 characters, that changes more than 500 lines (`Cargo.lock`
-  files and `supply-chain/` aside) or 50 files, or that touches `.github/`,
-  with a comment that lists what it missed.
+  files and `supply-chain/` aside) or 50 files, that touches `.github/`, or
+  with a commit that its author has not signed off (`sign-off.mjs`), with a
+  comment that lists what it missed.
