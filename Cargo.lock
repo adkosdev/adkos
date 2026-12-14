@@ -11,6 +11,7 @@ dependencies = [
  "adkos-protocols",
  "adkos-ring",
  "adkos-wire",
+ "zeroize",
 ]
 
 [[package]]
