@@ -1276,6 +1276,9 @@ impl Firmware {
         // SAFETY: `handle` and `guid` are valid and `interface` is a valid output location.
         unsafe { (self.boot_services.handle_protocol)(handle, guid, &raw mut interface) }
             .result()?;
+        if interface.is_null() {
+            return Err(Status::LOAD_ERROR);
+        }
         Ok(interface.cast())
     }
 
