@@ -255,8 +255,10 @@ jobs:
           if-no-files-found: ignore
 
   # The nightly run mutates every file of `.cargo/mutants.toml`. The merge
-  # queue mutates only the lines the queued change touches in those files, so
-  # a change whose tests miss a mutant, or let one hang, stops before it
+  # queue mutates only the lines the queued change touches, in those files
+  # and in every other one of the kernel and the libraries (not the boot
+  # loader, `core`, the user runtime and programs, or `xtask`),
+  # so a change whose tests miss a mutant, or let one hang, stops before it
   # merges. A change without Rust sources skips the setup.
   mutants:
     if: github.event_name == 'merge_group'
@@ -286,7 +288,9 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           tools: cargo-mutants
       - if: steps.diff.outputs.rust == 'true'
-        run: cargo mutants --in-diff "$RUNNER_TEMP/changes.diff"
+        run: >-
+          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff"
+          --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
