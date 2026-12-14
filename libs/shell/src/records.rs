@@ -6,6 +6,8 @@
 //! `time > 2026-12-01` against a date; a record whose value is of another
 //! kind matches only `!=`. A verb or action at the end of a pipeline acts
 //! on objects, so it is left to the caller.
+//!
+//! Attack: `fuzz shell_records`
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};

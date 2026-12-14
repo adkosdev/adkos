@@ -1,5 +1,8 @@
 //! Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_protocols`
 //! generates. The kernel moves at most one handle per message for now.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_wire::control::Session;
 use adkos_wire::control::{Accepted, Welcome};

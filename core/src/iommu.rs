@@ -2,6 +2,9 @@
 //! devices each serves, a domain per device, DMA mappings, the PCI topology
 //! that decides which devices can be told apart, and the boot-time DMA probe.
 //! The engine behind each unit comes from the architecture layer.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 use core::ptr::with_exposed_provenance_mut;
 

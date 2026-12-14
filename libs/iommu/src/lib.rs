@@ -1,3 +1,5 @@
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
+
 #![no_std]
 #![forbid(unsafe_code)]
 #![expect(

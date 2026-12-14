@@ -1,6 +1,8 @@
 //! Start-up failures of device drivers, named by the step that failed, so a
 //! boot log says why a device was left unused and not only that it was, and
 //! the test-mode proof that the IOMMU blocks a driver's stray DMA.
+//!
+//! Attack: none, a driver's start-up handshake with the kernel
 
 use core::fmt;
 

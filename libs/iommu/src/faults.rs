@@ -1,5 +1,7 @@
 //! The blocked DMA of each device, read from a fault log that the devices
 //! behind one unit share.
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 /// A blocked DMA: the requester ID of the device and the address it used.
 pub type Fault = (u16, u64);

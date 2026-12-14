@@ -32,6 +32,10 @@ const SCREEN_POLL: Duration = Duration::from_millis(100);
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the serial port stays quiet once the lines a machine wrote
+/// before a reset have all arrived; the firmware takes longer to start the
+/// loader again.
+const RESET_SILENCE: Duration = Duration::from_millis(300);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     (
@@ -285,6 +289,12 @@ impl Machine {
     /// an installed disk first gets the ESP image of the ESP directory.
     pub fn kept_disk(self) -> Self {
         Self { kept: true, ..self }
+    }
+
+    /// Lets a reset restart the machine, for [`Session::reset`]. Any other
+    /// machine ends on a reset, which is how a triple fault shows.
+    pub fn restarts(self) -> Self {
+        self.option("-action", "reboot=reset")
     }
 
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
@@ -892,6 +902,26 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Resets the machine as its reset button does and forgets what it wrote
+    /// until then, so that every later check reads the new boot; a line the
+    /// reset cut short may start the new boot's first one. Fails if the boot
+    /// it interrupts had already gone wrong. The machine must be one that
+    /// [`Machine::restarts`].
+    pub fn reset(&mut self) -> Result {
+        self.monitor("system_reset")
+            .map_err(|error| self.failure("the reset", &error.to_string()))?;
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+        {
+            self.transcript.push(line);
+        }
+        self.reject("panic")?;
+        self.reject("exception")?;
+        self.transcript.clear();
+        self.deadline = Instant::now() + BOOT_TIMEOUT;
+        Ok(())
     }
 
     /// Gives the session `more` time, for a long run of steps.
