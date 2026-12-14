@@ -447,11 +447,21 @@ fn documentation() -> Command {
 }
 
 /// Runs cargo-deny on the workspace and on `fuzz/` and `loom/`, which are
-/// workspaces of their own under the same `deny.toml`.
+/// workspaces of their own under the same `deny.toml`. When Cargo is offline
+/// (`CARGO_NET_OFFLINE=true`), so is cargo-deny: it reads the advisory
+/// database that `cargo deny fetch` downloaded before.
 fn deny() -> Result {
-    run(build::cargo().args(["deny", "--workspace", "check"]))?;
+    let deny = || {
+        let mut command = build::cargo();
+        command.arg("deny");
+        if std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|value| value == "true") {
+            command.arg("--offline");
+        }
+        command
+    };
+    run(deny().args(["--workspace", "check"]))?;
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
-        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+        run(deny().args(["--manifest-path", manifest, "check"])).map_err(
             |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }
