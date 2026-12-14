@@ -1,40 +1,139 @@
-//! The size budget: the kernel's lines and the workspace's `unsafe` sites
-//! may not grow past the limits below. A pull request that needs more raises
-//! the limit here and says why.
+//! The size budget: the kernel's lines and the workspace's `unsafe` sites.
+//! `cargo xtask size --since <rev>` fails when either has grown since the
+//! merge base of `HEAD` and `<rev>`, unless a commit after that base says
+//! why in a `Size:` trailer. Each change is measured against its own base,
+//! so no pull request edits a shared limit to grow the code. `ci-fast` runs
+//! it on every pull request against the `main` it merges into.
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use crate::Result;
-
-const KERNEL_LINES: usize = 12_712;
-const UNSAFE_SITES: usize = 312;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
+const TRAILER: &str = "Size:";
 
-pub fn check(workspace: &Path) -> Result {
-    let mut kernel = 0;
+/// The kernel's lines and the `unsafe` sites of a source tree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Size {
+    kernel_lines: usize,
+    unsafe_sites: usize,
+}
+
+/// Prints the size of the workspace and, with `since`, fails when it grew
+/// past the base without a `Size:` trailer.
+pub fn check(workspace: &Path, since: Option<&str>) -> Result {
+    let now = measure(workspace)?;
+    let Some(since) = since else {
+        println!(
+            "size: kernel {} lines, unsafe {} sites",
+            now.kernel_lines, now.unsafe_sites
+        );
+        return Ok(());
+    };
+    let base = git(workspace, &["merge-base", "HEAD", since])?;
+    let before = measure_at(workspace, &base)?;
+    println!(
+        "size: kernel {} lines (was {}), unsafe {} sites (was {}) since {base}",
+        now.kernel_lines, before.kernel_lines, now.unsafe_sites, before.unsafe_sites
+    );
+    if !grew(before, now) {
+        return Ok(());
+    }
+    let log = git(workspace, &["log", "--format=%B", &format!("{base}..HEAD")])?;
+    let reasons = reasons(&log);
+    if reasons.is_empty() {
+        return Err(format!(
+            "size budget exceeded: shrink the change, or say why it must grow in a commit trailer `{TRAILER} <why>`"
+        )
+        .into());
+    }
+    for reason in reasons {
+        println!("size: allowed by `{TRAILER} {reason}`");
+    }
+    Ok(())
+}
+
+fn grew(before: Size, now: Size) -> bool {
+    now.kernel_lines > before.kernel_lines || now.unsafe_sites > before.unsafe_sites
+}
+
+/// The text of each `Size:` trailer that gives a reason.
+fn reasons(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.trim().strip_prefix(TRAILER))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .collect()
+}
+
+fn measure(tree: &Path) -> Result<Size> {
+    let mut kernel_lines = 0;
     for crate_path in KERNEL_CRATES {
-        for file in rust_files(&workspace.join(crate_path))? {
-            if !is_test_file(file.strip_prefix(workspace)?) {
-                kernel += code_lines(&fs::read_to_string(&file)?);
+        for file in rust_files(&tree.join(crate_path))? {
+            if !is_test_file(file.strip_prefix(tree)?) {
+                kernel_lines += code_lines(&fs::read_to_string(&file)?);
             }
         }
     }
-    let mut sites = 0;
+    let mut unsafe_sites = 0;
     for root in SOURCE_ROOTS {
-        for file in rust_files(&workspace.join(root))? {
-            sites += unsafe_sites(&fs::read_to_string(&file)?);
+        for file in rust_files(&tree.join(root))? {
+            unsafe_sites += unsafe_sites_in(&fs::read_to_string(&file)?);
         }
     }
-    println!("size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites");
-    if kernel > KERNEL_LINES || sites > UNSAFE_SITES {
-        return Err("size budget exceeded: shrink the change or raise the limit in xtask/src/size.rs and say why in the pull request".into());
+    Ok(Size {
+        kernel_lines,
+        unsafe_sites,
+    })
+}
+
+/// The size at `revision`, measured in a temporary worktree.
+fn measure_at(workspace: &Path, revision: &str) -> Result<Size> {
+    let tree = workspace.join("target").join("size-base");
+    if tree.exists() {
+        git(
+            workspace,
+            &["worktree", "remove", "--force", &tree.to_string_lossy()],
+        )?;
     }
-    Ok(())
+    git(
+        workspace,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            &tree.to_string_lossy(),
+            revision,
+        ],
+    )?;
+    let size = measure(&tree);
+    git(
+        workspace,
+        &["worktree", "remove", "--force", &tree.to_string_lossy()],
+    )?;
+    size
+}
+
+/// Runs git in the workspace and returns what it printed, trimmed.
+fn git(workspace: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
 pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
@@ -101,7 +200,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites(source: &str) -> usize {
+fn unsafe_sites_in(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)
@@ -146,15 +245,48 @@ mod tests {
     #[test]
     fn unsafe_sites_count_each_form_and_skip_comments() {
         let source = "unsafe fn f() { unsafe { g() } }\nunsafe impl Send for T {}\n// unsafe {\n#![forbid(unsafe_code)]\nunsafe extern \"C\" {\n#[unsafe(no_mangle)]\n";
-        assert_eq!(unsafe_sites(source), 5);
+        assert_eq!(unsafe_sites_in(source), 5);
     }
 
     #[test]
     fn unsafe_function_pointer_types_are_not_sites() {
         assert_eq!(
-            unsafe_sites("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
+            unsafe_sites_in("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
             0
         );
+    }
+
+    #[test]
+    fn any_growth_needs_a_reason() {
+        let base = Size {
+            kernel_lines: 100,
+            unsafe_sites: 10,
+        };
+        assert!(!grew(base, base));
+        let smaller = Size {
+            kernel_lines: 90,
+            unsafe_sites: 9,
+        };
+        assert!(!grew(base, smaller));
+        for bigger in [
+            Size {
+                kernel_lines: 101,
+                ..base
+            },
+            Size {
+                unsafe_sites: 11,
+                ..base
+            },
+        ] {
+            assert!(grew(base, bigger));
+        }
+    }
+
+    #[test]
+    fn only_trailers_with_a_reason_count() {
+        let log = "Add a driver\n\nSize: the xHCI ring needs two unsafe blocks\nSize:\n  Size:  \nSigned-off-by: x\n";
+        assert_eq!(reasons(log), ["the xHCI ring needs two unsafe blocks"]);
+        assert!(reasons("Resize the window\nSizes: no\n").is_empty());
     }
 
     #[test]

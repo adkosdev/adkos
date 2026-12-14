@@ -39,6 +39,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
        cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
+       cargo xtask size [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
@@ -62,7 +63,9 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64
-  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+  size       print the kernel's lines and the unsafe sites; `--since <rev>` fails
+             when either grew since the merge base with <rev>, unless a commit
+             since then has a `Size: <why>` trailer
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
@@ -152,7 +155,8 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
+        let checks_its_own_options =
+            matches!(command, Some("semver" | "report" | "chaos" | "size"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -170,7 +174,7 @@ fn execute(args: &[String]) -> Result {
         Some("chaos") => chaos::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
-        Some("size") => size::check(&build::workspace()),
+        Some("size") => size(options),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
@@ -224,7 +228,10 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
-    size::check(&build::workspace())?;
+    let since = std::env::var("ADKOS_SIZE_SINCE")
+        .ok()
+        .filter(|since| !since.is_empty());
+    size::check(&build::workspace(), since.as_deref())?;
     guarantees::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     attack_map::check(&build::workspace())?;
@@ -886,6 +893,17 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-user", "user"),
     ("adkos-protocols", "libs/protocols"),
 ];
+
+/// `cargo xtask size [--since <rev>]`: the size budget, against the merge
+/// base with `<rev>` when one is given.
+fn size(options: &[String]) -> Result {
+    let since = match options {
+        [] => None,
+        [flag, revision] if flag == "--since" => Some(revision.as_str()),
+        _ => return Err(format!("size takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    size::check(&build::workspace(), since)
+}
 
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a

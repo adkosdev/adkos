@@ -27,7 +27,11 @@ most useful contributions are the ones that test how well that works:
 ```sh
 cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, dependency checks and host unit tests
 cargo xtask test      # also boots the scenarios in QEMU
+cargo xtask size --since origin/main   # what the change adds to the kernel's lines and unsafe sites
 ```
+
+A change that grows the kernel's lines or the `unsafe` sites says why in a
+commit trailer `Size: <why>`; nothing else has to change for it.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
 
