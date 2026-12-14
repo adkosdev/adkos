@@ -6,6 +6,7 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod age;
 mod attack_map;
 mod build;
 mod build_time;
@@ -45,6 +46,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
+       cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
@@ -89,6 +91,10 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  age        fail if a crates.io version the lock files gained since <rev> (default
+             origin/main) is less than 7 days old and has no RustSec exception in
+             supply-chain/cooldown-exceptions.txt, or if an exception is no longer
+             needed (needs git, curl and the network)
   build-time fail if an external crate whose code runs while building is
              missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
@@ -167,7 +173,7 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
+        let checks_its_own_options = matches!(command, Some("semver" | "report" | "age" | "chaos"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -208,6 +214,7 @@ fn execute(args: &[String]) -> Result {
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(options),
+        Some("age") => age::check(since(options, "age")?),
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
@@ -840,15 +847,20 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-protocols", "libs/protocols"),
 ];
 
+/// The revision of `--since <rev>`, origin/main without it.
+fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
+    match options {
+        [] => Ok("origin/main"),
+        [flag, revision] if flag == "--since" => Ok(revision),
+        _ => Err(format!("{command} takes only --since <rev>\n\n{USAGE}").into()),
+    }
+}
+
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
 /// new minor version of the crate (`0.x` rules).
 fn semver(options: &[String]) -> Result {
-    let since = match options {
-        [] => "origin/main",
-        [flag, revision] if flag == "--since" => revision,
-        _ => return Err(format!("semver takes only --since <rev>\n\n{USAGE}").into()),
-    };
+    let since = since(options, "semver")?;
     let base = Command::new("git")
         .args(["merge-base", "HEAD", since])
         .output()?;
