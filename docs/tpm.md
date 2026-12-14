@@ -204,7 +204,8 @@ closes in item 11 in two steps:
    device answering for the whole TPM can make an EK of its own and answer
    the credential with it. The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index; it comes with remote attestation, which also needs it, and
+   NV index (the commands and the reading in pieces are built, in
+   `adkos_tpm::certificate`; the check is not); it comes with remote attestation, which also needs it, and
    firmware TPMs, which have no bus, can then be told apart. A device can
    also refuse to make the EK, which today only gives a warning (step 1);
    once the certificate is checked, a discrete TPM that makes no EK is
