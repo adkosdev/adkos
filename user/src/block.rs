@@ -18,13 +18,16 @@ pub use adkos_serve::block::{Disk, Identity, MAX_BYTES};
 /// Why a call did not succeed.
 pub type Fault = protocol::Fault<Failure>;
 
-impl Page for Shared {
+/// A client's lent buffer, as the page `adkos_serve` reads and writes.
+struct Lent<'a>(&'a Shared);
+
+impl Page for Lent<'_> {
     fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
-        Shared::read_bytes(self, offset, out)
+        self.0.read_bytes(offset, out)
     }
 
     fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
-        Shared::write_bytes(self, offset, bytes)
+        self.0.write_bytes(offset, bytes)
     }
 }
 
@@ -310,7 +313,13 @@ impl Peer {
     ) {
         let failed = |failure: Failure| Err(failure.value());
         let mut data = [0; MAX_BYTES];
-        match adkos_serve::block::answer(disk, self.buffer.as_ref(), carried, request, &mut data) {
+        match adkos_serve::block::answer(
+            disk,
+            self.buffer.as_ref().map(Lent).as_ref(),
+            carried,
+            request,
+            &mut data,
+        ) {
             Answer::Lend(memory) => match self.lend(memory) {
                 Ok(()) => self.reply(header, carried, Ok(&BufferResponse::default())),
                 Err(failure) => self.reply::<u32>(header, carried, failed(failure)),

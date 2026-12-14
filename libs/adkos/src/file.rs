@@ -32,8 +32,6 @@ fn text(path: &str) -> Text<'_, MAX_PATH> {
     Text(path)
 }
 
-pub use adkos_serve::file::path;
-
 /// Calls `each` with the entries of `path` from the `start`th on, one
 /// page at most, and says whether more follow. A file lists as itself.
 pub fn list(

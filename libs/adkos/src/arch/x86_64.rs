@@ -47,10 +47,6 @@ pub fn write_code() {
 /// The CPU's time stamp counter, which counts at a constant rate on the
 /// CPUs whose report says `invariant-tsc`.
 #[must_use]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same function gives None on architectures without a counter"
-)]
 pub fn cycles() -> Option<u64> {
     // SAFETY: RDTSC has no side effects, and the kernel leaves it allowed in user mode.
     Some(unsafe { core::arch::x86_64::_rdtsc() })

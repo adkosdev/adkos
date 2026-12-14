@@ -411,7 +411,7 @@ fn granted(
     let request = FileRequest::decode(header, body, moved.as_slice(), level);
     let maps = matches!(request, Ok(FileRequest::Map(_)));
     let forwarded = match (grant, request) {
-        (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
+        (Some(grant), Ok(request)) if adkos_serve::file::path(&request).is_empty() => {
             if let Some(rest) = grant.strip_prefix("/user/") {
                 let item = rest.split_once('/').map(|(_, item)| item);
                 match (user_session, item) {
