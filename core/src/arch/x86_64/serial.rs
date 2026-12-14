@@ -3,6 +3,8 @@
 //! probed at a fixed address; only an image built for the boot scenarios falls back to the
 //! UART QEMU places at port `0x3f8`, for a machine without ACPI.
 //!
+//! Ports: the console UART's, as the SPCR table or the scenario fallback names them.
+//!
 //! Attack: none, drives the processor or firmware state it set up itself
 
 use core::fmt;

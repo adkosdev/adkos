@@ -14,6 +14,7 @@ mod hidden_chars;
 mod idl;
 mod markers;
 mod outdated;
+mod ports;
 mod power_cuts;
 mod qemu;
 mod report;
@@ -223,6 +224,7 @@ fn ci_fast() -> Result {
     let texts = tracked::texts(&build::workspace())?;
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
+    ports::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
