@@ -2,38 +2,15 @@
 //! conflict: one that starts with `<<<<<<< `, `||||||| ` or `>>>>>>> `, or
 //! is `=======` alone.
 
-use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
 use crate::Result;
 
-pub fn check(workspace: &Path) -> Result {
-    let listed = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(workspace)
-        .output()
-        .map_err(|error| format!("git ls-files: {error}"))?;
-    if !listed.status.success() {
-        let reason = String::from_utf8_lossy(&listed.stderr);
-        return Err(format!("git ls-files failed: {}", reason.trim()).into());
-    }
-    let paths: BTreeSet<String> = String::from_utf8_lossy(&listed.stdout)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+/// Fails with each `path:line` of `texts`, pairs of path and contents, that
+/// is a conflict marker.
+pub fn check(texts: &[(String, String)]) -> Result {
+    let found: Vec<String> = texts
+        .iter()
+        .flat_map(|(path, text)| markers(text).map(move |line| format!("{path}:{line}")))
         .collect();
-    let mut found = Vec::new();
-    for path in paths {
-        let Ok(bytes) = fs::read(workspace.join(&path)) else {
-            continue;
-        };
-        if !bytes.contains(&0) {
-            let text = String::from_utf8_lossy(&bytes);
-            found.extend(markers(&text).map(|line| format!("{path}:{line}")));
-        }
-    }
     if found.is_empty() {
         Ok(())
     } else {

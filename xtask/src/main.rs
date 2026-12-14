@@ -5,18 +5,22 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod attack_map;
 mod build;
 mod fail_open;
 mod fat;
 mod guarantees;
+mod hidden_chars;
 mod idl;
 mod markers;
+mod outdated;
 mod power_cuts;
 mod qemu;
 mod report;
 mod scenarios;
 mod size;
 mod slots;
+mod tracked;
 #[cfg(test)]
 mod workflows;
 
@@ -58,6 +62,9 @@ commands:
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
+  attack-map fail if a source file or an on-disk format has no fuzz target,
+             mutants or proof, no reason why outside input never reaches it,
+             or no queued row; `--report` prints the share of code attacked
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -66,6 +73,9 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  outdated   fail if a crates.io crate the system uses as a normal dependency
+             has had a newer stable release for more than 30 days (needs curl and the
+             network; weekly)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -83,9 +93,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, idl --check, size, guarantees, power cuts, lint,
-             deny, unused, vet and host
-             unit tests: minutes, for every pull request
+  ci-fast    conflict markers, hidden characters, idl --check, size,
+             guarantees, power cuts, attack map, lint, deny, unused, vet
+             and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -134,6 +144,7 @@ fn execute(args: &[String]) -> Result {
             arg == "--release"
                 || arg == "--kasan"
                 || (command == Some("idl") && arg == "--check")
+                || (command == Some("attack-map") && arg == "--report")
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
@@ -157,10 +168,15 @@ fn execute(args: &[String]) -> Result {
         Some("size") => size::check(&build::workspace()),
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("attack-map") if options.iter().any(|option| option == "--report") => {
+            attack_map::report(&build::workspace())
+        }
+        Some("attack-map") => attack_map::check(&build::workspace()),
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
         Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
+        Some("outdated") => outdated::check(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -200,12 +216,15 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
-    markers::check(&build::workspace())?;
+    let texts = tracked::texts(&build::workspace())?;
+    markers::check(&texts)?;
+    hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
+    attack_map::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
@@ -767,6 +786,7 @@ const FUZZ_TARGETS: &[&str] = &[
     "serve_socket",
     "shell_line",
     "shell_records",
+    "tpm_event_log",
     "tpm_responses",
     "usb_descriptors",
     "vault_header",
