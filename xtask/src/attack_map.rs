@@ -243,6 +243,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/sign/src/mldsa.rs", MUTANTS_LATER),
     ("libs/sign/src/sha512.rs", MUTANTS_LATER),
     ("libs/sign/src/slhdsa.rs", MUTANTS_LATER),
+    ("libs/tpm/src/certificate.rs", Attacked(&["fuzz tpm_responses"])),
     ("libs/tpm/src/endorsement.rs", MUTANTS_LATER),
     ("libs/tpm/src/lib.rs", Attacked(&["fuzz tpm_responses", "libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use"])),
     ("libs/tpm/src/probe.rs", MUTANTS_LATER),
