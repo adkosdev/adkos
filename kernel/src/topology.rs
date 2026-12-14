@@ -1,3 +1,6 @@
+//! Attack: pending LF-4, register fields in library functions tested over their
+//! whole range
+
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 

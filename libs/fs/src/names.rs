@@ -1,6 +1,8 @@
 //! Directories and paths: a hash tree of names per directory, keyed with
 //! SipHash-2-4 on current volumes so that names cannot be chosen to collide
 //! (format 4 volumes use unkeyed FNV-1a).
+//!
+//! Attack: `fuzz fs_image`, `fuzz serve_file`
 
 use alloc::collections::BTreeMap;
 

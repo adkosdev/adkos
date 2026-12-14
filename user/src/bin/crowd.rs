@@ -1,3 +1,6 @@
+//! Attack: none, a scenario-only test program that hears only from the shell
+//! and `net`, the services it tests
+//!
 //! Crowds the network service, for the boot scenarios. First it opens a lane
 //! on memory too small for one and checks that `net` ends that channel
 //! instead of leaving it unanswered. Then it asks its parent for as many
