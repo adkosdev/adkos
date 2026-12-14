@@ -6,7 +6,7 @@
 
 import { externalProblem } from "./sign-off.mjs";
 
-/** Lines a pull request may add and delete, lock files and audits aside. */
+/** Lines a pull request may add and delete. */
 export const MAX_CHANGED_LINES = 500;
 
 /**
@@ -23,8 +23,24 @@ export const MIN_DESCRIPTION = 40;
 
 const MAINTAINER_ROLES = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const MAINTAINER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
-const GENERATED = [/(^|\/)Cargo\.lock$/, /^supply-chain\//];
-const MAINTAINER_ONLY = /^\.github\//;
+/**
+ * Files only the project changes, because they decide what CI checks, how
+ * the code is built, or which crates it trusts. A change from outside here
+ * could weaken a check in the very pull request it lets through, or bring in
+ * a crate nobody chose: a new crate is proposed in an issue first.
+ */
+const MAINTAINER_ONLY = [
+  /^\.github\//,
+  /^xtask\//,
+  /(^|\/)\.cargo\//,
+  /(^|\/)supply-chain\//,
+  /(^|\/)Cargo\.(toml|lock)$/,
+  /^(?!.*\/src\/).*(^|\/)build\.rs$/,
+  /\.ld$/,
+  /(^|\/)\.?(deny|clippy|rustfmt)\.toml$/,
+  /(^|\/)rust-toolchain(\.toml)?$/,
+  /^docs\/(guarantees|naming)\.md$/,
+];
 
 /**
  * Whether the gate applies: not a maintainer, not a bot such as Dependabot.
@@ -47,11 +63,9 @@ export function whatAndWhy(body) {
   return (section ?? "").replace(/^.*/, "").trim();
 }
 
-/** Lines added and deleted, without generated files. */
+/** Lines added and deleted. */
 export function changedLines(files) {
-  return files
-    .filter((file) => !GENERATED.some((pattern) => pattern.test(file.filename)))
-    .reduce((sum, file) => sum + file.additions + file.deletions, 0);
+  return files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
 }
 
 /**
@@ -73,8 +87,12 @@ export function problems(pr, files, commits = []) {
     );
   }
   const paths = files.flatMap((file) => [file.filename, file.previous_filename ?? ""]);
-  if (paths.some((path) => MAINTAINER_ONLY.test(path))) {
-    found.push("It changes `.github/` (CI and repository settings). Open an issue instead.");
+  const kept = paths.filter((path) => MAINTAINER_ONLY.some((pattern) => pattern.test(path)));
+  if (kept.length > 0) {
+    found.push(
+      `It changes files that decide how the code is checked, built or which crates it trusts (${[...new Set(kept)].map((path) => `\`${path}\``).join(", ")}). ` +
+        "Open an issue instead, above all to propose a new crate.",
+    );
   }
   if (pr.commits > MAX_COMMITS) {
     found.push(`It has more than ${MAX_COMMITS} commits, which cannot all be checked. Squash them.`);

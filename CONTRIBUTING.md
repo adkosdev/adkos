@@ -49,8 +49,12 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   that removes it.
 - Post-quantum cryptography only: classical public-key algorithms never
   protect anything alone, keys are 256 bits and new hashes at least 384.
-- A new external crate or version needs an audit (`cargo vet certify`); host
-  tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+- A new external crate is proposed in an issue first: say what it does, why
+  no crate already used does it, and link its repository. The project checks
+  that it is the real crate and not a look-alike name, how long it has been
+  published, who maintains it and its audits, and adds it itself.
+  Inside the project, a new external crate or version needs an audit
+  (`cargo vet certify`); host tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
   The audits imported from other organizations are kept, without their
   authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
   needs no network; `cargo xtask vet --update` fetches them again, which a
@@ -99,9 +103,14 @@ reads them in full.
 - Within about 15 minutes, a pull request from outside the project is closed
   automatically, with a comment that says why, when its "What and why"
   section is missing or shorter than 40 characters, when it changes more than
-  500 lines (`Cargo.lock` files and `supply-chain/` aside) or 50 files, or
-  when it changes `.github/`, or when a commit is not signed off by its
-  author. Split it, or open an issue first. Drafts are
+  500 lines or 50 files, when a commit is not signed off by its author, or
+  when it changes what decides how the code is checked, built or which crates
+  it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
+  directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,
+  `rust-toolchain` or `deny`, `clippy` or `rustfmt` settings, and the lists
+  the checks read (`docs/guarantees.md`, `docs/naming.md`). Split it, or open
+  an issue first; when your change needs one of these, such as a row in
+  `xtask/src/attack_map.rs`, say so in the issue and the project adds it. Drafts are
   checked once they are marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,
