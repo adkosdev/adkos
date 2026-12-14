@@ -141,6 +141,7 @@ fn check_pieces(size: u16, buffer: u16) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "millions of pieces outlast the Miri job")]
 fn pieces_cover_the_certificate_for_every_buffer_and_size() {
     for buffer in 1..=MAX_SIZE {
         for size in [
