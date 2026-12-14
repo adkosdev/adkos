@@ -14,7 +14,7 @@ use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
-const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
+pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
 /// A CPU without IBRS or IBPB, that does not say it runs under a hypervisor,
@@ -283,6 +283,11 @@ fn skip(reason: &str) -> Result {
     Err(Box::new(Skipped { reason }))
 }
 
+/// Whether `error` says the check could not run here.
+pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    error.downcast_ref::<Skipped>().is_some()
+}
+
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
@@ -434,7 +439,7 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
 /// emulates each CPU of a guest on a thread of the host and most machines
 /// here have two, so half as many run: a guest that waits for the host
 /// counts the wait as its own work, and [`stays_idle`] fails.
-fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
+pub fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
     if kvm { cores } else { (cores / 2).max(1) }
 }
 
@@ -450,7 +455,7 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
     session.reject("adkos: iommu probe")
 }
 
-fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
+pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let copy = build::target_directory().join("scenarios").join(name);
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
@@ -568,7 +573,7 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     session.reject("adkos: iommu units=")
 }
 
-fn boots(machine: Machine, hardware: &str) -> Result {
+pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
