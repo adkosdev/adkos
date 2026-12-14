@@ -6,6 +6,8 @@
 //! As with an image, the TPM signs: [`Update::digest`] is the SHA-256 digest
 //! it signs, and [`SecureBootKey::authenticated_update`] builds the bytes to
 //! pass to `SetVariable`.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

@@ -1,6 +1,9 @@
 //! Lanes (`idl/lane.adl`): two rings in shared memory, one each way, that
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
 use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};

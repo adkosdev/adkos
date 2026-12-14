@@ -1,6 +1,8 @@
 //! The few DER encodings (ITU-T X.690) a certificate and an Authenticode
 //! signature need. Each function returns one whole element, except
 //! [`rsa_modulus`], which reads one back out of a certificate.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

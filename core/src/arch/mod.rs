@@ -1,3 +1,5 @@
+//! Attack: none, declares modules and re-exports, with no logic
+
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 

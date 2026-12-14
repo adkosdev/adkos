@@ -3,6 +3,9 @@
 //! looks at the ready queue, and a waker reads the marks after it queued a
 //! thread, so one of the two always sees the other. `scheduler.rs` picks
 //! the atomics; the Loom crate (loom/) includes this same file with Loom's.
+//!
+//! Attack: `loom/src/halted_tests.rs::a_cpu_never_halts_past_a_thread_made_ready`,
+//! `loom/src/halted_tests.rs::two_wakers_kick_a_halted_cpu_once`
 
 use super::{AtomicU64, Ordering};
 

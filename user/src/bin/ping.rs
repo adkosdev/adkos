@@ -2,6 +2,8 @@
 //! three pings, then shares a ring. Its argument is how many more round
 //! trips it times after the three, which a `selftest` boot sets and every
 //! other boot leaves at zero.
+//!
+//! Attack: pending LF-9, test programs leave the release image
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

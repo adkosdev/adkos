@@ -1,5 +1,8 @@
 //! Text for the display over the `screen` protocol, at its first level. The
 //! channel runs one way, so nothing answers.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::screen::*;
 use adkos_wire::Bytes;
