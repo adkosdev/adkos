@@ -1249,9 +1249,11 @@ than 0 could reach memory` with the segment or the table error. A machine
 without ACPI tables has segment 0 alone.
 
 1. **Bus mastering off.** The first thing `core` does once it has its
-   descriptor tables, before it has a frame allocator, is walk PCI and clear
-   bus mastering on every endpoint (header type 0) that has it, and print
-   `bus mastering stopped functions=N`. Bridges keep forwarding for the
+   descriptor tables, before it has a frame allocator, is find the ECAM
+   region in the MCFG table (see "PCI and disks"), walk PCI and clear bus
+   mastering on every endpoint (header type 0) that has it, and print
+   `bus mastering stopped functions=N`. Without an ECAM region it sees no
+   function, so a machine without ACPI stops none. Bridges keep forwarding for the
    endpoints below them. Three kinds keep it: the AMD-Vi function (class
    `0x0806`), which reads its own tables; USB controllers (class `0x0c03`),
    for the `xhci` driver and because the firmware may still emulate the PS/2
@@ -1303,14 +1305,14 @@ AMD-Vi units too. What stays open is in
 
 At boot the kernel walks PCI configuration space (every bus, function 0 and
 the others of multi-function devices) and lists each function under `/dev`
-as `pci-BB:DD.F` with its vendor, id and class. Until it has read the ACPI
-tables it uses the legacy `0xcf8`/`0xcfc` ports, which reach the first 256
-bytes of each function; then, when the MCFG table lists an ECAM region for
-segment 0 inside the first 4 GiB, it reaches each function's whole 4 KiB
-space through that region in the physical window, as it reaches the IOMMU
-registers, and prints `pci config=ecam` (otherwise `pci config=ports`).
-Nothing reads past the first 256 bytes yet. One lock serializes every
-access. The region is one of the kernel's own registers, so no driver can
+as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
+space only through the ECAM region that the ACPI MCFG table lists for segment
+0 inside the first 4 GiB, in the physical window, as it reaches the IOMMU
+registers, and prints `pci config=ecam` before its first walk. The legacy
+`0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
+`pci config=none`, sees no PCI device and starts no driver (a machine without
+ACPI, which adkos does not support, boots that way). Nothing reads past the
+first 256 bytes yet. One lock serializes every access. The region is one of the kernel's own registers, so no driver can
 claim it as a BAR.
 
 - **Supervisor.** Every driver and service is supervised. When one is
