@@ -686,7 +686,7 @@ impl Firmware {
             let edid = self.protocol::<Edid>(*handle, guid).ok()?;
             // SAFETY: the firmware returned an EDID protocol, and its block of `size` bytes, valid until boot services exit.
             let block = unsafe {
-                let edid = edid.as_ref()?;
+                let edid = &*edid;
                 if edid.edid.is_null() {
                     return None;
                 }
@@ -740,13 +740,12 @@ impl Firmware {
         let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return Display::default();
         };
-        // SAFETY: the firmware returned a graphics output protocol whose mode and mode information, when present, stay valid until boot services exit.
-        let Some((mode, info)) = (unsafe {
-            (*graphics)
-                .mode
-                .as_ref()
-                .and_then(|mode| Some((mode, mode.info.as_ref()?)))
-        }) else {
+        // SAFETY: the firmware returned a graphics output protocol whose mode, when present, stays valid until boot services exit.
+        let Some(mode) = (unsafe { (*graphics).mode.as_ref() }) else {
+            return Display::default();
+        };
+        // SAFETY: the mode's information, when present, stays valid until boot services exit.
+        let Some(info) = (unsafe { mode.info.as_ref() }) else {
             return Display::default();
         };
         let format = match info.pixel_format {
