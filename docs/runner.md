@@ -71,6 +71,13 @@ each harness keeps its unwinding bound as low as its loops need: a bound of
 40 on the ring's harnesses once took about 10 GB for one of them and the
 runner went down.
 
+`nightly` runs every stage even after one fails, and ends with a report on
+the page of the run and in its `nightly-report` artifact: the commit, the
+runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
+whether it passed and how long it took, with the error of each one that
+failed. A stage's time is only comparable between nights on the same CPU,
+which is why the report names it.
+
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
 under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in

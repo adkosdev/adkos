@@ -14,6 +14,7 @@ mod guarantees;
 mod hidden_chars;
 mod idl;
 mod markers;
+mod nightly;
 mod outdated;
 mod power_cuts;
 mod qemu;
@@ -109,7 +110,9 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+             the boot scenarios under KASAN, then mutants: every stage runs
+             even after one fails, and target/nightly/report.md says how each
+             ended and how long it took";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -209,17 +212,13 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => {
-            let fuzzed = fuzz(600);
-            let properties = long_properties();
-            let sanitized = sanitize();
-            let kasan = scenarios::run_all(Profile::Kasan);
-            mutants()
-                .and(fuzzed)
-                .and(properties)
-                .and(sanitized)
-                .and(kasan)
-        }
+        Some("nightly") => nightly::run(&[
+            ("fuzz", || fuzz(600)),
+            ("properties", long_properties),
+            ("sanitizers", sanitize),
+            ("kasan", || scenarios::run_all(Profile::Kasan)),
+            ("mutants", mutants),
+        ]),
         _ => Err(USAGE.into()),
     }
 }
