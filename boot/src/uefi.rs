@@ -670,8 +670,8 @@ impl Firmware {
         let status = unsafe {
             (self.boot_services.locate_protocol)(guid, ptr::null_mut(), &raw mut interface)
         };
-        let protocol = interface.cast::<T>();
-        (status.result().is_ok() && !protocol.is_null()).then_some(protocol)
+        status.result().ok()?;
+        present(interface.cast()).ok()
     }
 
     /// The screen's native resolution, from the EDID the firmware read
@@ -686,7 +686,7 @@ impl Firmware {
             let edid = self.protocol::<Edid>(*handle, guid).ok()?;
             // SAFETY: the firmware returned an EDID protocol, and its block of `size` bytes, valid until boot services exit.
             let block = unsafe {
-                let edid = edid.as_ref()?;
+                let edid = &*edid;
                 if edid.edid.is_null() {
                     return None;
                 }
@@ -708,9 +708,11 @@ impl Firmware {
         let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return;
         };
-        // SAFETY: the firmware returned a graphics output protocol whose mode stays valid until boot services exit.
-        let (max_mode, current) =
-            unsafe { ((*(*graphics).mode).max_mode, (*(*graphics).mode).mode) };
+        // SAFETY: the firmware returned a graphics output protocol whose mode, when present, stays valid until boot services exit.
+        let Some(mode) = (unsafe { (*graphics).mode.as_ref() }) else {
+            return;
+        };
+        let (max_mode, current) = (mode.max_mode, mode.mode);
         let fits = |info: &ModeInformation| {
             let bytes = u64::from(info.pixels_per_scan_line)
                 .saturating_mul(u64::from(info.height))
@@ -738,10 +740,12 @@ impl Firmware {
         let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return Display::default();
         };
-        // SAFETY: the firmware returned a graphics output protocol whose mode and mode information stay valid until boot services exit.
-        let (mode, info) = unsafe {
-            let mode = &*(*graphics).mode;
-            (mode, &*mode.info)
+        // SAFETY: the firmware returned a graphics output protocol whose mode and mode information, when present, stay valid until boot services exit.
+        let Some((mode, info)) = (unsafe {
+            let mode = (*graphics).mode.as_ref();
+            mode.zip(mode.and_then(|mode| mode.info.as_ref()))
+        }) else {
+            return Display::default();
         };
         let format = match info.pixel_format {
             0 => DisplayFormat::Rgb,
@@ -1242,13 +1246,15 @@ impl Firmware {
         let mut root = ptr::null_mut();
         // SAFETY: `file_system` is a protocol interface returned by the firmware for this device.
         unsafe { ((*file_system).open_volume)(file_system, &raw mut root) }.result()?;
+        let root = present(root)?;
         let mut file = ptr::null_mut();
         let status =
             // SAFETY: `root` is an open directory and `name` is null terminated UTF-16.
             unsafe { ((*root).open)(root, &raw mut file, name.as_ptr(), mode, 0) };
         // SAFETY: `root` was opened above and is closed once.
         unsafe { ((*root).close)(root) };
-        status.result().map(|()| file)
+        status.result()?;
+        present(file)
     }
 
     fn read_all(&self, file: *mut File) -> Result<&'static [u8], Status> {
@@ -1276,7 +1282,7 @@ impl Firmware {
         // SAFETY: `handle` and `guid` are valid and `interface` is a valid output location.
         unsafe { (self.boot_services.handle_protocol)(handle, guid, &raw mut interface) }
             .result()?;
-        Ok(interface.cast())
+        present(interface.cast())
     }
 
     pub fn memory_map_buffer(&self) -> Result<MemoryMap, Status> {
@@ -1399,5 +1405,15 @@ impl Firmware {
         }
         // SAFETY: every one of the `len` values was initialized above.
         Ok(unsafe { core::slice::from_raw_parts_mut(base, len) })
+    }
+}
+
+/// `pointer`, or an error when the firmware reported success but handed
+/// back a null pointer, so the loader never dereferences one.
+fn present<T>(pointer: *mut T) -> Result<*mut T, Status> {
+    if pointer.is_null() {
+        Err(Status::LOAD_ERROR)
+    } else {
+        Ok(pointer)
     }
 }
