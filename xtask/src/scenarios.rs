@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -816,18 +816,34 @@ fn sleeps_on_time(session: &mut Session) -> Result {
     }
 }
 
+/// The ids of the kernel's stress processes, as its `STRESS` list numbers
+/// them.
+const STRESS_IDS: RangeInclusive<u32> = 20..=25;
+
+/// The checks a `selftest` boot reports, in order.
+const SELFTEST_CHECKS: &[&str] = &[
+    "page-tables",
+    "memory",
+    "heap",
+    "threads",
+    "user-mode",
+    "stress",
+];
+
 /// With the `stress` boot option, the stress processes make system calls in a loop
 /// for half a second while the timer preempts them and moves them between
 /// CPUs, and each must exit with 0.
 fn survives_user_stress(session: &mut Session) -> Result {
-    let ids = 20..=25;
-    for id in ids.clone() {
+    for id in STRESS_IDS {
         let line = session.expect(&format!("adkos: process {id} code="))?;
         if !line.ends_with(" exited code=0") {
             return Err(format!("stress process {id} failed: {line}").into());
         }
     }
-    session.expect(&format!("adkos: check stress ok processes={}", ids.count()))?;
+    session.expect(&format!(
+        "adkos: check stress ok processes={}",
+        STRESS_IDS.count()
+    ))?;
     Ok(())
 }
 
@@ -1480,22 +1496,14 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.expect("adkos: secure-boot off")?;
     session.sees("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: pci 00:00.0 8086:29c0 class=0600")?;
-    let checks = [
-        "page-tables",
-        "memory",
-        "heap",
-        "threads",
-        "user-mode",
-        "stress",
-    ];
-    for check in checks {
+    for check in SELFTEST_CHECKS {
         session.sees(&format!("adkos: process 19 says ok   {check}"))?;
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees(&format!(
         "adkos: process 19 says selftest done checks={} failed=0",
-        checks.len()
+        SELFTEST_CHECKS.len()
     ))?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
     session.sees(&format!(
@@ -1559,7 +1567,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
-        && field("totals", "checks") == Some("6")
+        && field("totals", "checks") == Some(SELFTEST_CHECKS.len().to_string().as_str())
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")

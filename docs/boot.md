@@ -1013,7 +1013,7 @@ kernel stack of the next thread on every switch.
   a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
   which user code cannot change.
 
-The kernel checks it at boot by starting seven processes from the initrd at the
+The kernel checks it at boot by starting its processes from the initrd at the
 same time: `hello` exercises every handle rule and must exit with 0; four
 `fault` runs read kernel memory, run a privileged instruction, write their
 own code and read a performance counter, and must each be killed with the

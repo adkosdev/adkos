@@ -101,6 +101,7 @@ pub fn reads_only(command: &[u8]) -> bool {
 /// out when its answer is missing or malformed.
 #[must_use]
 pub fn describe_certificates(answers: &[Option<Vec<u8>>]) -> Vec<(&'static str, String)> {
+    debug_assert_eq!(answers.len(), CERTIFICATES.len());
     CERTIFICATES
         .iter()
         .zip(answers)

@@ -109,7 +109,7 @@ impl Action {
     }
 }
 
-/// The ten kinds of system object.
+/// The kinds of system object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Proc,

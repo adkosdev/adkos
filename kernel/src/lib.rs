@@ -2504,7 +2504,7 @@ mod tests {
             platform.user_flaw = flaw;
             check_user(&mut platform, initrd(), 10, 0)
         };
-        assert_eq!(check(None).unwrap(), 7);
+        assert_eq!(check(None).unwrap(), PROCESSES.len());
         assert!(matches!(
             check(Some(UserFlaw::Wrong(3))),
             Err(UserCheckError::Unexpected(3, Some(UserOutcome::Exited(1))))
