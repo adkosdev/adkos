@@ -112,7 +112,7 @@ const LEDGER: [(&str, usize, &str); 34] = [
         19,
         "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
     ),
-    ("user/src/arch/x86_64.rs", 5, PROGRAMS),
+    ("user/src/arch/x86_64.rs", 6, PROGRAMS),
 ];
 
 const BOOTS: &str = "scenario boots_to_kernel_with_128_mib";
