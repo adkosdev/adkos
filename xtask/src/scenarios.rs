@@ -64,16 +64,16 @@ const SCENARIOS: &[(&str, Check)] = &[
     }),
     ("boots_without_acpi", boots_without_acpi),
     (
-        "finds_the_console_through_spcr",
-        finds_the_console_through_spcr,
-    ),
-    (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
     ),
     (
         "enrols_its_own_secure_boot_key_with_a_tpm",
         enrols_its_own_secure_boot_key_with_a_tpm,
+    ),
+    (
+        "finds_the_console_through_spcr",
+        finds_the_console_through_spcr,
     ),
     (
         "forgets_what_was_typed_as_a_secret",
