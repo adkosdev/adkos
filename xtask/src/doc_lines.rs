@@ -19,9 +19,10 @@ const CAP_SUFFIX: &str = " -->";
 pub fn check(workspace: &Path) -> Result {
     let mut problems = Vec::new();
     for path in tracked_markdown(workspace)? {
-        let text = fs::read_to_string(workspace.join(&path))
-            .map_err(|error| format!("{path}: {error}"))?;
-        if let Err(problem) = check_text(&text) {
+        let checked = fs::read_to_string(workspace.join(&path))
+            .map_err(|error| error.to_string())
+            .and_then(|text| check_text(&text));
+        if let Err(problem) = checked {
             problems.push(format!("{path}: {problem}"));
         }
     }
@@ -71,6 +72,11 @@ fn check_text(text: &str) -> std::result::Result<(), String> {
             "{lines} lines, over its cap of {cap}: split it by topic"
         ));
     }
+    if lines <= DEFAULT_LIMIT {
+        return Err(format!(
+            "{lines} lines, within the default of {DEFAULT_LIMIT}: remove the cap"
+        ));
+    }
     if cap - lines > SLACK {
         return Err(format!(
             "{lines} lines under a cap of {cap}: lower the cap to {lines}"
@@ -81,12 +87,18 @@ fn check_text(text: &str) -> std::result::Result<(), String> {
 
 /// The cap a first line declares, `None` when it declares none.
 fn declared_cap(first: &str) -> std::result::Result<Option<usize>, String> {
-    let Some(rest) = first.trim_end().strip_prefix(CAP_PREFIX) else {
+    let first = first.trim_start_matches('\u{feff}').trim();
+    let Some(rest) = first.strip_prefix(CAP_PREFIX) else {
         return Ok(None);
     };
     let number = rest
         .strip_suffix(CAP_SUFFIX)
         .ok_or_else(|| format!("first line `{first}` does not end with `{CAP_SUFFIX}`"))?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!(
+            "first line `{first}` does not name a number of lines"
+        ));
+    }
     number
         .parse()
         .map(Some)
@@ -141,6 +153,32 @@ mod tests {
         assert!(check_text(&text_of("<!-- line-limit: many -->", 10)).is_err());
         assert!(check_text(&text_of("<!-- line-limit: 1000", 10)).is_err());
         assert!(check_text(&text_of(&format!("<!-- line-limit: {} -->", u128::MAX), 10)).is_err());
+    }
+
+    #[test]
+    fn refuses_a_cap_on_a_file_back_under_the_default() {
+        let problem = check_text(&text_of("<!-- line-limit: 1000 -->", 100)).unwrap_err();
+        assert!(problem.contains("remove the cap"), "{problem}");
+    }
+
+    #[test]
+    fn reads_a_cap_after_a_byte_order_mark_or_with_crlf() {
+        let text = text_of("\u{feff}<!-- line-limit: 1000 -->", 1000).replace('\n', "\r\n");
+        assert!(check_text(&text).is_ok());
+    }
+
+    #[test]
+    fn counts_a_last_line_without_a_newline() {
+        let mut text = text_of("# Title", DEFAULT_LIMIT);
+        text.push_str("one more");
+        assert!(check_text(&text).is_err());
+    }
+
+    #[test]
+    fn refuses_a_signed_or_oversized_cap() {
+        assert!(check_text(&text_of("<!-- line-limit: +900 -->", 900)).is_err());
+        let huge = format!("<!-- line-limit: {}0 -->", usize::MAX);
+        assert!(check_text(&text_of(&huge, 900)).is_err());
     }
 
     #[test]
