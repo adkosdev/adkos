@@ -858,6 +858,61 @@ mod tests {
     }
 
     #[test]
+    fn the_kernels_pages_outrank_the_loaders_where_they_overlap() {
+        let mut regions = [
+            region(0x0000, 2, MemoryKind::Kernel),
+            region(0x1000, 2, MemoryKind::Bootloader),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Kernel),
+                region(0x2000, 1, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_overlap_with_nothing_after_it_keeps_the_free_slot_for_the_next() {
+        let mut regions = [
+            region(0x0000, 4, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Reserved),
+            region(0x6000, 4, MemoryKind::Usable),
+            region(0x7000, 1, MemoryKind::Reserved),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 4);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x6000, 1, MemoryKind::Usable),
+                region(0x7000, 1, MemoryKind::Reserved),
+                region(0x8000, 2, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn regions_that_only_touch_are_never_collapsed() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 18];
+        for (index, slot) in regions.iter_mut().take(9).enumerate() {
+            let kind = if index % 2 == 0 {
+                MemoryKind::Usable
+            } else {
+                MemoryKind::Reserved
+            };
+            *slot = region(0x1000 * index as u64, 1, kind);
+        }
+        let firmware = regions;
+        let len = separate(&mut regions, 9);
+        assert_eq!(regions[..len], firmware[..9]);
+    }
+
+    #[test]
     fn the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages() {
         let mut regions = [region(0, 0, MemoryKind::Reserved); 8];
         regions[..3].copy_from_slice(&[
