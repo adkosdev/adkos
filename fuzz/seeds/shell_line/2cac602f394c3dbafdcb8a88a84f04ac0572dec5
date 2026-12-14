@@ -1,0 +1,1 @@
+ls /srv/logs | where age > 7d | rm --dry > "out file" 
