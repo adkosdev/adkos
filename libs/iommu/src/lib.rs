@@ -162,6 +162,22 @@ pub struct Iommu {
 }
 
 impl Iommu {
+    /// The bytes a unit's registers span, in whole pages: at least one page,
+    /// and enough to hold the IOTLB registers and every fault record, which
+    /// the capability registers may place past the first page.
+    pub fn register_bytes(hardware: &mut impl Hardware) -> u64 {
+        let iotlb = (hardware.read(EXTENDED, true) >> 8 & 0x3ff).saturating_add(1);
+        let capability = hardware.read(CAPABILITY, true);
+        let faults = (capability >> 24 & 0x3ff)
+            .saturating_add(capability >> 40 & 0xff)
+            .saturating_add(1);
+        iotlb
+            .max(faults)
+            .saturating_mul(16)
+            .max(PAGE)
+            .next_multiple_of(PAGE)
+    }
+
     pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
         let capability = hardware.read(CAPABILITY, true);
         let levels = if capability & FOUR_LEVELS != 0 {

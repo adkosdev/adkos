@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod arch;
+mod entropy;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -212,12 +213,19 @@ impl Platform for Machine {
         iommu::found()
     }
 
-    fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
+    fn probe_isolation(
+        &mut self,
+        pci: &adkos_kernel::process::Pci,
+        registers: u64,
+    ) -> Option<(bool, bool)> {
+        if !cfg!(feature = "scenarios") {
+            return None;
+        }
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
             | u32::from(pci.device) << 11
             | u32::from(pci.function) << 8;
-        let (allowed, blocked) = iommu::probe(pci, &mut |offset, value| {
+        let (allowed, blocked) = iommu::probe(pci, registers, &mut |offset, value| {
             let address = base | u32::from(offset);
             match value {
                 Some(value) => {
@@ -231,6 +239,10 @@ impl Platform for Machine {
             let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
         }
         Some((allowed.is_ok(), blocked.is_ok()))
+    }
+
+    fn distrust_iommu(&mut self) {
+        iommu::distrust();
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
@@ -534,9 +546,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
-    heap::place(arch::hardware_random());
-    scheduler::place_stacks(arch::hardware_random());
-    place_registers(arch::hardware_random());
+    heap::place(entropy::layout_word());
+    scheduler::place_stacks(entropy::layout_word());
+    place_registers(entropy::layout_word());
     let mut machine = Machine {
         serial,
         line: [0; LINE],

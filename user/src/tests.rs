@@ -44,10 +44,10 @@ fn dma_stays_inside_its_pages() {
 #[test]
 fn shared_moves_bytes_across_words() {
     let words: [AtomicU32; 4] = Default::default();
-    let shared = Shared {
+    let shared = core::mem::ManuallyDrop::new(Shared {
         base: words.as_ptr(),
         words: words.len(),
-    };
+    });
     assert_eq!(shared.write_bytes(3, &[1, 2, 3, 4, 5]), 5);
     let mut out = [0; 6];
     assert_eq!(shared.read_bytes(2, &mut out), 6);

@@ -79,6 +79,10 @@ impl Disk for File {
         true
     }
 
+    fn flush(&mut self) -> bool {
+        true
+    }
+
     fn last_block(&self) -> u64 {
         self.0.len() as u64 - 1
     }
@@ -306,6 +310,10 @@ impl Disk for Sparse {
     fn write(&mut self, block: u64, data: &[u8]) -> bool {
         self.range(block, data.len())
             .is_some_and(|at| self.file.write_all_at(data, at).is_ok())
+    }
+
+    fn flush(&mut self) -> bool {
+        self.file.sync_data().is_ok()
     }
 
     fn last_block(&self) -> u64 {
