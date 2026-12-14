@@ -163,6 +163,14 @@ const SCENARIOS: &[(&str, Check)] = &[
         )
     }),
     (
+        "proves_ahci_dma_blocked_in_test_mode",
+        proves_ahci_dma_blocked_in_test_mode,
+    ),
+    (
+        "proves_nvme_dma_blocked_in_test_mode",
+        proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
         "raises_the_release_index_with_the_persistent_tpm_key",
         raises_the_release_index_with_the_persistent_tpm_key,
     ),
@@ -222,6 +230,14 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "saves_the_report_without_an_iommu_in_test_mode",
         saves_the_report_without_an_iommu_in_test_mode,
+    ),
+    (
+        "sends_no_stray_ahci_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_ahci_dma_without_an_iommu_in_test_mode,
+    ),
+    (
+        "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
     ),
     (
         "shows_every_check_in_selftest",
@@ -319,6 +335,12 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
+/// Channels to `net` that `crowd` asks for at once: more than ten times the
+/// programs `net` serves at once, and ten times the 64 mappings a process may
+/// hold.
+const CROWD_ASKS: u32 = 640;
+/// The time the runs of `crowd` add to the session.
+const CROWD_TIME: Duration = Duration::from_secs(90);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -724,7 +746,7 @@ fn boots_from(
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=20 hello=")?;
+    session.expect("adkos: initrd files=21 hello=")?;
     user_processes_ended_right(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
@@ -997,8 +1019,9 @@ fn uses_the_network(session: &mut Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..ECHO_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             if &answer[..len] != b"hello adkos" {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
@@ -1015,8 +1038,9 @@ fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..SILENT_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             return Err(format!("port 7 answered {:?} without echo", &answer[..len]).into());
         }
@@ -1064,7 +1088,7 @@ fn stays_idle(session: &mut Session) -> Result {
 
 fn streams(session: &mut Session) -> Result {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
-    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port))?;
+    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&sent)?;
     stream.shutdown(Shutdown::Write)?;
@@ -1207,10 +1231,52 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
             return Err(format!("network program {round} ended with {line}").into());
         }
     }
+    refuses_a_crowd_cleanly(session)?;
     session.type_serial(&format!("run fetch {port} with /net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
     Ok(())
+}
+
+/// Runs `crowd`, which opens a lane on too little memory and then holds as
+/// many channels to `net` as it can get: first [`CROWD_ASKS`], which learns
+/// how many programs `net` serves at once, then exactly that many and one
+/// more. Past the limit each ask is refused at
+/// once instead of left unanswered, and every run gets a channel again after
+/// letting go.
+fn refuses_a_crowd_cleanly(session: &mut Session) -> Result {
+    session.allow(CROWD_TIME);
+    let served = crowd(session, CROWD_ASKS)?;
+    if served == 0 || served >= CROWD_ASKS / 10 {
+        return Err(format!("net served {served} programs at once").into());
+    }
+    for asks in [served, served + 1] {
+        if crowd(session, asks)? != served {
+            return Err(format!("net served a different number of {asks} programs").into());
+        }
+    }
+    Ok(())
+}
+
+/// Runs `crowd` with `asks` and returns how many channels it held, once it
+/// checked that the rest were refused.
+fn crowd(session: &mut Session, asks: u32) -> Result<u32> {
+    session.type_serial(&format!("run crowd {asks} with /net memory 4\r"))?;
+    let line = session.expect("says crowd held ")?;
+    let said = line.split_once("crowd held ").map_or("", |(_, said)| said);
+    let counts: Vec<u32> = said
+        .split(' ')
+        .filter_map(|word| word.trim_end_matches(',').parse().ok())
+        .collect();
+    let [held, refused] = counts[..] else {
+        return Err(format!("unreadable crowd line {line:?}").into());
+    };
+    if held + refused != asks {
+        return Err(format!("crowd asked {asks} times but said {line:?}").into());
+    }
+    session.expect("says crowd got a network again")?;
+    session.expect("process 9 says exited code=0")?;
+    Ok(held)
 }
 
 /// The grid of the display service, as its first line reports it.
@@ -1389,7 +1455,7 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
-/// starts no disk driver, `files` or `users`, and `selftest` reads the boot
+/// serves no disk, starts no `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
 /// the stick of the second of two USB controllers, and its summary written to
@@ -1544,6 +1610,80 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
+    Ok(())
+}
+
+/// In test mode the `nvme` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the admin completion queue at an address no
+/// domain maps and sends one `GET FEATURES`, which moves no data, then
+/// shuts the controller down; the disk is left as it was and nothing
+/// serves it.
+fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).nvme_behind_a_root_port();
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for nvme 1/1")?;
+        Ok(())
+    })
+}
+
+/// Without an IOMMU test mode still gives the `NVMe` controller DMA, so
+/// `nvme` never even resets it, and says the proof was not made.
+fn sends_no_stray_nvme_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None);
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
+    })
+}
+
+/// In test mode the `ahci` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the port's received FIS area at an address no
+/// domain maps and sends one `CHECK POWER MODE`, which moves no data, then
+/// stops the port; the disk is left as it was and nothing serves it.
+fn proves_ahci_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for ahci 1/1")?;
+        Ok(())
+    })
+}
+
+/// Without an IOMMU `ahci` never even takes the controller from the
+/// firmware, and says the proof was not made.
+fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
+    })
+}
+
+/// Boots `machine`, with a disk of known bytes, in test mode, and checks
+/// that its driver says `said`, then `check`, that nothing serves the disk
+/// and that the disk is unchanged.
+fn disk_in_test_mode(
+    machine: Machine,
+    said: &str,
+    check: impl FnOnce(&mut Session) -> Result,
+) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = machine.kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    session.expect(&format!("says {said}"))?;
+    session.expect("shell ready, type help")?;
+    check(&mut session)?;
+    let driver = said.split(' ').next().unwrap_or(said);
+    session.reject(&format!("{driver} failed at "))?;
+    session.reject("adkos: process 14 says files")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the NVMe disk".into());
+    }
     Ok(())
 }
 
