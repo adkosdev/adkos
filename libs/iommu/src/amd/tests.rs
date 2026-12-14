@@ -4,6 +4,7 @@ use std::boxed::Box;
 use std::collections::HashMap;
 use std::vec::Vec;
 
+use super::registers::RING;
 use super::*;
 
 const VALID: u64 = 1;
@@ -26,6 +27,8 @@ struct Fake {
     head: u64,
     freed: usize,
     stuck: bool,
+    /// Reserved bits the unit sets in the command head pointer it reports.
+    noise: u64,
     /// Word 0 of the device table entries the unit has read, kept until an
     /// `INVALIDATE_DEVTAB_ENTRY` drops them, as the specification lets it.
     cached: HashMap<u16, u64>,
@@ -42,6 +45,7 @@ impl Fake {
             head: 0,
             freed: 0,
             stuck: false,
+            noise: 0,
             cached: HashMap::new(),
         }
     }
@@ -72,7 +76,7 @@ impl Fake {
 impl Hardware for Fake {
     fn read(&mut self, offset: u32, _: bool) -> u64 {
         if offset == COMMAND_HEAD {
-            return self.head;
+            return self.head | self.noise;
         }
         self.registers.get(&offset).copied().unwrap_or(0)
     }
@@ -203,6 +207,25 @@ fn page_faults_are_read_from_the_event_log_once() {
     fake.registers.insert(EVENT_TAIL, 48);
     assert_eq!(iommu.fault(&mut fake), Some((0x18, 0x20_0000)));
     assert_eq!(fake.registers[&EVENT_HEAD], 48);
+    assert_eq!(iommu.fault(&mut fake), None);
+}
+
+#[test]
+fn each_read_takes_one_page_fault_and_leaves_the_rest_in_the_log() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let log = fake.registers[&EVENT_LOG] & ADDRESS;
+    fake.table(log)[..4].copy_from_slice(&[
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x10,
+        0x10_0000,
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x18,
+        0x20_0000,
+    ]);
+    fake.registers.insert(EVENT_TAIL, 32);
+    assert_eq!(iommu.fault(&mut fake), Some((0x10, 0x10_0000)));
+    assert_eq!(fake.registers[&EVENT_HEAD], 16);
+    assert_eq!(iommu.fault(&mut fake), Some((0x18, 0x20_0000)));
     assert_eq!(iommu.fault(&mut fake), None);
 }
 
@@ -404,4 +427,63 @@ fn commands_the_loader_left_unread_are_never_overwritten() {
     let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
     assert_eq!(kernel.start_remapping(&mut fake, 0), Err(Error::Timeout));
     assert!(!kernel.remapping());
+}
+
+#[test]
+fn an_event_tail_off_the_entry_size_ends_the_read() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    fake.registers.insert(EVENT_TAIL, u64::MAX);
+    assert_eq!(iommu.fault(&mut fake), None);
+}
+
+/// Every head position the 256-entry log allows, every number of new events
+/// from one to 255, and a tail register with its reserved bits set.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "65 280 rounds over the whole log take too long under Miri"
+)]
+fn a_page_fault_is_found_from_any_head_after_any_number_of_events() {
+    const OTHER_EVENT: u64 = 1 << 60;
+    const RESERVED: u64 = !0x7_fff0;
+    const ENTRIES: u64 = RING / ENTRY;
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let log = fake.registers[&EVENT_LOG] & ADDRESS;
+    let at = |entry: u64| (entry % ENTRIES * ENTRY) as usize / 8;
+    for start in 0..ENTRIES {
+        for count in 1..ENTRIES {
+            fake.table(log)[..].fill(OTHER_EVENT);
+            fake.registers
+                .insert(EVENT_TAIL, (start * ENTRY) | RESERVED);
+            assert_eq!(iommu.fault(&mut fake), None);
+            let last = at(start + count - 1);
+            let source = (start << 8 | count) as u16;
+            let address = 0x20_0000 | count << 12 | 0x123;
+            fake.table(log)[last] = PAGE_FAULT << 60 | INTERRUPT_FAULT | u64::from(source);
+            fake.table(log)[last + 1] = address;
+            let tail = (start + count) % ENTRIES * ENTRY;
+            fake.registers.insert(EVENT_TAIL, tail | RESERVED);
+            let found = Some((source, address & ADDRESS));
+            assert_eq!(iommu.fault(&mut fake), found, "start {start} count {count}");
+            assert_eq!(fake.registers[&EVENT_HEAD], tail);
+        }
+    }
+}
+
+#[test]
+fn an_adopted_unit_with_reserved_pointer_bits_set_still_takes_commands() {
+    let mut fake = Fake::new();
+    AmdIommu::new(&mut fake).unwrap().enable(&mut fake).unwrap();
+    let tail = fake.registers[&COMMAND_TAIL];
+    fake.registers
+        .insert(COMMAND_TAIL, tail | 0xf | 0xfff8_0000);
+    fake.noise = 0x7 | 0xfff8_0000;
+    let mut kernel = AmdIommu::adopt(&mut fake, |_, _| true).unwrap();
+    assert_eq!(kernel.command_tail, tail);
+    kernel.start_remapping(&mut fake, 0).unwrap();
+    assert!(kernel.remapping());
 }

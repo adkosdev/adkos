@@ -145,7 +145,7 @@ impl Hardware for Fake {
     }
 }
 
-const CAPABILITIES: u64 = FOUR_LEVELS | 0x22 << 24;
+const CAPABILITIES: u64 = FOUR_LEVELS | 0x22 << 24 | 1 << 40;
 const EXTENDED_CAPABILITIES: u64 = 0x10 << 8 | COHERENT;
 
 #[test]
@@ -568,4 +568,31 @@ fn only_test_and_no_iommu_mode_give_dma_without_an_iommu_and_only_test_mode_past
     }
     assert_eq!(Strict.without_iommu(), WithoutIommu);
     assert_eq!(Relaxed.without_iommu(), Relaxed);
+}
+
+#[test]
+fn a_fault_index_past_the_units_records_touches_no_other_register() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    fake.registers
+        .insert(FAULT_STATUS, u64::from(PRIMARY_FAULT) | 0xff << 8);
+    assert_eq!(iommu.fault(&mut fake), None);
+    let records = RECORDS..RECORDS + 2 * 16;
+    assert!(
+        fake.writes
+            .iter()
+            .all(|(at, _)| *at == FAULT_STATUS || records.contains(at))
+    );
+}
+
+#[test]
+fn registers_span_the_iotlb_and_every_fault_record() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    assert_eq!(Iommu::register_bytes(&mut fake), 4096);
+    let iotlb_on_third_page = 0x200 << 8;
+    let mut fake = Fake::new(CAPABILITIES, iotlb_on_third_page);
+    assert_eq!(Iommu::register_bytes(&mut fake), 3 * 4096);
+    let records_past_the_first_page = 0x0f0 << 24 | 0x1f << 40;
+    let mut fake = Fake::new(records_past_the_first_page, 0);
+    assert_eq!(Iommu::register_bytes(&mut fake), 2 * 4096);
 }

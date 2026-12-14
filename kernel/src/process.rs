@@ -12,7 +12,7 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
-use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
 mod calls;
 mod collect;
@@ -60,10 +60,15 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
+/// The most messages one sender keeps queued in one direction of a
+/// channel. A peer that reads slowly then holds at most this many of the
+/// sender's message quota, the sender's other channels keep working, and a
+/// sender that floods an end shared with others leaves them their own room.
+const CHANNEL_DEPTH: usize = 16;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::READ + 1;
+const CALLS: u64 = call::UNMAP + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -222,12 +227,20 @@ pub trait UserAccess {
     fn interrupted(&mut self, interrupt: u32) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool;
+    /// Unmaps shared pages, or pages `reserve_shared` left reserved, so that
+    /// the range can be mapped again, and frees the page tables left empty.
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
     /// Frames the caller's address space holds, page tables included, and
     /// the IOMMU tables of its device.
     fn held(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
+    /// The address of the next DMA of `device` that its IOMMU blocked, if
+    /// any, from its unit's fault log; faults of other devices read on the
+    /// way are dropped. `Error::NotFound` when no IOMMU unit serves
+    /// `device`.
+    fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +350,8 @@ struct Process {
     serial: u64,
     mapped: Vec<Mapping>,
     revoked: Vec<Mapping>,
-    closed: usize,
+    /// Expired mappings unmapped but left reserved: (address, pages).
+    reserved: Vec<(u64, u64)>,
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
@@ -493,7 +507,7 @@ impl System {
                 serial: self.serial,
                 mapped: Vec::new(),
                 revoked: Vec::new(),
-                closed: 0,
+                reserved: Vec::new(),
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
@@ -586,7 +600,7 @@ impl System {
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
-        process.closed = 0;
+        process.reserved.clear();
         supervision.left = supervision.left.saturating_sub(1);
         let attempt = supervision.attempts.saturating_sub(supervision.left);
         let attempts = supervision.attempts;
@@ -865,18 +879,16 @@ fn fill(user: &mut impl UserAccess, frames: &[u64], at: u64, bytes: &[u8]) -> Re
     if end.is_none_or(|end| end > frames.len().saturating_mul(crate::FRAME_SIZE)) {
         return Err(Error::BadAddress);
     }
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let within = at % crate::FRAME_SIZE;
-        let room = crate::FRAME_SIZE.saturating_sub(within);
-        let (now, later) = rest.split_at(rest.len().min(room));
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "`at` stays below `end`, checked above"
-        )]
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let room = crate::FRAME_SIZE.saturating_sub(at % crate::FRAME_SIZE);
+    let (first, rest) = bytes.split_at(bytes.len().min(room));
+    for piece in core::iter::once(first).chain(rest.chunks(crate::FRAME_SIZE)) {
+        #[expect(clippy::indexing_slicing, reason = "`at` stays below `end`")]
         let frame = frames[at / crate::FRAME_SIZE];
-        user.write_frame(frame, within as u64, now);
-        (at, rest) = (at.saturating_add(now.len()), later);
+        user.write_frame(frame, (at % crate::FRAME_SIZE) as u64, piece);
+        at = at.saturating_add(piece.len());
     }
     Ok(())
 }

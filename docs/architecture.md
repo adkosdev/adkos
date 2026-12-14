@@ -50,7 +50,8 @@ Pieces that make this safe and fast:
   looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
-  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)).
+  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)); `users` is
+  never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
   starts a clean driver. The class layer re-submits requests that were in flight
@@ -73,7 +74,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
-- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
+- A protocol message is at most 4096 bytes: a 16-byte header and a body of up to 4080 bytes ([wire format](wire.md)). This is a deliberate invariant, not a debt: every container in the IDL has a maximum and the generator refuses a message that could exceed it or hold more than 16 handles, so a decoder never allocates on a peer's word and every message fits one page. The kernel refuses larger messages. Bulk data moves through lanes or lent shared memory, and a protocol that does so also offers copying in pieces of at most 4080 bytes, so it keeps working when the peer is not local.
 
 ## Three levels with minimal interfaces
 
@@ -89,7 +90,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only. `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
 
@@ -97,9 +98,12 @@ QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
 the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
-- **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
+- **Assume nothing optional exists** (the aim: the PIT fallback, COM1 at its
+  fixed port and the PS/2 controller are still used, see
+  [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
-  and has a fallback.
+  and has a fallback. The CMOS real-time clock is never read: the loader
+  takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)).
 - **Ask the CPU.** Features such as x2APIC, invariant TSC or large pages are
   checked with CPUID before use; the system degrades instead of faulting. NX is
   required: W^X rests on it, so the loader refuses a CPU without it.
@@ -123,9 +127,11 @@ talks to each one through a class interface. Four layers, each depending only
 on the one below:
 
 1. **Architecture layer** (`core/src/arch/<arch>`): the only place with
-   CPU-specific code. It exposes one trait set for every architecture: CPU
-   bring-up and per-CPU state, page tables, interrupt controller, timers,
-   atomics and barriers, context switch, user entry and exit. Adding an
+   CPU-specific code. It exposes one trait set for every architecture
+   (planned, [roadmap](roadmap.md#stage-2-the-base-complete-in-qemu)): `Cpu`
+   (bring-up, per-CPU state, features, idle), `Paging`, `InterruptController`,
+   `Timer`, `Context` (context switch, user entry and exit, vector state),
+   `Iommu`, `Entropy` and `EarlyConsole`, with atomics and barriers. Adding an
    architecture means implementing these traits and nothing else.
 2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
@@ -189,12 +195,12 @@ its vendor documents it for every guest. A standard found missing is added to th
 
 | Area | Standard | Covers |
 |---|---|---|
-| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, MANA, gVNIC, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Firecracker, Hyper-V, AWS, VMware and most clouds |
+| Virtual machines | virtio (block, net, console, rng, gpu, input, vsock, balloon; PCI and MMIO), VMBus (netvsc, storvsc), ENA, MANA, gVNIC, vmxnet3 and PVSCSI, paravirtual clocks | QEMU, KVM, Hyper-V, AWS, VMware and most clouds |
 | Storage | NVMe, AHCI (SATA), SD host controller (SDHCI, also eMMC), UFS host controller | Practically every SSD and disk sold in the last 15 years, SD card readers, eMMC and UFS in laptops and ARM boards |
 | USB | xHCI host (also DWC3 and other SoC controllers in host mode) plus USB classes: HID, mass storage (bulk-only and UAS), CDC (ACM, ECM, NCM, MBIM), RNDIS (Microsoft, documented), audio, video (UVC), CCID, Bluetooth HCI | Keyboards, mice, pen drives and USB 3 disks, serial consoles, network adapters and phone tethering, LTE and 5G modems, headsets, webcams, smart cards, Bluetooth adapters (many load vendor firmware) |
 | Security devices | FIDO2 (CTAP over USB HID), CCID smart cards, TPM through TIS (LPC, SPI) and CRB | Security keys, smart cards, discrete and firmware TPMs |
 | Input and sensors | USB HID, I2C-HID on the platform I2C controllers, HID over SPI, HID sensor usages | Keyboards, mice, laptop touchpads and touchscreens, accelerometers and light sensors |
-| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree; EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
+| Display | UEFI GOP framebuffer, and simple-framebuffer on Devicetree (VESA VBE needs a BIOS, which adkos never uses); EDID read for the modes a screen supports | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
 | Network | virtio-net, ENA, MANA, gVNIC, netvsc, vmxnet3, USB CDC-ECM/NCM/MBIM and RNDIS | Servers, VMs, USB network adapters and phone tethering |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter and the embedded controller interface (power off, sleep, lid, buttons, fans, thermal, battery), ACPI CPPC and idle states, UEFI runtime services (reset, variables, clock, signed firmware updates through capsules), PSCI on ARM | Shutdown, reboot, firmware settings and updates, time, CPU frequency and power management on laptops and desktops |
@@ -210,8 +216,8 @@ accelerated GPUs, MIPI cameras, and the display, clock and audio blocks of each
 ARM SoC, none of which has a standard) and any closed or undocumented device
 are never part of the base: they are driver capsules, isolated processes
 behind the same class protocols, so nothing in the base or above them changes.
-Base drivers are written from published specifications under the MIT licence,
-never ported from other systems' drivers
+Base drivers are written from published specifications under the Apache-2.0
+licence, never ported from other systems' drivers
 ([principle](FOUNDATIONS.md#principles)). "Foreign drivers are never run"
 means code from other systems in any form (a driver VM, a compatibility layer
 or a binary module). A native adkos driver from a third party, under any
@@ -226,15 +232,22 @@ the [roadmap](roadmap.md#roadmap), from item 15 in stage 3.
 ## Servers and virtual machines
 
 Servers come first, and most of them are virtual. Coverage aims to be as
-complete as possible, with our own drivers under the same rules:
+complete as possible, with our own drivers under the same rules. Every
+platform boots through UEFI with a TPM, real or virtual, as the
+[hardware minimums](FOUNDATIONS.md#hardware-target) require; a platform that
+offers neither, such as Firecracker, is left out rather than given a boot
+path outside the signed and measured chain:
 
 | Platform | Needs |
 |---|---|
-| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
-| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
-| AWS Nitro | ENA for the network; NVMe for storage, already supported |
-| Hyper-V, Azure | VMBus with netvsc and storvsc |
-| VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above |
+| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | OVMF and a virtual TPM; modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
+| Cloud Hypervisor | Its UEFI firmware, so the signed loader starts as on any machine, and its virtual TPM; virtio on PCI as above |
+| AWS Nitro | ENA for the network; NVMe for storage, already supported; NitroTPM |
+| Hyper-V, Azure | VMBus with netvsc and storvsc, MANA on newer machines; the virtual TPM of Trusted Launch |
+| Google Cloud | gVNIC beside virtio; the virtual TPM of Shielded VMs |
+| VMware ESXi | vmxnet3 and PVSCSI; its emulated AHCI works with the drivers above; its virtual TPM |
+| Confidential VMs | AMD SEV-SNP and Intel TDX guests, so the host cannot read the guest's memory |
+| All | virtio-iommu where the platform offers it, so the strict mode isolates drivers in a VM; the large clouds mostly offer none, so they install in the [no-iommu mode](FOUNDATIONS.md#hardware-target) until they do |
 | All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
 ## Connections the base makes
@@ -253,7 +266,7 @@ it only when its owner exports them by hand.
 | Name lookups (DNS) | A program that asks for a name; none at boot | The name asked for, to the server the DHCP lease names or the one set in `/net/dns` | Built |
 | Signed base and package updates | The update setting, on by default, as a background task | That the machine fetches the current release; the release index, proofs of the transparency log and blobs are the same files for everyone | Planned (item 11) |
 | Store catalog | Opening the store or installing a capsule | That the catalog is read; the catalog is fetched whole, page by page, never by name, and a capsule's screenshots and long text only when someone opens its page | Planned (item 27) |
-| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That the driver index is read; the whole index is fetched and the device is matched on the machine | Planned (item 15) |
+| Driver for a new device | The first time, the person agrees on screen; after that, the setting they chose | That a driver index or catalog is read; it is fetched whole and the device is matched on the machine | Planned (item 15) |
 | Network unlock of a disk | Only on a machine whose owner added a network slot, to the owner's own server | That this machine boots, to that server | Planned (item 10) |
 
 Staged rollout ([updates](updates.md#supply-chain)) is
@@ -307,7 +320,8 @@ The system discovers what the machine has at boot and adapts to it:
   saved at each switch, and only for threads that use it,
   never lazily, since lazy saving leaks registers between processes (LazyFP).
 - **Power and frequency**: idle cores enter deep sleep states, frequency follows
-  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores.
+  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores
+  (roadmap item 12).
   Policy can favour performance or battery.
 - **Huge pages**: 2 MiB and 1 GiB pages (and their aarch64 and riscv64
   equivalents) for the kernel, large allocations and DMA buffers, to reduce TLB
@@ -359,7 +373,7 @@ after, and the simple path stays as the reference it must match.
    generations to recycle tags and a Kani proof of the allocator. Page table
    isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
    different trust.
-4. **IPC fast path**: combined call and reply-receive, a direct switch to the
+4. **IPC fast path** (roadmap item 12): combined call and reply-receive, a direct switch to the
    server that donates the time slice, and short messages in registers. Any
    unusual case falls back to the slow path, and differential fuzzing checks
    that both agree.
@@ -371,12 +385,12 @@ after, and the simple path stays as the reference it must match.
 6. **Scheduler affinity**: the server runs on the client's core for synchronous
    IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
    where it can.
-7. **Adaptive polling**: an interrupt switches a queue to polling with a budget
+7. **Adaptive polling** (roadmap item 17): an interrupt switches a queue to polling with a budget
    until it drains, as NAPI does; a dedicated core only under sustained load,
    within the energy policy.
 8. **Page cache**: read-only cache pages mapped to clients by capability, with
    read-ahead on sequential access (roadmap items 7 and 8).
-9. **Performance per watt for servers and AI**: a tickless kernel; deep idle
+9. **Performance per watt for servers and AI**: deep idle
    states through `MWAIT` and ACPI `_CST`, and frequency that follows load
    through HWP or ACPI CPPC; work gathered on few CPUs so the rest sleep (roadmap
    item 21); memory from the node near the CPU that uses it, from the ACPI SRAT;

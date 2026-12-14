@@ -1,7 +1,7 @@
 //! The block protocol, served by the disk drivers.
 
 use adkos_abi::Error;
-use adkos_proto::block::{
+use adkos_protocols::block::{
     BufferRequest, Bus, Failure, MAX_DATA, MAX_SECTORS, MODEL, ReadRequest, Request, SECTOR,
     SERIAL, WriteRequest, on_lane,
 };

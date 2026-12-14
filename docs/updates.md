@@ -98,7 +98,9 @@ list that already exists.
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
   refuses an update without a proof of inclusion, so a malicious update aimed
-  at a few machines is visible to everyone.
+  at a few machines is visible to everyone. The proof a machine fetches
+  covers a whole release or catalog, never one package, and is the same file
+  for everyone, so fetching it reveals nothing about what is installed.
 - **Staged rollout with a stop button**: every release goes out in waves and
   can be halted. Nothing skips the waves, including configuration and data
   files. Each machine draws its own wave at random and keeps it; the release
@@ -118,9 +120,9 @@ list that already exists.
 ## Protocol compatibility
 
 - API levels from the IDL ([wire format](wire.md#levels)) are the contract.
-  A base keeps every released level; a level is retired only after a
-  published notice spanning at least two releases, so an app built today
-  keeps running.
+  A base keeps every released level for at least five years after the
+  level that replaces it, and retires one only after a published notice, so
+  an app built today keeps running.
 - A package declares `min_level` and `target_level`; a base that does not offer
   `min_level` refuses to install it, with a clear message.
 - CI replays recorded messages of every supported level against the new
@@ -137,7 +139,7 @@ list that already exists.
 
 ## For developers
 
-- **Publish**: `adk sign` builds a manifest with the hash of every blob and the
+- **Publish**: `cargo adkos sign` builds a manifest with the hash of every blob and the
   levels the app needs. The developer signs every version with their own
   hybrid key and the source adds its signature on top. The developer keeps the
   key; there is no custody by the store, and no long-lived publishing token
@@ -147,10 +149,10 @@ list that already exists.
   stolen key is revoked by the source.
 - **Test levels**: the SDK only exposes what exists at `min_level`, because
   every method carries `@since`, so the compiler catches a call that is too
-  new. `adk test` boots the app against each declared level in QEMU.
+  new. `cargo adkos test` boots the app against each declared level in QEMU.
 - **Deltas**: nothing to do. Reproducible builds keep the set of new blobs
   small.
-- **Review**: checks are automatic and fast: `adk build` and `adk test`, plus
+- **Review**: checks are automatic and fast: `cargo adkos build` and `cargo adkos test`, plus
   `cargo deny`, the reproducible build and a fixed time of fuzzing the
   protocols the app offers. A person reviews only the first publication of an
   app, any update that asks for a new capability, and any change of
@@ -174,14 +176,14 @@ list that already exists.
 - **Installing runs nothing**: a package is signed data. Installing checks it,
   writes the blobs and moves one pointer; no script of the package ever runs.
   A WebAssembly module is compiled there by a base service, which runs none
-  of its code (roadmap stage 3).
+  of its code; a package never carries compiled code (roadmap stage 3).
 - **No dependencies between apps**: every package is complete, so removing
   one never breaks another, and a blob two apps share is downloaded once. A
   package may name only a runtime the project ships, with its lowest version:
-  the WebAssembly capsule of
-  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines), or the reference
-  monitor and the signed minimal Linux kernel image of
-  [item 28](roadmap.md#on-top-of-the-base), each a package of its own; the runtime stays while any installed package names it.
+  the WebAssembly runtime of
+  [stage 3](roadmap.md#stage-3-servers-and-virtual-machines) or the reference
+  monitor, each a package of its own, or a guest image of
+  [item 28](roadmap.md#on-top-of-the-base), built and signed outside the base; the runtime stays while any installed package names it.
 - **Permissions never grow silently**: an update that asks for a new
   capability asks the user, through the trusted path.
 - **Going back**: automatic if the new base does not confirm a healthy boot,

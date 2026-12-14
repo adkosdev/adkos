@@ -61,6 +61,9 @@ fn described(said: &str) -> Option<(Option<&str>, String)> {
     if let Some(rest) = said.strip_prefix("ok ") {
         return Some((None, kept(rest, &CONTROLLER_WORDS)));
     }
+    if let Some(rest) = said.strip_prefix("iommu ") {
+        return Some((None, kept(rest, &["blocked-dma="])));
+    }
     if said.starts_with("reports zone ") {
         return Some((None, String::from("reports-zone=yes")));
     }

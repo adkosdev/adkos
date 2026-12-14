@@ -12,9 +12,11 @@ adkos keeps the kernel small and runs drivers and services as isolated user
 programs. A process can only touch what it was explicitly handed, and a crash
 in a driver takes down that driver, not the system.
 
-adkos is a base to build on. It provides the kernel, stable versioned
+adkos is a base to build on. It aims to provide the kernel, stable versioned
 interfaces for every class of device and service, and a driver for every open,
-documented hardware standard. Apps, services, a desktop and the drivers for one
+documented hardware standard; today it has the kernel, the system protocols at
+the unstable API level 0 and the drivers needed to boot, store, connect and
+test it ([roadmap](docs/roadmap.md#roadmap)). Apps, services, a desktop and the drivers for one
 vendor's chips are built on top as ordinary isolated programs, without changing
 the kernel.
 
@@ -99,10 +101,9 @@ rules to run on more machines and reports which devices needed it
 ([self-test](docs/boot.md#self-test)).
 
 It is early work. It has booted in QEMU and on three physical machines (a
-laptop, a tower and a mini PC), with screen and keyboard; on the laptop and the
-tower test mode passes its six checks and saves the report to a USB stick, and
-the mini PC's USB is still pending. It still carries the limits listed under
-[Known debt](docs/debt.md#known-debt). See the
+laptop, a tower and a mini PC), with screen and keyboard; on all three test
+mode passes its six checks and saves the report to a USB stick. It still carries the
+limits listed under [Known debt](docs/debt.md#known-debt). See the
 [roadmap](docs/roadmap.md#roadmap) for what is done and what comes next.
 
 ## Why adkos
@@ -174,14 +175,16 @@ brew install qemu swtpm                                   # macOS, ships OVMF
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
+cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm and its `swtpm_setup` the TPM scenarios are skipped, and before QEMU 7.1 the AMD-Vi DMA
-scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
-makes a missing or old tool fail instead. Scenarios that need a CPU feature the host
-lacks are still skipped. Run
+swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
+scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
+(where `CI` is set), or with `ADKOS_REQUIRE_TOOLS=1`, every skipped scenario fails
+the run instead. Without KVM half as many scenarios run at once, so that the
+emulated guests do not wait for the host. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
 (Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
@@ -193,17 +196,23 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-fast` | every pull request and the merge queue | no conflict markers left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios and short fuzzing | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
 merge queue runs them in full, without `semver`, on the pull request applied
 on top of `main`.
 
+GitHub's code scanning (CodeQL, default setup) also analyses the Rust code and
+the workflows on every pull request and every week. `.github/codeql/config.yml`
+leaves the test files out of it: their published test vectors read as
+hard-coded keys.
+
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
-on pull requests and `node --test .github/scripts/*.test.mjs` for the
-contribution gate, so any run can be reproduced locally. The gate itself,
+on pull requests, `node --test .github/scripts/*.test.mjs` for the
+contribution gate and `cargo mutants --in-diff <diff>` for the merge queue's
+mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -214,7 +223,7 @@ boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
 user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, proto, serve, ...)
+libs/     shared no_std crates (abi, acpi, iommu, fs, net, crypto, wire, protocols, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
@@ -222,15 +231,25 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
+[updates](docs/updates.md), [Secure Boot](docs/secure-boot.md), [installer](docs/installer.md), [the final volume](docs/volume.md), [TPM hardening](docs/tpm.md), [capsules and profiles](docs/capsules.md),
 [device authority](docs/authority.md), [audited code](docs/dependencies.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
 ## License
 
-[MIT](LICENSE). The terminal font in `libs/console` is a bitmap rendering of
-IBM Plex Mono, under the SIL Open Font License 1.1
-([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates compiled
-into the images keep their own licences, in [LICENSES](LICENSES): Apache 2.0
-for `libcrux`, BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and
-`subtle`.
+[Apache License, Version 2.0](LICENSE). Anyone may use, change and
+redistribute adkos, in open or closed products, as long as they keep the
+licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
+who make the project possible, and mark the files they change. The licence
+grants no rights to the name "adkos" (section 6).
+
+The crates for developers, `adkos-abi`, `adkos-wire` and `adkos-protocols`, are
+under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
+is usual for Rust crates, so programs built on them can take either licence.
+
+The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,
+under the SIL Open Font License 1.1
+([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates
+compiled into the images keep their own licences: Apache-2.0 for `libcrux`, and
+BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, in
+[LICENSES](LICENSES).

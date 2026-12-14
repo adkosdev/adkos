@@ -138,7 +138,12 @@ impl System {
     }
 
     /// Copies up to `len` bytes of a boot record from `offset` to `address`
-    /// and returns how many; 0 past its end.
+    /// and returns how many; 0 past its end. Through a DMA handle, copies
+    /// instead, ignoring `offset`, the address of the next DMA of the
+    /// caller's device that its IOMMU blocked, as 8 little-endian bytes, or
+    /// nothing when there is none (see `UserAccess::blocked_dma`); `len`
+    /// must be at least 8, and no IOMMU unit serving the device is
+    /// `NotFound`.
     pub(super) fn read_record(
         &self,
         call: &mut Call<'_, impl UserAccess>,
@@ -146,21 +151,31 @@ impl System {
         offset: u64,
         (address, len): (u64, u64),
     ) -> Result<u64, Error> {
-        let (Object::Record(record), _) = self.check(call, handle, Rights::READ, "read")? else {
-            return Err(Error::WrongObject);
-        };
+        let (object, _) = self.check(call, handle, Rights::READ, "read")?;
         let len = usize::try_from(len)
             .ok()
             .filter(|&len| len <= MAX_MESSAGE)
             .ok_or(Error::BadAddress)?;
-        let log;
-        let bytes = match record {
-            Record::BootLog => {
-                log = call.user.log(offset, len);
-                &log
+        let owned;
+        let bytes = match object {
+            Object::Record(Record::BootLog) => {
+                owned = call.user.log(offset, len);
+                &owned
             }
-            Record::EventLog => part(self.event_log, offset, len),
-            Record::Loader => part(self.loader, offset, len),
+            Object::Record(Record::EventLog) => part(self.event_log, offset, len),
+            Object::Record(Record::Loader) => part(self.loader, offset, len),
+            Object::Dma => {
+                let device = self.device(call.id).ok_or(Error::WrongObject)?;
+                if len < size_of::<u64>() {
+                    return Err(Error::BadAddress);
+                }
+                let blocked = call.user.blocked_dma(device)?;
+                owned = blocked
+                    .map(|at| at.to_le_bytes().to_vec())
+                    .unwrap_or_default();
+                &owned
+            }
+            _ => return Err(Error::WrongObject),
         };
         if call.user.write(address, bytes) {
             Ok(bytes.len() as u64)

@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod arch;
+mod entropy;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -172,6 +173,10 @@ impl Platform for Machine {
         arch::ticks()
     }
 
+    fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
+        user::take_lock_cycles()
+    }
+
     fn wait_for_interrupt(&mut self) {
         arch::wait_for_interrupt();
     }
@@ -208,12 +213,19 @@ impl Platform for Machine {
         iommu::found()
     }
 
-    fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
+    fn probe_isolation(
+        &mut self,
+        pci: &adkos_kernel::process::Pci,
+        registers: u64,
+    ) -> Option<(bool, bool)> {
+        if !cfg!(feature = "scenarios") {
+            return None;
+        }
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
             | u32::from(pci.device) << 11
             | u32::from(pci.function) << 8;
-        let (allowed, blocked) = iommu::probe(pci, &mut |offset, value| {
+        let (allowed, blocked) = iommu::probe(pci, registers, &mut |offset, value| {
             let address = base | u32::from(offset);
             match value {
                 Some(value) => {
@@ -227,6 +239,10 @@ impl Platform for Machine {
             let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
         }
         Some((allowed.is_ok(), blocked.is_ok()))
+    }
+
+    fn distrust_iommu(&mut self) {
+        iommu::distrust();
     }
 
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
@@ -464,6 +480,20 @@ fn boot<'a>(
     }
 }
 
+/// Says how many time stamp counter cycles each barrier against speculation
+/// takes on this CPU, `none` for one it lacks, so a test mode report shows
+/// what the protections cost.
+fn log_barrier_costs(machine: &mut impl Write) {
+    let _ = write!(machine, "adkos: barrier cycles");
+    for (name, cycles) in arch::barrier_costs() {
+        let _ = match cycles {
+            Some(cycles) => write!(machine, " {name}={cycles}"),
+            None => write!(machine, " {name}=none"),
+        };
+    }
+    let _ = writeln!(machine);
+}
+
 /// Names the main board and the processor model, and says what the
 /// processor offers, so a boot log says what hardware it ran on.
 fn log_hardware(machine: &mut Machine, memory: &[MemoryRegion], smbios: u64) {
@@ -516,9 +546,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
-    heap::place(arch::hardware_random());
-    scheduler::place_stacks(arch::hardware_random());
-    place_registers(arch::hardware_random());
+    heap::place(entropy::layout_word());
+    scheduler::place_stacks(entropy::layout_word());
+    place_registers(entropy::layout_word());
     let mut machine = Machine {
         serial,
         line: [0; LINE],
@@ -573,6 +603,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={state}");
     }
     let _ = writeln!(machine);
+    if adkos_kernel::selftest(command_line) {
+        log_barrier_costs(&mut machine);
+        user::TIME_LOCK.store(true, Ordering::Relaxed);
+    }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(
             machine,

@@ -1,7 +1,7 @@
 //! Keys over the `input` protocol, at its first level. The channel runs one
 //! way, from the drivers to the shell.
 
-pub use adkos_proto::input::*;
+pub use adkos_protocols::input::*;
 use adkos_wire::MAX_MESSAGE;
 
 use super::{Error, protocol};
