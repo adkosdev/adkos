@@ -670,8 +670,8 @@ impl Firmware {
         let status = unsafe {
             (self.boot_services.locate_protocol)(guid, ptr::null_mut(), &raw mut interface)
         };
-        let protocol = interface.cast::<T>();
-        (status.result().is_ok() && !protocol.is_null()).then_some(protocol)
+        status.result().ok()?;
+        present(interface.cast()).ok()
     }
 
     /// The screen's native resolution, from the EDID the firmware read
