@@ -1,3 +1,5 @@
+//! Attack: pending AUD-1, replaced by audited libraries
+
 use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};

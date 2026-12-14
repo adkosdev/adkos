@@ -1,3 +1,6 @@
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

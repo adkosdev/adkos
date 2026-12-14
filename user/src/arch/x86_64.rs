@@ -1,5 +1,7 @@
 //! The `x86_64` system call instruction, and the faults the `fault` test
 //! program raises on purpose.
+//!
+//! Attack: none, the system call instruction, with the kernel's numbers
 
 use core::arch::asm;
 
