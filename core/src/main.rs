@@ -505,6 +505,7 @@ fn discover(
         let _ = writeln!(machine, "adkos: no timer: {reason}");
     })
     .ok()?;
+    let _ = writeln!(machine, "adkos: tsc {}", timer.tsc);
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");

@@ -71,12 +71,22 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the TSC at the rate the loader measured, when the CPU says its TSC is
-   invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
-   `clock=tsc`. The loader measures the TSC before ExitBootServices across
-   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
-   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
-   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   the TSC, and prints which as `clock=acpi-pm` or `clock=tsc`. The TSC gets a
+   rate only when it keeps one: the CPU says it is invariant, or a hypervisor
+   runs it. The rate the hardware reports comes from the hypervisor's timing
+   leaf (0x40000010), Intel's CPUID leaf 0x15 (or 0x16 when 0x15 names no
+   crystal) or, on bare AMD and Hygon families 17h to 1Ah, the P0 state's
+   definition when `TscFreqSel` says the TSC runs at it. The kernel checks it
+   against a measure: the TSC over the same hundredth of a second of the PM
+   timer that calibrates the APIC timer or, without a PM timer, the loader's
+   measure, taken before ExitBootServices across three 5 ms waits of the
+   firmware's `Stall` service, keeping the shortest, since `Stall` may wait
+   longer but never shorter (the loader prints `counter hz=N`). A report more
+   than 1 % from the measure gives way to the measure, and without a report the
+   measure is used. `adkos: tsc hz=<rate> source=<who> reported=<who>:<hz>
+   measured=<by>:<hz> difference-ppm=<n>` names each, with `none` for what is
+   missing and `source=unsteady` for a TSC without one rate; the test-mode
+   report gives them under `[timing]` (below). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
@@ -525,7 +535,10 @@ when the firmware turned it off), each `unknown` when the line does not
 tell it, never from a line a program wrote. Without the line, or for an
 architecture without a decoder, every key is `unknown`, so reports of all
 architectures have the same keys. `[timing]` gives the
-kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
+kernel's `clock`, its timer's rate (`timer-hz`), the TSC's rate and who
+gave it (`tsc-hz`, `tsc-source`), the reported and measured rates and how far
+apart they are (`tsc-reported`, `tsc-measured`, `tsc-difference-ppm`, from the
+`adkos: tsc` line above), how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
 speculation takes, over 1,001 tries the kernel times at boot in a

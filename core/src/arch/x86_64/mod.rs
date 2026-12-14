@@ -17,6 +17,7 @@ mod serial;
 mod smp;
 mod speculation;
 mod trampoline;
+mod tsc;
 mod user;
 
 use core::arch::asm;

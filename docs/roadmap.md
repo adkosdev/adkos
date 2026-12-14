@@ -143,10 +143,9 @@ would otherwise have to do twice:
   archived outside git: two builds of the same commit
   give the same bytes, and the build takes a stored profile as an input, so
   profile-guided optimisation (PGO) stays reproducible.
-- The TSC rate read from the hypervisor's leaf, CPUID leaves 0x15 and 0x16 on
-  Intel or the P0 state on AMD families 17h to 1Ah, checked against the HPET or
-  the ACPI PM timer, with the loader's measure across UEFI `Stall` kept as the
-  fallback; the test-mode report names the source and the difference.
+- On machines without an ACPI PM timer, the TSC rate the hardware reports
+  checked against the HPET instead of the loader's measure across UEFI `Stall`,
+  whose accuracy is the firmware's.
 - Every architecture prepared: the memory map constants and the DMA barriers
   moved into each architecture's layer, `riscv64` added to the portable lint
   beside `aarch64`, and [architecture](architecture.md) updated. The layer

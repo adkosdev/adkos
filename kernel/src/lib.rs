@@ -14,6 +14,7 @@ pub mod random;
 pub mod speculation;
 pub mod topology;
 pub mod tpm;
+pub mod tsc;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

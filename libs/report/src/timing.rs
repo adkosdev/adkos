@@ -13,9 +13,14 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 18] = [
+pub const TIMING_KEYS: [&str; 23] = [
     "clock",
     "timer-hz",
+    "tsc-hz",
+    "tsc-source",
+    "tsc-reported",
+    "tsc-measured",
+    "tsc-difference-ppm",
     "threads-ms",
     "user-mode-ms",
     "stress-ms",
@@ -57,7 +62,8 @@ const STAGES: [(&str, &str); 4] = [
     ("drivers", "drivers-ms"),
 ];
 
-/// The clock the kernel counts time with and its timer's rate, how many
+/// The clock the kernel counts time with and its timer's rate, the TSC's
+/// rate with who reported and who measured it and how far apart they are, how many
 /// milliseconds each stage after the timer started took, then, in a
 /// `selftest` boot, how many cycles each barrier against speculation takes
 /// and how many system calls the user-mode check made and the cycles each
@@ -68,6 +74,17 @@ const STAGES: [(&str, &str); 4] = [
 pub fn timing(log: &str) -> Vec<(&'static str, String)> {
     let hardware = line_after(log, "adkos: cpus=").unwrap_or_default();
     let mut fields = words(hardware, &[("clock=", "clock"), ("timer=", "timer-hz")]);
+    let counter = line_after(log, "adkos: tsc ").unwrap_or_default();
+    fields.extend(words(
+        counter,
+        &[
+            ("hz=", "tsc-hz"),
+            ("source=", "tsc-source"),
+            ("reported=", "tsc-reported"),
+            ("measured=", "tsc-measured"),
+            ("difference-ppm=", "tsc-difference-ppm"),
+        ],
+    ));
     for (stage, key) in STAGES {
         if let Some(ms) = line_after(log, &format!("adkos: time {stage} ms=")) {
             fields.push((key, String::from(ms)));

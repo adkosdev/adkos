@@ -507,8 +507,8 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
-/// Boots a machine without ACPI and without an IOMMU, whose timer runs at the rate the loader
-/// measured for the TSC, and sleeps on time. Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// Boots a machine without ACPI and without an IOMMU, whose timer runs at the rate of the TSC
+/// that QEMU reports or, without a report, that the loader measured, and sleeps on time. Without ACPI there is no MCFG table, so no ECAM region: the kernel
 /// never falls back to the legacy configuration ports, sees no PCI device
 /// and starts no driver, and the rest of the system still comes up.
 fn boots_without_acpi(esp: &Path) -> Result {
@@ -524,6 +524,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
     )?;
     timer_input_matches_qemu(&session)?;
+    measures_the_tsc(&session, "uefi-stall")?;
     sleeps_on_time(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
@@ -531,6 +532,16 @@ fn boots_without_acpi(esp: &Path) -> Result {
         return Err(format!("PCI devices seen without ECAM: {started:?}").into());
     }
     session.reject("panic")
+}
+
+/// The kernel chose a rate for the TSC, which it can, as QEMU's counter keeps one rate, and
+/// checked it against a measure taken `by` the PM timer or the loader.
+fn measures_the_tsc(session: &Session, by: &str) -> Result {
+    let line = session.saw("adkos: tsc ").ok_or("no TSC rate in the log")?;
+    if line.contains("adkos: tsc hz=none") || !line.contains(&format!(" measured={by}:")) {
+        return Err(format!("the TSC rate was not measured by {by}: {line:?}").into());
+    }
+    Ok(())
 }
 
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16; a calibration
@@ -787,6 +798,7 @@ fn boots_from(
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
+    measures_the_tsc(&session, "acpi-pm")?;
     sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
