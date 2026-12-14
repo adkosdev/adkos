@@ -46,10 +46,12 @@ libcrux-hmac = { version = "=0.0.11", default-features = false }
 libcrux-p256 = { version = "=0.0.11", default-features = false }
 libcrux-secrets = { version = "=0.0.9", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "forbid"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]

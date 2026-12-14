@@ -7,8 +7,10 @@
 
 mod attack_map;
 mod build;
+mod chaos;
 mod fat;
 mod guarantees;
+mod hidden_chars;
 mod idl;
 mod markers;
 mod outdated;
@@ -18,6 +20,7 @@ mod report;
 mod scenarios;
 mod size;
 mod slots;
+mod tracked;
 #[cfg(test)]
 mod workflows;
 
@@ -33,6 +36,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
+       cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
        cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
@@ -46,6 +50,11 @@ commands:
   test       run host unit tests and boot scenarios in QEMU
   scenarios  run the boot scenarios in QEMU, without the host unit tests;
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
+  chaos      boot machines drawn from a seed (default: the clock), 8 unless
+             `--boots` says how many: CPUs, threads per core, memory and CPU
+             model; ends with `chaos seed=<n> scenarios=<n> failed=<n>
+             skipped=<n>`, and a failed boot prints the command that boots
+             its machine again
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
@@ -88,9 +97,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, idl --check, size, guarantees, power cuts,
-             attack map, lint, deny, unused, vet and host unit tests:
-             minutes, for every pull request
+  ci-fast    conflict markers, hidden characters, idl --check, size,
+             guarantees, power cuts, attack map, lint, deny, unused, vet
+             and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -143,7 +152,7 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report"));
+        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -158,6 +167,7 @@ fn execute(args: &[String]) -> Result {
         Some("test") => test(profile),
         Some("scenarios") => boot_scenarios(profile, options),
         Some("kasan") => boot_scenarios(Profile::Kasan, options),
+        Some("chaos") => chaos::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
@@ -210,7 +220,9 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
-    markers::check(&build::workspace())?;
+    let texts = tracked::texts(&build::workspace())?;
+    markers::check(&texts)?;
+    hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
@@ -249,7 +261,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 12] = [
+const VERIFIED: [&str; 13] = [
     "libs/bootinfo",
     "libs/hid",
     "libs/tpm",
@@ -262,6 +274,7 @@ const VERIFIED: [&str; 12] = [
     "libs/net",
     "libs/wire",
     "kernel",
+    "libs/sign",
 ];
 
 /// The crate that `verify <crate>` names, or `None` for every crate of

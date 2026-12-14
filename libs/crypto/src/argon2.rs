@@ -1,5 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::blake2b;
 
@@ -162,10 +163,11 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
     );
     let mut memory: Vec<Block> = vec![[0; WORDS]; blocks];
     for (index, first) in memory.iter_mut().take(2).enumerate() {
-        let mut bytes = [0; BLOCK];
-        long_hash(&mut bytes, &[&seed, &word(index), &0u32.to_le_bytes()]);
+        let mut bytes = Zeroizing::new([0; BLOCK]);
+        long_hash(&mut *bytes, &[&seed, &word(index), &0u32.to_le_bytes()]);
         *first = block(&bytes);
     }
+    seed.zeroize();
     for pass in 0..cost.passes as usize {
         for slice in 0..SLICES {
             let independent = pass == 0 && slice < 2;
@@ -213,10 +215,11 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
             }
         }
     }
-    let mut last = [0; BLOCK];
+    let mut last = Zeroizing::new([0; BLOCK]);
     for (chunk, word) in last.chunks_exact_mut(8).zip(memory[blocks - 1]) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
-    long_hash(out, &[&last]);
+    memory.zeroize();
+    long_hash(out, &[&*last]);
     true
 }

@@ -122,6 +122,9 @@ test = false
 doc = false
 bench = false
 
+[lints.rust]
+non_ascii_idents = "forbid"
+
 [[bin]]
 name = "tpm_responses"
 path = "fuzz_targets/tpm_responses.rs"

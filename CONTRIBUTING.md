@@ -66,8 +66,31 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   build on, so applications, desktops and vendor drivers belong in capsules
   outside it.
 
-Pull requests are squash-merged, so the title becomes the commit message.
-Say in the description if you used an LLM; it is expected here, not a problem.
+Pull requests are squash-merged: the title becomes the commit's title, and
+every commit message, sign-offs included, its body.
+
+## A person signs off every commit
+
+Using an LLM is expected here, not a problem. Say in the description which
+parts it wrote. But a person always answers for the code: you have read it,
+you understand it, and you may submit it under the project's licence.
+
+You state this with the [Developer Certificate of Origin](https://developercertificate.org/):
+every commit ends with a `Signed-off-by` line with your real name and the
+same address as the commit's author.
+
+```sh
+git commit -s                   # adds: Signed-off-by: Your Name <you@example.org>
+git rebase --signoff origin/main  # signs off commits you already made
+```
+
+A sign-off from a bot or a coding assistant's address does not count. A pull
+request from outside the project with a commit that is not signed off this
+way, merges included, is closed automatically (see below), so bring your
+branch up to date with `git rebase --signoff` rather than GitHub's "Update
+branch" button, whose merge commit carries no sign-off. In the project's own
+pull requests, `ci-fast` checks that at least one commit carries a person's
+sign-off; the project signs them off as its maintainer.
 
 ## How contributions are triaged
 
@@ -78,7 +101,8 @@ reads them in full.
   automatically, with a comment that says why, when its "What and why"
   section is missing or shorter than 40 characters, when it changes more than
   500 lines (`Cargo.lock` files and `supply-chain/` aside) or 50 files, or
-  when it changes `.github/`. Split it, or open an issue first. Drafts are
+  when it changes `.github/`, or when a commit is not signed off by its
+  author. Split it, or open an issue first. Drafts are
   checked once they are marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,
