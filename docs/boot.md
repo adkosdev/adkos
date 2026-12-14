@@ -477,7 +477,7 @@ this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, sinc
 installer refuses that mode on one that does, so a machine fits one mode
 at most. When the IOMMU misses nothing, `dma-refused` then names the
 devices that only test mode gave DMA, as the IOMMU cannot hold them
-apart (a group the hardware cannot split, or a legacy virtio device that
+apart (a group the hardware cannot split, or a virtio device whose DMA
 bypasses it): `strict` keeps the machine safe by leaving them without
 DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
 mode for` lines, the first ones within 23 bytes, then a count of the rest;
@@ -1267,24 +1267,26 @@ claim it as a BAR.
   `capabilities`, `memory`, `reset`, `enable`, `firmware handoff`, `queues`
   and the like), so a boot log from real hardware tells why a device was
   left unused.
-- **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
-  four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
-  once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the
-  console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
-  A BAR below port `0x1000`, where the chipset's own ports live (PCI
-  configuration among them), past the last port, with a size that is not a
-  power of two, or over ports already claimed for another device, the power
-  management, timer and event blocks the FADT lists (in their extended form
-  when it is given, each rounded out to 128
-  ports, which also covers Intel's TCO watchdog) or the I/O BAR of a function
-  no driver takes is refused:
-  its I/O decoding stays off and the device gets no driver. The same holds
-  for the virtio network device. A device behind a bridge must also keep its
-  BARs inside the I/O, memory or prefetchable window of every bridge up to
-  bus 0, so a pluggable device cannot reach the chipset's ports or
-  registers; a device on bus 0 is part of the chipset and trusted to report
-  its BARs, and one on a bus no bridge leads to gets no driver.
-- **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
+- **Virtio devices.** A virtio disk (`1af4:1001` or `1af4:1042`, up to
+  four) or network card (`1af4:1000` or `1af4:1041`, the first one) is
+  driven only through the modern transport (Virtio 1.2, 4.1): the kernel
+  finds the vendor capability that locates its common configuration and
+  claims that capability's BAR as device registers (below), which the
+  common configuration must fit in. A legacy-only device, which lists no
+  such capability, gets no driver, and its BARs are reserved like those of
+  any function no driver takes. The kernel then reads the device's second
+  feature word: a device that does not offer `VIRTIO_F_ACCESS_PLATFORM`
+  (feature bit 33) is one whose DMA a hypervisor such as QEMU sends around
+  the IOMMU (see bus mastering below). The driver gets its registers, a
+  record of its own device's first 256 bytes of configuration space, from
+  which it reads where the notification area and the device's own
+  configuration lie (each in the same BAR and inside it), a DMA handle and
+  the console. A device behind a bridge must keep its BARs inside the
+  memory or prefetchable window of every bridge up to bus 0, so a pluggable
+  device cannot reach the chipset's registers; a device on bus 0 is part of
+  the chipset and trusted to report its BARs, and one on a bus no bridge
+  leads to gets no driver. No driver gets I/O ports of a device.
+- **Device registers.** A memory BAR (virtio, NVMe, AHCI, xHCI) is handed to a
   driver only if it starts on a page, ends below 2^52 (page table entries
   ignore the bits above, so a higher address would alias RAM), and its pages
   reach no region of the firmware's memory map (reserved regions included,
@@ -1302,7 +1304,8 @@ claim it as a BAR.
 - **Drivers.** Each device given a driver is logged as `adkos: driver
   <name> for <bus>:<device>.<function> process=<id> isolated=yes|no`, where
   `isolated` says whether the IOMMU gave it a domain of its own that holds
-  its DMA back (never for a virtio device, see below), and each
+  its DMA back (never for a virtio device whose DMA bypasses it, see
+  below), and each
   disk that test mode or a closed boot leaves off as `adkos: driver <name>
   for <address> off`.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
@@ -1313,22 +1316,24 @@ claim it as a BAR.
   table the kernel cannot read still counts as an IOMMU, and then no device
   falls back to an include-all unit; neither does any device once a unit's
   scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
-  explicitly scoped devices get DMA. A virtio device, which the base drives
-  only through the legacy transport, cannot ask for its DMA to go through
-  the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past the legacy transport's 32
-  feature bits), so a hypervisor such as QEMU lets it bypass the IOMMU and
-  no domain holds it back: the kernel gives it DMA only where a device the
-  IOMMU cannot isolate would get it, in test mode, or on a machine without
-  an IOMMU in an install or `no-iommu` boot
-  (`refuses_dma_to_legacy_virtio_behind_an_iommu`). Outside test mode, a
-  virtual machine with an IOMMU thus needs an emulated NVMe or AHCI disk
-  until the modern transport comes ([Known debt](debt.md#known-debt)).
+  explicitly scoped devices get DMA. A virtio device that does not offer
+  `VIRTIO_F_ACCESS_PLATFORM` has its DMA sent around the IOMMU by a
+  hypervisor such as QEMU, so no domain holds it back: the kernel never
+  counts it as isolated and gives it DMA only where a device the IOMMU
+  cannot isolate would get it, in test mode, or on a machine without an
+  IOMMU in an install or `no-iommu` boot
+  (`refuses_dma_to_virtio_that_bypasses_the_iommu`). One that offers it,
+  whose driver accepts it, is isolated like any other device
+  (`drives_modern_virtio_behind_an_iommu`).
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
   with the process.
-- **Driver.** `block` sets up one virtqueue and sends each request as one
-  descriptor chain, polling the used ring. It reads the first page, reports the
+- **Driver.** `block` accepts `VIRTIO_F_VERSION_1`, which the device must
+  offer, `VIRTIO_F_ACCESS_PLATFORM` where offered and `VIRTIO_BLK_F_FLUSH`,
+  and sets up one virtqueue of at most 256 entries, whatever larger size the
+  device offers, and sends each request as one descriptor chain, waiting on
+  its interrupt or polling the used ring. It reads the first page, reports the
   size, the start of sector 0, the disk's model and the last four characters
   of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
@@ -1370,14 +1375,16 @@ cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU
 `boots_without_acpi`, which check that the drivers start without DMA, and
 those of test mode and the install image that check a machine without one.
 Their scratch disk is an NVMe one unless a scenario picks another, and their
-ESP and network card are modern virtio devices, which no driver takes; a
-scenario that needs the network or a virtio disk picks legacy virtio ones,
-which get DMA only in test mode or without an IOMMU.
+ESP and network card are legacy-only virtio devices, which no driver takes;
+a scenario that needs the network or a virtio disk picks modern ones whose
+DMA goes through the IOMMU, or modern ones whose DMA bypasses it, which get
+DMA only in test mode or without an IOMMU.
 Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
 the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
 such a machine gives no driver DMA.
 
-Not done yet: devices that are not legacy virtio.
+Not done yet: virtio-mmio (`aarch64`), virtio-iommu and more than one queue
+per direction (roadmap item 16).
 
 ## USB (xHCI)
 
@@ -2120,13 +2127,14 @@ is not restarted, so its accounts stay closed until a reboot.
 
 ## Network
 
-For the first legacy virtio network device (`1af4:1000`) the kernel claims
-its I/O BAR and starts a `net` process with the ports, a DMA handle and the
-console; behind an IOMMU it gets DMA only in test mode (see [bus
-mastering](#drivers-in-user-space)), where `uses_the_network_in_test_mode`
-runs the network checks below. `net` reads the MAC address from the device, posts 16 receive
-buffers of 2 KiB and sends one frame at a time; both queues are polled. The
-virtqueue code (`adkos_user::virtio`) is shared with `block`.
+For the first virtio network device the kernel starts a `net` process with
+its registers, its configuration space record, a DMA handle and the console,
+as for a [virtio disk](#drivers-in-user-space); `uses_the_network_in_test_mode`
+runs the network checks below through one isolated by the IOMMU. `net`
+reads the MAC address from the device, posts 16 receive buffers of 2 KiB
+and sends one frame at a time, each with the 12-byte `virtio_net_hdr` of
+the modern transport; both queues are polled. The transport and virtqueue
+code (`adkos_user::virtio`) is shared with `block`.
 
 `libs/net` is our own stack, tested on the host. It checks every length and
 checksum before it trusts a byte, and drops IPv4 fragments.
