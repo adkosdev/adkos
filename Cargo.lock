@@ -55,6 +55,7 @@ dependencies = [
  "libcrux-p256",
  "libcrux-secrets",
  "libcrux-sha2",
+ "subtle",
 ]
 
 [[package]]
