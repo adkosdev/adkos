@@ -3,6 +3,9 @@
 
 use libcrux_sha3::portable::incremental::{Shake256Xof, Xof};
 
+#[cfg(kani)]
+mod proofs;
+
 const N: usize = 24;
 const FULL_HEIGHT: usize = 63;
 const LAYERS: usize = 7;
@@ -235,8 +238,7 @@ impl Keys<'_> {
             address.set_tree(tree);
             self.xmss_sign(&message, leaf, &mut address, part);
             message = self.xmss_root_from(part, &message, leaf, &mut address);
-            leaf = (tree % (1 << TREE_HEIGHT)) as u32;
-            tree >>= TREE_HEIGHT;
+            (tree, leaf) = layer_above(tree);
         }
     }
 
@@ -252,8 +254,7 @@ impl Keys<'_> {
             address.set_layer(layer as u32);
             address.set_tree(tree);
             message = self.xmss_root_from(part, &message, leaf, &mut address);
-            leaf = (tree % (1 << TREE_HEIGHT)) as u32;
-            tree >>= TREE_HEIGHT;
+            (tree, leaf) = layer_above(tree);
         }
         message
     }
@@ -314,20 +315,21 @@ fn to_node(bytes: &[u8]) -> Node {
     node
 }
 
-fn nibbles(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    bytes
-        .iter()
-        .flat_map(|&byte| [usize::from(byte >> 4), usize::from(byte & 15)])
-}
-
-/// The steps each Winternitz chain walks for `message`, checksum included.
+/// The steps each Winternitz chain walks for `message`: its nibbles, high
+/// one first, then those of its checksum.
 fn chain_lengths(message: &Node) -> [usize; CHAINS] {
-    let checksum: usize = nibbles(message).map(|digit| W - 1 - digit).sum();
-    let checksum = ((checksum << 4) as u16).to_be_bytes();
     let mut lengths = [0; CHAINS];
-    let digits = nibbles(message).chain(nibbles(&checksum).take(CHECKSUM_CHAINS));
-    for (length, digit) in lengths.iter_mut().zip(digits) {
-        *length = digit;
+    for (at, &byte) in message.iter().enumerate() {
+        lengths[2 * at] = usize::from(byte >> 4);
+        lengths[2 * at + 1] = usize::from(byte & 15);
+    }
+    let checksum: usize = lengths[..MESSAGE_CHAINS]
+        .iter()
+        .map(|digit| W - 1 - digit)
+        .sum();
+    let checksum = (checksum << 4) as u16;
+    for (at, length) in lengths[MESSAGE_CHAINS..].iter_mut().enumerate() {
+        *length = usize::from((checksum >> (12 - 4 * at)) & 15);
     }
     lengths
 }
@@ -365,10 +367,21 @@ fn big_endian(bytes: &[u8]) -> u64 {
 fn locate(random: &[u8], public: &[u8; PUBLIC_KEY], message: &[&[u8]]) -> ([u8; DIGEST], u64, u32) {
     let mut digest = [0; DIGEST];
     shake_groups(&[&[random, public], message], &mut digest);
+    let (tree, leaf) = tree_and_leaf(&digest);
+    (digest, tree, leaf)
+}
+
+/// The hypertree's tree and the leaf in it that the end of `digest` names.
+fn tree_and_leaf(digest: &[u8; DIGEST]) -> (u64, u32) {
     let (tree, leaf) = digest[FORS_DIGEST..].split_at(TREE_INDEX_BYTES);
     let tree = big_endian(tree) & ((1 << (FULL_HEIGHT - TREE_HEIGHT)) - 1);
     let leaf = (big_endian(leaf) & ((1 << TREE_HEIGHT) - 1)) as u32;
-    (digest, tree, leaf)
+    (tree, leaf)
+}
+
+/// The tree and leaf one layer up from `tree`.
+fn layer_above(tree: u64) -> (u64, u32) {
+    (tree >> TREE_HEIGHT, (tree % (1 << TREE_HEIGHT)) as u32)
 }
 
 fn prefix(context: &[u8]) -> [u8; 2] {
