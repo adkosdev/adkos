@@ -116,6 +116,16 @@ stored version. The kernel and initrd must then be signed by a boot key in
 the list that is not revoked. The verified list goes to the kernel in the boot
 information, and programs must be signed by one of its program keys.
 
+The loader's checks, the signature and version of the key list and the
+signature and release floor of the image, are hardened against a glitch, a
+voltage or clock fault that skips a branch or flips a bit
+(`adkos_keys::Verdict`): once a check has answered, the answer becomes a
+64-bit value built by two branches and compared twice, and a tally of the
+verdicts is checked again before the loader reports the image verified, so
+a check skipped whole stops the boot with `release signature is invalid`.
+A fault before the answer, inside a verification or on the boolean it
+gives, is not covered (see [debt](debt.md)).
+
 `\adkos\release` is the release record: the version of the base and its
 security floor, two little-endian `u64`, signed with the images. The loader
 refuses a record whose floor is above its version, and a version below the
@@ -2184,7 +2194,12 @@ connection is named by its slot and a generation number, so a stale name never
 reaches a newer connection. Nothing is pushed to the client: it asks, and an
 empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
-once something happens or the patience runs out.
+once something happens or the patience runs out. `net` serves at most 16
+programs at once besides the shell and `echo`: past them, `open` is refused at
+once, and a program whose lane `net` cannot map (memory too small for the
+rings, or `net`'s own budget or mappings spent) has its channel closed, so a
+call on it fails with `closed` instead of waiting. A program that ends gives
+its slot and its lane's mapping back.
 
 The `echo` program, started only with the `echo` boot option, is a test
 client: it listens on TCP and UDP port 7 and sends every byte back. A normal
