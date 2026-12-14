@@ -104,8 +104,10 @@ list that already exists.
   `/rustc/<commit>`, and the loader is linked with no time stamp and no debug
   file. It refuses a checkout with changes and a Cargo configuration from
   outside the checkout. Two checkouts of one commit at different paths
-  build the same bytes. Comparing two builds in CI, checking the toolchain's
-  commit and signing outside CI are not done yet; see the Supply chain row
+  build the same bytes. `cargo xtask reproduce`, run every
+  night, builds it here and in a second checkout at another path and fails
+  unless the bytes match. Comparing with a second machine, checking the
+  toolchain's commit and signing outside CI are not done yet; see the Supply chain row
   of [Known debt](debt.md#known-debt).)
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
