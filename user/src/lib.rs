@@ -12,6 +12,7 @@ pub mod file;
 pub mod input;
 pub mod install;
 pub mod lane;
+pub mod measure;
 pub mod nvme;
 pub mod protocol;
 pub mod report;
@@ -28,8 +29,8 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
     pressure, process, queue, rights,
 };
-use adkos_proto::process::Event as ProcessEvent;
-pub use adkos_proto::volume;
+use adkos_protocols::process::Event as ProcessEvent;
+pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 use arch::enter;
 pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
@@ -296,7 +297,7 @@ pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
 
 fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
     let (header, body) = adkos_wire::Header::decode(bytes).map_err(|_| Error::BadAddress)?;
-    ProcessEvent::decode(&header, body, &[], adkos_proto::process::SINCE)
+    ProcessEvent::decode(&header, body, &[], adkos_protocols::process::SINCE)
         .map_err(|_| Error::BadAddress)
 }
 
@@ -305,9 +306,9 @@ fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<
         let (len, received) = wait(handle, buffer)?;
         let message = buffer.get(..len).ok_or(Error::BadAddress)?;
         let arguments = adkos_wire::Header::decode(message).is_ok_and(|(header, _)| {
-            header.protocol == adkos_proto::process::PROTOCOL
+            header.protocol == adkos_protocols::process::PROTOCOL
                 && header.kind == adkos_wire::Kind::Event
-                && header.method == adkos_proto::process::ARGUMENTS
+                && header.method == adkos_protocols::process::ARGUMENTS
         });
         if !arguments {
             return Ok((len, received));
@@ -492,10 +493,17 @@ impl Dma {
     }
 }
 
+/// Shared memory mapped into this process, unmapped when dropped.
 #[derive(Debug)]
 pub struct Shared {
     base: *const core::sync::atomic::AtomicU32,
     words: usize,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let _ = checked(call::UNMAP, [self.base.addr() as u64, 0, 0, 0]);
+    }
 }
 
 impl Shared {
@@ -567,7 +575,7 @@ impl Shared {
 
     #[must_use]
     pub fn words(&self) -> &[core::sync::atomic::AtomicU32] {
-        // SAFETY: the kernel mapped `words` aligned words at `base` until the process ends, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
+        // SAFETY: the kernel mapped `words` aligned words at `base` until this value is dropped, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
 }

@@ -2,7 +2,10 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, open, seal, sha256};
+use super::{
+    Aes128, Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256, hmac_sha384,
+    open, same_bytes, seal, sha256,
+};
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -21,6 +24,15 @@ fn aes_256_matches_openssl_and_decrypts() {
     let block = cipher.encrypt(&counting());
     assert_eq!(block.to_vec(), hex("5a6e045708fb7196f02e553d02c3a692"));
     assert_eq!(cipher.decrypt(&block), counting());
+}
+
+/// FIPS-197, appendix C.1.
+#[test]
+fn aes_128_matches_fips_197() {
+    let key: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+    let plain: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+    let block = Aes128::new(&key).encrypt(&plain);
+    assert_eq!(block.to_vec(), hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
 }
 
 #[test]
@@ -151,4 +163,54 @@ fn sha256_gives_the_same_hash_however_the_input_is_split() {
         resumed.update(&data[split..]);
         assert_eq!(resumed.finish(), whole);
     }
+}
+
+#[test]
+fn same_bytes_needs_the_same_length_and_content() {
+    assert!(same_bytes(b"tag", b"tag"));
+    assert!(!same_bytes(b"tag", b"tah"));
+    assert!(!same_bytes(b"tag", b"tags"));
+    assert!(!same_bytes(b"", b"t"));
+}
+
+/// RFC 4231, test cases 1 and 6 (a key longer than the block).
+#[test]
+fn hmac_matches_rfc_4231() {
+    let key = [0x0b; 20];
+    assert_eq!(
+        hmac(&key, &[b"Hi ", b"There"]).to_vec(),
+        hex(
+            "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+        )
+    );
+    assert_eq!(
+        hmac_sha384(&key, &[b"Hi There"]).to_vec(),
+        hex(
+            "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"
+        )
+    );
+    assert_eq!(
+        hmac_sha256(&key, &[b"Hi There"]).to_vec(),
+        hex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    );
+    let long = [0xaa; 131];
+    let message: &[u8] = b"Test Using Larger Than Block-Size Key - Hash Key First";
+    assert_eq!(
+        hmac(&long, &[message]).to_vec(),
+        hex(
+            "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
+        )
+    );
+}
+
+/// The same key as before the switch to `libcrux-hmac`, so no sealed blob
+/// or volume changes.
+#[test]
+fn derive_keeps_its_output() {
+    assert_eq!(
+        derive(b"secret", b"salt", b"adkos-test").to_vec(),
+        hex(
+            "8ba2757c3221ab56163f7b03bea78b0b86796dd13fa3c3361ad9ef456aa648a68b52ae1faf1072af74aade4c830c837bc9251aa5f5c65e40415abb6811062260"
+        )
+    );
 }

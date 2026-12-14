@@ -235,7 +235,7 @@ fn entry_problems(
 }
 
 /// Why `test` does not name a test of the repository, if it does not.
-fn test_problem(workspace: &Path, test: &str) -> Option<String> {
+pub fn test_problem(workspace: &Path, test: &str) -> Option<String> {
     let found = if let Some(name) = test.strip_prefix("scenario ") {
         scenarios::names().any(|scenario| scenario == name)
     } else if let Some(name) = test.strip_prefix("fuzz ") {

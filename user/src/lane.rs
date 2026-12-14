@@ -2,8 +2,8 @@
 //! carry whole messages of the channel's protocol, with `kick` on the
 //! channel as the doorbell.
 
-pub use adkos_proto::lane::{KICK, OPEN, PROTOCOL};
-use adkos_proto::lane::{KickRequest, OpenRequest, Request, SINCE};
+pub use adkos_protocols::lane::{KICK, OPEN, PROTOCOL};
+use adkos_protocols::lane::{KickRequest, OpenRequest, Request, SINCE};
 use adkos_wire::{Handle, Header, MAX_MESSAGE};
 
 use super::{Error, Ring, Shared, close, protocol, wait};
@@ -63,9 +63,12 @@ impl Lane {
         Ok(lane)
     }
 
+    /// Maps the lane memory a peer sent and closes its handle.
     pub fn accept(memory: u64) -> Result<Self, Error> {
+        let shared = Shared::map(memory);
+        let _ = close(memory);
         let lane = Self {
-            shared: Shared::map(memory)?,
+            shared: shared?,
             server: true,
         };
         lane.rings().ok_or(Error::NoMemory)?;

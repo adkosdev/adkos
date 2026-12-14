@@ -45,6 +45,10 @@ const STRAY_WAIT: u64 = 200;
 /// The most DMA of the controller blocked before the proof that
 /// [`iommu_cleared`] reads away.
 const STALE_FAULTS: usize = 16;
+/// How many times the proof runs the stray fetch before it says `no`: a
+/// unit whose few fault records another device's fault fills drops the
+/// controller's, so one attempt alone can miss it.
+const STRAY_ATTEMPTS: usize = 3;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -180,6 +184,13 @@ const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
 const DESCRIPTORS: u16 = 256;
 const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
+/// clears the condition a stick reported, such as a unit attention.
+const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, SENSE as u8, 0];
+const SENSE: usize = 18;
+/// The conditions a stick may report once each before its first command
+/// runs: the unit attentions of a reset and of a new medium, and one more.
+const ATTENTIONS: usize = 3;
 const SECTOR: usize = 512;
 const LIMIT: u64 = 1000;
 const PAUSE: u64 = 10;
@@ -543,14 +554,33 @@ impl Controller {
     /// Test mode only: points the reset controller's command ring at
     /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
     /// the fetch: `yes` when it logged it at that address, `elsewhere` at
-    /// another, `no` without a fault, `untested` when the controller did
-    /// not reset or no IOMMU serves it, which leaves the command ring
-    /// unrung. [`Self::start`] resets the controller again after it.
+    /// another, `no` without a fault in [`STRAY_ATTEMPTS`] tries,
+    /// `untested` when the controller did not reset or no IOMMU serves it,
+    /// which leaves the command ring unrung. [`Self::start`] resets the
+    /// controller again after it.
     fn prove_blocked_dma(&mut self) {
-        if self.halt_and_reset().is_err() || !iommu_cleared() {
-            say(format_args!("xhci iommu blocked-dma=untested"));
-            return;
+        let mut blocked = None;
+        for _ in 0..STRAY_ATTEMPTS {
+            if self.halt_and_reset().is_err() || !iommu_cleared() {
+                say(format_args!("xhci iommu blocked-dma=untested"));
+                return;
+            }
+            blocked = self.fetch_stray();
+            if blocked.is_some() {
+                break;
+            }
         }
+        let outcome = match blocked {
+            Some(STRAY) => "yes",
+            Some(_) => "elsewhere",
+            None => "no",
+        };
+        say(format_args!("xhci iommu blocked-dma={outcome}"));
+    }
+
+    /// Rings a command ring at [`STRAY`] and returns the address of the
+    /// controller's DMA the IOMMU blocked within [`STRAY_WAIT`], if any.
+    fn fetch_stray(&mut self) -> Option<u64> {
         self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
         self.operational(COMMAND, RUN);
         self.doorbell(0, 0);
@@ -563,12 +593,7 @@ impl Controller {
             }
         };
         self.operational(COMMAND, 0);
-        let outcome = match blocked {
-            Some(STRAY) => "yes",
-            Some(_) => "elsewhere",
-            None => "no",
-        };
-        say(format_args!("xhci iommu blocked-dma={outcome}"));
+        blocked
     }
 
     /// Halts and resets the controller.
@@ -1158,7 +1183,7 @@ impl Controller {
             ],
         )?;
         let mut answer = [0; 8];
-        self.scsi(device, targets, &READ_CAPACITY, (&mut answer, true))?;
+        self.first_scsi(device, targets, &READ_CAPACITY, &mut answer)?;
         let (blocks, size) = capacity(&answer).ok_or(Error::NotFound)?;
         if size as usize != SECTOR {
             return Err(Error::NotFound);
@@ -1196,6 +1221,28 @@ impl Controller {
         let slot = entry.slot;
         self.doorbell(slot, target);
         self.expect(TRANSFER_EVENT, slot, target).map(drop)
+    }
+
+    /// Runs the first SCSI `command` after the stick is configured, which
+    /// reads `data`: a stick refuses it while it holds a condition, such as
+    /// the unit attention every reset leaves, until REQUEST SENSE clears it.
+    fn first_scsi(
+        &mut self,
+        device: usize,
+        targets: (u32, u32),
+        command: &[u8],
+        data: &mut [u8],
+    ) -> Result<(), Error> {
+        for _ in 0..ATTENTIONS {
+            match self.scsi(device, targets, command, (data, true)) {
+                Err(Error::AccessDenied) => {
+                    let mut sense = [0; SENSE];
+                    self.scsi(device, targets, &REQUEST_SENSE, (&mut sense, true))?;
+                }
+                done => return done,
+            }
+        }
+        self.scsi(device, targets, command, (data, true))
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when

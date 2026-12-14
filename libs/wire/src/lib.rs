@@ -9,7 +9,7 @@
 //! anything left over, and a value decoded and encoded again gives back the
 //! same bytes.
 //!
-//! The code that the IDL generator writes into `libs/proto` is built on
+//! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -23,7 +23,7 @@ pub const MAX_MESSAGE: usize = 4096;
 /// The largest body.
 pub const MAX_BODY: usize = MAX_MESSAGE - HEADER_SIZE;
 /// The most handles a message can carry.
-pub const MAX_HANDLES: usize = 64;
+pub const MAX_HANDLES: usize = 16;
 /// Method ordinals from here up are the control methods of every protocol.
 pub const CONTROL: u32 = 0xFFFF_0000;
 

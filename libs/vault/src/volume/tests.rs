@@ -208,6 +208,14 @@ fn eight_slots_and_a_network_slot_fit_the_header() {
     assert!(3 + 498 + slot_header + network_slot <= MAX_HEADER);
 }
 
+#[test]
+fn a_tpm_disk_with_its_records_and_a_network_slot_fits_the_header() {
+    let records = (4 + MAX_BOOT) + (4 + MAX_WRITER) + (4 + 1) + (4 + MAX_WRITER_KEY);
+    let slots = 2 * (4 + crate::RECORD) + 1200;
+    let slot_header = MAGIC.len() + 1 + slots + records + TAG;
+    assert!(3 + 498 + slot_header <= MAX_HEADER);
+}
+
 /// A volume with a PIN slot for `pin` and a recovery slot for `code`.
 fn volume(factor: Factor, pin: &[u8], code: &[u8; super::CODE]) -> Vec<u8> {
     let pin = slot(factor, pin, &TPM, &[1; WRAP_RANDOM], &KEY, CHEAP).unwrap();
@@ -302,7 +310,10 @@ fn the_release_writer_is_authentic_only_under_the_volume_key() {
     .unwrap();
     let boot = boot_slot(b"\x00\x0bdigest").unwrap();
     let writer = writer_slot(b"\x00\x0bwriter").unwrap();
-    let header = encode(&KEY, &[code.clone(), boot, writer]).unwrap();
+    let writer_key = writer_key_slot(b"blob").unwrap();
+    let header = encode(&KEY, &[code.clone(), boot, writer_key, writer]).unwrap();
+    assert_eq!(recorded_writer_key(&header), Some(&b"blob"[..]));
+    assert_eq!(authentic_writer_key(&header, &KEY), Some(&b"blob"[..]));
     assert_eq!(
         authentic_writer(&header, &KEY),
         Some(&b"\x00\x0bwriter"[..])
@@ -319,6 +330,8 @@ fn the_release_writer_is_authentic_only_under_the_volume_key() {
     let without = encode(&KEY, &[code]).unwrap();
     assert_eq!(authentic_writer(&without, &KEY), None);
     assert_eq!(writer_slot(&[0; MAX_WRITER + 1]), None);
+    assert_eq!(recorded_writer_key(&without), None);
+    assert_eq!(writer_key_slot(&[0; MAX_WRITER_KEY + 1]), None);
 }
 
 #[test]
