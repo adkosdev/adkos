@@ -6,7 +6,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 458 code lines
+//! Size: at most 460 code lines
 
 use core::ptr::with_exposed_provenance_mut;
 
@@ -447,15 +447,19 @@ pub fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> 
 
 /// The address of the next DMA of `pci` its unit blocked, if any. Faults
 /// of other devices read from the unit's shared log on the way are kept for
-/// them. [`Error::NotFound`] when no unit serves `pci`.
+/// them. [`Error::NotFound`] when no unit serves `pci`, or when a probe saw
+/// the units let a stray DMA through ([`distrust`]), so that no test-mode
+/// proof then sends a device to stray memory a unit would not block.
 pub fn blocked_dma(pci: &Pci) -> Result<Option<u64>, Error> {
     let State {
         units,
         lost,
         faults,
+        distrusted,
         ..
     } = &mut *IOMMU.lock();
-    let Remapper { engine, unit, .. } = owner(units, lost, source(pci)).ok_or(Error::NotFound)?;
+    let served = owner(units, lost, source(pci)).filter(|_| !*distrusted);
+    let Remapper { engine, unit, .. } = served.ok_or(Error::NotFound)?;
     Ok(faults.take(source(pci), || engine.fault(unit)))
 }
 
