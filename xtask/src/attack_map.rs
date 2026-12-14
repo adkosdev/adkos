@@ -140,6 +140,7 @@ const FILES: &[(&str, Answer)] = &[
     ("kernel/src/memory.rs", Attacked(&["kernel/src/memory.rs::large_runs_are_aligned_free_and_taken_whole"])),
     ("kernel/src/pci.rs", Attacked(&["fuzz pci_config", "kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space"])),
     ("kernel/src/process.rs", Attacked(&["mutants kernel/src/process.rs", "kernel/src/process/proofs.rs::check_grants_only_held_rights"])),
+    ("kernel/src/process/audit.rs", PROCESS),
     ("kernel/src/process/calls.rs", PROCESS),
     ("kernel/src/process/collect.rs", PROCESS),
     ("kernel/src/process/handles.rs", PROCESS),
