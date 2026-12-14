@@ -1,5 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
