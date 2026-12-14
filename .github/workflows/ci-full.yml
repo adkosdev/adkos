@@ -301,8 +301,8 @@ jobs:
           if-no-files-found: ignore
 
   # Three runners prove the crates of VERIFIED in xtask/src/main.rs, a unit
-  # test keeping the two in step. Each line took 9 to 10 minutes in the queue
-  # runs of December 2026, so no runner waits long on the others, and the run asks for few of the 20 runners a
+  # test keeping the two in step. The crates are grouped by their past run
+  # times so that no runner waits long on the others, and the run asks for few of the 20 runners a
   # free account has at once.
   kani:
     if: github.event_name != 'pull_request'
