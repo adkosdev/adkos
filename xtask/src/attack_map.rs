@@ -214,6 +214,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/report/src/display.rs", REPORT),
     ("libs/report/src/lib.rs", NoOutsideInput("formats the test-mode report; its parser runs only in `cargo xtask report`, on reports a developer chose")),
     ("libs/report/src/proofs.rs", REPORT),
+    ("libs/report/src/records.rs", REPORT),
     ("libs/report/src/spread.rs", REPORT),
     ("libs/report/src/timing.rs", REPORT),
     ("libs/report/src/tpm.rs", REPORT),
