@@ -1,6 +1,8 @@
 //! What the user runtime needs from the CPU: the system call instruction,
 //! a cycle counter for test mode's measurements, and the faults test
 //! programs raise on purpose.
+//!
+//! Attack: none, declares modules and re-exports, with no logic
 
 #[cfg(target_arch = "x86_64")]
 mod x86_64;

@@ -1,3 +1,5 @@
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
+
 use alloc::vec::Vec;
 
 use format::{FRAME, InterruptEntry, PageEntry, command, device};

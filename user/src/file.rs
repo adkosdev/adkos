@@ -1,4 +1,7 @@
 //! Calls to a file service over the `file` protocol, at its first level.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::file::*;
 use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};

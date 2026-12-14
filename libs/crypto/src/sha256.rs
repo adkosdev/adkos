@@ -1,5 +1,7 @@
 //! SHA-256 from `libcrux-sha2`: the streaming code generated from HACL\*,
 //! proved correct, memory safe and free of secret-dependent timing.
+//!
+//! Attack: pending AUD-1, replaced by audited libraries
 
 use core::fmt;
 

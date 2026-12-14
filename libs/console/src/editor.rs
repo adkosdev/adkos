@@ -7,6 +7,9 @@
 //! delete (`ESC [ 3 ~`); `ESC O` starts the same sequences. Other keys and
 //! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. The echo uses
 //! only the sequences that [`Grid`](crate::Grid) reads.
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 
 use zeroize::Zeroize;
 

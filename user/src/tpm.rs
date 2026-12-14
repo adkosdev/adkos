@@ -1,6 +1,9 @@
 //! The transport to a TPM through the registers the kernel grants: the TIS
 //! FIFO interface, or a CRB with or without locality registers. It sends a
 //! command and returns the answer; what the commands are is up to its user.
+//!
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
 
 use alloc::vec::Vec;
 

@@ -1,6 +1,8 @@
 //! The key list version and security floor that `users` keeps in the TPM's
 //! release index, which the loader reads, enforces and measures (see
 //! [TPM hardening](../../docs/tpm.md#rollback)).
+//!
+//! Attack: pending COB-4, fuzz the boot handoff and the release index
 
 use adkos_bootinfo::Release;
 

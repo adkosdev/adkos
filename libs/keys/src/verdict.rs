@@ -1,3 +1,5 @@
+//! Attack: `mutants libs/keys/src/verdict.rs`
+
 //! Checks hardened against a glitch: a voltage or clock fault that skips
 //! a branch or flips a bit. Once a check has answered, its answer becomes a
 //! value with many bits set, built by two branches and compared twice,
