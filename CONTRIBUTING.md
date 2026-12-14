@@ -36,8 +36,12 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   and no needless tricks. Comments only for documentation (`///`, `//!`) and
   `// SAFETY:`.
 - `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
-- Tests for every change. A new parser of untrusted input brings its fuzz
-  target in `fuzz/fuzz_targets/` and some seeds in `fuzz/seeds/<target>/`;
+- Tests for every change. All new code that reads outside input or writes to
+  disk lands with an automatic attack, named in its row of
+  `xtask/src/attack_map.rs`: the fuzz target and the power-cut test are
+  written with the first line of the piece, not after it. A new parser of
+  untrusted input brings its fuzz target in `fuzz/fuzz_targets/` and some
+  seeds in `fuzz/seeds/<target>/`;
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.
 - No new fixed limit, shortcut or temporary code without an entry in
@@ -47,6 +51,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   protect anything alone, keys are 256 bits and new hashes at least 384.
 - A new external crate or version needs an audit (`cargo vet certify`); host
   tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
+  The audits imported from other organizations are kept, without their
+  authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
+  needs no network; `cargo xtask vet --update` fetches them again, which a
+  pull request that adds or bumps a crate runs to see new audits and revocations.
   A crate compiled into an image must meet the rules of
   [audited code](docs/dependencies.md), and is preferred to writing the same
   work by hand.
@@ -57,8 +65,31 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   build on, so applications, desktops and vendor drivers belong in capsules
   outside it.
 
-Pull requests are squash-merged, so the title becomes the commit message.
-Say in the description if you used an LLM; it is expected here, not a problem.
+Pull requests are squash-merged: the title becomes the commit's title, and
+every commit message, sign-offs included, its body.
+
+## A person signs off every commit
+
+Using an LLM is expected here, not a problem. Say in the description which
+parts it wrote. But a person always answers for the code: you have read it,
+you understand it, and you may submit it under the project's licence.
+
+You state this with the [Developer Certificate of Origin](https://developercertificate.org/):
+every commit ends with a `Signed-off-by` line with your real name and the
+same address as the commit's author.
+
+```sh
+git commit -s                   # adds: Signed-off-by: Your Name <you@example.org>
+git rebase --signoff origin/main  # signs off commits you already made
+```
+
+A sign-off from a bot or a coding assistant's address does not count. A pull
+request from outside the project with a commit that is not signed off this
+way, merges included, is closed automatically (see below), so bring your
+branch up to date with `git rebase --signoff` rather than GitHub's "Update
+branch" button, whose merge commit carries no sign-off. In the project's own
+pull requests, `ci-fast` checks that at least one commit carries a person's
+sign-off; the project signs them off as its maintainer.
 
 ## How contributions are triaged
 
@@ -69,7 +100,8 @@ reads them in full.
   automatically, with a comment that says why, when its "What and why"
   section is missing or shorter than 40 characters, when it changes more than
   500 lines (`Cargo.lock` files and `supply-chain/` aside) or 50 files, or
-  when it changes `.github/`. Split it, or open an issue first. Drafts are
+  when it changes `.github/`, or when a commit is not signed off by its
+  author. Split it, or open an issue first. Drafts are
   checked once they are marked ready.
 - Pull requests and issues are then reviewed every few hours. Those that add
   nothing to the code or the design, such as cosmetic churn, untested changes,

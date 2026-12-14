@@ -1,0 +1,1 @@
+ls proc | sort cpu desc | first 5

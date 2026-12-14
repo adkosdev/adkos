@@ -294,6 +294,10 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
         request(Account::Password, "ana", "", "")
     );
     assert_eq!(
+        account("do /user/ana new-recovery"),
+        request(Account::RenewRecovery, "ana", "", "")
+    );
+    assert_eq!(
         account("do /user/ana recover 12ab-34cd new"),
         Some(Err(Error::BadArguments))
     );

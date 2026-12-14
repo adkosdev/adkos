@@ -41,6 +41,35 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Sources archive
+
+Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
+has named in any commit of `main` is kept outside git, so that any commit of
+`main` still builds if crates.io withdraws a version. On each change of a
+lock file in `main`, the `sources` workflow downloads the original `.crate`
+of each package not yet kept, checks it against the SHA-256 in the lock file,
+and uploads it to the release `sources-<year>` (then `sources-<year>-2` and
+so on, past GitHub's 1000 assets a release). The lock file's checksum vouches
+for every byte, so the archive needs no signature of its own.
+
+To build without crates.io, `.github/scripts/restore-sources.sh <directory>`
+downloads from those releases every package the checkout's lock files name,
+checks each against its lock file's SHA-256, and unpacks it. Then point Cargo
+at that directory and pass `--offline` (or set `net.offline = true`):
+
+```toml
+# $CARGO_HOME/config.toml
+[source.crates-io]
+replace-with = "archive"
+
+[source.archive]
+directory = "/path/to/that/directory"
+```
+
+The KASAN build and Miri also compile the standard library with
+`-Zbuild-std`, whose own crates.io dependencies (from the toolchain's
+`library/Cargo.lock`) the archive does not keep yet.
+
 ## Inventory
 
 Every part that does cryptography or parses untrusted input, and the other
@@ -52,11 +81,15 @@ that guards the most, or faces the most hostile input, first.
 
 | Part | Faces | Replacement | Assurance |
 |------|-------|-------------|-----------|
-| ML-DSA-65 and SHAKE (`libs/sign`), switched | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)); adds 28 `unsafe` sites (`libcrux-secrets` 22, `libcrux-traits` 4, `libcrux-platform` 2 for CPUID), and verification takes about 68 KiB of stack, so kernel threads have 96 KiB |
+| ML-DSA-65 and SHAKE (`libs/sign`), switched | images and key lists at boot | `libcrux-ml-dsa`, `libcrux-sha3` | arithmetic, NTT and encoding proved with hax and F\* ([libcrux](https://lib.rs/crates/libcrux-ml-dsa)); adds `unsafe` in `libcrux-secrets`, `libcrux-traits` and `libcrux-platform`; built for x86-64 that is the CPUID and `xgetbv` calls of `libcrux-platform` (`xgetbv` only once CPUID reports OSXSAVE), the 4 sites of `libcrux-traits` and 2 of `libcrux-secrets` (the volatile write that wipes secrets on drop, and a zeroed constant), the rest being for aarch64, behind a feature we leave off, or in tests, and verification takes about 68 KiB of stack, so kernel threads have 96 KiB |
 | Ed25519 (`libs/sign`), switched | images and key lists at boot | `ed25519-dalek` 2.2, `curve25519-dalek` 4.1 | an earlier version [audited by Quarkslab](https://blog.quarkslab.com/security-audit-of-dalek-libraries.html), and the 4.1.0 to 4.1.3 changes reviewed by Zcash; widely used; built on its portable `serial` backend, which xtask checks, with strict verification; adds about 5 `unsafe` sites, and `sha2` for its own SHA-512, beside the one of the SHA row |
 | ChaCha20 (kernel random pool), switched | every key drawn | `chacha20` 0.10.2, its generator (`rng` feature) without `cipher` | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's ChaCha20-Poly1305; 0.10.0 audited by ISRG and the changes to 0.10.2 by Mozilla, both `safe-to-deploy` and imported by `cargo vet`, as are `rand_core` 0.10.1 and `cpufeatures` 0.3.1; built on its portable backend through `--cfg chacha20_backend="soft"`, which the kernel refuses to build without, so it adds no `unsafe` site (its `unsafe` is all in the SSE2 and AVX2 backends); the `cipher` feature would bring `cipher`, `inout`, `block-buffer` and `hybrid-array`, which have no such audit |
-| SHA-256, SHA-384, SHA-512 (`libs/crypto`, `libs/sign`), switched | measured boot, TPM, tags | `libcrux-sha2` 0.0.10, `libcrux-hacl-rs` 0.0.7 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our modules call the generated streaming functions rather than the hand-written wrappers around them; portable code only, as these crates have no vector backend; adds no `unsafe` (the `unsafe` of `memzero0` in `libcrux-hacl-rs` is commented out, so it wipes nothing); `sha2` stays inside `ed25519-dalek` only, so the images hold two SHA-512s, as a proof outranks wide use |
-| BLAKE2b (`libs/crypto`), switched | sealed `adkfs` tags, Argon2id | `libcrux-blake2` 0.0.10, on the same `libcrux-hacl-rs` 0.0.7 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; the crate keeps the generated code private, so our module goes through its thin wrapper, whose errors (a digest length outside 1 to 64, an output shorter than the digest, a piece of 4 GiB or more, 2^64 bytes in all) our calls cannot reach, and stops rather than return a wrong tag if one ever came; portable code only, with no vector backend and no build script; adds no `unsafe` site; `blake2` has neither a proof nor an audit |
+| SHA-256, SHA-384, SHA-512 (`libs/crypto`, `libs/sign`), switched | measured boot, TPM, tags | `libcrux-sha2` 0.0.11, `libcrux-hacl-rs` 0.0.8 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our modules call the generated streaming functions rather than the hand-written wrappers around them; portable code only, as these crates have no vector backend; adds no `unsafe` of its own, and wipes the hash state on drop through `libcrux-secrets` (counted with ML-DSA above); `sha2` stays inside `ed25519-dalek` only, so the images hold two SHA-512s, as a proof outranks wide use |
+| BLAKE2b (`libs/crypto`), switched | sealed `adkfs` tags, Argon2id | `libcrux-blake2` 0.0.11, on the same `libcrux-hacl-rs` 0.0.8 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; the crate keeps the generated code private, so our module goes through its thin wrapper, whose errors (a digest length outside 1 to 64, an output shorter than the digest, a piece of 4 GiB or more, 2^64 bytes in all) our calls cannot reach, and stops rather than return a wrong tag if one ever came; portable code only, with no vector backend and no build script; adds no `unsafe` site; `blake2` has neither a proof nor an audit |
+| HMAC-SHA256, -384 and -512 (`libs/crypto`, and through it `libs/tpm`), switched | disk and volume keys, the volume and staging headers, TPM sessions | `libcrux-hmac` 0.0.11, its single-call functions over the generated code | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our module joins the parts, calls the generated one-shot HMAC, not the crate's hand-written streaming wrapper, and wipes the joined copy with `libcrux-secrets`; no `unsafe` of its own; the TPM's own HMAC is gone |
+| P-256 ECDH (`libs/crypto`, for the TPM's salted sessions), switched | the TPM's public key, read from its bus | `libcrux-p256` 0.0.11, through its ECDH interface | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; it refuses secrets outside `1..n` and points off the curve or with a coordinate not below the prime, as RFC 5903 and our tests check; no `unsafe` of its own. RustCrypto's `p256` was set aside: its audit covers neither ECDH nor the 64-bit code |
+| Constant-time comparison of tags and TPM proofs (`libs/crypto`, `libs/tpm`, `libs/fs`), switched | the sealed blob, volume header, staging header and `adkfs` tags, and the TPM's HMAC proofs | `subtle` 2.6.1, `ConstantTimeEq`, without default features | audited `safe-to-deploy` through `cargo vet`'s imports, and already in the image through `curve25519-dalek`; 2 `unsafe` sites of its own; replaces our two hand-written comparisons, and the plain `==` on `adkfs` tags, with one |
+| Wiping secrets from memory (`kernel`, `libs/console`, `libs/crypto`, `libs/vault`, `user`), new | queued messages, typed lines, message buffers, Argon2id's work area and the keys it gives | `zeroize` 1.9.1, default features off, `alloc` on | the RustCrypto crate that most Rust cryptography uses to wipe secrets; 1.8.1 audited by Mozilla and the changes to 1.9.1 by Bytecode Alliance and Mozilla, all `safe-to-deploy` and imported by `cargo vet`; its writes are volatile, so the compiler cannot drop them as dead stores; adds about 15 `unsafe` sites, volatile writes and the pointer and view casts they need; it writes a byte at a time, so a wipe costs about a cycle per byte (a full 4 KiB message about 4,000 cycles, small messages almost nothing); 1.9.2 replaces them with a new bulk fill that no imported audit covers yet, so it waits for one |
 
 ### Kept as ours
 
@@ -64,9 +97,8 @@ that guards the most, or faces the most hostile input, first.
 |------|-----|
 | SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by one NIST vector and our tests; the NIST ACVP vectors are not in the tests yet |
 | Argon2id (`libs/crypto`) | RustCrypto's `argon2` has no public audit, and `cargo vet` imports no `safe-to-deploy` audit of it (only a review of the changes in `password-hash`, which it builds on); ours hashes with the proved `libcrux-blake2` and is checked against the reference implementation's outputs in our tests; it switches if an audit appears |
-| XTS mode, HMAC, sealing construction, key derivation (`libs/crypto`, `libs/tpm`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
+| XTS mode, sealing construction, HKDF and the TPM's KDFa and KDFe (`libs/crypto`, `libs/tpm`) | a few lines each over the primitives above, HMAC included; XTS is checked against OpenSSL, HMAC against RFC 4231 |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | `smoltcp` is widely used and fuzzed, but has no public audit and no `safe-to-deploy` audit imported by `cargo vet`, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection); it switches once an audit or an imported `safe-to-deploy` audit covers the version used and the numbers are keyed per connection |
-| P-256 ECDH (`libs/crypto`) | `p256` was [audited by zkSecurity](https://reports.zksecurity.xyz/reports/near-p256/) at 0.14.0-pre.2 for its 32-bit field arithmetic and ECDSA verification, not for ECDH or the 64-bit code we build, and no `safe-to-deploy` audit is imported by `cargo vet`; it switches once an audit of either kind covers the version used |
 | ELF (`libs/elf`) | `object` is widely used, but `cargo vet` imports only reviews of changes between its versions, never of a whole version, and the same holds for `memchr`, which it pulls in; it also needs `alloc`, which the loader does not have |
 | AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
 | VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
