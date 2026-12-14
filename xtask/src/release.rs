@@ -48,8 +48,10 @@ fn sums(payload: &Path, files: &[&str]) -> Result<String> {
     let mut sums = String::new();
     for file in files {
         let digest = adkos_sign::sha512(&std::fs::read(payload.join(file))?);
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        writeln!(sums, "{hex}  {file}")?;
+        for byte in digest {
+            write!(sums, "{byte:02x}")?;
+        }
+        writeln!(sums, "  {file}")?;
     }
     Ok(sums)
 }
