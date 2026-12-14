@@ -2,10 +2,9 @@
 //! value into `true` (`is_none_or`, `map_or(true, ..)`, `unwrap_or(true)`,
 //! `None => true`, `Err(_) => true`, or a `let Some(..)` or `let Ok(..)`
 //! whose `else` returns `true`) is where "no data" can quietly become
-//! "trusted" or "fine". Each such
-//! site is listed below with why `true` is right there; a new one fails
-//! until it is listed, and an entry whose site is gone fails too, so the
-//! list only ever matches the code.
+//! "trusted" or "fine". Each such site is listed below with why `true` is
+//! right there; a new one fails until it is listed, and an entry whose site
+//! is gone fails too, so the list only ever matches the code.
 
 use std::fs;
 use std::path::Path;
