@@ -3,11 +3,16 @@
 //! before it is signed, into `target/payload/`, with `payload.sha512` beside
 //! it in the format of `sha512sum`. The signature and the key list signed by
 //! the root are added later, where the keys are, and are not part of it.
+//!
+//! `cargo xtask reproduce` builds the payload twice, here and in a second
+//! checkout of `HEAD` at another path, and fails unless both give the same
+//! bytes. The nightly runs it.
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use crate::{Result, build};
+use crate::{Result, build, run as run_command};
 
 const SUMS: &str = "payload.sha512";
 
@@ -23,6 +28,58 @@ pub fn run(options: &[String]) -> Result {
     std::fs::write(sums_file, &sums)?;
     print!("{sums}");
     Ok(())
+}
+
+pub fn reproduce() -> Result {
+    let key = build::public_key_path();
+    let key_option = key.to_str().ok_or("the key path is not UTF-8")?;
+    run(&["--root-public".into(), key_option.into()])?;
+    let first = std::fs::read_to_string(build::target_directory().join(SUMS))?;
+    let base = std::env::temp_dir().join(format!("adkos-reproduce-{}", std::process::id()));
+    let checkout = base.join("second checkout").join("adkos");
+    let workspace = build::workspace();
+    run_command(
+        Command::new("git")
+            .current_dir(&workspace)
+            .args(["worktree", "add", "--detach"])
+            .arg(&checkout)
+            .arg("HEAD"),
+    )?;
+    let second = build_in(&checkout, key_option);
+    let kept = build::target_directory().join("reproduce");
+    if second.as_ref().is_ok_and(|second| *second != first) {
+        if kept.exists() {
+            std::fs::remove_dir_all(&kept)?;
+        }
+        std::fs::rename(checkout.join("target/payload"), &kept)?;
+    }
+    run_command(
+        Command::new("git")
+            .current_dir(&workspace)
+            .args(["worktree", "remove", "--force"])
+            .arg(&checkout),
+    )?;
+    std::fs::remove_dir_all(&base)?;
+    let second = second?;
+    if second == first {
+        println!("reproduce: two checkouts built the same payload");
+        return Ok(());
+    }
+    Err(format!(
+        "two checkouts built different payloads:\nhere:\n{first}second checkout:\n{second}\
+         compare them with: diffoscope target/payload target/reproduce"
+    )
+    .into())
+}
+
+/// Builds the payload in the checkout at `checkout` and returns its sums.
+fn build_in(checkout: &Path, key: &str) -> Result<String> {
+    run_command(
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(checkout)
+            .args(["xtask", "release", "--root-public", key]),
+    )?;
+    Ok(std::fs::read_to_string(checkout.join("target").join(SUMS))?)
 }
 
 /// The root public key file `--root-public` names, checked for its length.
