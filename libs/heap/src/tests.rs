@@ -254,3 +254,15 @@ fn random_blocks_never_overlap_and_keep_their_contents() {
         check_runs(&heap);
     }
 }
+
+#[test]
+fn releasing_a_failed_allocation_changes_nothing() {
+    let mut heap = heap(1);
+    for size in [8, PAGE, 4 * PAGE] {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        // SAFETY: a null block is what a failed allocation returns, which `release` ignores.
+        unsafe { heap.release(core::ptr::null_mut(), layout) };
+    }
+    assert!(heap.runs.is_null());
+    assert!(heap.free.iter().all(|head| head.is_null()));
+}
