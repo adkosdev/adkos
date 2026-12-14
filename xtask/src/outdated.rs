@@ -24,7 +24,7 @@ const GRACE_DAYS: u64 = 30;
 const PAUSE: Duration = Duration::from_secs(1);
 const USER_AGENT: &str = "adkos-xtask (https://github.com/adkosdev/adkos)";
 /// A host tool, not a package of the system.
-const TOOLS: [&str; 1] = ["xtask"];
+const TOOLS: &[&str] = &["xtask"];
 
 /// A release of a crate: its version and the day it was published.
 #[derive(Debug, PartialEq, Eq)]

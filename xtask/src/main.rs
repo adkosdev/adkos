@@ -18,6 +18,7 @@ mod markers;
 mod outdated;
 mod power_cuts;
 mod qemu;
+mod registries;
 mod report;
 mod scenarios;
 mod size;
@@ -272,7 +273,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 13] = [
+const VERIFIED: &[&str] = &[
     "libs/bootinfo",
     "libs/hid",
     "libs/tpm",
@@ -312,11 +313,7 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
 /// Proves the crates named, or every crate of `VERIFIED` when none is. A
 /// crate that fails does not stop the others.
 fn verify(crates: &[&str]) -> Result {
-    let crates = if crates.is_empty() {
-        &VERIFIED[..]
-    } else {
-        crates
-    };
+    let crates = if crates.is_empty() { VERIFIED } else { crates };
     let failed: Vec<String> = crates
         .iter()
         .filter_map(|crate_path| prove(crate_path).err())
@@ -357,7 +354,7 @@ const PORTABLE_TARGET: &str = "aarch64-unknown-none";
 
 /// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
-const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+const NON_PORTABLE_PACKAGES: &[&str] = &["adkos-user", "xtask"];
 
 /// `--package` arguments for the kernel logic and the libraries.
 fn portable_packages() -> Vec<&'static str> {
@@ -370,7 +367,7 @@ fn portable_packages() -> Vec<&'static str> {
 
 /// The packages with features. Clippy reads them with every feature on and
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
-const FEATURED_PACKAGES: [&str; 4] = [
+const FEATURED_PACKAGES: &[&str] = &[
     "adkos-core",
     "adkos-kernel",
     "adkos-protocols",
@@ -407,7 +404,7 @@ fn lint() -> Result {
             .arg("clippy")
             .args(package_and_target)
             .args(["--", "-D", "warnings"]))?;
-        if FEATURED_PACKAGES.contains(&package) {
+        if FEATURED_PACKAGES.contains(package) {
             run(build::cargo()
                 .args(["clippy", "--all-features"])
                 .args(package_and_target)
@@ -581,7 +578,7 @@ const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const MIRI_PACKAGES: [&str; 25] = [
+const MIRI_PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -823,7 +820,7 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
 
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
-const PUBLIC_API: [(&str, &str); 2] = [
+const PUBLIC_API: &[(&str, &str)] = &[
     ("adkos-user", "user"),
     ("adkos-protocols", "libs/protocols"),
 ];
@@ -932,7 +929,7 @@ mod tests {
 
     /// Each `cfg` the workspace declares in `check-cfg`, and the pass that reads
     /// the code behind it. A new `cfg` needs a pass before it lands.
-    const CFG_PASSES: [(&str, &str); 3] = [
+    const CFG_PASSES: &[(&str, &str)] = &[
         (
             "kasan",
             "clippy of the kernel under `--cfg kasan` (`build::kasan_lint`)",
@@ -975,7 +972,7 @@ mod tests {
         }
         for (cfg, _) in CFG_PASSES {
             assert!(
-                names.contains(&cfg),
+                names.contains(cfg),
                 "CFG_PASSES names cfg({cfg}), which is not declared"
             );
         }
