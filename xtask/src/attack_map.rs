@@ -155,6 +155,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/acpi/src/io_apic.rs", Attacked(&["libs/acpi/src/io_apic.rs::no_reported_count_reaches_past_the_select_register"])),
     ("libs/acpi/src/lib.rs", Attacked(&["mutants libs/acpi/src/lib.rs", "libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun"])),
     ("libs/acpi/src/smbios.rs", FIRMWARE_TABLES),
+    ("libs/bytes/src/lib.rs", Attacked(&["libs/bytes/src/proofs.rs::every_read_fits_or_is_none", "libs/bytes/src/proofs.rs::every_range_fits_or_is_none"])),
     ("libs/bootinfo/src/lib.rs", Attacked(&["libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range"])),
     ("libs/console/src/editor.rs", SERVICE),
     ("libs/console/src/font.rs", NoOutsideInput("a built-in bitmap font")),
