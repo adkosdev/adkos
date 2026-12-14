@@ -45,21 +45,26 @@ footing can be replaced in one place.
 
 A build script or a procedural macro runs on the machine that builds, so a
 hostile one could download a payload or send out what it finds. In CI,
-downloading and running are two separate steps. `.github/scripts/fetch.sh`,
+downloading and running are separate steps. `.github/scripts/fetch.sh`,
 with the network, downloads every crate the lock files of the workspace,
 `fuzz/` and `loom/` name, each checked against its SHA-256 there, and
-cargo-deny's advisory database; it runs no crate's code. Then
-`.github/scripts/offline.sh` runs the step that compiles and tests, `cargo
-xtask ci-fast`, in a new network namespace of the runner's kernel that holds
-only the loopback interface, as the runner's own user and with
-`CARGO_NET_OFFLINE=true`; cargo-deny then reads the database it was given. A
-step of `ci-fast` checks that a connection made through `offline.sh` fails.
-To build the same way on a Linux machine, run `fetch.sh` once and then
-`offline.sh cargo xtask …`, or pass `--offline` to Cargo.
+cargo-deny's advisory database and crates.io index; it runs no crate's code.
+Then `.github/scripts/offline.sh` runs `cargo xtask ci-fast` in new network
+and mount namespaces of the runner's kernel: only the loopback interface, an
+empty `/run` that hides the local sockets that could still reach out
+(systemd-resolved's DNS, D-Bus, Docker), the runner's own user with no
+supplementary group and no way to gain privileges (so no `sudo`), only a
+short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
+cargo-deny reads the database it was given. A step of `ci-fast` checks that
+connections made through `offline.sh` fail.
 
-The public API check (`cargo xtask semver`) and the jobs of `ci-full` other
-than its checks still run with the network; see the Supply chain row of
-[Known debt](debt.md#known-debt).
+What it does not cover: files the runner's user can write stay writable, so
+the workflows run nothing with the network after an offline step; and the
+public API check (`cargo xtask semver`) on pull requests and the jobs of
+`ci-full` other than its checks still compile with the network (see the
+Supply chain row of [Known debt](debt.md#known-debt)). On a Linux machine,
+`fetch.sh` and then `offline.sh cargo xtask …` build the same way; Cargo's
+`--offline` alone only stops Cargo's own downloads, not a build script's.
 
 ## Sources archive
 
