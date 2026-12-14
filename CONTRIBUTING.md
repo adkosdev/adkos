@@ -61,6 +61,9 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   authors' email addresses, in `supply-chain/imports.lock`, so `cargo xtask vet`
   needs no network; `cargo xtask vet --update` fetches them again, which a
   pull request that adds or bumps a crate runs to see new audits and revocations.
+  A crate whose code runs on the build host (a build script, a procedural
+  macro, a build dependency, or what those depend on) is also added to
+  `supply-chain/build-time.txt` with what that code does.
   A crate compiled into an image must meet the rules of
   [audited code](docs/dependencies.md), and is preferred to writing the same
   work by hand.
