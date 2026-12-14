@@ -54,6 +54,22 @@ fn lost_audit_lines_are_counted_once_the_budget_refills() {
 }
 
 #[test]
+fn lines_lost_between_refills_do_not_delay_the_next_line() {
+    let (mut system, mut user) = system();
+    // The clock then reads a whole refill, so the burst starts the budget's time.
+    user.now = AUDIT_REFILL - 90;
+    for _ in 0..MAX_AUDIT_LINES {
+        bad_send(&mut system, &mut user, A);
+    }
+    user.now = user.now.saturating_add(AUDIT_REFILL / 2);
+    bad_send(&mut system, &mut user, A);
+    assert_eq!(user.audit.len() as u64, MAX_AUDIT_LINES);
+    user.now = user.now.saturating_add(AUDIT_REFILL / 2);
+    bad_send(&mut system, &mut user, A);
+    assert_eq!(user.audit.len() as u64, MAX_AUDIT_LINES + 2);
+}
+
+#[test]
 fn an_absurd_clock_never_overflows_the_budget() {
     let (mut system, mut user) = system();
     for now in [0, u64::MAX, 0, u64::MAX / 2, u64::MAX] {
