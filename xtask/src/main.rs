@@ -290,17 +290,24 @@ fn verified_crates(options: &[String]) -> Result<Vec<&'static str>> {
     Ok(crates)
 }
 
-/// Proves the crates named, or every crate of `VERIFIED` when none is.
+/// Proves the crates named, or every crate of `VERIFIED` when none is. A
+/// crate that fails does not stop the others.
 fn verify(crates: &[&str]) -> Result {
     let crates = if crates.is_empty() {
         &VERIFIED[..]
     } else {
         crates
     };
-    for crate_path in crates {
-        prove(crate_path)?;
+    let failed: Vec<String> = crates
+        .iter()
+        .filter_map(|crate_path| prove(crate_path).err())
+        .map(|error| error.to_string())
+        .collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n").into())
     }
-    Ok(())
 }
 
 /// Every harness of the crate, in parallel: one CBMC per core. Parallel
@@ -650,17 +657,18 @@ fn miri(shard: Option<Shard>) -> Result {
     if let Some(shard) = shard {
         tests.args(["--partition", &shard.partition()]);
     }
-    run(&mut tests).map_err(|error| {
+    let tested = run(&mut tests).map_err(|error| {
         format!(
             "{error}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
         )
-    })?;
-    if shard.is_none_or(|shard| shard.index == 0) {
-        let mut doc_tests = nightly_cargo(&toolchain);
-        doc_tests.args(["miri", "test", "--doc"]).args(&packages);
-        run(&mut doc_tests)?;
+        .into()
+    });
+    if shard.is_some_and(|shard| shard.index > 0) {
+        return tested;
     }
-    Ok(())
+    let mut doc_tests = nightly_cargo(&toolchain);
+    doc_tests.args(["miri", "test", "--doc"]).args(&packages);
+    tested.and(run(&mut doc_tests))
 }
 
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.

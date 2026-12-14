@@ -40,7 +40,7 @@ change that breaks one shows on its pull request; there it starts from an
 empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
-and a full `ci-full` takes about 18 of them, so running it on every push of
+and a full `ci-full` takes about 20 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
@@ -60,11 +60,12 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
-Kani runs on three runners, each proving a few crates one after another so
-that each takes about the same time. It checks a crate's harnesses at once,
-one per core, on a runner with 16 GB, so each harness keeps its unwinding
-bound as low as its loops need: a bound of 40 on the ring's harnesses once took about 10 GB for one of them and
-the runner went down.
+Kani runs on three runners, each proving a few crates one after another;
+the crates are grouped so that each runner takes about the same time. It
+checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
+each harness keeps its unwinding bound as low as its loops need: a bound of
+40 on the ring's harnesses once took about 10 GB for one of them and the
+runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
