@@ -30,37 +30,34 @@ pub fn run(options: &[String]) -> Result {
     Ok(())
 }
 
+/// Builds the payload here and in a second checkout of `HEAD`, and fails
+/// unless the sums match; on a mismatch the second payload is copied to
+/// `target/reproduce`. The second checkout is removed whatever happens.
 pub fn reproduce() -> Result {
+    let kept = build::target_directory().join("reproduce");
+    remove_if_present(&kept)?;
     let key = build::public_key_path();
-    let key_option = key.to_str().ok_or("the key path is not UTF-8")?;
-    run(&["--root-public".into(), key_option.into()])?;
+    let key = key.to_str().ok_or("the key path is not UTF-8")?;
+    run(&["--root-public".into(), key.into()])?;
     let first = std::fs::read_to_string(build::target_directory().join(SUMS))?;
     let base = std::env::temp_dir().join(format!("adkos-reproduce-{}", std::process::id()));
     let checkout = base.join("second checkout").join("adkos");
-    let workspace = build::workspace();
-    run_command(
-        Command::new("git")
-            .current_dir(&workspace)
-            .args(["worktree", "add", "--detach"])
-            .arg(&checkout)
-            .arg("HEAD"),
+    remove_checkout(&base, &checkout)?;
+    git(
+        &["worktree", "add", "--detach"],
+        Some(&checkout),
+        Some("HEAD"),
     )?;
-    let second = build_in(&checkout, key_option);
-    let kept = build::target_directory().join("reproduce");
-    if second.as_ref().is_ok_and(|second| *second != first) {
-        if kept.exists() {
-            std::fs::remove_dir_all(&kept)?;
+    let second = build_in(&checkout, key).and_then(|second| {
+        if second != first {
+            let payload = checkout.join("target/payload");
+            run_command(Command::new("cp").arg("-R").arg(payload).arg(&kept))?;
         }
-        std::fs::rename(checkout.join("target/payload"), &kept)?;
-    }
-    run_command(
-        Command::new("git")
-            .current_dir(&workspace)
-            .args(["worktree", "remove", "--force"])
-            .arg(&checkout),
-    )?;
-    std::fs::remove_dir_all(&base)?;
+        Ok(second)
+    });
+    let removed = remove_checkout(&base, &checkout);
     let second = second?;
+    removed?;
     if second == first {
         println!("reproduce: two checkouts built the same payload");
         return Ok(());
@@ -72,13 +69,42 @@ pub fn reproduce() -> Result {
     .into())
 }
 
+/// Unregisters the worktree at `checkout`, also one an interrupted run left,
+/// and deletes `base`, which holds it.
+fn remove_checkout(base: &Path, checkout: &Path) -> Result {
+    if checkout.exists() {
+        git(&["worktree", "remove", "--force"], Some(checkout), None)?;
+    }
+    git(&["worktree", "prune"], None, None)?;
+    remove_if_present(base)
+}
+
+/// Runs git in the workspace with `arguments`, then `path` and `last`.
+fn git(arguments: &[&str], path: Option<&Path>, last: Option<&str>) -> Result {
+    let mut command = Command::new("git");
+    command
+        .current_dir(build::workspace())
+        .args(arguments)
+        .args(path)
+        .args(last);
+    run_command(&mut command)
+}
+
+fn remove_if_present(directory: &Path) -> Result {
+    match std::fs::remove_dir_all(directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Builds the payload in the checkout at `checkout` and returns its sums.
 fn build_in(checkout: &Path, key: &str) -> Result<String> {
-    run_command(
-        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .current_dir(checkout)
-            .args(["xtask", "release", "--root-public", key]),
-    )?;
+    run_command(build::cargo().current_dir(checkout).args([
+        "xtask",
+        "release",
+        "--root-public",
+        key,
+    ]))?;
     Ok(std::fs::read_to_string(checkout.join("target").join(SUMS))?)
 }
 
