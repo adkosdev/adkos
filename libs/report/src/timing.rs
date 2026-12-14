@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// The keys of the timing section: the kernel's clock and stages, then
 /// what the kernel, `ping` and `selftest` measure with the CPU's cycle
 /// counter.
-pub const TIMING_KEYS: [&str; 26] = [
+pub const TIMING_KEYS: [&str; 27] = [
     "clock",
     "timer-hz",
     "threads-ms",
@@ -29,6 +29,7 @@ pub const TIMING_KEYS: [&str; 26] = [
     "cycles-per-us",
     "syscall-ns",
     "ipc-rtt-ns",
+    "ipc-busy-rtt-ns",
     "ipc-ping-entries",
     "ipc-pong-entries",
     "user-mode-allocations",
@@ -128,7 +129,13 @@ pub fn round_trips(log: &str) -> Vec<(&'static str, String)> {
     if let Some(line) = line_after(log, ROUND_TRIPS) {
         let times = line.split(' ').next().unwrap_or_default();
         fields.push(("ipc-rtt-ns", String::from(times)));
-        fields.extend(words(line, &[("entries=", "ipc-ping-entries")]));
+        fields.extend(words(
+            line,
+            &[
+                ("busy-rtt-ns=", "ipc-busy-rtt-ns"),
+                ("entries=", "ipc-ping-entries"),
+            ],
+        ));
     }
     let pong =
         line_after(log, PONG_ENTRIES).map(|entries| ("ipc-pong-entries", String::from(entries)));
