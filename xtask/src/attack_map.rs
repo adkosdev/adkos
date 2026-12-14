@@ -185,6 +185,7 @@ const FILES: &[(&str, Answer)] = &[
     ("libs/iommu/src/faults.rs", MUTANTS_LATER),
     ("libs/iommu/src/lib.rs", MUTANTS_LATER),
     ("libs/keys/src/lib.rs", Attacked(&["libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun"])),
+    ("libs/keys/src/verdict.rs", Attacked(&["mutants libs/keys/src/verdict.rs"])),
     ("libs/net/src/dns.rs", Attacked(&["fuzz dns_answer", "mutants libs/net/src/dns.rs"])),
     ("libs/net/src/lib.rs", Attacked(&["fuzz net_frames", "libs/net/src/proofs.rs::hostile_ipv4_headers_stay_inside_the_frame"])),
     ("libs/net/src/tcp.rs", Attacked(&["fuzz net_frames", "mutants libs/net/src/tcp.rs"])),
