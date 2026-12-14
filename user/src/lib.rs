@@ -30,8 +30,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
-    pressure, process, queue, rights,
+    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
+    display, pressure, process, queue, rights,
 };
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;

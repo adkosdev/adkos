@@ -59,11 +59,19 @@ impl Lane {
             server: false,
         };
         lane.rings().ok_or(Error::NoMemory)?;
+        Self::offer(channel, memory)?;
+        Ok(lane)
+    }
+
+    /// Sends the shared memory behind `memory` to the peer on `channel` as
+    /// a lane's, handing the handle over. [`Lane::open`] makes and maps that
+    /// memory itself; a peer refuses memory too small for the two rings.
+    pub fn offer(channel: u64, memory: u64) -> Result<(), Error> {
         let open = Request::Open(OpenRequest::default().with_memory(Handle(memory)));
         protocol::send_with(channel, |bytes, handles| {
             open.encode(0, SINCE, bytes, handles)
-        })?;
-        Ok(lane)
+        })
+        .map(drop)
     }
 
     /// Maps the lane memory a peer sent and closes its handle.

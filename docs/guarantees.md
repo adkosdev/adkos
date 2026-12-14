@@ -176,6 +176,13 @@ the shared check once instead of every scenario.
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
 
+- Planned: with hot plug, a device plugged in while the session is locked
+  stays in a blocked domain with no driver until the session is unlocked, a
+  row of [Known debt](debt.md#known-debt).
+- Planned: page tables and IOMMU tables in a physical zone of their own,
+  with guard rows against user memory, and memory encryption where the
+  firmware offers it, a row of [Known debt](debt.md#known-debt).
+
 ## Transient execution mitigations
 
 - Each CPU gets the mitigations its identification and microcode call for:
@@ -194,6 +201,9 @@ the shared check once instead of every scenario.
 - No program runs on a CPU that would leave the kernel open to it:
   `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
   `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
+
+- Planned: an NMI or machine check that lands inside another entry repeats
+  its barriers, a row of [Known debt](debt.md#known-debt).
 
 ## Hardware control-flow protection
 
@@ -291,6 +301,10 @@ the shared check once instead of every scenario.
   `scenario enforces_the_base_security_floor`.
 - The loader measures its root key and the release index into the TPM:
   `scenario keeps_users_encrypted_with_a_tpm`.
+
+- Planned: the seal also covers the firmware's PCRs 0 and 2 through signed
+  policies, so a firmware update keeps it, a row of
+  [Known debt](debt.md#known-debt).
 
 ## Encrypted users and disks
 
@@ -449,7 +463,7 @@ the shared check once instead of every scenario.
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 - Outside test mode the launcher starts none of the test programs of the
   boot archive, only signed programs from disk; the image that ships leaves
-  `shout` and `fetch` out of the archive:
+  `shout`, `fetch` and `crowd` out of the archive:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
 - Each `xhci` serves the reports zone on a channel of its own, so no two
   drivers answer on one channel (`selftest` saves to the first channel that
