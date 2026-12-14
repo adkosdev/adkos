@@ -47,10 +47,14 @@ reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
 The queue also runs cargo mutants on the lines the queued change touches in
-the files of `.cargo/mutants.toml` (`cargo mutants --in-diff <diff>`), so a
-change whose tests miss a mutant, or let one hang, stops before it merges and
-not the night after. A change that touches none of those lines has no mutants
-and passes at once; one that only deletes lines, weakens tests or edits
+the files of `.cargo/mutants.toml` and in every other file of the kernel and
+the libraries, whose host tests cover them; not the boot loader, `core`, the
+user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
+So a change whose tests miss a mutant, or let one hang, stops before it
+merges and not the night after, wherever its code lives. Kani proofs and the
+code only fuzz targets build are left out, since no `cargo test` compiles
+them. A change that touches none of those lines has no mutants and passes at
+once; one that only deletes lines, weakens tests or edits
 `.cargo/mutants.toml` is left to the nightly run.
 
 To freeze `main`, someone of the project opens an issue with the label
