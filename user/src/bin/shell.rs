@@ -17,7 +17,6 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
-use adkos_shell::grammar::Line as Typed;
 use adkos_shell::system::{self, Query};
 use adkos_shell::{
     Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
@@ -1222,7 +1221,7 @@ fn execute(
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
-    if let Some(asked) = Typed::parse(line).ok().as_ref().and_then(system::query) {
+    if let Some(asked) = system::ask(line) {
         return match asked {
             Ok(asked) => ask_kernel(&asked, reply, console),
             Err(error) => writeln!(console, "error: {error}"),
@@ -1258,11 +1257,7 @@ fn execute(
             .lines()
             .try_for_each(|line| writeln!(console, "{line}"));
     }
-    match command.render(records, console) {
-        Ok(()) => Ok(()),
-        Err(adkos_shell::Error::Output) => Err(fmt::Error),
-        Err(error) => writeln!(console, "error: {error:?}"),
-    }
+    shown(command.render(records, console), console)
 }
 
 /// Runs `ls`, `get` or `help` on `proc`, `sys` or `dev` through the
@@ -1277,7 +1272,12 @@ fn ask_kernel(
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
-    match asked.answer(records, console) {
+    shown(asked.answer(records, console), console)
+}
+
+/// Passes on a failure to write to the console, and writes any other.
+fn shown(result: Result<(), adkos_shell::Error>, console: &mut Console) -> fmt::Result {
+    match result {
         Ok(()) => Ok(()),
         Err(adkos_shell::Error::Output) => Err(fmt::Error),
         Err(error) => writeln!(console, "error: {error:?}"),

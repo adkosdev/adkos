@@ -15,16 +15,22 @@
 
 use core::fmt::{self, Display, Formatter, Write};
 
-use crate::grammar::{Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Options, Own, Verb};
+use crate::grammar::{
+    self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Options, Own, Verb,
+};
 use crate::records::{self, View};
-use crate::{Error as Failure, MAX_RECORDS};
+use crate::{Error, MAX_RECORDS};
 
-/// The kinds the kernel answers, by the branch of its namespace.
-const BRANCHES: [(Kind, &str); 3] = [
-    (Kind::Proc, "/proc"),
-    (Kind::Sys, "/sys"),
-    (Kind::Dev, "/dev"),
+/// The kinds the kernel answers, by the branch of its namespace and the
+/// kind's short and long words.
+const BRANCHES: [(Kind, &str, [&str; 2]); 3] = [
+    (Kind::Proc, "/proc", ["proc", "process"]),
+    (Kind::Sys, "/sys", ["sys", "system"]),
+    (Kind::Dev, "/dev", ["dev", "device"]),
 ];
+
+/// The verbs and the command this module runs.
+const ASKS: [&str; 3] = ["ls", "get", "help"];
 
 /// What a line asks of the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,22 +43,23 @@ pub enum Ask {
     Fields,
 }
 
-/// A line that `ls`, `get` or `help` runs on `proc`, `sys` or `dev`.
+/// A line that `ls`, `get` or `help` runs on `proc`, `sys` or `dev`. Only
+/// [`query`] makes one, so its path never leaves its kind's branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Query<'a> {
-    pub ask: Ask,
-    pub kind: Kind,
-    /// The record's name below the kind (`7` in `get proc 7`).
-    pub name: Option<&'a str>,
-    /// The field `get` shows (`free` in `get sys mem free`).
-    pub field: Option<&'a str>,
-    pub filters: Few<Filter<'a>, MAX_FILTERS>,
+    ask: Ask,
+    branch: &'static str,
+    name: Option<&'a str>,
+    field: Option<&'a str>,
+    filters: Few<Filter<'a>, MAX_FILTERS>,
 }
 
 /// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
 /// type instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error<'a> {
+pub enum Refused<'a> {
+    /// The line does not follow the grammar.
+    Grammar(grammar::Error<'a>),
     /// `get` on a kind without a name.
     NoName(Kind),
     /// A word past what the kernel holds.
@@ -63,27 +70,54 @@ pub enum Error<'a> {
     Slash(&'a str),
 }
 
-impl Display for Error<'_> {
+impl Display for Refused<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::Grammar(error) => write!(f, "{error}"),
             Self::NoName(kind) => {
                 let kind = kind.word();
                 write!(f, "get {kind} needs a name; type ls {kind} to see them")
             }
-            Self::Extra(word) => write!(
-                f,
-                "{word} is one word too many; write ls <kind> [name] or get <kind> <name> [field]"
-            ),
+            Self::Extra(word) => {
+                records::write_escaped(word, f)?;
+                f.write_str(
+                    " is one word too many; write ls <kind> [name] or get <kind> <name> [field]",
+                )
+            }
             Self::NotHere(part) => write!(f, "{part} does not go with this command yet"),
-            Self::Slash(word) => write!(f, "{word}: a name below a kind holds no /"),
+            Self::Slash(word) => {
+                records::write_escaped(word, f)?;
+                f.write_str(": a name below a kind holds no /")
+            }
         }
     }
 }
 
-/// The query `line` makes of the kernel, or `None` when it is no `ls`,
-/// `get` or `help` on `proc`, `sys` or `dev`.
+/// The query a typed line makes of the kernel, or `None` when it is no
+/// `ls`, `get` or `help` on `proc`, `sys` or `dev`. Such a line that the
+/// grammar refuses is refused here too, so it never reaches the first
+/// spelling's parser.
 #[must_use]
-pub fn query<'a>(line: &Line<'a>) -> Option<Result<Query<'a>, Error<'a>>> {
+pub fn ask(text: &str) -> Option<Result<Query<'_>, Refused<'_>>> {
+    match Line::parse(text) {
+        Ok(line) => query(&line),
+        Err(error) => names_a_kind(text).then_some(Err(Refused::Grammar(error))),
+    }
+}
+
+/// Whether `text` starts with `ls`, `get` or `help` and a word of `proc`,
+/// `sys` or `dev`.
+fn names_a_kind(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let asks = words.next().is_some_and(|verb| ASKS.contains(&verb));
+    let object = words.next().unwrap_or_default();
+    asks && BRANCHES.iter().any(|(_, _, names)| names.contains(&object))
+}
+
+/// The query a parsed line makes of the kernel, or `None` when it is no
+/// `ls`, `get` or `help` on `proc`, `sys` or `dev`.
+#[must_use]
+pub fn query<'a>(line: &Line<'a>) -> Option<Result<Query<'a>, Refused<'a>>> {
     let ask = match line.head {
         Head::Verb(Verb::Ls) => Ask::List,
         Head::Verb(Verb::Get) => Ask::One,
@@ -93,16 +127,15 @@ pub fn query<'a>(line: &Line<'a>) -> Option<Result<Query<'a>, Error<'a>>> {
     let Some(Object::System { kind, words }) = line.object else {
         return None;
     };
-    branch(kind)?;
-    Some(checked(line, ask, kind, words.iter()))
+    let branch = branch(kind)?;
+    Some(checked(line, (ask, kind, branch), words.iter()))
 }
 
 fn checked<'a>(
     line: &Line<'a>,
-    ask: Ask,
-    kind: Kind,
+    (ask, kind, branch): (Ask, Kind, &'static str),
     mut words: impl Iterator<Item = &'a str>,
-) -> Result<Query<'a>, Error<'a>> {
+) -> Result<Query<'a>, Refused<'a>> {
     refuse_other_parts(line, ask)?;
     let name = words.next().map(without_slash).transpose()?;
     let field = match ask {
@@ -110,14 +143,14 @@ fn checked<'a>(
         Ask::List | Ask::Fields => None,
     };
     if let Some(extra) = words.next() {
-        return Err(Error::Extra(extra));
+        return Err(Refused::Extra(extra));
     }
     if ask == Ask::One && name.is_none() {
-        return Err(Error::NoName(kind));
+        return Err(Refused::NoName(kind));
     }
     Ok(Query {
         ask,
-        kind,
+        branch,
         name,
         field,
         filters: line.filters,
@@ -127,7 +160,7 @@ fn checked<'a>(
 /// Refuses what the kernel's records cannot take yet: fields, options,
 /// `with`, `> file`, a verb at the end of the pipeline, and filters after
 /// `help`.
-fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Error<'static>> {
+fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>> {
     let parts = [
         (!line.fields.is_empty(), "field=value"),
         (line.options != Options::default(), "an --option"),
@@ -145,14 +178,14 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Error<'static>> {
         ),
     ];
     match parts.iter().find(|&&(found, _)| found) {
-        Some(&(_, part)) => Err(Error::NotHere(part)),
+        Some(&(_, part)) => Err(Refused::NotHere(part)),
         None => Ok(()),
     }
 }
 
-fn without_slash(name: &str) -> Result<&str, Error<'_>> {
+fn without_slash(name: &str) -> Result<&str, Refused<'_>> {
     if name.contains('/') {
-        Err(Error::Slash(name))
+        Err(Refused::Slash(name))
     } else {
         Ok(name)
     }
@@ -161,11 +194,28 @@ fn without_slash(name: &str) -> Result<&str, Error<'_>> {
 fn branch(kind: Kind) -> Option<&'static str> {
     BRANCHES
         .iter()
-        .find(|&&(each, _)| each == kind)
-        .map(|&(_, branch)| branch)
+        .find(|&&(each, _, _)| each == kind)
+        .map(|&(_, branch, _)| branch)
 }
 
-impl Query<'_> {
+impl<'a> Query<'a> {
+    #[must_use]
+    pub const fn ask(&self) -> Ask {
+        self.ask
+    }
+
+    /// The record's name below the kind (`7` in `get proc 7`).
+    #[must_use]
+    pub const fn name(&self) -> Option<&'a str> {
+        self.name
+    }
+
+    /// The field `get` shows (`free` in `get sys mem free`).
+    #[must_use]
+    pub const fn field(&self) -> Option<&'a str> {
+        self.field
+    }
+
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.
     #[must_use]
     pub fn path(&self) -> Path<'_> {
@@ -180,18 +230,18 @@ impl Query<'_> {
     ///
     /// Fails with more records than [`MAX_RECORDS`], a field no record
     /// shows, a filter after `count`, or when `out` does.
-    pub fn answer(&self, records: &str, out: &mut impl Write) -> Result<(), Failure> {
+    pub fn answer(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {
         let mut lines = [""; MAX_RECORDS];
         let mut len = 0;
         for line in records.lines().filter(|line| !line.is_empty()) {
-            *lines.get_mut(len).ok_or(Failure::TooManyRecords)? = line;
+            *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
             len = len.saturating_add(1);
         }
         let lines = lines.get_mut(..len).unwrap_or_default();
         if self.ask == Ask::Fields {
             return fields(lines.first().copied(), out);
         }
-        let view = records::apply(lines, self.filters.iter()).map_err(|_| Failure::BadFilter)?;
+        let view = records::apply(lines, self.filters.iter()).map_err(|_| Error::BadFilter)?;
         match self.field {
             Some(field) => values(lines, view, field, out),
             None => Ok(records::write(lines, view, out)?),
@@ -205,19 +255,19 @@ fn values(
     view: View<'_>,
     field: &str,
     out: &mut impl Write,
-) -> Result<(), Failure> {
+) -> Result<(), Error> {
     if view.count {
         return Ok(records::write(records, view, out)?);
     }
     for record in records.iter().take(view.len) {
-        let value = records::value_of(record, field, view.pick).ok_or(Failure::NoField)?;
+        let value = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;
         records::write_escaped(value, out)?;
         writeln!(out)?;
     }
     Ok(())
 }
 
-fn fields(record: Option<&str>, out: &mut impl Write) -> Result<(), Failure> {
+fn fields(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
     out.write_str("fields:")?;
     let names = record
         .into_iter()
@@ -236,7 +286,7 @@ pub struct Path<'q>(&'q Query<'q>);
 
 impl Display for Path<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(branch(self.0.kind).unwrap_or_default())?;
+        f.write_str(self.0.branch)?;
         match self.0.name {
             Some(name) => write!(f, "/{name}"),
             None => Ok(()),
@@ -245,20 +295,24 @@ impl Display for Path<'_> {
 }
 
 /// The line to type instead of `line` when it is `ls`, `get` or `help` on
-/// `/proc`, `/sys` or `/dev`, the first spelling, or `None` for any other
+/// `/proc`, `/sys` or `/dev` or a path below them, the first spelling, or
+/// on such a path without its first `/` (`ls proc/7`); `None` for any other
 /// line.
 #[must_use]
 pub fn old_form(line: &str) -> Option<NewForm<'_>> {
     let mut words = line.split_whitespace();
-    let verb = words
-        .next()
-        .filter(|verb| ["ls", "get", "help"].contains(verb))?;
+    let verb = words.next().filter(|verb| ASKS.contains(verb))?;
     let path = words.next()?;
-    let below = BRANCHES.iter().find_map(|&(_, branch)| {
-        let rest = path.strip_prefix(branch)?;
-        (rest.is_empty() || rest.starts_with('/')).then_some(())
+    let below = BRANCHES.iter().any(|&(_, branch, _)| {
+        let rest = path.strip_prefix(branch).or_else(|| {
+            path.strip_prefix(branch.trim_start_matches('/'))
+                .filter(|rest| !rest.is_empty())
+        });
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     });
-    below?;
+    if !below {
+        return None;
+    }
     let (_, after) = line.split_once(path)?;
     Some(NewForm { verb, path, after })
 }

@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(line) = Line::parse(text) else {
         return;
     };
-    if let Some(Ok(query)) = system::query(&line) {
+    if let Some(Ok(query)) = system::ask(text) {
         let path = query.path().to_string();
         let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         assert!(

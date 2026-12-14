@@ -2,9 +2,9 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{Ask, Error, Query, old_form, query};
-use crate::Error as Failure;
-use crate::grammar::{Kind, Line};
+use super::{Ask, Query, Refused, ask, old_form, query};
+use crate::Error;
+use crate::grammar::{Kind, Line, MAX_FILTERS};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const SYS: &str = "name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5\n";
@@ -13,7 +13,7 @@ fn parsed(line: &str) -> Line<'_> {
     Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"))
 }
 
-fn asked(line: &str) -> Option<Result<Query<'_>, Error<'_>>> {
+fn asked(line: &str) -> Option<Result<Query<'_>, Refused<'_>>> {
     query(&parsed(line))
 }
 
@@ -25,14 +25,14 @@ fn path(line: &str) -> String {
     }
 }
 
-fn refused(line: &str) -> Error<'_> {
+fn refused(line: &str) -> Refused<'_> {
     match asked(line) {
         Some(Err(error)) => error,
         other => panic!("{line}: {other:?}"),
     }
 }
 
-fn run(line: &str, records: &str) -> Result<String, Failure> {
+fn run(line: &str, records: &str) -> Result<String, Error> {
     let Some(Ok(query)) = asked(line) else {
         panic!("{line} is no query");
     };
@@ -68,10 +68,9 @@ fn a_query_keeps_what_it_asks_for() {
     let Some(Ok(query)) = asked("get sys mem free") else {
         panic!("no query");
     };
-    assert_eq!(query.ask, Ask::One);
-    assert_eq!(query.kind, Kind::Sys);
-    assert_eq!((query.name, query.field), (Some("mem"), Some("free")));
-    assert!(query.filters.is_empty());
+    assert_eq!(query.ask(), Ask::One);
+    assert_eq!((query.name(), query.field()), (Some("mem"), Some("free")));
+    assert_eq!(query.path().to_string(), "/sys/mem");
 }
 
 #[test]
@@ -98,24 +97,24 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
 #[test]
 fn a_line_the_kernel_cannot_answer_says_what_to_type() {
     for (line, error) in [
-        ("get sys", Error::NoName(Kind::Sys)),
-        ("get process", Error::NoName(Kind::Proc)),
-        ("ls sys mem free", Error::Extra("free")),
-        ("help sys mem free", Error::Extra("free")),
-        ("get sys mem free extra", Error::Extra("extra")),
-        ("get dev \"a/b\" x", Error::Slash("a/b")),
-        ("ls proc \"../sys\"", Error::Slash("../sys")),
-        ("ls proc id=7", Error::NotHere("field=value")),
-        ("ls proc --json", Error::NotHere("an --option")),
-        ("ls proc --all", Error::NotHere("an --option")),
-        ("ls proc > list.txt", Error::NotHere("> file")),
-        ("ls proc | stop", Error::NotHere("a verb after |")),
-        ("help proc | count", Error::NotHere("| after help")),
+        ("get sys", Refused::NoName(Kind::Sys)),
+        ("get process", Refused::NoName(Kind::Proc)),
+        ("ls sys mem free", Refused::Extra("free")),
+        ("help sys mem free", Refused::Extra("free")),
+        ("get sys mem free extra", Refused::Extra("extra")),
+        ("get dev \"a/b\" x", Refused::Slash("a/b")),
+        ("ls proc \"../sys\"", Refused::Slash("../sys")),
+        ("ls proc id=7", Refused::NotHere("field=value")),
+        ("ls proc --json", Refused::NotHere("an --option")),
+        ("ls proc --all", Refused::NotHere("an --option")),
+        ("ls proc > list.txt", Refused::NotHere("> file")),
+        ("ls proc | stop", Refused::NotHere("a verb after |")),
+        ("help proc | count", Refused::NotHere("| after help")),
     ] {
         assert_eq!(refused(line), error, "{line}");
     }
     assert_eq!(
-        Error::NoName(Kind::Sys).to_string(),
+        Refused::NoName(Kind::Sys).to_string(),
         "get sys needs a name; type ls sys to see them"
     );
 }
@@ -146,11 +145,11 @@ fn get_with_a_field_shows_only_its_value() {
     );
     assert_eq!(
         run("get sys mem none", "name=mem free=1048576"),
-        Err(Failure::NoField)
+        Err(Error::NoField)
     );
     assert_eq!(
         run("get proc 7 handles | pick id", "id=7 handles=2"),
-        Err(Failure::NoField)
+        Err(Error::NoField)
     );
     assert_eq!(
         run("get proc 7 handles | count", "id=7 handles=2").unwrap(),
@@ -187,7 +186,7 @@ fn more_records_than_the_shell_holds_are_refused() {
         let records = "id=1\n".repeat(many);
         assert_eq!(
             run("ls proc | count", &records),
-            Err(Failure::TooManyRecords),
+            Err(Error::TooManyRecords),
             "{many}"
         );
     }
@@ -199,6 +198,7 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
     for (line, instead) in [
         ("ls /proc", "ls proc"),
         ("ls /proc/", "ls proc"),
+        ("ls proc/7", "ls proc 7"),
         (
             "ls /proc | where id > 7 | sort id desc",
             "ls proc | where id > 7 | sort id desc",
@@ -219,6 +219,8 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
         "ls /devices",
         "ls /net",
         "ls /file/proc",
+        "ls procs/7",
+        "ls proc",
         "rm /proc/9",
         "get /user/ana/notes",
         "ls",
@@ -226,4 +228,46 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
     ] {
         assert_eq!(old_form(line), None, "{line}");
     }
+}
+
+#[test]
+fn a_line_on_these_kinds_the_grammar_refuses_never_reaches_the_first_spelling() {
+    let filters = " | first 1".repeat(MAX_FILTERS + 1);
+    for line in [
+        std::format!("ls proc{filters}"),
+        String::from("get sys mem | where"),
+        String::from("ls process \"open"),
+        String::from("help device | bogus"),
+    ] {
+        let refused = ask(&line).map(|asked| asked.map(|query| query.path().to_string()));
+        assert!(
+            matches!(refused, Some(Err(Refused::Grammar(_)))),
+            "{line}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        ask("ls proc | first 2").map(|asked| asked.map(|query| query.path().to_string())),
+        Some(Ok(String::from("/proc")))
+    );
+    for line in [
+        "ls /proc | where",
+        "ls disk | where",
+        "rm proc",
+        "frob proc",
+    ] {
+        assert!(ask(line).is_none(), "{line}");
+    }
+}
+
+#[test]
+fn typed_words_in_a_refusal_are_written_escaped() {
+    assert_eq!(
+        Refused::Slash("\u{1b}[2J/").to_string(),
+        "\\u{1b}[2J/: a name below a kind holds no /"
+    );
+    assert!(
+        Refused::Extra("\u{7}")
+            .to_string()
+            .starts_with("\\u{7} is one word")
+    );
 }
