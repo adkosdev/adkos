@@ -4,6 +4,9 @@
 //! process chose, and each process gets at most one line every
 //! [`QUIET_INTERVAL`] milliseconds, so a program cannot send what it holds
 //! out through the serial port a few bytes per line.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use core::cell::Cell;
 use core::fmt;

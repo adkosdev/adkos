@@ -1,3 +1,5 @@
+//! Attack: pending AUD-4, the boot split from the self-test, then host tests
+
 #![no_std]
 #![forbid(unsafe_code)]
 

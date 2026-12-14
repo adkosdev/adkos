@@ -1,5 +1,8 @@
 //! Disks over the `block` protocol: a client for a disk driver's channel, and
 //! `serve` for a driver to answer its clients.
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 
 use core::fmt::Write;
 
