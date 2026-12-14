@@ -40,9 +40,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   disk lands with an automatic attack, named in the file's own
   `//! Attack:` line (see `xtask/src/attack_map.rs`): the fuzz target and
   the power-cut test are written with the first line of the piece, not
-  after it. A new parser of
-  untrusted input brings its fuzz target in `fuzz/fuzz_targets/` and some
-  seeds in `fuzz/seeds/<target>/`;
+  after it. A new parser of untrusted input brings its fuzz target in
+  `fuzz/fuzz_targets/`, its `[[bin]]` in `fuzz/Cargo.toml` in name order,
+  and some seeds in `fuzz/seeds/<target>/`; `cargo xtask fuzz` finds the
+  target on its own;
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.
 - No new fixed limit, shortcut or temporary code without an entry in
