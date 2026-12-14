@@ -19,7 +19,7 @@ to a disk time out.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
@@ -47,10 +47,14 @@ reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
 The queue also runs cargo mutants on the lines the queued change touches in
-the files of `.cargo/mutants.toml` (`cargo mutants --in-diff <diff>`), so a
-change whose tests miss a mutant, or let one hang, stops before it merges and
-not the night after. A change that touches none of those lines has no mutants
-and passes at once; one that only deletes lines, weakens tests or edits
+the files of `.cargo/mutants.toml` and in every other file of the kernel and
+the libraries, whose host tests cover them; not the boot loader, `core`, the
+user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
+So a change whose tests miss a mutant, or let one hang, stops before it
+merges and not the night after, wherever its code lives. Kani proofs and the
+code only fuzz targets build are left out, since no `cargo test` compiles
+them. A change that touches none of those lines has no mutants and passes at
+once; one that only deletes lines, weakens tests or edits
 `.cargo/mutants.toml` is left to the nightly run.
 
 To freeze `main`, someone of the project opens an issue with the label
@@ -106,6 +110,10 @@ request could run its own code on that machine.
   write access. It skips owners,
   members, collaborators, anyone with write access, bots and drafts, and
   closes any other pull request whose template "What and why" is missing or
-  shorter than 40 characters, that changes more than 500 lines (`Cargo.lock`
-  files and `supply-chain/` aside) or 50 files, or that touches `.github/`,
-  with a comment that lists what it missed.
+  shorter than 40 characters, that changes more than 500 lines or 50 files,
+  that touches a file that decides how the code is checked, built or which
+  crates it trusts (`.github/`, `xtask/`, any `.cargo/` or `supply-chain/`,
+  manifests, lock files, build and linker scripts, toolchain and tool
+  settings, and the lists the checks read; see `MAINTAINER_ONLY`), or with a
+  commit that its author has not signed off (`sign-off.mjs`), with a
+  comment that lists what it missed.

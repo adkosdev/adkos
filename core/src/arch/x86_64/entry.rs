@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+
 const STACK_SIZE: usize = 96 * 1024 * crate::STACK_SCALE;
 
 #[repr(C, align(16))]

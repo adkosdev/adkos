@@ -1,5 +1,7 @@
 //! The journal: every change is written to the journal first, then to its
 //! home, so a commit cut by a power loss replays whole or not at all.
+//!
+//! Attack: `fuzz fs_image`, `fuzz serve_file`
 
 use alloc::vec;
 use alloc::vec::Vec;

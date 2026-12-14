@@ -4,6 +4,9 @@
 //! each entry is the register pair from 0x10 + 2n. The fields are decoded
 //! over their whole range, so whatever count a unit reports, no entry it
 //! names falls past the select register's reach onto another register.
+//!
+//! Attack:
+//! `libs/acpi/src/io_apic.rs::no_reported_count_reaches_past_the_select_register`
 
 use crate::IoApic;
 

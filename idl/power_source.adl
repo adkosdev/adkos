@@ -1,4 +1,7 @@
 /// Mains, batteries and UPSs.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol power_source = 15 @since(0) {
     enum Kind : u8 { mains = 0, battery = 1, ups = 2 }
 

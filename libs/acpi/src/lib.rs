@@ -1,3 +1,6 @@
+//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
+
 #![no_std]
 #![forbid(unsafe_code)]
 
