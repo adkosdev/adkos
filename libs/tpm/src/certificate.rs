@@ -51,7 +51,8 @@ pub fn size_question() -> Vec<u8> {
 
 /// The size of the certificate in the answer to [`size_question`], or
 /// `None` when the TPM holds none: no such index, or one never written.
-/// An index larger than [`MAX_SIZE`], or empty, is malformed.
+/// An index larger than [`MAX_SIZE`], or empty, is malformed, as is an
+/// answer without the index's name after its public area.
 pub fn stored_size(response: &[u8]) -> Result<Option<u16>, u32> {
     let mut reader = match body(response) {
         Err(NO_SUCH_INDEX) => return Ok(None),
@@ -59,7 +60,8 @@ pub fn stored_size(response: &[u8]) -> Result<Option<u16>, u32> {
     };
     let mut public = Reader(reader.sized().ok_or(MALFORMED)?);
     let (index, attributes, size) = public_area(&mut public).ok_or(MALFORMED)?;
-    if index != INDEX || !public.0.is_empty() {
+    let named = reader.sized().is_some_and(|name| name.len() >= 2);
+    if index != INDEX || !public.0.is_empty() || !named || !reader.0.is_empty() {
         return Err(MALFORMED);
     }
     if attributes & WRITTEN == 0 {

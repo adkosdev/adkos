@@ -27,6 +27,17 @@ fn buffer_answer(property: u32, value: u32) -> Vec<u8> {
     response(0, &body)
 }
 
+/// A name of the SHA-256 kind, as `NV_ReadPublic` gives it after the
+/// public area.
+const NAME: [u8; 36] = {
+    let mut name = [0x5a; 36];
+    name[0] = 0;
+    name[1] = 34;
+    name[2] = 0;
+    name[3] = 0x0b;
+    name
+};
+
 fn public_answer(index: u32, attributes: u32, size: u16, trailing: &[u8]) -> Vec<u8> {
     let public = [
         &index.to_be_bytes()[..],
@@ -38,7 +49,7 @@ fn public_answer(index: u32, attributes: u32, size: u16, trailing: &[u8]) -> Vec
     ]
     .concat();
     let len = u16::try_from(public.len()).unwrap().to_be_bytes();
-    response(0, &[&len[..], &public, &[0, 0]].concat())
+    response(0, &[&len[..], &public, &NAME].concat())
 }
 
 fn piece_answer(bytes: &[u8]) -> Vec<u8> {
@@ -105,6 +116,13 @@ fn the_stored_size_is_read_only_from_a_written_index_of_a_sane_size() {
         stored_size(&public_answer(INDEX, written, 900, &[0])),
         Err(MALFORMED)
     );
+    let answer = public_answer(INDEX, written, 900, &[]);
+    let without_name = &answer[..answer.len() - NAME.len()];
+    let with_junk = [&answer[..], &[0, 0]].concat();
+    for bad in [without_name, &with_junk[..]] {
+        let body = &bad[10..];
+        assert_eq!(stored_size(&response(0, body)), Err(MALFORMED));
+    }
     assert_eq!(stored_size(&response(0x101, &[])), Err(0x101));
     assert_eq!(
         stored_size(&response(0, &[0, 3, 1, 0xc0, 0])),

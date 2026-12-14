@@ -115,7 +115,7 @@ pub fn describe_certificates(answers: &[Option<Vec<u8>>; 3]) -> Vec<(&'static st
 
 /// The data size in the `TPMS_NV_PUBLIC` of an `NV_ReadPublic` answer, if
 /// it describes `index`.
-pub(crate) fn stored_size(reader: &mut Reader<'_>, index: u32) -> Option<u16> {
+fn stored_size(reader: &mut Reader<'_>, index: u32) -> Option<u16> {
     let mut public = Reader(reader.sized()?);
     if public.u32()? != index {
         return None;
