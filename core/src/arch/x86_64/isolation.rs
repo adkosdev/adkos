@@ -3,6 +3,8 @@
 //! code: the same lower half, and an upper half that maps only the pages of
 //! the `.user_entry` sections (stubs, descriptor tables, entry stacks and the
 //! flags the stubs read). The stubs switch between the two roots.
+//!
+//! Attack: none, drives the processor or firmware state it set up itself
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

@@ -1,5 +1,7 @@
 //! The `x86_64` system call instruction, and the faults the `fault` test
 //! program raises on purpose.
+//!
+//! Attack: none, the system call instruction, with the kernel's numbers
 
 use core::arch::asm;
 
@@ -36,6 +38,13 @@ pub fn read_kernel() -> u64 {
 pub fn privileged() {
     // SAFETY: `cli` is privileged; the kernel kills this process instead of running it.
     unsafe { asm!("cli", options(nomem, nostack)) };
+}
+
+/// Reads the first performance counter, which kills this process: the
+/// kernel keeps counters and energy readings out of reach of programs.
+pub fn read_counter() {
+    // SAFETY: `rdpmc` faults in user mode while CR4.PCE is clear, as the kernel keeps it; the kernel kills this process instead.
+    unsafe { asm!("rdpmc", in("ecx") 0, out("eax") _, out("edx") _, options(nomem, nostack)) };
 }
 
 /// Writes to this process's own code, which kills it.

@@ -1,19 +1,15 @@
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
-use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use crate::{Result, run};
-
-const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
 const KEY_GAP_MS: u64 = 20;
@@ -32,6 +28,10 @@ const SCREEN_POLL: Duration = Duration::from_millis(100);
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the serial port stays quiet once the lines a machine wrote
+/// before a reset have all arrived; the firmware takes longer to start the
+/// loader again.
+const RESET_SILENCE: Duration = Duration::from_millis(300);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     (
@@ -287,6 +287,12 @@ impl Machine {
         Self { kept: true, ..self }
     }
 
+    /// Lets a reset restart the machine, for [`Session::reset`]. Any other
+    /// machine ends on a reset, which is how a triple fault shows.
+    pub fn restarts(self) -> Self {
+        self.option("-action", "reboot=reset")
+    }
+
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
@@ -321,7 +327,7 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command("mon:stdio", window())?.0)
+        run(&mut self.command("mon:stdio", window())?)
     }
 
     pub fn boot(self) -> Result<Session> {
@@ -329,7 +335,7 @@ impl Machine {
             Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
             None => None,
         };
-        let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
+        let mut command = self.command("stdio", "none")?;
         let resets = reset_log(&socket(&self.esp, "monitor")?);
         let _ = fs::remove_file(&resets);
         let mut child = command
@@ -353,8 +359,6 @@ impl Machine {
             lines,
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
-            echo_port,
-            stream_port,
             tpm,
         })
     }
@@ -431,9 +435,11 @@ impl Machine {
         ])
     }
 
-    fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
-        let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
-        let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
+    /// The QEMU command line of this machine. QEMU picks the host ports it
+    /// forwards to the guest's port 7 (`:0`), so that no two machines, and
+    /// nothing else on the host, can take the same one;
+    /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
+    fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
         let code = if self.secure_boot {
             firmware
@@ -474,13 +480,9 @@ impl Machine {
                     escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
-
             .args([
                 "-drive",
-                &format!(
-                    "if=pflash,format=raw,readonly=on,file={}",
-                    escape(&code)
-                ),
+                &format!("if=pflash,format=raw,readonly=on,file={}", escape(&code)),
             ])
             .args([
                 "-drive",
@@ -500,9 +502,7 @@ impl Machine {
             .args(self.other_drive())
             .args([
                 "-netdev",
-                &format!(
-                    "user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7,hostfwd=tcp:127.0.0.1:{stream_port}-:7"
-                ),
+                "user,id=net,hostfwd=udp:127.0.0.1:0-:7,hostfwd=tcp:127.0.0.1:0-:7",
                 "-device",
                 &format!(
                     "virtio-net-pci,netdev=net,disable-legacy={},romfile=",
@@ -516,7 +516,10 @@ impl Machine {
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
-                    format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
+                    format!(
+                        "socket,id=tpm,path={}",
+                        escape(&socket(&self.esp, "tpm.sock")?)
+                    ),
                     "-tpmdev".to_owned(),
                     "emulator,id=tpm0,chardev=tpm".to_owned(),
                     "-device".to_owned(),
@@ -527,11 +530,14 @@ impl Machine {
             })
             .args([
                 "-drive".to_owned(),
-                format!("if=none,id=scratch,format=raw,file={}", escape(&self.scratch_drive()?)),
+                format!(
+                    "if=none,id=scratch,format=raw,file={}",
+                    escape(&self.scratch_drive()?)
+                ),
                 "-device".to_owned(),
                 self.scratch_device(),
             ]);
-        Ok((command, [echo_port, stream_port]))
+        Ok(command)
     }
 }
 
@@ -617,14 +623,16 @@ fn exchange(stream: &mut UnixStream, command: &[u8]) -> Result<Vec<u8>> {
     Ok(answer)
 }
 
-fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = 20_000 + u16::try_from(std::process::id() % 400).unwrap_or(0) * 100;
-    let _ = NEXT.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
-    (0..PORT_ATTEMPTS)
-        .map(|_| NEXT.fetch_add(1, Ordering::Relaxed))
-        .find(|&port| free(port))
-        .ok_or_else(|| "no free host port".into())
+/// The host port QEMU forwards to the guest over `protocol` (`UDP` or
+/// `TCP`), from the monitor's answer to `info usernet`: the fourth word of
+/// the line of the forward to the guest's port 7.
+fn forwarded_port(usernet: &str, protocol: &str) -> Option<u16> {
+    let forward = format!("{protocol}[HOST_FORWARD]");
+    usernet
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words.first() == Some(&forward.as_str()) && words.get(5) == Some(&"7"))
+        .and_then(|words| words.get(3)?.parse().ok())
 }
 
 /// A `qemu64` model gets IBRS and IBPB (`spec-ctrl`) and VERW that clears
@@ -869,8 +877,6 @@ pub struct Session {
     lines: Receiver<String>,
     transcript: Vec<String>,
     deadline: Instant,
-    pub echo_port: u16,
-    pub stream_port: u16,
     tpm: Option<Child>,
 }
 
@@ -892,6 +898,26 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Resets the machine as its reset button does and forgets what it wrote
+    /// until then, so that every later check reads the new boot; a line the
+    /// reset cut short may start the new boot's first one. Fails if the boot
+    /// it interrupts had already gone wrong. The machine must be one that
+    /// [`Machine::restarts`].
+    pub fn reset(&mut self) -> Result {
+        self.monitor("system_reset")
+            .map_err(|error| self.failure("the reset", &error.to_string()))?;
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+        {
+            self.transcript.push(line);
+        }
+        self.reject("panic")?;
+        self.reject("exception")?;
+        self.transcript.clear();
+        self.deadline = Instant::now() + BOOT_TIMEOUT;
+        Ok(())
     }
 
     /// Gives the session `more` time, for a long run of steps.
@@ -947,6 +973,33 @@ impl Session {
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
+    }
+
+    /// The host port whose datagrams reach the guest's UDP port 7.
+    pub fn echo_port(&self) -> Result<u16> {
+        self.forwarded_port("UDP")
+    }
+
+    /// The host port whose connections reach the guest's TCP port 7.
+    pub fn stream_port(&self) -> Result<u16> {
+        self.forwarded_port("TCP")
+    }
+
+    fn forwarded_port(&self, protocol: &str) -> Result<u16> {
+        let usernet = self.monitor("info usernet")?;
+        forwarded_port(&usernet, protocol)
+            .ok_or_else(|| format!("QEMU forwards no {protocol} port: {usernet}").into())
+    }
+
+    /// The guest's physical memory, as an ELF core that QEMU's
+    /// `dump-guest-memory` writes and returns from once complete.
+    pub fn memory(&self) -> Result<Vec<u8>> {
+        let path = self.monitor.with_extension("memory");
+        let _ = fs::remove_file(&path);
+        let reply = self.monitor(&format!("dump-guest-memory {}", monitor_argument(&path)))?;
+        let memory = fs::read(&path);
+        let _ = fs::remove_file(&path);
+        memory.map_err(|error| format!("no memory dump ({error}): {reply}").into())
     }
 
     pub fn screen(&self) -> Result<Screen> {
@@ -1220,6 +1273,14 @@ fn fs_error(error: adkos_fs::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_ports_qemu_picked() {
+        let usernet = "info usernet\r\nHub -1 (net):\r\n  Protocol[State]    FD  Source Address  Port   Dest. Address  Port RecvQ SendQ\r\n  TCP[HOST_FORWARD]   8       127.0.0.1 41321       10.0.2.15     7     0     0\r\n  UDP[HOST_FORWARD]   9       127.0.0.1 40085       10.0.2.15     7     0     0\r\n  TCP[ESTABLISHED]   12       10.0.2.15 49152       10.0.2.2     80     0     0\r\n(qemu) ";
+        assert_eq!(forwarded_port(usernet, "TCP"), Some(41321));
+        assert_eq!(forwarded_port(usernet, "UDP"), Some(40085));
+        assert_eq!(forwarded_port("(qemu) ", "UDP"), None);
+    }
 
     #[test]
     fn reads_the_qemu_version() {

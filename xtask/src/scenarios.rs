@@ -14,7 +14,7 @@ use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
-const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
+pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
 /// A CPU without IBRS or IBPB, that does not say it runs under a hypervisor,
@@ -35,7 +35,11 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 41] = [
+/// The boot scenarios, in name order, so that two new scenarios land in
+/// different places of the list.
+const SCENARIOS: &[(&str, Check)] = &[
+    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
+    ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -48,6 +52,77 @@ const SCENARIOS: [(&str, Check); 41] = [
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    ("boots_with_memory_above_4_gib", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(5120)
+                .cpus(8)
+                .option("-cpu", "max")
+                .sata(),
+            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("boots_without_acpi", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf())
+                .iommu(None)
+                .option("-machine", "acpi=off"),
+            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+        )
+    }),
+    (
+        "enforces_the_base_security_floor",
+        enforces_the_base_security_floor,
+    ),
+    (
+        "enrols_its_own_secure_boot_key_with_a_tpm",
+        enrols_its_own_secure_boot_key_with_a_tpm,
+    ),
+    (
+        "forgets_what_was_typed_as_a_secret",
+        forgets_what_was_typed_as_a_secret,
+    ),
+    ("isolates_device_dma_with_an_amd_iommu", |esp| {
+        if qemu::version().is_some_and(|version| version < (10, 1)) {
+            return skip(
+                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
+            );
+        }
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .iommu(Some(amd_iommu()))
+                .option("-device", "edu"),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_device_dma_with_an_iommu", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-device", "edu")
+                .nvme_behind_a_root_port(),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_kernel_page_tables_on_intel", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", MELTDOWN_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on",
+        )
+    }),
+    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", PROTECTED_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on umip=on",
+        )
+    }),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -57,6 +132,117 @@ const SCENARIOS: [(&str, Check); 41] = [
             "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    (
+        "keeps_users_encrypted_with_a_tpm",
+        keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "keeps_users_sealed_with_a_crb_tpm",
+        keeps_users_sealed_with_a_crb_tpm,
+    ),
+    ("kernel_code_is_read_only", |esp| {
+        faults(
+            esp,
+            "code-write",
+            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
+        )
+    }),
+    ("kernel_data_is_not_executable", |esp| {
+        faults(
+            esp,
+            "data-execute",
+            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
+        )
+    }),
+    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
+    ("null_dereference_faults", |esp| {
+        faults(
+            esp,
+            "null-deref",
+            &["exception page-fault code=0x0 ", " address=0x0"],
+        )
+    }),
+    (
+        "raises_the_release_index_with_the_persistent_tpm_key",
+        raises_the_release_index_with_the_persistent_tpm_key,
+    ),
+    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
+    (
+        "reads_usb_storage_behind_a_hub",
+        reads_usb_storage_behind_a_hub,
+    ),
+    ("refuses_a_cpu_without_no_execute", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", "qemu64,-nx")
+            .boot()?;
+        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
+        Ok(())
+    }),
+    (
+        "refuses_dma_to_legacy_virtio_behind_an_iommu",
+        refuses_dma_to_legacy_virtio_behind_an_iommu,
+    ),
+    ("refuses_dma_without_an_iommu", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf()).iommu(None),
+            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("refuses_dma_without_interrupt_remapping", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .iommu(Some("intel-iommu,intremap=off"))
+            .boot()?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.expect("adkos: dma refused for ")?;
+        Ok(())
+    }),
+    (
+        "rejects_kernel_that_is_not_elf",
+        rejects_kernel_that_is_not_elf,
+    ),
+    ("rejects_tampered_initrd", rejects_tampered_initrd),
+    ("rejects_truncated_kernel", rejects_truncated_kernel),
+    ("reports_missing_kernel", reports_missing_kernel),
+    (
+        "rotates_and_revokes_signing_keys",
+        rotates_and_revokes_signing_keys,
+    ),
+    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", UNPROTECTED_CPU)
+            .boot()?;
+        session.expect("adkos: speculation ibrs=off")?;
+        session.expect(
+            "adkos: stopped: programs could read the kernel through its indirect branches",
+        )?;
+        Ok(())
+    }),
+    (
+        "saves_the_report_without_an_iommu_in_test_mode",
+        saves_the_report_without_an_iommu_in_test_mode,
+    ),
+    (
+        "shows_every_check_in_selftest",
+        shows_every_check_in_selftest,
+    ),
+    ("stack_overflow_hits_the_guard_page", |esp| {
+        faults(esp, "stack-overflow", &["exception double-fault"])
+    }),
+    (
+        "stops_on_a_pci_segment_other_than_0",
+        stops_on_a_pci_segment_other_than_0,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
+    ),
+    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
+    (
+        "uses_the_network_in_test_mode",
+        uses_the_network_in_test_mode,
+    ),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -73,193 +259,13 @@ const SCENARIOS: [(&str, Check); 41] = [
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
-    ("refuses_a_cpu_without_no_execute", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", "qemu64,-nx")
-            .boot()?;
-        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
-        Ok(())
-    }),
-    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", PROTECTED_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on umip=on",
-        )
-    }),
-    ("isolates_kernel_page_tables_on_intel", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", MELTDOWN_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on",
-        )
-    }),
-    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", UNPROTECTED_CPU)
-            .boot()?;
-        session.expect("adkos: speculation ibrs=off")?;
-        session.expect(
-            "adkos: stopped: programs could read the kernel through its indirect branches",
-        )?;
-        Ok(())
-    }),
-    ("boots_with_memory_above_4_gib", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .memory(5120)
-                .cpus(8)
-                .option("-cpu", "max")
-                .sata(),
-            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_iommu", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-device", "edu")
-                .nvme_behind_a_root_port(),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_amd_iommu", |esp| {
-        if qemu::version().is_some_and(|version| version < (10, 1)) {
-            return skip(
-                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
-            );
-        }
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .iommu(Some(amd_iommu()))
-                .option("-device", "edu"),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("refuses_dma_without_interrupt_remapping", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .iommu(Some("intel-iommu,intremap=off"))
-            .boot()?;
-        session.expect("adkos-boot: iommu units=1 ready to block")?;
-        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
-        session.expect("adkos: interrupt remapping=no")?;
-        session.expect("adkos: dma refused for ")?;
-        Ok(())
-    }),
-    ("refuses_dma_without_an_iommu", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf()).iommu(None),
-            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    (
-        "refuses_dma_to_legacy_virtio_behind_an_iommu",
-        refuses_dma_to_legacy_virtio_behind_an_iommu,
-    ),
-    (
-        "uses_the_network_in_test_mode",
-        uses_the_network_in_test_mode,
-    ),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
-    (
-        "stops_on_a_pci_segment_other_than_0",
-        stops_on_a_pci_segment_other_than_0,
-    ),
-    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
-    (
-        "reads_usb_storage_behind_a_hub",
-        reads_usb_storage_behind_a_hub,
-    ),
-    (
-        "shows_every_check_in_selftest",
-        shows_every_check_in_selftest,
-    ),
-    ("boots_the_install_image", boots_the_install_image),
-    (
-        "saves_the_report_without_an_iommu_in_test_mode",
-        saves_the_report_without_an_iommu_in_test_mode,
-    ),
-    (
-        "keeps_users_encrypted_with_a_tpm",
-        keeps_users_encrypted_with_a_tpm,
-    ),
-    (
-        "throttles_passwords_on_a_full_volume",
-        throttles_passwords_on_a_full_volume,
-    ),
-    (
-        "keeps_users_sealed_with_a_crb_tpm",
-        keeps_users_sealed_with_a_crb_tpm,
-    ),
-    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
-    (
-        "raises_the_release_index_with_the_persistent_tpm_key",
-        raises_the_release_index_with_the_persistent_tpm_key,
-    ),
-    (
-        "enrols_its_own_secure_boot_key_with_a_tpm",
-        enrols_its_own_secure_boot_key_with_a_tpm,
-    ),
-    (
-        "rotates_and_revokes_signing_keys",
-        rotates_and_revokes_signing_keys,
-    ),
-    (
-        "enforces_the_base_security_floor",
-        enforces_the_base_security_floor,
-    ),
-    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
-    ("reports_missing_kernel", reports_missing_kernel),
-    (
-        "rejects_kernel_that_is_not_elf",
-        rejects_kernel_that_is_not_elf,
-    ),
-    ("rejects_truncated_kernel", rejects_truncated_kernel),
-    ("rejects_tampered_initrd", rejects_tampered_initrd),
-    ("null_dereference_faults", |esp| {
-        faults(
-            esp,
-            "null-deref",
-            &["exception page-fault code=0x0 ", " address=0x0"],
-        )
-    }),
-    ("kernel_code_is_read_only", |esp| {
-        faults(
-            esp,
-            "code-write",
-            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
-        )
-    }),
-    ("kernel_data_is_not_executable", |esp| {
-        faults(
-            esp,
-            "data-execute",
-            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
-        )
-    }),
-    ("stack_overflow_hits_the_guard_page", |esp| {
-        faults(esp, "stack-overflow", &["exception double-fault"])
-    }),
-    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
 ];
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
     SCENARIOS
         .iter()
-        .chain(&SHIPPED_SCENARIOS)
+        .chain(SHIPPED_SCENARIOS)
         .map(|(name, _)| *name)
 }
 
@@ -283,6 +289,12 @@ fn skip(reason: &str) -> Result {
     Err(Box::new(Skipped { reason }))
 }
 
+/// Whether `error` says the check could not run here, where that is allowed
+/// ([`skips_fail`]).
+pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    !skips_fail() && error.downcast_ref::<Skipped>().is_some()
+}
+
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
@@ -291,7 +303,7 @@ fn skips_fail() -> bool {
 }
 
 /// The scenarios that boot the image that ships, which has no test programs.
-const SHIPPED_SCENARIOS: [(&str, Check); 2] = [
+const SHIPPED_SCENARIOS: &[(&str, Check)] = &[
     ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
     ("runs_no_dma_probe", runs_no_dma_probe),
 ];
@@ -389,12 +401,11 @@ pub fn run_one(profile: Profile, name: &str) -> Result {
 
 /// Prints how each scenario ended and the totals; fails if one failed.
 fn report(results: &[(&str, Result)]) -> Result {
-    let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
     for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+            Err(error) if is_skipped(error.as_ref()) => {
                 not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
@@ -450,7 +461,7 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
     session.reject("adkos: iommu probe")
 }
 
-fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
+pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let copy = build::target_directory().join("scenarios").join(name);
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
@@ -503,7 +514,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: check user-mode ok processes=6")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
     session.expect("adkos: dma refused for ")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" isolated=0 ") {
@@ -568,12 +579,28 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     session.reject("adkos: iommu units=")
 }
 
-fn boots(machine: Machine, hardware: &str) -> Result {
+pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
+/// As [`boots`], on a machine reset `after` that long into a first boot:
+/// the boot that follows finds the hardware as the first one left it.
+pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) -> Result {
+    boots_from(
+        machine.restarts(),
+        hardware,
+        "adkos: protections nx=",
+        |session| {
+            thread::sleep(after);
+            session.reset()
+        },
+    )
+}
+
+const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect(LOADING_KERNEL)?;
     session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     let placed = session.expect("adkos-boot: kernel at 0x")?;
     if rdrand && !placed.ends_with("kaslr=yes") {
@@ -629,7 +656,37 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
     root_port_isolates(session, root_port)
 }
 
+/// Checks that each process of the kernel's `user-mode` check ended as it
+/// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
+fn user_processes_ended_right(session: &mut Session) -> Result {
+    for (id, outcome) in [
+        (1, "exited code=0"),
+        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
+        (3, "killed general-protection code=0x0"),
+        (4, "killed page-fault code=0x7 address="),
+        (5, "exited code=0"),
+        (6, "exited code=0"),
+        (7, "killed general-protection code=0x0"),
+    ] {
+        let line = session.expect(&format!("adkos: process {id} code="))?;
+        if !line.contains(outcome) {
+            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
+        }
+    }
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
+    boots_from(machine, hardware, protections, |_| Ok(()))
+}
+
+/// Checks a whole boot, from the lines that come after `start` returns.
+fn boots_from(
+    machine: Machine,
+    hardware: &str,
+    protections: &str,
+    start: impl FnOnce(&mut Session) -> Result,
+) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
     let disk = if machine.uses("ide-hd") {
@@ -645,6 +702,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let root_port = machine.uses(qemu::ROOT_PORT);
     fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
+    start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
@@ -667,20 +725,8 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
     session.expect("adkos: initrd files=20 hello=")?;
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-    ] {
-        let line = session.expect(&format!("adkos: process {id} code="))?;
-        if !line.contains(outcome) {
-            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
-        }
-    }
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    user_processes_ended_right(&mut session)?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
@@ -713,6 +759,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
+    started_once(&session)?;
     let available_mib =
         available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
@@ -723,6 +770,15 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             format!("kernel reports {available_mib} MiB usable out of {installed} MiB installed")
                 .into(),
         )
+    }
+}
+
+/// A machine that [`Machine::restarts`] would boot again after a triple
+/// fault, and that boot could pass the checks the first one left.
+fn started_once(session: &Session) -> Result {
+    match session.saw_all(LOADING_KERNEL).count() {
+        1 => Ok(()),
+        starts => Err(format!("the machine restarted on its own: {starts} boots").into()),
     }
 }
 
@@ -941,8 +997,9 @@ fn uses_the_network(session: &mut Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..ECHO_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             if &answer[..len] != b"hello adkos" {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
@@ -959,8 +1016,9 @@ fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..SILENT_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             return Err(format!("port 7 answered {:?} without echo", &answer[..len]).into());
         }
@@ -1008,7 +1066,7 @@ fn stays_idle(session: &mut Session) -> Result {
 
 fn streams(session: &mut Session) -> Result {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
-    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port))?;
+    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&sent)?;
     stream.shutdown(Shutdown::Write)?;
@@ -2612,7 +2670,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
         .boot()?;
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     let mut stacks = session
         .saw_all("adkos: process 4 ")
         .filter_map(|line| field(line, "stack=").ok())
@@ -2651,6 +2709,68 @@ fn physical_window(tlb: &str) -> Result<String> {
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
+/// A user's sealed text, a new password, a wrong password and the password
+/// at an unlock, typed in the shell, never reach the serial port, and once
+/// the user is locked no part of them is left in the guest's memory: not in
+/// the shell's line editor and history, nor in a message buffer of the
+/// shell, `users` or the kernel.
+fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
+    let secrets = [
+        "CANARY-ITEM-7f3a1c",
+        "CANARY-PASS-9b2e4d",
+        "CANARY-MISS-5d8a0f",
+    ];
+    let [item, password, wrong] = secrets;
+    session.type_serial(&format!(
+        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+    ))?;
+    for line in [
+        "stored notes sealed=",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "locked ana",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.reject("CANARY-")?;
+    let left = parts_left(&session.memory()?, &secrets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("after the lock the guest's memory still holds {left:?}").into())
+    }
+}
+
+/// The first and the last 8 bytes of each of `secrets` that are still in
+/// `memory`, so that a copy cut at either end, or split across two pages,
+/// is still found.
+fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+    let parts: Vec<&[u8]> = secrets
+        .iter()
+        .map(|secret| secret.as_bytes())
+        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
+        .flatten()
+        .collect();
+    let left: std::collections::BTreeSet<String> = memory
+        .windows(8)
+        .filter_map(|window| parts.iter().find(|part| **part == window))
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    left.into_iter().collect()
+}
+
 /// The first word of `line` that starts with `name`.
 fn field(line: &str, name: &str) -> Result<String> {
     line.split_whitespace()
@@ -2670,6 +2790,17 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenarios_are_listed_once_each_in_name_order() {
+        for list in [SCENARIOS, SHIPPED_SCENARIOS] {
+            let names: Vec<&str> = list.iter().map(|(name, _)| *name).collect();
+            assert!(
+                names.is_sorted_by(|before, after| before < after),
+                "{names:?} is not in name order without repeats"
+            );
+        }
+    }
 
     #[test]
     fn emulated_guests_run_half_as_many_at_once() {
