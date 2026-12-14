@@ -10,6 +10,7 @@ mod arena;
 mod enrol;
 mod handoff;
 mod iommu;
+mod pci;
 mod release;
 mod slots;
 mod uefi;

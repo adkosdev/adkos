@@ -6,7 +6,6 @@
 //! Miri
 
 use adkos_acpi::Ecam;
-use adkos_kernel::pci::ecam_address;
 
 use crate::arch;
 use crate::sync::SpinLock;
@@ -42,7 +41,7 @@ pub fn region() -> Option<(u64, u64)> {
 /// as an absent function does.
 pub fn read(source: u16, offset: u16) -> u32 {
     let region = REGION.lock();
-    match (*region).and_then(|region| at(&region, source, offset)) {
+    match (*region).and_then(|region| region.config_address(source, offset)) {
         // SAFETY: `start` checked that the region lies inside the physical window, and the offset is an aligned dword inside it.
         Some(at) => unsafe { register(at).read_volatile() },
         None => ABSENT,
@@ -52,19 +51,10 @@ pub fn read(source: u16, offset: u16) -> u32 {
 /// Writes the dword at `offset`; a function or offset the kernel cannot reach is left alone.
 pub fn write(source: u16, offset: u16, value: u32) {
     let region = REGION.lock();
-    if let Some(at) = (*region).and_then(|region| at(&region, source, offset)) {
+    if let Some(at) = (*region).and_then(|region| region.config_address(source, offset)) {
         // SAFETY: as in `read`.
         unsafe { register(at).write_volatile(value) }
     }
-}
-
-fn at(region: &Ecam, source: u16, offset: u16) -> Option<u64> {
-    ecam_address(
-        region.base,
-        region.first_bus..=region.last_bus,
-        source,
-        offset,
-    )
 }
 
 fn register(physical: u64) -> *mut u32 {

@@ -627,9 +627,12 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
     Ok(())
 }
 
-/// The kernel reaches PCI through ECAM before its first walk, so the walk that stops the
-/// firmware's bus mastering finds the functions q35 leaves on.
+/// The loader and the kernel reach PCI through ECAM, the kernel before its first walk, so the
+/// walk that stops the firmware's bus mastering finds the functions q35 leaves on.
 fn stops_firmware_dma(session: &mut Session) -> Result {
+    if session.saw("adkos-boot: pci config=ecam").is_none() {
+        return Err("the loader found no ECAM region".into());
+    }
     session.expect("adkos: pci config=ecam")?;
     let line = session.expect("adkos: bus mastering stopped functions=")?;
     let stopped = line

@@ -144,9 +144,7 @@ would otherwise have to do twice:
   give the same bytes, and the build takes a stored profile as an input, so
   profile-guided optimisation (PGO) stays reproducible.
 - The legacy PC hardware of [Known debt](debt.md#known-debt) removed: timer
-  calibration from CPUID leaf 0x15 or the HPET instead of the PIT, PCI
-  configuration only through ECAM with the `0xcf8`/`0xcfc` ports gone from the
-  kernel and the loader, and the serial console found through the ACPI SPCR
+  calibration from CPUID leaf 0x15 or the HPET instead of the PIT, and the serial console found through the ACPI SPCR
   table, as an MMIO or port UART, instead of COM1 at a fixed port. The PS/2
   keyboard stays until another path exists.
 - Every architecture prepared: the memory map constants and the DMA barriers

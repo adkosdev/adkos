@@ -1145,7 +1145,13 @@ Not done yet: there is one keyboard layout.
 ## DMA at the handover
 
 Until ExitBootServices the firmware alone guards memory from DMA. The loader
-then keeps every IOMMU unit blocking until the kernel takes it over:
+then keeps every IOMMU unit blocking until the kernel takes it over. It reads
+PCI configuration space, to find display controllers and USB controllers, only
+through the ECAM region that the MCFG table lists for segment 0 below the CPU's
+physical limit, at its own address as the firmware maps it, and prints
+`pci config=ecam`; the legacy `0xcf8`/`0xcfc` ports are never used, and
+without such a region it prints `pci config=none` and sees no PCI function:
+
 
 - **Before ExitBootServices**, with the kernel and initrd already read, it
   builds tables for each VT-d unit of segment 0 in pages it marks as the

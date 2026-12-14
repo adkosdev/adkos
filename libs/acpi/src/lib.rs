@@ -481,6 +481,25 @@ pub struct Ecam {
     pub last_bus: u8,
 }
 
+impl Ecam {
+    /// The physical address of the configuration dword at `offset` of function `source` (bus,
+    /// device and function, as in a requester id) in this region (PCI Express Base Specification,
+    /// "Enhanced Configuration Access Mechanism"), or `None` when the region does not cover the
+    /// function's bus or `offset` is not an aligned dword of its 4 KiB space.
+    #[must_use]
+    pub fn config_address(&self, source: u16, offset: u16) -> Option<u64> {
+        let [_, bus] = source.to_le_bytes();
+        ((self.first_bus..=self.last_bus).contains(&bus)
+            && offset < 0x1000
+            && offset.is_multiple_of(4))
+        .then(|| {
+            self.base
+                .checked_add(u64::from(source) << 12 | u64::from(offset))
+        })
+        .flatten()
+    }
+}
+
 /// Calls `region` with each ECAM region the MCFG table lists, and returns whether the table
 /// exists. A table whose regions do not fill it exactly is truncated.
 pub fn ecam(

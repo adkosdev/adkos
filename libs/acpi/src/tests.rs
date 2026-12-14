@@ -806,3 +806,25 @@ fn reserved_regions_list_their_range_and_devices() {
         Ok(false)
     );
 }
+
+#[test]
+fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let base = 0xb000_0000;
+    let full = region(base, 0, 0xff);
+    assert_eq!(full.config_address(0x0000, 0), Some(base));
+    assert_eq!(
+        full.config_address(0x0219, 0x104),
+        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
+    );
+    assert_eq!(region(base, 0, 0x3f).config_address(0x4000, 0), None);
+    assert_eq!(region(base, 1, 0x3f).config_address(0x00f8, 0), None);
+    assert_eq!(full.config_address(0x0100, 0x1000), None);
+    assert_eq!(full.config_address(0x0100, 0x102), None);
+    assert_eq!(region(u64::MAX, 0, 0xff).config_address(0x0100, 0), None);
+}
