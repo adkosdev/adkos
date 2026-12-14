@@ -1,11 +1,11 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot runs the checks of an
-//! ordinary boot scenario with the `stress` option. One boot of three is
-//! first reset at a moment the seed draws, and the boot after the reset is
-//! the one checked; one of three loses power while it writes files, and the
-//! boot after that must find each file whole or not at all. The run ends with one
-//! line a script can count, and a failed boot prints the command that boots
-//! its machine again.
+//! that show up only once in many boots. One boot of three runs the checks
+//! of an ordinary boot scenario with the `stress` option. One of three is
+//! first reset at a moment the seed draws, and the boot after the reset gets
+//! those checks. One of three loses power while it writes files, and the
+//! boot after that is checked only for its volume and those files. The run
+//! ends with one line a script can count, and a failed boot prints the
+//! command that boots its machine again.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -55,21 +55,21 @@ const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
 /// second: from inside the firmware to, on a fast host, a kernel that waits
 /// for the disk's password.
 const LATEST_RESET_TENTHS: u64 = 300;
-/// A power cut comes within this long of the first write, in steps of 20 ms:
-/// about as long as the writes take without KVM.
-const LATEST_CUT_STEPS: u64 = 125;
+/// A power cut comes within this many milliseconds of the start of a write.
+const LATEST_CUT_MS: u64 = 100;
 
 /// What happens to a first boot before the boot that is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Interruption {
     /// The machine is reset this long after it starts.
     Reset(Duration),
-    /// The power goes this long into a run of file writes.
-    PowerCut(Duration),
+    /// The power goes this long into the write of the file of this number.
+    PowerCut(usize, Duration),
 }
 
 impl Interruption {
-    /// One boot of three has each kind, and one has none.
+    /// One boot of three has each kind, and one has none. The moment is
+    /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         match next(state) % 3 {
@@ -77,9 +77,10 @@ impl Interruption {
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
             ))),
-            _ => Some(Self::PowerCut(Duration::from_millis(
-                20 * (moment % LATEST_CUT_STEPS),
-            ))),
+            _ => Some(Self::PowerCut(
+                usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+            )),
         }
     }
 }
@@ -133,8 +134,8 @@ impl fmt::Display for Draw {
             Some(Interruption::Reset(after)) => {
                 write!(formatter, " reset-after={}ms", after.as_millis())
             }
-            Some(Interruption::PowerCut(after)) => {
-                write!(formatter, " power-cut-after={}ms", after.as_millis())
+            Some(Interruption::PowerCut(file, after)) => {
+                write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
             }
             None => Ok(()),
         }
@@ -262,13 +263,15 @@ enum End {
 fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
     let draw = Draw::from_seed(seed);
     let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
-        let (machine, hardware) = (|| draw.machine(copy.clone()), draw.hardware());
+        let machine = draw.machine(copy);
         match draw.interruption {
             Some(Interruption::Reset(after)) => {
-                scenarios::boots_after_a_reset(machine(), &hardware, after)
+                scenarios::boots_after_a_reset(machine, &draw.hardware(), after)
             }
-            Some(Interruption::PowerCut(after)) => scenarios::survives_a_power_cut(machine, after),
-            None => scenarios::boots(machine(), &hardware),
+            Some(Interruption::PowerCut(file, after)) => {
+                scenarios::survives_a_power_cut(machine, file, after)
+            }
+            None => scenarios::boots(machine, &draw.hardware()),
         }
     });
     match result {
@@ -301,7 +304,7 @@ mod tests {
             (5, "cpus=3 online=3 memory=256 cpu=max reset-after=20900ms"),
             (
                 9,
-                "cpus=2 online=1 memory=512 cpu=max power-cut-after=1680ms",
+                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms",
             ),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
@@ -335,7 +338,7 @@ mod tests {
         );
         let count = |wanted: fn(&Draw) -> bool| draws.iter().filter(|draw| wanted(draw)).count();
         let resets = count(|draw| matches!(draw.interruption, Some(Interruption::Reset(_))));
-        let cuts = count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(_))));
+        let cuts = count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(..))));
         assert!((250..420).contains(&resets), "{resets}");
         assert!((250..420).contains(&cuts), "{cuts}");
     }
