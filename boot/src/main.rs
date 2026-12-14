@@ -233,7 +233,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
                 Console(&firmware),
                 "adkos-boot: stopped; returning to the firmware in {ERROR_SECONDS} seconds"
             );
-            firmware.stall(ERROR_MICROSECONDS);
+            let _ = firmware.stall(ERROR_MICROSECONDS);
             error.status()
         }
     }

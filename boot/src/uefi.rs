@@ -632,10 +632,12 @@ impl Firmware {
         })
     }
 
-    /// Waits `microseconds`, keeping whatever the screen shows.
-    pub fn stall(&self, microseconds: usize) {
+    /// Waits `microseconds`, keeping whatever the screen shows; returns whether the firmware
+    /// says it waited.
+    pub fn stall(&self, microseconds: usize) -> bool {
         // SAFETY: boot services are still available, and Stall only waits.
-        let _ = unsafe { (self.boot_services.stall)(microseconds) };
+        let status = unsafe { (self.boot_services.stall)(microseconds) };
+        status == Status::SUCCESS
     }
 
     pub fn print(&self, text: &str) {

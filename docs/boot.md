@@ -71,11 +71,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the TSC at the rate the loader measured, and prints which as `clock=acpi-pm`
-   or `clock=tsc`. The loader measures the TSC before ExitBootServices across
-   three 10 ms waits of the firmware's `Stall` service and keeps the shortest,
-   since `Stall` may wait longer but never shorter. The legacy PIT is never
-   used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   the TSC at the rate the loader measured, when the CPU says its TSC is
+   invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
+   `clock=tsc`. The loader measures the TSC before ExitBootServices across
+   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
+   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
+   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
@@ -372,6 +373,7 @@ All addresses are virtual, inside the physical memory window.
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
 | `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one ([modes](installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
+| `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -379,7 +381,9 @@ reserves whole pages, so the later fields of an older loader are never
 read, and stay inside its page), so the loader on the ESP,
 which slots do not replace, boots every slot built since. A version 5 kernel is
 refused; slots with one existed only in tests, since no update client has
-installed a slot yet.
+installed a slot yet. A slot from version 13 on, on a machine without the ACPI
+PM timer, needs a loader of version 13 or later to time itself: an older one
+does not measure the TSC, and such a slot stops with `no timer`.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,

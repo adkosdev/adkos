@@ -109,9 +109,10 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   required: W^X rests on it, so the loader refuses a CPU without it.
 - **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
   checksums are verified, and a missing or broken table leaves a working system
-  with safe defaults (one CPU, the ACPI PM timer or the loader's measure of
-  the TSC) and a clear message.
-- **Prefer modern, keep a path for old.** x2APIC before xAPIC, UEFI GOP framebuffer as the console when there is no serial port.
+  with safe defaults (one CPU, the loader's measure of the TSC when there is no
+  ACPI PM timer) and a clear message; with no clock at all the kernel stops.
+- **Prefer modern, keep a path for old.** x2APIC before xAPIC, UEFI GOP
+  framebuffer as the console when there is no serial port.
 - **Map device memory as device memory.** MMIO is never cached and is only
   mapped where the firmware or a bus says a device lives.
 - **Test a matrix, not a machine.** Boot scenarios cover several CPU models
