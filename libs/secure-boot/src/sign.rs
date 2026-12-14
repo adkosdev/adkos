@@ -5,6 +5,8 @@
 //! The private key stays in the TPM, so building either takes two steps:
 //! take the SHA-256 digest to sign from here, have the TPM sign it with
 //! RSASSA-PKCS1-v1_5, then pass the signature back here.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

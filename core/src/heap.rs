@@ -1,3 +1,5 @@
+//! Attack: none, the kernel's own allocator, fed only by kernel code
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 

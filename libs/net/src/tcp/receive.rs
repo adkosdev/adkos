@@ -1,5 +1,7 @@
 //! Handling a received segment: matching it to a connection or a listening port and
 //! moving that connection through its states.
+//!
+//! Attack: `fuzz net_frames`, `mutants libs/net/src/tcp/*.rs`
 
 use alloc::vec::Vec;
 

@@ -1,6 +1,8 @@
 //! The loader the firmware measured, and the Secure Boot key it enforces,
 //! from the TPM event log in the TCG2 crypto-agile format (TCG PC Client
 //! Platform Firmware Profile, 10.2).
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

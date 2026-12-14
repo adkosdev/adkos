@@ -1,3 +1,6 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -184,6 +187,13 @@ const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
 const DESCRIPTORS: u16 = 256;
 const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
+/// clears the condition a stick reported, such as a unit attention.
+const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, SENSE as u8, 0];
+const SENSE: usize = 18;
+/// The conditions a stick may report once each before its first command
+/// runs: the unit attentions of a reset and of a new medium, and one more.
+const ATTENTIONS: usize = 3;
 const SECTOR: usize = 512;
 const LIMIT: u64 = 1000;
 const PAUSE: u64 = 10;
@@ -1176,7 +1186,7 @@ impl Controller {
             ],
         )?;
         let mut answer = [0; 8];
-        self.scsi(device, targets, &READ_CAPACITY, (&mut answer, true))?;
+        self.first_scsi(device, targets, &READ_CAPACITY, &mut answer)?;
         let (blocks, size) = capacity(&answer).ok_or(Error::NotFound)?;
         if size as usize != SECTOR {
             return Err(Error::NotFound);
@@ -1214,6 +1224,28 @@ impl Controller {
         let slot = entry.slot;
         self.doorbell(slot, target);
         self.expect(TRANSFER_EVENT, slot, target).map(drop)
+    }
+
+    /// Runs the first SCSI `command` after the stick is configured, which
+    /// reads `data`: a stick refuses it while it holds a condition, such as
+    /// the unit attention every reset leaves, until REQUEST SENSE clears it.
+    fn first_scsi(
+        &mut self,
+        device: usize,
+        targets: (u32, u32),
+        command: &[u8],
+        data: &mut [u8],
+    ) -> Result<(), Error> {
+        for _ in 0..ATTENTIONS {
+            match self.scsi(device, targets, command, (data, true)) {
+                Err(Error::AccessDenied) => {
+                    let mut sense = [0; SENSE];
+                    self.scsi(device, targets, &REQUEST_SENSE, (&mut sense, true))?;
+                }
+                done => return done,
+            }
+        }
+        self.scsi(device, targets, command, (data, true))
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when

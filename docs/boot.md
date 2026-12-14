@@ -116,6 +116,16 @@ stored version. The kernel and initrd must then be signed by a boot key in
 the list that is not revoked. The verified list goes to the kernel in the boot
 information, and programs must be signed by one of its program keys.
 
+The loader's checks, the signature and version of the key list and the
+signature and release floor of the image, are hardened against a glitch, a
+voltage or clock fault that skips a branch or flips a bit
+(`adkos_keys::Verdict`): once a check has answered, the answer becomes a
+64-bit value built by two branches and compared twice, and a tally of the
+verdicts is checked again before the loader reports the image verified, so
+a check skipped whole stops the boot with `release signature is invalid`.
+A fault before the answer, inside a verification or on the boolean it
+gives, is not covered (see [debt](debt.md)).
+
 `\adkos\release` is the release record: the version of the base and its
 security floor, two little-endian `u64`, signed with the images. The loader
 refuses a record whose floor is above its version, and a version below the
@@ -317,9 +327,9 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 The loader takes each of its KASLR steps from `RDSEED`, `RDRAND` and 32 bytes
 of the firmware's `EFI_RNG_PROTOCOL` hashed together with SHA-512, so no one
-source decides it alone, and the kernel takes its own from `RDRAND`; without
-them each region stays at its base, and the time stamp counter is never used
-for them.
+source decides it alone, and the kernel takes its own from its `ChaCha20`
+pool (`RDSEED`, `RDRAND` or credited TSC jitter); without them each region
+stays at its base.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
 register pages before its first allocation. The loader maps the data it
@@ -476,8 +486,9 @@ it. These are settings the kernel reports, not proof that they protect:
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
 at most. When the IOMMU misses nothing, `dma-refused` then names the
-devices that only test mode gave DMA, as they share an IOMMU group with
-other devices: `strict` keeps the machine safe by leaving them without
+devices that only test mode gave DMA, as the IOMMU cannot hold them
+apart (a group the hardware cannot split, or a legacy virtio device that
+bypasses it): `strict` keeps the machine safe by leaving them without
 DMA, so their drivers cannot start (the kernel's `adkos: dma only in test
 mode for` lines, the first ones within 23 bytes, then a count of the rest;
 a comparison counts it as worse when it appears). A CPU without no-execute
@@ -486,7 +497,8 @@ the verdict and the fixes on the screen. `[proofs]` says how this boot checked e
 `attack:`, `computed:`, `read:` or `untested:` followed by what it covers
 (`adkos_report::proofs`): `memory` is an attack when the kernel's own
 `user-mode` check passed, as its `fault` programs try to read the kernel,
-run a privileged instruction and write their own code, and its
+run a privileged instruction, write their own code and read a performance
+counter, and its
 `page-tables` check passed too; `dma`
 counts the USB controllers whose driver saw the IOMMU block the DMA it was
 told to make outside its memory, the only driver that tries one yet;
@@ -829,9 +841,12 @@ kernel stack of the next thread on every switch.
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
-  placed at random pages (ASLR), from `RDRAND` when the CPU has a
-  working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
-  overflow or a stray pointer faults.
+  placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
+  which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start
+  refreshes. A CPU with no generator and a counter that does not change starts
+  no program (`adkos: process N no randomness for its layout`); a counter that
+  moves by a fixed rule is not detected, a row of [Known debt](debt.md#known-debt). Nothing else is mapped,
+  so a stack overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
   and boot prints which ones are active (`adkos: protections ...`). The kernel
   never reads user memory through user addresses: it checks each page in the
@@ -998,10 +1013,14 @@ kernel stack of the next thread on every switch.
   a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
   which user code cannot change.
 
-The kernel checks it at boot by starting six processes from the initrd at the
-same time: `hello` exercises every handle rule and must exit with 0; three
-`fault` runs read kernel memory, run a privileged instruction and write their
-own code, and must each be killed with the right fault; `ping` lends `pong` a
+The kernel checks it at boot by starting seven processes from the initrd at the
+same time: `hello` exercises every handle rule and must exit with 0; four
+`fault` runs read kernel memory, run a privileged instruction, write their
+own code and read a performance counter, and must each be killed with the
+right fault (the kernel clears `CR4.PCE`, which firmware may leave set, so
+`rdpmc` faults in user mode; model-specific registers, which hold the
+energy counters, cannot be read outside the kernel at all, and no system call
+reads an energy or performance-counter register for a program); `ping` lends `pong` a
 console handle over a channel and trades three messages with it, and both must
 exit with 0. Every process must free as many frames as it used, no process or
 channel may be left over, and all must get different code and stack
@@ -1046,6 +1065,11 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   entry 1 is write-combining, as Linux does, since the firmware leaves a
   framebuffer uncached and drawing a full screen one write at a time is slow.
   Device pages are marked so that tearing a process down never frees them.
+  A system call never copies to or from a page mapped write-combining or
+  uncached, the framebuffer or a driver's registers: it fails with a bad
+  address, since the kernel would reach that page through the physical
+  window, which maps it write-back or, for registers past the end of the
+  memory map, not at all.
   The `display` program checks the mapping by painting the background once
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
@@ -1143,7 +1167,12 @@ then keeps every IOMMU unit blocking until the kernel takes it over:
   firmware to let go and then clearing its ownership regardless, and turns
   the firmware's USB SMIs off: firmware code in system management mode that
   still drives a USB keyboard would otherwise wait forever for DMA the
-  blocked unit refuses, and the machine would stop.
+  blocked unit refuses, and the machine would stop. It reads and writes a
+  controller's registers only below the CPU's physical limit and where the
+  firmware's memory map lists nothing but device registers, so a device
+  that declares its registers on memory, the kernel's image among it,
+  cannot make the loader write there; a controller with a refused register
+  is left to the firmware.
 - **Then**, before it enters the kernel, it points
   each unit at those tables and turns translation on, or swaps them in under
   translation the firmware left on; an AMD-Vi unit is turned off, given its
@@ -1180,11 +1209,14 @@ without ACPI tables has segment 0 alone.
    memory. A driver's device gets bus mastering back only once an IOMMU
    isolates it (see "PCI and disks"), and
    the isolation probe turns it on only for its own check. The probe runs
+   only in an image built for the boot scenarios, never in one that ships,
    when QEMU's `edu` device (1234:11e8) is present, before any driver gets
-   DMA: it copies a page through a mapping, then sends a stray DMA, and
-   prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
-   DMA is not seen blocked, the kernel no longer trusts the IOMMU: no driven
-   device gets DMA or counts as isolated, outside test mode.
+   DMA, on registers claimed before any driver's as a driver's are, so
+   never on memory or another device's registers: it copies a page through
+   a mapping, then sends a stray DMA, and prints `iommu mapped dma=yes|no stray dma blocked=yes|no`. If the stray
+   DMA is not seen blocked, or the probe cannot run on a machine with an
+   IOMMU (`iommu probe unavailable`), the kernel no longer trusts the IOMMU:
+   no driven device gets DMA or counts as isolated, outside test mode.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
    own tables, which hold no device yet, so every device faults until it is
@@ -1284,7 +1316,8 @@ claim it as a BAR.
   `registers refused` with its address, and the device gets no driver.
 - **Drivers.** Each device given a driver is logged as `adkos: driver
   <name> for <bus>:<device>.<function> process=<id> isolated=yes|no`, where
-  `isolated` says whether the IOMMU gave it a domain of its own, and each
+  `isolated` says whether the IOMMU gave it a domain of its own that holds
+  its DMA back (never for a virtio device, see below), and each
   disk that test mode or a closed boot leaves off as `adkos: driver <name>
   for <address> off`.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
@@ -1295,7 +1328,16 @@ claim it as a BAR.
   table the kernel cannot read still counts as an IOMMU, and then no device
   falls back to an include-all unit; neither does any device once a unit's
   scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
-  explicitly scoped devices get DMA.
+  explicitly scoped devices get DMA. A virtio device, which the base drives
+  only through the legacy transport, cannot ask for its DMA to go through
+  the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past the legacy transport's 32
+  feature bits), so a hypervisor such as QEMU lets it bypass the IOMMU and
+  no domain holds it back: the kernel gives it DMA only where a device the
+  IOMMU cannot isolate would get it, in test mode, or on a machine without
+  an IOMMU in an install or `no-iommu` boot
+  (`refuses_dma_to_legacy_virtio_behind_an_iommu`). Outside test mode, a
+  virtual machine with an IOMMU thus needs an emulated NVMe or AHCI disk
+  until the modern transport comes ([Known debt](debt.md#known-debt)).
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
@@ -1317,7 +1359,10 @@ claim it as a BAR.
   and move each request in one command. `identity`, asked on the channel
   and never on the lane, answers the model and serial number each driver
   read once at start: `nvme` from the Identify Controller data, `ahci` from
-  `IDENTIFY DEVICE`, and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
+  `IDENTIFY DEVICE` on the first port whose link is up and whose device
+  signs as an ATA disk once FIS receive is on (some controllers, QEMU's
+  among them, take the signature only then, so a disk the firmware never
+  touched is still found), and `block` from a `VIRTIO_BLK_T_GET_ID` request, which
   gives a serial number and no model (none if the device refuses it); the
   scenarios give every scratch disk the serial number `adkos`. `flush` answers once the disk's
   write cache is on stable storage: a virtio flush request when the device
@@ -1337,7 +1382,12 @@ mastering could reach any memory, so such a machine gives no driver DMA: the
 kernel and user mode run, and its disk, network and USB drivers start but
 cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU
 (Intel unless it picks AMD), except `refuses_dma_without_an_iommu` and
-`boots_without_acpi`, which check that the drivers start without DMA.
+`boots_without_acpi`, which check that the drivers start without DMA, and
+those of test mode and the install image that check a machine without one.
+Their scratch disk is an NVMe one unless a scenario picks another, and their
+ESP and network card are modern virtio devices, which no driver takes; a
+scenario that needs the network or a virtio disk picks legacy virtio ones,
+which get DMA only in test mode or without an IOMMU.
 Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
 the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
 such a machine gives no driver DMA.
@@ -1552,11 +1602,11 @@ request answers `Denied`.
 ## Encrypted users and the TPM
 
 `libs/crypto` is our own AES-256 (and XTS), Argon2id (one
-lane), P-256 ECDH in constant time, a one-block HKDF and
+lane), a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
 BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
-built on them ([audited code](dependencies.md)). Its tests check the published
+from `libcrux-hmac`, and P-256 ECDH from `libcrux-p256` ([audited code](dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with its
@@ -1980,7 +2030,9 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
+`new-recovery` (a new recovery key, proved by the password, replacing the old one)
+and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
@@ -2044,7 +2096,9 @@ volume and still expects the attempt limit, and the right password afterwards.
 The time of the last failure is kept in memory for the last eight accounts
 that failed. Every other account waits from the latest time dropped from
 that list, or from the start of `users`, so failing on other accounts or
-restarting `users` never cuts a wait short (`adkos_vault::attempts`).
+restarting `users` never cuts a wait short (`adkos_vault::attempts`). This
+order lives in `adkos_vault::account`, apart from the service's system
+calls, so host tests check it on files in memory.
 
 ### Sessions, the powerbox and confirmations
 
@@ -2083,7 +2137,9 @@ is not restarted, so its accounts stay closed until a reboot.
 
 For the first legacy virtio network device (`1af4:1000`) the kernel claims
 its I/O BAR and starts a `net` process with the ports, a DMA handle and the
-console. `net` reads the MAC address from the device, posts 16 receive
+console; behind an IOMMU it gets DMA only in test mode (see [bus
+mastering](#drivers-in-user-space)), where `uses_the_network_in_test_mode`
+runs the network checks below. `net` reads the MAC address from the device, posts 16 receive
 buffers of 2 KiB and sends one frame at a time; both queues are polled. The
 virtqueue code (`adkos_user::virtio`) is shared with `block`.
 

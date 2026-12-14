@@ -1,3 +1,5 @@
+//! Attack: pending AUD-1, replaced by audited libraries
+
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -16,6 +18,9 @@
 
 extern crate alloc;
 
+use libcrux_secrets::Zeroize;
+use subtle::ConstantTimeEq;
+
 mod aes;
 mod argon2;
 mod blake2b;
@@ -32,28 +37,47 @@ pub use sha256::{Sha256, sha256};
 pub const KEY: usize = 32;
 pub const TAG: usize = 32;
 
-const BLOCK: usize = 128;
-
-/// HMAC-SHA512 (RFC 2104) of the joined `parts`.
+/// HMAC-SHA512 (RFC 2104) of the joined `parts`, from the proved HACL\*
+/// code of `libcrux-hmac`.
 #[must_use]
 pub fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
-    let mut padded = [0; BLOCK];
-    if key.len() > BLOCK {
-        padded[..64].copy_from_slice(&adkos_sign::sha512(key));
-    } else {
-        padded[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = adkos_sign::Sha512::new();
-    inner.update(&padded.map(|byte| byte ^ 0x36));
-    for part in parts {
-        inner.update(part);
-    }
-    let mut outer = adkos_sign::Sha512::new();
-    outer.update(&padded.map(|byte| byte ^ 0x5c));
-    outer.update(&inner.finish());
-    outer.finish()
+    let mut tag = [0; 64];
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_512(&mut tag, key, data);
+    });
+    tag
 }
 
+/// HMAC-SHA384 of the joined `parts`, as [`hmac`].
+#[must_use]
+pub fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; 48] {
+    let mut tag = [0; 48];
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_384(&mut tag, key, data);
+    });
+    tag
+}
+
+/// HMAC-SHA256 of the joined `parts`, as [`hmac`].
+#[must_use]
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut tag = [0; 32];
+    with_joined(parts, |data| {
+        libcrux_hmac::hmac_sha2_256(&mut tag, key, data);
+    });
+    tag
+}
+
+/// Runs `use_data` on `parts` joined, then wipes the copy, which may hold a
+/// secret.
+fn with_joined(parts: &[&[u8]], use_data: impl FnOnce(&[u8])) {
+    let mut joined = parts.concat();
+    use_data(&joined);
+    joined.as_mut_slice().zeroize();
+}
+
+/// HKDF-SHA512 (RFC 5869) of `secret` under `salt` and `info`, 64 bytes
+/// long: one block of expansion, on the HMAC above.
 #[must_use]
 pub fn derive(secret: &[u8], salt: &[u8], info: &[u8]) -> [u8; 64] {
     let key = hmac(salt, &[secret]);
@@ -92,15 +116,17 @@ pub fn seal(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8]) -> [u8; TAG] {
     tag
 }
 
-/// Whether `computed` and `stored` are the same tag, in time that does not
-/// depend on where they differ.
+/// Whether `one` and `other` hold the same bytes, in time that depends on
+/// their lengths but not on where they differ (`subtle`).
+#[must_use]
+pub fn same_bytes(one: &[u8], other: &[u8]) -> bool {
+    one.ct_eq(other).into()
+}
+
+/// Whether `computed` and `stored` are the same tag, as [`same_bytes`].
 #[must_use]
 pub fn tags_match(computed: &[u8], stored: &[u8; TAG]) -> bool {
-    let differs = computed
-        .iter()
-        .zip(stored)
-        .fold(0, |differs, (a, b)| differs | (a ^ b));
-    computed.len() == TAG && differs == 0
+    same_bytes(computed, stored)
 }
 
 #[must_use]

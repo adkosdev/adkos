@@ -1,3 +1,5 @@
+//! Attack: `mutants libs/abi/src/lib.rs`
+
 #![no_std]
 #![forbid(unsafe_code)]
 
