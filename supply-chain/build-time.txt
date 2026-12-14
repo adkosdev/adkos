@@ -1,24 +1,37 @@
 # Crates from crates.io whose code runs while adkos is built: a build script
-# (build.rs) or a procedural macro, on the host, for any of the workspace,
-# fuzz/ and loom/, for the host or an image target. `cargo xtask build-time`
-# (in ci-fast) fails when this list and the build differ, so a new crate or
-# version with code that runs at build time needs a line here first, in a
-# change the code owners review. See docs/dependencies.md.
+# (build.rs), a procedural macro, or a library one of those links in
+# (linked), for the workspace, fuzz/ or loom/, on the CI host or for an image
+# target. `cargo xtask build-time` (in ci-fast) fails when this list and the
+# build differ, so a new crate or version with code that runs at build time
+# needs a line here first, in a change the code owners review. A crate with
+# its own build script or macro is listed by that kind, even when another
+# one also links it in. See docs/dependencies.md.
 #
-# name version (build.rs | proc-macro | build.rs, proc-macro): what it runs; review
-curve25519-dalek 4.1.3 (build.rs): picks the arithmetic backend and word size from the target and its cfgs; imported audits (Zcash) over a cargo vet exemption named in the Supply chain row of docs/debt.md
-curve25519-dalek-derive 0.1.1 (proc-macro): copies the vector backend's functions once per CPU feature; imported audit (Zcash) over a cargo vet exemption named in the Supply chain row of docs/debt.md
-generic-array 0.14.7 (build.rs): sets a cfg from the compiler's version; imported audits (Mozilla, Zcash) over a cargo vet exemption named in the Supply chain row of docs/debt.md
-getrandom 0.4.3 (build.rs): sets a cfg when the memory sanitizer is on; imported audits (Bytecode Alliance, ISRG, Mozilla), a cargo vet exemption in fuzz/ named in the Supply chain row of docs/debt.md
-libc 0.2.191 (build.rs): sets cfgs from the target and the compiler's version, which it asks rustc for; cargo vet exemption named in the Supply chain row of docs/debt.md
-libcrux-intrinsics 0.0.11 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption named in the Supply chain row of docs/debt.md
-libcrux-macros 0.0.5 (proc-macro): generates the repeated code of the libcrux crates; cargo vet exemption named in the Supply chain row of docs/debt.md
-libcrux-ml-dsa 0.0.13 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption named in the Supply chain row of docs/debt.md
-libcrux-sha3 0.0.13 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption named in the Supply chain row of docs/debt.md
-libfuzzer-sys 0.4.13 (build.rs): compiles libFuzzer's C++ sources with the host's C++ compiler, for fuzz/ only; cargo vet exemption for a host tool named in the Supply chain row of docs/debt.md
+# name version (build.rs | proc-macro | build.rs, proc-macro | linked): what it runs; review
+autocfg 1.5.1 (linked): num-traits' build script uses it to compile probes with rustc; trusted publisher (Josh Stone)
+cc 1.12.0 (linked): libfuzzer-sys' build script uses it to run the host's C++ compiler, for fuzz/ only; cargo vet exemption for a host tool (Supply chain row of docs/debt.md)
+curve25519-dalek 4.1.3 (build.rs): picks the arithmetic backend and word size from the target and its cfgs, and asks rustc its version through rustc_version; imported audits (Zcash) over a cargo vet exemption (Supply chain row of docs/debt.md)
+curve25519-dalek-derive 0.1.1 (proc-macro): copies the vector backend's functions once per CPU feature; imported audit (Zcash) over a cargo vet exemption (Supply chain row of docs/debt.md)
+find-msvc-tools 0.1.16 (linked): cc uses it to look for Microsoft's compiler, which a Linux host never finds, for fuzz/ only; cargo vet exemption for a host tool (Supply chain row of docs/debt.md)
+generic-array 0.14.7 (build.rs): sets a cfg from the compiler's version, which it asks rustc for through version_check; imported audits (Mozilla, Zcash) over a cargo vet exemption (Supply chain row of docs/debt.md)
+getrandom 0.4.3 (build.rs): sets a cfg when the memory sanitizer is on; imported audits (Bytecode Alliance, Google, ISRG, Mozilla) over a cargo vet exemption, and an exemption in fuzz/ (Supply chain row of docs/debt.md)
+jobserver 0.1.35 (linked): cc uses it to share the build's job slots, for fuzz/ only; cargo vet exemption for a host tool (Supply chain row of docs/debt.md)
+libc 0.2.191 (build.rs): sets cfgs from the target and the compiler's version, which it asks rustc for; cargo vet exemption (Supply chain row of docs/debt.md)
+libcrux-intrinsics 0.0.11 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption (Supply chain row of docs/debt.md)
+libcrux-macros 0.0.5 (proc-macro): generates the repeated code of the libcrux crates; cargo vet exemption (Supply chain row of docs/debt.md)
+libcrux-ml-dsa 0.0.13 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption (Supply chain row of docs/debt.md)
+libcrux-sha3 0.0.13 (build.rs): turns its vector code on or off from the target and the LIBCRUX_* variables; cargo vet exemption (Supply chain row of docs/debt.md)
+libfuzzer-sys 0.4.13 (build.rs): compiles libFuzzer's C++ sources with the host's C++ compiler through cc, for fuzz/ only; cargo vet exemption for a host tool (Supply chain row of docs/debt.md)
 num-traits 0.2.19 (build.rs): probes the compiler for features with autocfg; imported audit (Bytecode Alliance)
-proc-macro2 1.0.107 (build.rs): probes the compiler's version and features by running rustc; trusted publisher (David Tolnay) in the workspace, cargo vet exemptions in fuzz/ and loom/ named in the Supply chain row of docs/debt.md
-quote 1.0.47 (build.rs): sets a cfg from the compiler's version, which it asks rustc for; imported audits (Google, Mozilla)
+proc-macro2 1.0.107 (build.rs): probes the compiler's version and features by running rustc, and is linked into every macro; trusted publisher (David Tolnay) in the workspace, a cargo vet exemption in fuzz/ (Supply chain row of docs/debt.md)
+quote 1.0.47 (build.rs): sets a cfg from the compiler's version, which it asks rustc for, and is linked into every macro; imported audits (Google, Mozilla)
+rustc_version 0.4.1 (linked): curve25519-dalek's build script uses it to run rustc for its version; imported audits (Bytecode Alliance, Mozilla)
+semver 1.0.28 (linked): rustc_version uses it to read rustc's version; imported audits (Bytecode Alliance, Mozilla)
 serde_core 1.0.230 (build.rs): writes a module naming its own version and sets cfgs from the compiler's version; trusted publisher (David Tolnay)
 serde_json 1.0.157 (build.rs): writes a module naming its own version and picks its arithmetic width from the target; trusted publisher (David Tolnay)
+shlex 2.0.1 (linked): cc uses it to split compiler flags, for fuzz/ only; imported audits (Bytecode Alliance, Mozilla)
+syn 2.0.119 (linked): parses Rust source for curve25519-dalek-derive; trusted publisher (David Tolnay) in the workspace, a cargo vet exemption in fuzz/ (Supply chain row of docs/debt.md)
+syn 3.0.10 (linked): parses Rust source for libcrux-macros; trusted publisher (David Tolnay) in the workspace, a cargo vet exemption in fuzz/ (Supply chain row of docs/debt.md)
+unicode-ident 1.0.27 (linked): syn and proc-macro2 use it to tell which characters make identifiers; trusted publisher (David Tolnay) in the workspace, a cargo vet exemption in fuzz/ (Supply chain row of docs/debt.md)
+version_check 0.9.5 (linked): generic-array's build script uses it to run rustc for its version; cargo vet exemption (Supply chain row of docs/debt.md)
 zmij 1.0.23 (build.rs): sets cfgs from the compiler's version and the optimization level; trusted publisher (David Tolnay)

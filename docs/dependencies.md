@@ -44,15 +44,18 @@ footing can be replaced in one place.
 ## Code that runs at build time
 
 A build script (`build.rs`) or a procedural macro is code of its authors that
-runs on the machine that builds adkos. `supply-chain/build-time.txt` lists
-every crates.io crate with one that the workspace, `fuzz/` or `loom/` builds
-for the host or an image target, with its exact version, what it runs and how
-it was reviewed. `cargo xtask build-time` (in `ci-fast`) fails when a crate
-or version runs such code without its line, or when a line names one that no
-longer does, so updating a dependency that brings new build-time code means
-reviewing it in the same pull request. Crates that only a target or `cfg`
-adkos never builds would pull in (the `hax` proof tools, Valgrind's client
-requests, Windows, WebAssembly) are left out, since their code does not run.
+runs on the machine that builds adkos, and so is every library it links in.
+`supply-chain/build-time.txt` lists every crates.io crate of that kind that
+the workspace, `fuzz/` or `loom/` builds on the CI host or for an image
+target, with its exact version, what it runs and how it was reviewed.
+`cargo xtask build-time` (in `ci-fast`) fails when a crate or version runs
+such code without its line, or when a line names one that no longer does, so
+updating a dependency that brings new build-time code means reviewing it in
+the same pull request. Crates that only a target or `cfg` adkos never builds
+would pull in (the `hax` proof tools, Valgrind's client requests, Windows,
+WebAssembly) are left out, since their code does not run. The standard
+library that the KASAN build and the sanitizers compile with `-Zbuild-std`
+comes with the toolchain's own lock file and is outside this list.
 
 ## Sources archive
 

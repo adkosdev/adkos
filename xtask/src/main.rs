@@ -82,8 +82,9 @@ commands:
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
   build-time fail if a crates.io crate whose build script or procedural
-             macro runs while building is not in supply-chain/build-time.txt
-             with its exact version, or the list names one that no longer runs
+             macro runs while building, or a library they link in, is not in
+             supply-chain/build-time.txt with its exact version, or the list
+             names one that no longer runs
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
@@ -455,7 +456,7 @@ fn unused_dependencies() -> Result {
 /// fetches the audits again and drops the auditors' email addresses, which
 /// the repository does not keep.
 fn vet(update: bool) -> Result {
-    for directory in ["", "fuzz", "loom"] {
+    for directory in WORKSPACES {
         let directory = build::workspace().join(directory);
         let imports = directory.join("supply-chain/imports.lock");
         let vet = |args: &[&str]| {
@@ -578,6 +579,9 @@ fn sanitize() -> Result {
 }
 
 /// The sanitizers need an explicit target so `-Zsanitizer` skips build scripts.
+/// The workspace and the two of its own, each with its `Cargo.lock` and
+/// `supply-chain/`.
+const WORKSPACES: [&str; 3] = ["", "fuzz", "loom"];
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
