@@ -1,6 +1,9 @@
 /// GPUs and accelerators: memory buffers, command queues and fences.
 /// Programs submit work without knowing the vendor; the commands themselves
 /// are in a buffer the device defines.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol compute = 17 @since(0) {
     const MAX_NAME = 64;
     const MAX_QUEUES = 8;
