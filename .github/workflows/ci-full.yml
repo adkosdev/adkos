@@ -176,6 +176,7 @@ jobs:
           name: miri-junit-${{ matrix.shard }}
           path: target/nextest/default-miri/junit.xml
           if-no-files-found: ignore
+          overwrite: true
 
   loom:
     if: github.event_name != 'pull_request'

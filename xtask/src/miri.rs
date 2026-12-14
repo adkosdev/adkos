@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run};
 
@@ -42,7 +43,7 @@ const PACKAGES: [&str; 25] = [
 
 /// The time of a test `TIMES` does not list: about the mean of those under
 /// `LISTED_SECONDS`.
-const DEFAULT_SECONDS: u64 = 4;
+const DEFAULT_SECONDS: u32 = 4;
 
 /// `miri-times` keeps only tests that take at least this long.
 const LISTED_SECONDS: f64 = 30.0;
@@ -94,16 +95,23 @@ pub fn miri(shard: Option<Shard>) -> Result {
         .args(["miri", "nextest", "run", "--no-fail-fast"])
         .args(&packages);
     if let Some(shard) = shard {
-        let times = read_times(&std::fs::read_to_string(build::workspace().join(TIMES))?)?;
+        let times = read_times(&read(&build::workspace().join(TIMES))?)?;
         let parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
-        tests.args(["--filterset", &filterset(&parts[shard.index])]);
+        let part = &parts[shard.index];
+        if part.is_empty() {
+            return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
+        }
+        tests.args(["--filterset", &filterset(part)]);
     }
-    let tested = run(&mut tests).map_err(|error| {
-        format!(
-            "{error}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
+    let status = tests.status()?;
+    let tested = if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cargo miri nextest run failed with {status}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
         )
-        .into()
-    });
+        .into())
+    };
     if shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
@@ -122,7 +130,9 @@ fn listed_tests(toolchain: &str, packages: &[&str]) -> Result<Vec<Test>> {
     if !output.status.success() {
         return Err(format!("cargo miri nextest list failed with {}", output.status).into());
     }
-    tests_of_list(&serde_json::from_slice(&output.stdout)?)
+    let list = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("cargo miri nextest list printed no JSON: {error}"))?;
+    tests_of_list(&list)
 }
 
 fn tests_of_list(list: &serde_json::Value) -> Result<Vec<Test>> {
@@ -135,7 +145,10 @@ fn tests_of_list(list: &serde_json::Value) -> Result<Vec<Test>> {
             .as_object()
             .ok_or("a cargo-nextest suite has no testcases")?;
         for (name, case) in cases {
-            if case["ignored"] == false {
+            let ignored = case["ignored"]
+                .as_bool()
+                .ok_or_else(|| format!("{binary} {name}: no ignored field in the list"))?;
+            if !ignored {
                 tests.push((binary.clone(), name.clone()));
             }
         }
@@ -144,10 +157,13 @@ fn tests_of_list(list: &serde_json::Value) -> Result<Vec<Test>> {
 }
 
 /// The seconds of each test that `TIMES` lists.
-fn read_times(text: &str) -> Result<BTreeMap<Test, u64>> {
+fn read_times(text: &str) -> Result<BTreeMap<Test, u32>> {
     let mut times = BTreeMap::new();
-    for line in text.lines().filter(|line| !line.starts_with('#')) {
-        let mut words = line.split(' ');
+    let entries = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
+    for line in entries {
+        let mut words = line.split_whitespace();
         let (Some(seconds), Some(binary), Some(name), None) =
             (words.next(), words.next(), words.next(), words.next())
         else {
@@ -156,7 +172,10 @@ fn read_times(text: &str) -> Result<BTreeMap<Test, u64>> {
             );
         };
         let named = (binary.to_owned(), name.to_owned());
-        if times.insert(named, seconds.parse()?).is_some() {
+        let seconds = seconds
+            .parse()
+            .map_err(|error| format!("{TIMES}: {line:?}: {error}"))?;
+        if times.insert(named, seconds).is_some() {
             return Err(format!("{TIMES} lists {binary} {name} twice").into());
         }
     }
@@ -165,13 +184,13 @@ fn read_times(text: &str) -> Result<BTreeMap<Test, u64>> {
 
 /// Splits the tests into `count` parts of about the same total time: the
 /// longest test first, each to the part with the least time so far.
-fn split(mut tests: Vec<Test>, times: &BTreeMap<Test, u64>, count: usize) -> Vec<Vec<Test>> {
+fn split(mut tests: Vec<Test>, times: &BTreeMap<Test, u32>, count: usize) -> Vec<Vec<Test>> {
     let seconds = |test: &Test| times.get(test).copied().unwrap_or(DEFAULT_SECONDS);
     tests.sort_by(|a, b| seconds(b).cmp(&seconds(a)).then_with(|| a.cmp(b)));
-    let mut parts = vec![(0, Vec::new()); count];
+    let mut parts = vec![(0_u64, Vec::new()); count];
     for test in tests {
         if let Some((total, part)) = parts.iter_mut().min_by_key(|(total, _)| *total) {
-            *total += seconds(&test);
+            *total += u64::from(seconds(&test));
             part.push(test);
         }
     }
@@ -198,31 +217,49 @@ fn filterset(tests: &[Test]) -> String {
     }
 }
 
-/// `cargo xtask miri-times <junit.xml>...`: rewrites `TIMES` from the `JUnit`
-/// reports of Miri runs, keeping each test's slowest time.
+/// `cargo xtask miri-times <junit.xml>...`: updates `TIMES` from the
+/// `JUnit` reports of Miri runs. A test the reports name takes its slowest
+/// time there; a test they do not name keeps the time the file gave it.
 pub fn write_times(reports: &[String]) -> Result {
-    if reports.is_empty() {
-        return Err(format!("miri-times takes JUnit reports\n\n{USAGE}").into());
-    }
-    let mut slowest: BTreeMap<Test, f64> = BTreeMap::new();
-    for report in reports {
-        for (test, seconds) in junit_times(&std::fs::read_to_string(report)?)? {
-            let time = slowest.entry(test).or_default();
-            *time = time.max(seconds);
-        }
+    if reports.is_empty() || reports.iter().any(|report| report.starts_with('-')) {
+        return Err(format!("miri-times takes only JUnit reports\n\n{USAGE}").into());
     }
     let path = build::workspace().join(TIMES);
-    let mut text = String::new();
-    for line in std::fs::read_to_string(&path)?.lines() {
-        if !line.starts_with('#') {
-            break;
+    let old = read(&path)?;
+    let mut measured = Vec::new();
+    for report in reports {
+        let times = junit_times(&read(Path::new(report))?)?;
+        if times.is_empty() {
+            return Err(format!("{report} holds no test case").into());
         }
-        text.push_str(line);
-        text.push('\n');
+        measured.extend(times);
     }
-    text.push_str(&times_lines(&slowest));
-    std::fs::write(&path, text)?;
+    let header: String = old
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let times = merge_times(&read_times(&old)?, measured);
+    std::fs::write(&path, header + &times_lines(&times))?;
     Ok(())
+}
+
+/// The times the file kept, with each measured test at its slowest
+/// measured time instead.
+fn merge_times(kept: &BTreeMap<Test, u32>, measured: Vec<(Test, f64)>) -> BTreeMap<Test, f64> {
+    let mut slowest: BTreeMap<Test, f64> = BTreeMap::new();
+    for (test, seconds) in measured {
+        let time = slowest.entry(test).or_default();
+        *time = time.max(seconds);
+    }
+    for (test, seconds) in kept {
+        slowest.entry(test.clone()).or_insert(f64::from(*seconds));
+    }
+    slowest
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()).into())
 }
 
 fn times_lines(slowest: &BTreeMap<Test, f64>) -> String {
@@ -253,7 +290,10 @@ fn junit_times(report: &str) -> Result<Vec<(Test, f64)>> {
                     format!("a JUnit test case without suite, name or time: <{tag}").into(),
                 );
             };
-            times.push(((binary, name), time.parse()?));
+            let seconds = time
+                .parse()
+                .map_err(|error| format!("{binary} {name}: time {time:?}: {error}"))?;
+            times.push(((binary, name), seconds));
         }
     }
     Ok(times)
@@ -303,15 +343,18 @@ mod tests {
 
     #[test]
     fn every_test_lands_in_one_part_and_the_parts_weigh_alike() {
-        let tests: Vec<Test> = (0..40).map(|i| test("b", &format!("t{i}"))).collect();
-        let times: BTreeMap<Test, u64> = [(test("b", "t0"), 100), (test("b", "t1"), 60)].into();
+        let tests: Vec<Test> = (0..40).rev().map(|i| test("b", &format!("t{i}"))).collect();
+        let times: BTreeMap<Test, u32> = [(test("b", "t0"), 100), (test("b", "t1"), 60)].into();
         let parts = split(tests.clone(), &times, 3);
         let mut all: Vec<Test> = parts.iter().flatten().cloned().collect();
         all.sort();
-        let mut expected = tests;
+        let mut expected = tests.clone();
         expected.sort();
         assert_eq!(all, expected);
-        let totals: Vec<u64> = parts
+        let mut sorted = tests;
+        sorted.sort();
+        assert_eq!(split(sorted, &times, 3), parts);
+        let totals: Vec<u32> = parts
             .iter()
             .map(|part| {
                 part.iter()
@@ -344,6 +387,8 @@ mod tests {
         }}}});
         assert_eq!(tests_of_list(&list)?, [test("adkos-fs", "tests::run")]);
         assert!(tests_of_list(&serde_json::json!({})).is_err());
+        let unknown = serde_json::json!({"rust-suites": {"b": {"testcases": {"t": {}}}}});
+        assert!(tests_of_list(&unknown).is_err());
         Ok(())
     }
 
@@ -360,10 +405,35 @@ mod tests {
         );
         let lines = times_lines(&times.into_iter().collect());
         assert_eq!(lines, "46 adkos-fs tests::slow\n");
+        let edge = times_lines(&[(test("b", "t"), 30.0), (test("b", "u"), 29.9)].into());
+        assert_eq!(edge, "30 b t\n");
         assert_eq!(
             read_times(&lines)?,
             [(test("adkos-fs", "tests::slow"), 46)].into()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn measured_times_replace_kept_ones_and_the_slowest_run_wins() {
+        let kept = [(test("b", "old"), 50), (test("b", "remeasured"), 90)].into();
+        let measured = vec![
+            (test("b", "remeasured"), 40.0),
+            (test("b", "remeasured"), 45.0),
+            (test("b", "new"), 31.0),
+        ];
+        let expected = [
+            (test("b", "new"), 31.0),
+            (test("b", "old"), 50.0),
+            (test("b", "remeasured"), 45.0),
+        ];
+        assert_eq!(merge_times(&kept, measured), expected.into());
+    }
+
+    #[test]
+    fn blank_lines_and_extra_spaces_are_read() -> Result {
+        let times = read_times("# note\n\n 5  b  t \n")?;
+        assert_eq!(times, [(test("b", "t"), 5)].into());
         Ok(())
     }
 
@@ -383,7 +453,7 @@ mod tests {
     #[test]
     fn the_times_file_reads_and_names_only_miri_packages() -> Result {
         let times = read_times(&std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("miri-times.txt"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("miri-times.txt"),
         )?)?;
         assert!(!times.is_empty());
         for (binary, _) in times.keys() {
