@@ -941,8 +941,9 @@ fn uses_the_network(session: &mut Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..ECHO_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port()?))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             if &answer[..len] != b"hello adkos" {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
@@ -959,8 +960,9 @@ fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..SILENT_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port()?))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             return Err(format!("port 7 answered {:?} without echo", &answer[..len]).into());
         }

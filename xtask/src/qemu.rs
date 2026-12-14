@@ -425,9 +425,10 @@ impl Machine {
         ])
     }
 
-    /// QEMU picks the host ports it forwards to the guest's port 7 (`:0`), so
-    /// that no two machines, and nothing else on the host, can take the same
-    /// one; [`Session::echo_port`] and [`Session::stream_port`] ask it which.
+    /// The QEMU command line of this machine. QEMU picks the host ports it
+    /// forwards to the guest's port 7 (`:0`), so that no two machines, and
+    /// nothing else on the host, can take the same one;
+    /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
     fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
         let code = if self.secure_boot {
@@ -614,13 +615,14 @@ fn exchange(stream: &mut UnixStream, command: &[u8]) -> Result<Vec<u8>> {
 
 /// The host port QEMU forwards to the guest over `protocol` (`UDP` or
 /// `TCP`), from the monitor's answer to `info usernet`: the fourth word of
-/// that forward's line.
+/// the line of the forward to the guest's port 7.
 fn forwarded_port(usernet: &str, protocol: &str) -> Option<u16> {
     let forward = format!("{protocol}[HOST_FORWARD]");
-    let line = usernet
+    usernet
         .lines()
-        .find(|line| line.trim_start().starts_with(&forward))?;
-    line.split_whitespace().nth(3)?.parse().ok()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words.first() == Some(&forward.as_str()) && words.get(5) == Some(&"7"))
+        .and_then(|words| words.get(3)?.parse().ok())
 }
 
 /// A `qemu64` model gets IBRS and IBPB (`spec-ctrl`) and VERW that clears
