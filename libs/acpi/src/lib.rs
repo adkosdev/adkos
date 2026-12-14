@@ -1,3 +1,6 @@
+//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
+
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]

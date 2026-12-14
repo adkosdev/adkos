@@ -4,6 +4,8 @@
 //! their algorithms in code and the caller gives the Argon2id cost, so the
 //! header names no parameter an attacker could weaken, and a MAC under the
 //! volume key covers the whole header.
+//!
+//! Attack: `fuzz vault_header`
 
 use alloc::vec::Vec;
 

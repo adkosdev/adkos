@@ -1,4 +1,7 @@
 /// A serial port: UARTs, USB serial adapters and virtio consoles.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol serial = 13 @since(0) {
     const MAX_DATA = 2048;
 

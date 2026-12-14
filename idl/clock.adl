@@ -1,4 +1,7 @@
 /// A clock that keeps wall time: RTCs, paravirtual and network clocks.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol clock = 14 @since(0) {
     enum Failure : u32 { read_only = 1, denied = 2, gone = 3 }
 

@@ -1,3 +1,6 @@
+//! Attack: `libs/bytes/src/proofs.rs::every_read_fits_or_is_none`,
+//! `libs/bytes/src/proofs.rs::every_range_fits_or_is_none`
+
 #![no_std]
 #![forbid(unsafe_code)]
 

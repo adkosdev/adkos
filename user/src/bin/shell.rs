@@ -1,3 +1,6 @@
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
+
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]

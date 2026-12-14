@@ -5,6 +5,9 @@
 //! encrypted, and the primary is checked against the name pinned when sealing.
 //! A sealed blob records its [`Profile`], the hash and AES key size chosen
 //! when sealing, and is always released with it.
+//!
+//! Attack: `fuzz tpm_responses`,
+//! `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`
 
 #![no_std]
 #![forbid(unsafe_code)]
