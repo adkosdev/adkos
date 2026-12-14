@@ -7,6 +7,8 @@
 //! Exits with 0; 1 if it cannot open its channel; 2 to 7 for the first check
 //! of a round that failed, in the order they are listed; 8 if its channel
 //! does not close.
+//!
+//! Attack: pending LF-9, test programs leave the release image
 
 #![no_std]
 #![no_main]

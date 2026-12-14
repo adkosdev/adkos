@@ -2,6 +2,8 @@
 //! the firmware is in setup mode ([installer](../../docs/installer.md#staging)).
 //! The staging partition is not trusted: the firmware checks every
 //! signature, and the loader only ever gains a certificate table.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 use core::fmt::Write;
