@@ -503,7 +503,8 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
-/// Boots a machine without ACPI and without an IOMMU. Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// Boots a machine without ACPI and without an IOMMU, whose timer runs at the rate the loader
+/// measured for the TSC, and sleeps on time. Without ACPI there is no MCFG table, so no ECAM region: the kernel
 /// never falls back to the legacy configuration ports, sees no PCI device
 /// and starts no driver, and the rest of the system still comes up.
 fn boots_without_acpi(esp: &Path) -> Result {
@@ -515,8 +516,9 @@ fn boots_without_acpi(esp: &Path) -> Result {
     session.expect("adkos: pci config=none")?;
     expect_hardware(
         &mut session,
-        "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+        "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
     )?;
+    sleeps_on_time(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" pci=0 ") {

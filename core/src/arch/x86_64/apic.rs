@@ -46,14 +46,6 @@ const MINIMUM_INPUT_HZ: u32 = 1_000_000;
 const PM_FREQUENCY: u32 = 3_579_545;
 const PM_NARROW_MASK: u32 = 0x00ff_ffff;
 const PM_STUCK_READS: u32 = 100_000;
-const PIT_FREQUENCY: u32 = 1_193_182;
-const PIT_GATE: u16 = 0x61;
-const PIT_COMMAND: u16 = 0x43;
-const PIT_CHANNEL_2: u16 = 0x42;
-const GATE_ENABLE: u8 = 0b1;
-const SPEAKER_ENABLE: u8 = 0b10;
-const CHANNEL_2_OUTPUT: u8 = 1 << 5;
-const CHANNEL_2_ONE_SHOT: u8 = 0b1011_0000;
 
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
@@ -126,13 +118,14 @@ pub fn start_timer(
     physical_offset: u64,
     hz: u32,
     pm_timer: Option<PmTimer>,
+    counter_hz: Option<u64>,
 ) -> Result<Timer, &'static str> {
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
     prepare();
     let (clock, per_calibration) = pm_timer
         .and_then(|timer| Some(("acpi-pm", calibrate_with_pm_timer(timer)?)))
-        .or_else(|| Some(("pit", calibrate_with_pit()?)))
+        .or_else(|| Some(("tsc", calibrate_with_counter(counter_hz?)?)))
         .ok_or("calibration failed")?;
     let per_second = u64::from(per_calibration).saturating_mul(u64::from(CALIBRATION_HZ));
     let period = per_second / NonZeroU64::new(u64::from(hz)).unwrap_or(NonZeroU64::MIN);
@@ -280,21 +273,11 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
     measure(|| port.read_wide().wrapping_sub(start) & mask >= target)
 }
 
-fn calibrate_with_pit() -> Option<u32> {
-    // SAFETY: port 0x61 controls the PIT gate on every PC; only the gate and speaker bits change.
-    let gate = unsafe { Port::new(PIT_GATE) };
-    // SAFETY: the PIT command port only reprograms channel 2, which nothing else uses.
-    let command = unsafe { Port::new(PIT_COMMAND) };
-    // SAFETY: the PIT channel 2 data port is only used for calibration.
-    let channel = unsafe { Port::new(PIT_CHANNEL_2) };
-    let [low, high, ..] = (PIT_FREQUENCY / CALIBRATION_HZ).to_le_bytes();
-    let stopped = gate.read() & !(GATE_ENABLE | SPEAKER_ENABLE);
-    gate.write(stopped);
-    command.write(CHANNEL_2_ONE_SHOT);
-    channel.write(low);
-    channel.write(high);
-    gate.write(stopped | GATE_ENABLE);
-    measure(|| gate.read() & CHANNEL_2_OUTPUT != 0)
+/// Counts the timer's input against the time stamp counter, whose rate the loader measured.
+fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
+    let target = counter_hz / NonZeroU64::new(u64::from(CALIBRATION_HZ)).unwrap_or(NonZeroU64::MIN);
+    let start = super::timestamp();
+    measure(|| super::timestamp().wrapping_sub(start) >= target)
 }
 
 fn measure(mut done: impl FnMut() -> bool) -> Option<u32> {

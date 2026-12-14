@@ -98,8 +98,8 @@ QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
 the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
-- **Assume nothing optional exists** (the aim: the PIT fallback, COM1 at its
-  fixed port and the PS/2 controller are still used, see
+- **Assume nothing optional exists** (the aim: COM1 at its fixed port and
+  the PS/2 controller are still used, see
   [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback. The CMOS real-time clock is never read: the loader
@@ -109,9 +109,9 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   required: W^X rests on it, so the loader refuses a CPU without it.
 - **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
   checksums are verified, and a missing or broken table leaves a working system
-  with safe defaults (one CPU, PIT or ACPI PM timer) and a clear message.
-- **Prefer modern, keep a path for old.** x2APIC before xAPIC, ACPI PM timer
-  before PIT, UEFI GOP framebuffer as the console when there is no serial port.
+  with safe defaults (one CPU, the ACPI PM timer or the loader's measure of
+  the TSC) and a clear message.
+- **Prefer modern, keep a path for old.** x2APIC before xAPIC, UEFI GOP framebuffer as the console when there is no serial port.
 - **Map device memory as device memory.** MMIO is never cached and is only
   mapped where the firmware or a bus says a device lives.
 - **Test a matrix, not a machine.** Boot scenarios cover several CPU models

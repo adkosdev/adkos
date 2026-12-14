@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod arena;
+mod clock;
 mod enrol;
 mod handoff;
 mod iommu;
