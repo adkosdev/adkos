@@ -10,6 +10,8 @@
 //! which words of a system object name children and which one a field is
 //! left to the object's description. [`Line`]'s `Display` writes the line
 //! back in its one canonical form, which parses to the same [`Line`].
+//!
+//! Attack: `fuzz shell_line`
 
 use core::fmt::{self, Display, Formatter};
 use core::iter::Peekable;

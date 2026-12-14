@@ -1,4 +1,7 @@
 //! Collecting objects no process can reach any more.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::vec::Vec;
 

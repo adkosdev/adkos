@@ -10,6 +10,8 @@
 //! reserved name.
 //!
 //! Copyright © 2017 IBM Corp. with Reserved Font Name "Plex".
+//!
+//! Attack: none, a built-in bitmap font
 
 use super::{HEIGHT, WIDTH};
 

@@ -1,3 +1,5 @@
+//! Attack: `fuzz dns_answer`, `mutants libs/net/src/dns.rs`
+
 use super::{Address, be16};
 
 pub const PORT: u16 = 53;
