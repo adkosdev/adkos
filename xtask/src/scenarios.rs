@@ -702,6 +702,154 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     boots_from(machine, hardware, protections, |_| Ok(()))
 }
 
+/// How many files [`survives_a_power_cut`] writes.
+pub const CUT_FILES: usize = 24;
+/// The line with which the `files` service says it mounted the volume.
+const MOUNTED: &str = "adkos: process 14 says files ok disk=";
+/// What starts every line the shell writes.
+const SHELL_SAYS: &str = "adkos: process 9 says ";
+/// What the shell may take to read one file back on a slow emulated CPU.
+const READ_TIME: Duration = Duration::from_secs(4);
+
+/// A file the power cut may catch half written: its name and its text.
+fn cut_file(index: usize) -> (String, String) {
+    (format!("cut-{index}"), format!("whole-{index}-").repeat(6))
+}
+
+/// Writes [`CUT_FILES`] files on a first boot and cuts the power `after`
+/// that long into the write of file number `file`. The boot that follows,
+/// from the disk as the cut left it, mounts the same volume, holds the files
+/// the shell had finished and no file out of order ([`first_misplaced`]),
+/// and writes again.
+///
+/// The cut freezes the machine and ends QEMU, so every block the guest had
+/// written lands whole, flushed or not: this checks the volume at any moment
+/// between two block writes, through the real driver, encryption and
+/// services. It does not check that the flushes are where they must be, nor
+/// a sector torn in half; the property tests of `adkfs` cut there.
+pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> Result {
+    let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the cut cost the volume: {mounted:?}").into());
+    }
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    let kept = kept_files(&mut session)?;
+    if let Some(index) = first_misplaced(&kept, finished) {
+        return Err(format!(
+            "cut-{index} is out of place: the shell finished {finished} files and the volume holds {kept:?}"
+        )
+        .into());
+    }
+    session.type_serial("set /file/after-the-cut written\rget /file/after-the-cut\r")?;
+    session.expect(&format!("{SHELL_SAYS}written"))?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Boots, types the writes and cuts the power; returns how many writes the
+/// shell had finished: it echoes a command only once the one before is done.
+fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Result<usize> {
+    let mut session = machine.boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees(MOUNTED)?;
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        session.type_serial(&format!("set /file/{name} {text}\r"))?;
+    }
+    session.expect(&format!("{SHELL_SAYS}> set /file/{} ", cut_file(file).0))?;
+    thread::sleep(after);
+    session.monitor("stop")?;
+    session.settle();
+    session.reject("panic")?;
+    session.reject("exception")?;
+    let started = session
+        .saw_all(&format!("{SHELL_SAYS}> set /file/cut-"))
+        .count();
+    Ok(started.saturating_sub(1))
+}
+
+/// How much of a file [`survives_a_power_cut`] wrote is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kept {
+    Whole,
+    /// Created, with the start of its text or none of it.
+    Started,
+    Missing,
+}
+
+/// What a file of `text` is, from the size the volume lists for it, if it
+/// lists it, and from what the shell printed of it, if anything; nothing if
+/// it holds anything but the start of its text.
+fn kept(size: Option<usize>, printed: Option<&str>, text: &str) -> Option<Kept> {
+    let Some(size) = size else {
+        return Some(Kept::Missing);
+    };
+    let printed = printed.unwrap_or_default();
+    if printed.len() != size || !text.starts_with(printed) {
+        None
+    } else if size == text.len() {
+        Some(Kept::Whole)
+    } else {
+        Some(Kept::Started)
+    }
+}
+
+/// The first file that breaks the order the volume keeps: whole files, then
+/// at most one started, then missing ones, with every file the shell had
+/// `finished` whole.
+fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
+    (0..kept.len()).find(|&index| {
+        let before = index
+            .checked_sub(1)
+            .map_or(Kept::Whole, |before| kept[before]);
+        let after_a_started = before == Kept::Started && kept[index] == Kept::Started;
+        kept[index] < before || after_a_started || (index < finished && kept[index] != Kept::Whole)
+    })
+}
+
+/// What the volume holds of each file, as `ls` sizes it and `get` prints it.
+fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
+    session.type_serial("ls /file\r")?;
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /file/{}\r", cut_file(index).0))?;
+    }
+    session.type_serial("get /sys/release\r")?;
+    session.expect("says name=release keys=")?;
+    let said: Vec<&str> = session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect();
+    (0..CUT_FILES)
+        .map(|index| {
+            let (name, text) = cut_file(index);
+            kept(listed_size(&said, &name), printed(&said, &name), &text)
+                .ok_or_else(|| format!("{name} is torn: the shell said {said:?}").into())
+        })
+        .collect()
+}
+
+/// The size `ls` gave for the file `name`, among the lines the shell `said`.
+fn listed_size(said: &[&str], name: &str) -> Option<usize> {
+    let listed = format!("name={name} kind=file size=");
+    said.iter()
+        .find_map(|said| said.strip_prefix(&listed))
+        .and_then(|size| size.parse().ok())
+}
+
+/// What `get` printed of the file `name`: the line after the command's echo,
+/// unless that is the next echo, as after an empty file, or an error.
+fn printed<'a>(said: &[&'a str], name: &str) -> Option<&'a str> {
+    let echo = format!("> get /file/{name}");
+    let asked = said.iter().position(|said| *said == echo)?;
+    said.get(asked + 1)
+        .copied()
+        .filter(|said| !said.starts_with("> ") && !said.starts_with("error: "))
+}
+
 /// Checks a whole boot, from the lines that come after `start` returns.
 fn boots_from(
     machine: Machine,
@@ -2928,6 +3076,48 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_file_is_whole_started_or_missing() {
+        assert_eq!(kept(Some(5), Some("whole"), "whole"), Some(Kept::Whole));
+        assert_eq!(kept(Some(3), Some("who"), "whole"), Some(Kept::Started));
+        assert_eq!(kept(Some(0), None, "whole"), Some(Kept::Started));
+        assert_eq!(kept(None, None, "whole"), Some(Kept::Missing));
+        assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
+        assert_eq!(kept(Some(5), None, "whole"), None);
+        assert_eq!(kept(Some(5), Some("who"), "whole"), None);
+    }
+
+    #[test]
+    fn cut_files_keep_their_order() {
+        use Kept::{Missing, Started, Whole};
+        assert_eq!(first_misplaced(&[Whole, Whole, Started, Missing], 2), None);
+        assert_eq!(first_misplaced(&[Missing, Missing], 0), None);
+        assert_eq!(first_misplaced(&[Whole, Started, Started], 0), Some(2));
+        assert_eq!(first_misplaced(&[Missing, Whole], 0), Some(1));
+        assert_eq!(first_misplaced(&[Started, Whole], 0), Some(1));
+        assert_eq!(first_misplaced(&[Whole, Started, Missing], 2), Some(1));
+    }
+
+    #[test]
+    fn reads_what_the_shell_said_of_each_file() {
+        let said = [
+            "> ls /file",
+            "name=cut-10 kind=file size=4",
+            "name=cut-1 kind=file size=0",
+            "> get /file/cut-1",
+            "> get /file/cut-10",
+            "text",
+            "> get /file/cut-2",
+            "error: NotFound",
+        ];
+        assert_eq!(listed_size(&said, "cut-1"), Some(0));
+        assert_eq!(listed_size(&said, "cut-10"), Some(4));
+        assert_eq!(listed_size(&said, "cut-2"), None);
+        assert_eq!(printed(&said, "cut-1"), None);
+        assert_eq!(printed(&said, "cut-10"), Some("text"));
+        assert_eq!(printed(&said, "cut-2"), None);
+    }
 
     #[test]
     fn scenarios_are_listed_once_each_in_name_order() {
