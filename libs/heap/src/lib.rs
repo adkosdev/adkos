@@ -85,33 +85,38 @@ impl<S: Source> Heap<S> {
         // SAFETY: every listed run is a free run of whole pages owned by this heap, in address
         // order, starting with its `Run`; the caller hands over `block`, large enough for one.
         unsafe {
-            let (mut previous, mut next) = (ptr::null_mut::<u8>(), self.runs);
-            while !next.is_null() && next.addr() < block.addr() {
-                previous = next;
-                next = next.cast::<Run>().read_unaligned().next;
+            let mut previous: Option<NonNull<u8>> = None;
+            let mut next = NonNull::new(self.runs);
+            while let Some(at) = next.filter(|at| at.addr().get() < block.addr()) {
+                previous = Some(at);
+                next = NonNull::new(at.cast::<Run>().read_unaligned().next);
             }
-            let mut run = Run { next, pages };
-            if !next.is_null() && end(block, pages) == next.addr() {
-                let after = next.cast::<Run>().read_unaligned();
+            let mut run = Run {
+                next: next.map_or(ptr::null_mut(), NonNull::as_ptr),
+                pages,
+            };
+            if let Some(at) = next
+                && end(block, pages) == at.addr().get()
+            {
+                let after = at.cast::<Run>().read_unaligned();
                 run = Run {
                     next: after.next,
                     pages: pages.saturating_add(after.pages),
                 };
             }
-            if previous.is_null() {
-                self.runs = block;
-            } else {
+            if let Some(previous) = previous {
                 let before = previous.cast::<Run>().read_unaligned();
-                if end(previous, before.pages) == block.addr() {
-                    let pages = before.pages.saturating_add(run.pages);
+                if end(previous.as_ptr(), before.pages) == block.addr() {
                     let merged = Run {
                         next: run.next,
-                        pages,
+                        pages: before.pages.saturating_add(run.pages),
                     };
                     previous.cast::<Run>().write_unaligned(merged);
                     return;
                 }
                 previous.cast::<*mut u8>().write_unaligned(block);
+            } else {
+                self.runs = block;
             }
             block.cast::<Run>().write_unaligned(run);
         }

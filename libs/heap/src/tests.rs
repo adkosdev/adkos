@@ -186,23 +186,24 @@ fn runs_freed_out_of_order_merge_into_one() {
 /// neighbours, and each inside one block the source gave.
 fn check_runs(heap: &Heap<Pages>) {
     let end = |at: usize, pages: usize| at.checked_add(pages.checked_mul(PAGE)?);
-    let (mut current, mut last_end) = (heap.runs, 0);
-    while !current.is_null() {
+    let (mut current, mut last_end) = (NonNull::new(heap.runs), 0);
+    while let Some(at) = current {
         // SAFETY: every listed run starts with its `Run`.
-        let run = unsafe { current.cast::<Run>().read_unaligned() };
-        let stop = end(current.addr(), run.pages).unwrap();
+        let run = unsafe { at.cast::<Run>().read_unaligned() };
+        let here = at.as_ptr();
+        let stop = end(here.addr(), run.pages).unwrap();
         assert!(
-            run.pages > 0 && current.addr() > last_end,
+            run.pages > 0 && here.addr() > last_end,
             "runs out of order or touching"
         );
         let inside = |&(block, pages): &(NonNull<u8>, usize)| {
-            block.addr().get() <= current.addr() && Some(stop) <= end(block.addr().get(), pages)
+            block.addr().get() <= here.addr() && Some(stop) <= end(block.addr().get(), pages)
         };
         assert!(
             heap.source.given.iter().any(inside),
             "a free run spans two blocks of the source"
         );
-        (current, last_end) = (run.next, stop);
+        (current, last_end) = (NonNull::new(run.next), stop);
     }
 }
 
