@@ -13,8 +13,11 @@ const IRQ: usize = 53;
 const PC_AT_INTERRUPT: u8 = 1;
 const PC_AT_LINES: u8 = 16;
 const BAUD_RATE: usize = 58;
+const REVISION: usize = 8;
 /// From revision 3: the UART's input clock in Hz, or 0 for the standard one.
-const CLOCK_FREQUENCY: usize = 88;
+const CLOCK_FREQUENCY: usize = 76;
+/// From revision 4: the baud rate in bits per second, which wins over the coded one when not 0.
+const PRECISE_BAUD_RATE: usize = 80;
 /// The table through the base address, the least that names a UART.
 const MINIMUM_LENGTH: usize = 52;
 const FULL_16550: u8 = 0x00;
@@ -41,7 +44,8 @@ pub enum UartRegisters {
     Memory { address: u64, stride: u8 },
 }
 
-/// A 16550-compatible UART the firmware names as the console.
+/// A 16550-compatible UART the firmware names as the console. The kernel sets 8 data bits, no
+/// parity and one stop bit, whatever the table asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Uart {
     pub registers: UartRegisters,
@@ -69,9 +73,9 @@ fn parse(table: &[u8]) -> Option<Uart> {
     if ![FULL_16550, SUBSET_16550, GENERIC_16550].contains(&interface) {
         return None;
     }
-    let stride = match (access, width) {
-        (DWORD_ACCESS, _) | (0, 32) => 4,
-        (BYTE_ACCESS, _) | (0, 0 | 8) => 1,
+    let stride = match (width, access) {
+        (32, _) | (0, DWORD_ACCESS) => 4,
+        (8, _) | (0, BYTE_ACCESS | 0) => 1,
         _ => return None,
     };
     let end = address.checked_add(REGISTERS.checked_mul(u64::from(stride))?)?;
@@ -101,15 +105,20 @@ fn parse(table: &[u8]) -> Option<Uart> {
 /// The divisor of the baud rate the table asks for, from the UART clock it gives or the
 /// standard one.
 fn divisor(table: &[u8]) -> Option<u16> {
-    let baud: u32 = match table.get(BAUD_RATE)? {
-        3 => 9_600,
-        4 => 19_200,
-        6 => 57_600,
-        7 => 115_200,
-        _ => return None,
+    let revision = *table.get(REVISION)?;
+    let precise = Some(u32_at(table, PRECISE_BAUD_RATE)).filter(|&baud| revision >= 4 && baud != 0);
+    let baud = match precise {
+        Some(baud) => baud,
+        None => match table.get(BAUD_RATE)? {
+            3 => 9_600,
+            4 => 19_200,
+            6 => 57_600,
+            7 => 115_200,
+            _ => return None,
+        },
     };
     let clock = Some(u32_at(table, CLOCK_FREQUENCY))
-        .filter(|&clock| clock != 0)
+        .filter(|&clock| revision >= 3 && clock != 0)
         .unwrap_or(STANDARD_CLOCK);
     u16::try_from(clock.checked_div(baud.checked_mul(16)?)?)
         .ok()

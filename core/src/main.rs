@@ -263,7 +263,11 @@ impl Platform for Machine {
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        CHIPSET_PORTS.lock().to_vec()
+        let mut ports = CHIPSET_PORTS.lock().to_vec();
+        if let Some(UartRegisters::Ports(base)) = CONSOLE.lock().map(|uart| uart.registers) {
+            ports.push((base, CONSOLE_PORTS));
+        }
+        ports
     }
 
     fn interrupt(
@@ -307,6 +311,8 @@ static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 /// The chipset's power management, timer and event ports the FADT lists.
 static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
+/// The I/O ports of a 16550, which no driver may be granted while it is the console.
+const CONSOLE_PORTS: u16 = 8;
 /// The console UART, if one answered.
 static CONSOLE: sync::SpinLock<Option<Uart>> = sync::SpinLock::new(None);
 
@@ -349,29 +355,67 @@ impl PhysicalMemory for Firmware<'_> {
     }
 }
 
-/// Uses the UART the SPCR table names as the console, and logs where it is.
-fn start_console(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
+/// Uses the UART the SPCR table names as the console when its registers lie on no memory, or
+/// the scenario fallback; returns the UART the table named and the one that answered.
+fn start_console(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
+    let memory = slice::<MemoryRegion>(info.memory_map);
     let firmware = Firmware {
-        physical_offset: machine.physical_offset,
+        physical_offset: info.physical_offset,
         memory,
     };
-    let named = adkos_acpi::spcr::console_uart(&firmware, rsdp)
+    let named = adkos_acpi::spcr::console_uart(&firmware, info.acpi_rsdp)
         .ok()
         .flatten();
-    let Some(uart) = Serial::start(named, machine.physical_offset) else {
-        return;
+    let usable = named.filter(|uart| !on_memory(memory, uart.registers));
+    let used = Serial::start(usable, info.physical_offset);
+    *CONSOLE.lock() = used;
+    (named, used)
+}
+
+/// Whether memory-mapped registers overlap memory the map lists as anything but reserved, such
+/// as RAM or the kernel's image.
+fn on_memory(memory: &[MemoryRegion], registers: UartRegisters) -> bool {
+    let UartRegisters::Memory { address, stride } = registers else {
+        return false;
     };
-    *CONSOLE.lock() = Some(uart);
+    let end = address.saturating_add(u64::from(stride).saturating_mul(8));
+    memory.iter().any(|region| {
+        let reserved = matches!(
+            region.kind,
+            adkos_bootinfo::MemoryKind::Reserved | adkos_bootinfo::MemoryKind::AcpiNonVolatile
+        );
+        region.start < end && address < region.end() && !reserved
+    })
+}
+
+/// Logs the console UART: where it is and where it came from, or why there is none.
+fn log_console(machine: &mut Machine, (named, used): (Option<Uart>, Option<Uart>)) {
     let from = if named.is_some() { "spcr" } else { "scenario" };
-    let _ = match uart.registers {
-        UartRegisters::Ports(port) => {
+    let _ = match used.map(|uart| uart.registers) {
+        Some(UartRegisters::Ports(port)) => {
             writeln!(machine, "adkos: console uart ports={port:#x} from={from}")
         }
-        UartRegisters::Memory { address, stride } => writeln!(
+        Some(UartRegisters::Memory { address, stride }) => writeln!(
             machine,
             "adkos: console uart memory={address:#x} stride={stride} from={from}"
         ),
+        None if named.is_some() => writeln!(machine, "adkos: console uart refused from=spcr"),
+        None => writeln!(machine, "adkos: console uart none"),
     };
+}
+
+/// Logs the CPU protections and the speculation mitigations in force.
+fn log_protections(machine: &mut Machine) {
+    let _ = write!(machine, "adkos: protections");
+    for (name, enabled) in arch::protections() {
+        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
+    }
+    let _ = writeln!(machine);
+    let _ = write!(machine, "adkos: speculation");
+    for (name, state) in arch::speculation() {
+        let _ = write!(machine, " {name}={state}");
+    }
+    let _ = writeln!(machine);
 }
 
 /// Reaches PCI configuration through the MCFG table's ECAM region, before anything walks the
@@ -605,6 +649,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
+    let console = start_console(info);
     heap::place(entropy::layout_word());
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
@@ -615,7 +660,6 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     };
     let framebuffer = info.display.is_usable();
     let memory = slice::<MemoryRegion>(info.memory_map);
-    start_console(&mut machine, memory, info.acpi_rsdp);
     start_pci(&mut machine, memory, info.acpi_rsdp);
     let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
     let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
@@ -653,16 +697,8 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         }
     }
     log::start(command_line);
-    let _ = write!(machine, "adkos: protections");
-    for (name, enabled) in arch::protections() {
-        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
-    }
-    let _ = writeln!(machine);
-    let _ = write!(machine, "adkos: speculation");
-    for (name, state) in arch::speculation() {
-        let _ = write!(machine, " {name}={state}");
-    }
-    let _ = writeln!(machine);
+    log_console(&mut machine, console);
+    log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         log_barrier_costs(&mut machine);
         user::TIME_LOCK.store(true, Ordering::Relaxed);

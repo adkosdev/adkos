@@ -64,6 +64,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     }),
     ("boots_without_acpi", boots_without_acpi),
     (
+        "finds_the_console_through_spcr",
+        finds_the_console_through_spcr,
+    ),
+    (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
     ),
@@ -513,8 +517,8 @@ fn boots_without_acpi(esp: &Path) -> Result {
         .option("-machine", "acpi=off")
         .boot()?;
     session.expect("adkos-boot: pci config=none")?;
-    session.expect("adkos: console uart ports=0x3f8 from=scenario")?;
     session.expect("adkos: pci config=none")?;
+    session.expect("adkos: console uart ports=0x3f8 from=scenario")?;
     expect_hardware(
         &mut session,
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
@@ -545,6 +549,16 @@ fn timer_input_matches_qemu(session: &Session) -> Result {
     } else {
         Err(format!("timer input {input} Hz, expected about {EXPECTED_HZ} Hz").into())
     }
+}
+
+/// Boots a machine whose SPCR table names the PC's second UART as the
+/// console, so the kernel's lines reach the session only if it follows the
+/// table rather than a fixed port.
+fn finds_the_console_through_spcr(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).second_uart().boot()?;
+    session.expect("adkos: console uart ports=0x2f8 from=spcr")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    session.reject("panic")
 }
 
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
@@ -758,8 +772,8 @@ fn boots_from(
     let mut session = machine.boot()?;
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
-    session.expect("adkos: console uart ports=0x3f8 from=spcr")?;
     stops_firmware_dma(&mut session)?;
+    session.expect("adkos: console uart ports=0x3f8 from=spcr")?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;

@@ -921,6 +921,14 @@ fn the_console_uart_comes_from_the_spcr_table() {
             line: Some(4),
         }))
     );
+    let byte_access = with_spcr(spcr(0x12, 0, 32, 1, 0xfe03_2000, 0));
+    assert!(matches!(
+        console_uart(&byte_access, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Memory { stride: 4, .. },
+            ..
+        }))
+    ));
     let memory = with_spcr(spcr(0x12, 0, 32, 3, 0xfe03_2000, 0));
     assert_eq!(
         console_uart(&memory, RSDP),
@@ -951,6 +959,7 @@ fn the_spcr_table_names_no_uart_it_cannot_reach() {
         spcr(0, 1, 8, 1, 0x1_0000, 7),
         spcr(0x12, 1, 32, 3, 0x3f8, 7),
         spcr(0x12, 0, 16, 2, 0xfe03_2000, 7),
+        spcr(0x12, 0, 0, 2, 0xfe03_2000, 7),
         spcr(0x12, 0, 32, 3, u64::MAX - 8, 7),
         spcr(0, 2, 8, 1, 0x3f8, 7),
     ];
@@ -972,21 +981,34 @@ fn the_spcr_table_names_no_uart_it_cannot_reach() {
 #[test]
 fn the_spcr_baud_rate_gives_the_divisor_of_its_clock() {
     use spcr::console_uart;
-    let divisor = |baud: u8, clock: u32| {
+    let divisor = |revision: u8, baud: u8, clock: u32, precise: u32| {
         let mut table = spcr(0, 1, 8, 1, 0x3f8, baud);
-        table.resize(92, 0);
-        table[88..92].copy_from_slice(&clock.to_le_bytes());
-        table[4..8].copy_from_slice(&92u32.to_le_bytes());
+        table[8] = revision;
+        table[76..80].copy_from_slice(&clock.to_le_bytes());
+        table.resize(88, 0);
+        table[80..84].copy_from_slice(&precise.to_le_bytes());
+        table[4..8].copy_from_slice(&88u32.to_le_bytes());
         checksum(&mut table, 9);
         console_uart(&with_spcr(table), RSDP)
             .unwrap()
             .unwrap()
             .divisor
     };
-    assert_eq!(divisor(3, 0), Some(12));
-    assert_eq!(divisor(6, 0), Some(2));
-    assert_eq!(divisor(7, 48_000_000), Some(26));
-    assert_eq!(divisor(7, 1), None);
-    assert_eq!(divisor(3, u32::MAX), Some(27_962));
-    assert_eq!(divisor(5, 0), None);
+    assert_eq!(divisor(2, 3, 0, 0), Some(12));
+    assert_eq!(
+        divisor(2, 6, 48_000_000, 0),
+        Some(2),
+        "no clock before revision 3"
+    );
+    assert_eq!(divisor(3, 7, 48_000_000, 0), Some(26));
+    assert_eq!(divisor(3, 7, 1, 0), None);
+    assert_eq!(divisor(3, 3, u32::MAX, 0), Some(27_962));
+    assert_eq!(divisor(3, 5, 0, 0), None);
+    assert_eq!(
+        divisor(3, 7, 0, 1_500_000),
+        Some(1),
+        "no precise rate before revision 4"
+    );
+    assert_eq!(divisor(4, 7, 48_000_000, 1_500_000), Some(2));
+    assert_eq!(divisor(4, 0, 0, 0), None);
 }

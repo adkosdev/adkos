@@ -724,19 +724,24 @@ the serial port.
 
 The serial console is the 16550-compatible UART that the ACPI SPCR table
 names, behind I/O ports or memory-mapped registers of 8 or 32 bits inside the
-first 4 GiB; no UART is probed at a fixed address. The kernel reads the table
-right after it sets up its physical window, before its first message, sets
-the baud rate the table asks for (or keeps the firmware's), and prints
-`console uart ports=0x3f8 from=spcr` or `console uart memory=<address>
-stride=<bytes> from=spcr`. A machine without such a table has no serial
+first 4 GiB, on no memory the firmware's map lists as anything but reserved;
+no UART is probed at a fixed address. The kernel reads the table right after
+it sets up its physical window (only a refusal of the boot information comes
+before, and reaches no output), sets the baud rate the table asks for (or
+keeps the firmware's) with 8 bits, no parity and one stop bit, and, once the
+boot log starts, prints `console uart ports=0x3f8 from=spcr`, `console uart
+memory=<address> stride=<bytes> from=spcr`, `console uart refused from=spcr`
+for a UART it cannot use, or `console uart none`. The console UART's ports
+and registers are the kernel's own: no driver is granted them. A machine without such a table has no serial
 console; only an image built for the boot scenarios falls back to the UART
 QEMU places at port `0x3f8` (`from=scenario`), for its machine without ACPI.
 QEMU makes no SPCR table on a PC, so the scenarios hand it one naming that
 UART, as server firmware does. The UART is checked through its scratch
 register when it is configured. One that does not answer, or whose
 transmitter does not empty within 100,000 polls, is not written again, so a
-missing or broken serial port can never stop the kernel. A memory-mapped UART
-is one of the kernel's own registers, so no driver can claim it.
+missing or broken serial port can never stop the kernel. The scenario
+`finds_the_console_through_spcr` names the PC's second UART, at `0x2f8`, and
+reads the kernel only there.
 
 ## Serial console
 

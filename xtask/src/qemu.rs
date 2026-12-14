@@ -130,6 +130,10 @@ impl Virtio {
     }
 }
 
+/// The PC's first UART, where the firmware writes, and its second.
+const FIRST_UART: (u16, u8) = (0x3f8, 4);
+const SECOND_UART: (u16, u8) = (0x2f8, 3);
+
 #[derive(Debug)]
 pub struct Machine {
     esp: PathBuf,
@@ -149,6 +153,9 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+    /// The I/O port and PC-AT line of the UART the session reads, which the
+    /// SPCR table names; with the second UART, the first goes nowhere.
+    console: (u16, u8),
 }
 
 impl Machine {
@@ -166,7 +173,16 @@ impl Machine {
             kept: false,
             secure_boot: false,
             other_disk: None,
+            console: FIRST_UART,
         }
+    }
+
+    /// Reads the session from the PC's second UART, at port `0x2f8` and
+    /// line 3, which the SPCR table names as the console; the firmware's own
+    /// output on the first UART is dropped.
+    pub const fn second_uart(mut self) -> Self {
+        self.console = SECOND_UART;
+        self
     }
 
     /// Boots one installed disk, attached where other machines have the
@@ -369,20 +385,24 @@ impl Machine {
         })
     }
 
-    /// An SPCR table that names the PC's first UART, at port `0x3f8` and
-    /// line 4, as the console, as server firmware lists it: QEMU makes none
-    /// on a PC, and the kernel finds its console only through one. A machine
-    /// without ACPI gets none.
-    fn console_table(&self) -> Result<Vec<String>> {
-        if self.options.contains(&"acpi=off") {
-            return Ok(Vec::new());
+    /// The session's UART, and an SPCR table that names it as the console, as server
+    /// firmware lists it: QEMU makes none on a PC, and the kernel finds its
+    /// console only through one. A machine without ACPI gets none.
+    fn console_args(&self, serial: &str) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        if self.console == SECOND_UART {
+            args.extend(["-serial".to_owned(), "null".to_owned()]);
         }
-        let path = sibling(&self.esp, "spcr.bin");
-        fs::write(&path, spcr_body())?;
-        Ok(vec![
-            "-acpitable".to_owned(),
-            format!("sig=SPCR,rev=2,data={}", escape(&path)),
-        ])
+        args.extend(["-serial".to_owned(), serial.to_owned()]);
+        if !self.options.contains(&"acpi=off") {
+            let path = sibling(&self.esp, "spcr.bin");
+            fs::write(&path, spcr_body(self.console))?;
+            args.extend([
+                "-acpitable".to_owned(),
+                format!("sig=SPCR,rev=2,data={}", escape(&path)),
+            ]);
+        }
+        Ok(args)
     }
 
     /// The options, with QEMU's default CPU named when none is, and the CPU
@@ -488,8 +508,6 @@ impl Machine {
                 "-no-reboot",
                 "-display",
                 display,
-                "-serial",
-                serial,
                 "-vga",
                 "std",
             ])
@@ -539,7 +557,7 @@ impl Machine {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
             .args(self.options_for_accelerator())
-            .args(self.console_table()?)
+            .args(self.console_args(serial)?)
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
@@ -1275,9 +1293,10 @@ fn fs_error(error: adkos_fs::Error) -> String {
     format!("scratch file system: {error:?}")
 }
 
-/// The body of an SPCR table, after its header: a full 16550 at I/O port
-/// `0x3f8`, PC-AT line 4, 115200 baud, 8 bits, no parity, one stop bit.
-fn spcr_body() -> Vec<u8> {
+/// The body of an SPCR table, after its header: a full 16550 at I/O `port`,
+/// PC-AT `line` and the same global interrupt, 115200 baud, 8 bits, no
+/// parity, one stop bit.
+fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     const INTERFACE_16550: u8 = 0;
     const SYSTEM_IO: u8 = 1;
     const BYTE_ACCESS: u8 = 1;
@@ -1285,9 +1304,9 @@ fn spcr_body() -> Vec<u8> {
     const BAUD_115200: u8 = 7;
     const NO_PCI_DEVICE: u16 = 0xffff;
     let mut body = vec![INTERFACE_16550, 0, 0, 0, SYSTEM_IO, 8, 0, BYTE_ACCESS];
-    body.extend_from_slice(&0x3f8_u64.to_le_bytes());
-    body.extend_from_slice(&[PC_AT_INTERRUPT, 4]);
-    body.extend_from_slice(&0_u32.to_le_bytes());
+    body.extend_from_slice(&u64::from(port).to_le_bytes());
+    body.extend_from_slice(&[PC_AT_INTERRUPT, line]);
+    body.extend_from_slice(&u32::from(line).to_le_bytes());
     body.extend_from_slice(&[BAUD_115200, 0, 1, 0, 0, 0]);
     body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
     body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
