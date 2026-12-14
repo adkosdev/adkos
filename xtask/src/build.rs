@@ -287,8 +287,7 @@ pub fn sign_release(
     seed: &[u8; adkos_sign::SEED],
     (version, floor): (u64, u64),
 ) -> Result {
-    let mut release = version.to_le_bytes().to_vec();
-    release.extend_from_slice(&floor.to_le_bytes());
+    let release = release_record((version, floor));
     fs::write(esp.join(RELEASE_PATH), &release)?;
     let mut message = Vec::from(BOOT_DOMAIN);
     message.extend_from_slice(&release);
@@ -301,6 +300,13 @@ pub fn sign_release(
     let signature = adkos_sign::sign(seed, &message).ok_or(SIGNING_FAILED)?;
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
+}
+
+/// The release record: the version and the security floor, little-endian.
+fn release_record((version, floor): (u64, u64)) -> Vec<u8> {
+    let mut release = version.to_le_bytes().to_vec();
+    release.extend_from_slice(&floor.to_le_bytes());
+    release
 }
 
 pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
@@ -328,34 +334,26 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
             continue;
         }
         let mut command = cargo();
-        command.args([
-            "build",
-            "--package",
-            artifact.package,
-            "--target",
-            artifact.target,
-        ]);
-        if !matches!(profile, Profile::Debug) {
-            command.arg("--release");
-        }
-        if artifact.package == KERNEL.package {
-            command.args(features);
-        }
         let mut target = target_directory();
         if matches!(profile, Profile::Kasan) {
             target = target.join("kasan-loader");
-            command
-                .env("ADKOS_KASAN", "1")
-                .arg("--target-dir")
-                .arg(&target);
+            command.env("ADKOS_KASAN", "1");
         }
-        run(&mut command)?;
-        let output = target.join(artifact.target).join(profile.cargo_directory());
-        portable_only(&output)?;
-        let built = output.join(artifact.file);
+        let features = if artifact.package == KERNEL.package {
+            features
+        } else {
+            &[]
+        };
+        let built = compile(&mut command, &artifact, profile, &target, features)?;
         install(&built, &esp.join(artifact.destination))?;
     }
-    fs::write(esp.join(INITRD_PATH), initrd(profile, scenarios)?)?;
+    let mut command = cargo();
+    command.env("RUSTFLAGS", USER_FLAGS);
+    let programs = target_directory().join("user");
+    fs::write(
+        esp.join(INITRD_PATH),
+        initrd(&mut command, profile, scenarios, &programs)?,
+    )?;
     write_keys(
         &esp,
         1,
@@ -364,6 +362,124 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     )?;
     sign_images(&esp)?;
     Ok(esp)
+}
+
+/// Builds the payload of a release into `payload`: the loader, the kernel,
+/// the initrd and the release record, unsigned. The loader trusts the root
+/// public key in the file `root_public`. The build is the same on any
+/// machine: Cargo runs with a clean environment and its own target
+/// directory, the paths of the checkout and of Cargo's home are rewritten to
+/// `/adkos` and `/cargo`, and the loader is linked with no time stamp and no
+/// debug file. Returns the paths of the payload's files, relative to it.
+pub fn payload(root_public: &Path, payload: &Path) -> Result<Vec<&'static str>> {
+    let target = target_directory().join("payload-build");
+    let remap = remapped_paths()?;
+    if payload.exists() {
+        fs::remove_dir_all(payload)?;
+    }
+    for artifact in [LOADER, KERNEL] {
+        let mut flags = remap.clone();
+        if artifact.target == LOADER.target {
+            flags.extend(["-Clink-arg=/Brepro".into(), "-Clink-arg=/DEBUG:NONE".into()]);
+        }
+        let mut command = clean_cargo(root_public);
+        command.arg("--config").arg(format!(
+            "target.{}.rustflags={}",
+            artifact.target,
+            toml_list(&flags)
+        ));
+        let built = compile(&mut command, &artifact, Profile::Release, &target, &[])?;
+        install(&built, &payload.join(artifact.destination))?;
+    }
+    let mut command = clean_cargo(root_public);
+    let flags: Vec<String> = USER_FLAGS
+        .split_whitespace()
+        .map(str::to_owned)
+        .chain(remap)
+        .collect();
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
+    fs::write(
+        payload.join(INITRD_PATH),
+        initrd(&mut command, Profile::Release, false, &target.join("user"))?,
+    )?;
+    fs::write(payload.join(RELEASE_PATH), release_record(BASE_RELEASE))?;
+    Ok(vec![LOADER_PATH, KERNEL_PATH, INITRD_PATH, RELEASE_PATH])
+}
+
+/// The environment variables a payload build keeps: what finds the pinned
+/// toolchain and Cargo's caches, and nothing that changes what is built.
+const KEPT_VARIABLES: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+];
+
+fn clean_cargo(root_public: &Path) -> Command {
+    let mut command = cargo();
+    command.env_clear();
+    for name in KEPT_VARIABLES {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.env("ADKOS_PUBLIC_KEY", root_public);
+    command
+}
+
+/// `--remap-path-prefix` for the checkout and for Cargo's home, whose paths
+/// differ from one machine to the next.
+fn remapped_paths() -> Result<Vec<String>> {
+    let cargo_home = match std::env::var_os("CARGO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").ok_or("neither CARGO_HOME nor HOME is set")?)
+                .join(".cargo")
+        }
+    };
+    Ok([(cargo_home, "/cargo"), (workspace(), "/adkos")]
+        .iter()
+        .map(|(path, to)| format!("--remap-path-prefix={}={to}", path.display()))
+        .collect())
+}
+
+/// `values` as a TOML array of strings, for Cargo's `--config`.
+fn toml_list(values: &[String]) -> String {
+    let quoted: Vec<String> = values
+        .iter()
+        .map(|value| serde_json::Value::from(value.as_str()).to_string())
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
+/// Builds `artifact` with `command`, a Cargo command that holds only what
+/// the caller adds, and `arguments`, into `target`, and returns the path of
+/// the file built.
+fn compile(
+    command: &mut Command,
+    artifact: &Artifact,
+    profile: Profile,
+    target: &Path,
+    arguments: &[&str],
+) -> Result<PathBuf> {
+    command
+        .args([
+            "build",
+            "--package",
+            artifact.package,
+            "--target",
+            artifact.target,
+        ])
+        .args(arguments);
+    if !matches!(profile, Profile::Debug) {
+        command.arg("--release");
+    }
+    command.arg("--target-dir").arg(target);
+    run(command)?;
+    let output = target.join(artifact.target).join(profile.cargo_directory());
+    portable_only(&output)?;
+    Ok(output.join(artifact.file))
 }
 
 /// Fails unless the cryptographic crates that pick a vector backend in their
@@ -386,11 +502,15 @@ fn portable_only(output: &Path) -> Result {
     Ok(())
 }
 
-fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
-    let target = target_directory().join("user");
-    let mut command = cargo();
+/// Builds the user programs with `command`, a Cargo command that holds only
+/// what the caller adds, into `target`, and archives them.
+fn initrd(
+    command: &mut Command,
+    profile: Profile,
+    scenarios: bool,
+    target: &Path,
+) -> Result<Vec<u8>> {
     command
-        .env("RUSTFLAGS", USER_FLAGS)
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .args([
             "build",
@@ -400,14 +520,14 @@ fn initrd(profile: Profile, scenarios: bool) -> Result<Vec<u8>> {
             KERNEL.target,
         ])
         .arg("--target-dir")
-        .arg(&target);
+        .arg(target);
     if !matches!(profile, Profile::Debug) {
         command.arg("--release");
     }
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
     }
-    run(&mut command)?;
+    run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS
         .iter()

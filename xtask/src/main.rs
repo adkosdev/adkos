@@ -17,6 +17,7 @@ mod markers;
 mod outdated;
 mod power_cuts;
 mod qemu;
+mod release;
 mod report;
 mod scenarios;
 mod size;
@@ -43,9 +44,14 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
+       cargo xtask release --root-public <file>
 
 commands:
   build      build the loader and the kernel into an EFI system partition
+  release    build a release's payload (loader, kernel, initrd and release
+             record, unsigned) into target/payload, the same bytes on any
+             machine, trusting the root public key in <file>; prints and
+             writes target/payload.sha512
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -156,7 +162,8 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
+        let checks_its_own_options =
+            matches!(command, Some("semver" | "report" | "chaos" | "release"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -165,6 +172,7 @@ fn execute(args: &[String]) -> Result {
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
+        Some("release") => release::run(options),
         Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
