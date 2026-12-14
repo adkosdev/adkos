@@ -1,3 +1,5 @@
+//! Attack: none, locks used by kernel code only
+
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};

@@ -1,5 +1,7 @@
 //! What a machine stages to enrol its own key: its loader signed, and the
 //! authenticated writes of `db`, `KEK` and `PK`.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

@@ -52,10 +52,10 @@ commands:
   scenarios  run the boot scenarios in QEMU, without the host unit tests;
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
-             `--boots` says how many: CPUs, threads per core, memory and CPU
-             model; ends with `chaos seed=<n> scenarios=<n> failed=<n>
-             skipped=<n>`, and a failed boot prints the command that boots
-             its machine again
+             `--boots` says how many: CPUs, threads per core, memory, CPU
+             model and whether a reset interrupts a first boot; ends with
+             `chaos seed=<n> scenarios=<n> failed=<n> skipped=<n>`, and a
+             failed boot prints the command that boots its machine again
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
