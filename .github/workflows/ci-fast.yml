@@ -56,15 +56,28 @@ jobs:
           cache-key: ci-full-checks
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
-      - run: cargo xtask ci-fast
-      # The vet fetches what each Cargo.lock names, then checks offline. It
-      # runs again with no cache at all, so a step that relies on a warm cache
-      # fails on the pull request, not in the merge queue. See
+      # Downloading runs no crate's code; every step that compiles or runs
+      # one has no network, so a hostile build script has nothing to reach.
+      # See docs/dependencies.md (Building offline).
+      - name: fetch the crates and the advisory database
+        run: .github/scripts/fetch.sh
+      - name: offline.sh blocks the network
+        run: |
+          if .github/scripts/offline.sh curl -sS --max-time 5 https://crates.io > /dev/null; then
+            echo "::error::offline.sh let a connection through"
+            exit 1
+          fi
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
+      # The vet runs again with no cache at all, so a step that relies on a
+      # warm cache fails on the pull request, not in the merge queue. See
       # docs/FOUNDATIONS.md (Tools).
       - name: vet from an empty crate cache
+        env:
+          CARGO_HOME: ${{ runner.temp }}/empty-cargo-home
+          XDG_CACHE_HOME: ${{ runner.temp }}/empty-cache
         run: |
-          CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" \
-            XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache" cargo xtask vet
+          .github/scripts/fetch.sh
+          .github/scripts/offline.sh cargo xtask vet
       - if: github.event_name == 'pull_request'
         run: cargo xtask semver --since "origin/$BASE"
         env:
