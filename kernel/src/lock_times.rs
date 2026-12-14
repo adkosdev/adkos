@@ -1,5 +1,7 @@
 //! How long system calls wait for and hold the lock on the process table,
 //! which a `selftest` boot times for its report.
+//!
+//! Attack: none, measures the kernel's own lock hold times
 
 use alloc::format;
 use alloc::string::String;

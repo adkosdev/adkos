@@ -1,4 +1,7 @@
 /// Sensors in SI units: temperatures, voltages, fans, light, motion.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol sensor = 16 @since(0) {
     const MAX_NAME = 32;
     const MAX_SENSORS = 32;

@@ -1,6 +1,8 @@
 //! ML-DSA-65 (FIPS 204) through `libcrux-ml-dsa`, whose arithmetic, NTT and
 //! encoding are proved with hax and F\*. Signing is deterministic: the
 //! signer's randomness is all zeros, as FIPS 204 allows.
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
 

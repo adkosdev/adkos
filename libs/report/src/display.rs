@@ -1,4 +1,7 @@
 //! The screen that the `display` service describes in a boot log.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 use alloc::vec::Vec;
