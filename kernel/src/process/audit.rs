@@ -35,10 +35,9 @@ pub fn audit(
         return user.audit(format_args!("process {id} {detail}"));
     }
     let now = user.clock();
+    let recent = |last: u64| now < last.saturating_add(QUIET_INTERVAL);
     if let Some(quiet) = quiet
-        && quiet
-            .get()
-            .is_none_or(|last| now >= last.saturating_add(QUIET_INTERVAL))
+        && !quiet.get().is_some_and(recent)
     {
         quiet.set(Some(now));
         user.audit(format_args!("process {id} {kind}"));
