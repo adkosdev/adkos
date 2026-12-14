@@ -843,7 +843,7 @@ fn start_drivers(
     let functions = pci::enumerate(platform, false);
     let (mut claims, tpm) = claims(platform, memory, display, boot.hardware);
     let (hardware, blocks, net) = drivable(platform, &functions, &mut claims, mode);
-    let echo = net && serves_echo(boot.command_line);
+    let echo = serves_echo(net, boot.command_line);
     let drivers = services(&hardware, display.is_some(), echo, mode);
     let images = drivers
         .iter()
@@ -1075,10 +1075,11 @@ fn grant_selftest(
     zones
 }
 
-/// Whether to start `echo`: only an image built for the boot scenarios
-/// carries it, so the image that ships, test mode included, opens no port.
-fn serves_echo(command_line: &str) -> bool {
-    cfg!(feature = "scenarios") && has_option(command_line, ECHO_OPTION)
+/// Whether to start `echo`, which needs a network card (`net`): only an
+/// image built for the boot scenarios carries it, so the image that ships,
+/// test mode included, opens no port.
+fn serves_echo(net: bool, command_line: &str) -> bool {
+    net && cfg!(feature = "scenarios") && has_option(command_line, ECHO_OPTION)
 }
 
 /// Whether this boot is for testing: test mode, or an image built with the
@@ -2557,7 +2558,16 @@ mod tests {
     #[test]
     #[cfg(not(feature = "scenarios"))]
     fn the_image_that_ships_serves_no_echo_even_in_test_mode() {
-        assert!(!serves_echo("selftest echo"));
+        assert!(!serves_echo(true, "selftest echo"));
+        assert!(!serves_echo(true, "selftest"));
+    }
+
+    #[test]
+    #[cfg(feature = "scenarios")]
+    fn a_scenario_image_serves_echo_only_on_a_network_card_when_asked() {
+        assert!(serves_echo(true, "selftest echo"));
+        assert!(!serves_echo(false, "selftest echo"));
+        assert!(!serves_echo(true, "selftest"));
     }
 
     #[test]

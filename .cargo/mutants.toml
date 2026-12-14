@@ -43,6 +43,10 @@ exclude_re = [
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
     "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
     "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
+    # Host tests build without `scenarios`, where `echo` is never served by
+    # design; the scenario build's own test and the network boot scenario
+    # tell the two apart.
+    "^kernel/src/lib\\.rs:\\d+:5: replace serves_echo -> bool with false$",
     # The completion ring fills after SLOTS entries, so done never passes SLOTS.
     "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System::submit$",
     # The free-id search then runs through four billion ids: a hang, not a
