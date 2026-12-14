@@ -51,8 +51,8 @@ const MEMORY_MIB: [u32; 4] = [128, 256, 512, 1024];
 /// layout get their boots.
 const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
 /// A reset comes within this long of the start, in steps of a tenth of a
-/// second: from inside the firmware to a kernel that waits for the disk's
-/// password.
+/// second: from inside the firmware to, on a fast host, a kernel that waits
+/// for the disk's password.
 const LATEST_RESET_TENTHS: u64 = 300;
 
 /// The machine one seed draws.

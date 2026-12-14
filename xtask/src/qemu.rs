@@ -905,11 +905,20 @@ impl Session {
     }
 
     /// Resets the machine as its reset button does and forgets what it wrote
-    /// until then, so that every later check reads the new boot. The machine
-    /// must be one that [`Machine::restarts`].
+    /// until then, so that every later check reads the new boot; a line the
+    /// reset cut short may start the new boot's first one. Fails if the boot
+    /// it interrupts had already gone wrong. The machine must be one that
+    /// [`Machine::restarts`].
     pub fn reset(&mut self) -> Result {
-        self.monitor("system_reset")?;
-        while self.lines.recv_timeout(RESET_SILENCE).is_ok() {}
+        self.monitor("system_reset")
+            .map_err(|error| self.failure("the reset", &error.to_string()))?;
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+        {
+            self.transcript.push(line);
+        }
+        self.reject("panic")?;
+        self.reject("exception")?;
         self.transcript.clear();
         self.deadline = Instant::now() + BOOT_TIMEOUT;
         Ok(())

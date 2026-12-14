@@ -595,8 +595,10 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
     )
 }
 
+const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect(LOADING_KERNEL)?;
     session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     let placed = session.expect("adkos-boot: kernel at 0x")?;
     if rdrand && !placed.ends_with("kaslr=yes") {
@@ -747,6 +749,7 @@ fn boots_from(
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
+    started_once(&session)?;
     let available_mib =
         available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
@@ -757,6 +760,15 @@ fn boots_from(
             format!("kernel reports {available_mib} MiB usable out of {installed} MiB installed")
                 .into(),
         )
+    }
+}
+
+/// A machine that [`Machine::restarts`] would boot again after a triple
+/// fault, and that boot could pass the checks the first one left.
+fn started_once(session: &Session) -> Result {
+    match session.saw_all(LOADING_KERNEL).count() {
+        1 => Ok(()),
+        starts => Err(format!("the machine restarted on its own: {starts} boots").into()),
     }
 }
 
