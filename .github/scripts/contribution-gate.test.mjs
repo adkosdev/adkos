@@ -78,15 +78,8 @@ test("an empty template is refused", () => {
   assert.match(found.join(), /What and why/);
 });
 
-test("lock files and audits do not count towards the size", () => {
-  const files = [
-    file("Cargo.lock", 900),
-    file("xtask/Cargo.lock", 900),
-    file("supply-chain/audits.toml", 900),
-    file("libs/net/src/tcp.rs", 10),
-  ];
-  assert.equal(changedLines(files), 10);
-  assert.deepEqual(problems(pr(), files), []);
+test("the size counts every line added and deleted", () => {
+  assert.equal(changedLines([file("libs/net/src/tcp.rs", 10, 2), file("docs/net.md", 3)]), 15);
 });
 
 test("a pull request over the size is refused", () => {
@@ -99,6 +92,31 @@ test("changes to .github, even by a rename, are refused", () => {
   const moved = { ...file("docs/ci.yml", 0), previous_filename: ".github/workflows/ci-fast.yml" };
   assert.match(problems(pr(), [file(".github/workflows/ci-fast.yml", 1)]).join(), /\.github/);
   assert.match(problems(pr(), [moved]).join(), /\.github/);
+  for (const path of [
+    "xtask/src/main.rs",
+    ".cargo/config.toml",
+    "supply-chain/audits.toml",
+    "Cargo.toml",
+    "libs/shell/Cargo.toml",
+    "Cargo.lock",
+    "fuzz/Cargo.lock",
+    "core/build.rs",
+    "deny.toml",
+    "rust-toolchain.toml",
+    "fuzz/.cargo/config.toml",
+    "libs/x/.cargo/config.toml",
+    "fuzz/supply-chain/config.toml",
+    "rust-toolchain",
+    "fuzz/rust-toolchain.toml",
+    "libs/x/clippy.toml",
+    ".rustfmt.toml",
+    "core/linker.ld",
+    "docs/guarantees.md",
+  ]) {
+    assert.match(problems(pr(), [file(path, 1)]).join(), /how the code is checked/, path);
+  }
+  const ordinary = ["docs/build.rs.md", "libs/xtask-notes.rs", "libs/fs/src/build.rs", "docs/FOUNDATIONS.md"];
+  assert.deepEqual(problems(pr(), ordinary.map((path) => file(path, 1))), []);
 });
 
 test("the comment lists every problem", () => {
