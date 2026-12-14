@@ -1,3 +1,6 @@
+//! Attack: `fuzz usb_descriptors`,
+//! `libs/hid/src/proofs.rs::a_hostile_keyboard_never_gets_the_control_endpoint_or_empty_packets`
+
 #![no_std]
 #![forbid(unsafe_code)]
 

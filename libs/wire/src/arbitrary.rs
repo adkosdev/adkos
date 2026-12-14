@@ -2,6 +2,8 @@
 //! generated for each protocol builds any of its messages from the bytes of a
 //! [`Source`], valid at a given level, so a fuzzer reaches the servers'
 //! handling of every method instead of stopping at their decoders.
+//!
+//! Attack: none, builds fuzz inputs; compiled only with the `arbitrary` feature
 
 use crate::{Bytes, Handle, List, Text};
 

@@ -2,6 +2,8 @@
 //! it was started from (UEFI specification, "Device Path Protocol"). The
 //! loader reads each node's header from firmware memory; the decisions are
 //! here, where host tests reach them.
+//!
+//! Attack: pending LF-8, fuzz the firmware and disk tables
 
 /// The longest device path the loader follows, far beyond any real one.
 pub const MAX_LEN: usize = 4096;

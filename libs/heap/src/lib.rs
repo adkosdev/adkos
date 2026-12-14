@@ -1,3 +1,5 @@
+//! Attack: none, an allocator fed only by the program that links it
+
 #![no_std]
 
 use core::alloc::Layout;
