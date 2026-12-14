@@ -5,6 +5,9 @@
 /// `get`, `set`, `keep`, `write` and `erase` are served, for that account
 /// alone. Closing it locks the account; those methods are refused on the
 /// shell's channel, and the others on a session.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;

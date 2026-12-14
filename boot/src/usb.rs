@@ -5,6 +5,9 @@
 //! starts, which then finds it already the system's. A controller's registers are only read or
 //! written where the firmware's memory map lists nothing, so a device that declares its registers
 //! on memory cannot make the loader write there.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 #![expect(
     clippy::cast_possible_truncation,

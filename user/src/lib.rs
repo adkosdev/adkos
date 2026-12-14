@@ -1,5 +1,7 @@
 //! The base's own services and drivers, on top of the [`adkos`] library that
 //! every program uses.
+//!
+//! Attack: none, declares modules and re-exports, with no logic
 
 #![no_std]
 #![forbid(unsafe_code)]

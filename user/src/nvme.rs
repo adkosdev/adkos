@@ -1,4 +1,7 @@
 //! `NVMe` arithmetic on values the controller reports, kept apart so host tests reach it.
+//!
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
 
 /// The entries a queue gets: the controller's maximum (`CAP.MQES`, a
 /// count from zero) capped at `limit`, or `None` when the controller

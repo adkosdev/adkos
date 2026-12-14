@@ -1,3 +1,9 @@
+//! The library every adkos program uses: system calls, the app interface and
+//! the clients of the base's protocols.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 #![no_std]
 
 extern crate alloc;

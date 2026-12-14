@@ -2,6 +2,8 @@
 //! that go through it to the device. Reads serve blocks of the open
 //! transaction first and check a sealed volume's blocks against its tag
 //! tree; writes queue in the transaction for the journal.
+//!
+//! Attack: `fuzz fs_image`, `fuzz serve_file`
 
 use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, PAGES, Page, Result};
 

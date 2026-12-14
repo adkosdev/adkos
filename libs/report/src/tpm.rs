@@ -1,6 +1,9 @@
 //! The TPM's section: the interface the kernel found it on, and what
 //! `selftest` read from it with `adkos_tpm::probe`, which only reads, and
 //! whether the TPM event log replays to its PCRs 0 to 7.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 
