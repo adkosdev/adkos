@@ -223,18 +223,6 @@ pub fn hardware_seed() -> Option<u64> {
     })
 }
 
-/// A random word for layout choices, not for keys: from `RDRAND`, or a mixed
-/// time stamp counter without it.
-pub fn random() -> u64 {
-    if let Some(value) = hardware_random() {
-        return value;
-    }
-    let mut value = timestamp();
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
 /// Time stamp counter ticks taken by a short walk over a stack buffer, whose
 /// timing varies with caches, pipelines and interrupts.
 pub fn jitter() -> u64 {
