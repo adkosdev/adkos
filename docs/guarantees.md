@@ -73,6 +73,11 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::boots_with`,
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
+  program that runs `rdpmc`:
+  `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
+  `xtask/src/scenarios.rs::boots_with`.
 - A handle is used only with the rights it holds, a copy never widens them
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
@@ -121,6 +126,11 @@ the shared check once instead of every scenario.
   `user/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA runs are whole frames that overlap neither each other, the kernel
+  image nor the allocator's own map, so two buffers, however small, never
+  share a frame:
+  `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
   `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
@@ -242,6 +252,16 @@ the shared check once instead of every scenario.
   `libs/keys/src/tests.rs::lists_without_a_whole_root_signature_are_refused`,
   `libs/keys/src/tests.rs::keys_have_purposes_and_revoked_keys_never_count`,
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
+  `scenario rotates_and_revokes_signing_keys`.
+- Once the loader's signature and version checks have answered, a glitch
+  that skips a branch or flips a bit does not let an unsigned or rolled-back
+  key list or image through: each verdict is a value built by two branches
+  and compared twice, and the loader checks a tally of them (a fault inside
+  a verification is Known debt):
+  `libs/keys/src/tests.rs::a_verdict_is_accepted_only_when_both_branches_took_a_pass`,
+  `libs/keys/src/tests.rs::a_flipped_bit_of_an_accepted_verdict_is_not_accepted`,
+  `libs/keys/src/tests.rs::the_tally_needs_every_check_to_have_run_and_accepted`,
+  `libs/keys/src/tests.rs::a_hardened_list_check_agrees_with_the_plain_one`,
   `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
   index is written only with the machine's writer key (a raise that keeps
