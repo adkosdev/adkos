@@ -740,12 +740,11 @@ impl Firmware {
         let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return Display::default();
         };
-        // SAFETY: the firmware returned a graphics output protocol whose mode, when present, stays valid until boot services exit.
-        let Some(mode) = (unsafe { (*graphics).mode.as_ref() }) else {
-            return Display::default();
-        };
-        // SAFETY: the mode's information, when present, stays valid until boot services exit.
-        let Some(info) = (unsafe { mode.info.as_ref() }) else {
+        // SAFETY: the firmware returned a graphics output protocol whose mode and mode information, when present, stay valid until boot services exit.
+        let Some((mode, info)) = (unsafe {
+            let mode = (*graphics).mode.as_ref();
+            mode.zip(mode.and_then(|mode| mode.info.as_ref()))
+        }) else {
             return Display::default();
         };
         let format = match info.pixel_format {
