@@ -1281,7 +1281,9 @@ claim it as a BAR.
   record of its own device's first 256 bytes of configuration space, from
   which it reads where the notification area and the device's own
   configuration lie (each in the same BAR and inside it), a DMA handle and
-  the console. A device behind a bridge must keep its BARs inside the
+  the console. The record shows the driver its device's BAR addresses and
+  MSI message, which tell it no more than its DMA handle's physical
+  addresses do. A device behind a bridge must keep its BARs inside the
   memory or prefetchable window of every bridge up to bus 0, so a pluggable
   device cannot reach the chipset's registers; a device on bus 0 is part of
   the chipset and trusted to report its BARs, and one on a bus no bridge

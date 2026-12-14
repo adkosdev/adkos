@@ -12,6 +12,9 @@ pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
 pub const MAX_IMAGE: u64 = 1 << 20;
+/// The bytes of its device's configuration space a driver reads through
+/// its config record: the standard header and its capability list.
+pub const CONFIG_BYTES: usize = 256;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
 pub mod call {

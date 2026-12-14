@@ -255,8 +255,8 @@ impl Platform for Machine {
         ranges
     }
 
-    fn read_indexed_register(&mut self, select: u64, index: u32) -> u32 {
-        map_register_page(select).map_or(u32::MAX, |select| {
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32> {
+        map_register_page(select).map(|select| {
             let select = with_exposed_provenance_mut::<u32>(select as usize);
             // SAFETY: the kernel checked that both registers lie in one page of the device's claimed registers, mapped uncached.
             unsafe {

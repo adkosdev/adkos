@@ -8,6 +8,8 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
+use adkos_abi::CONFIG_BYTES;
+
 use super::{Dma, Error, Registers, barrier, clock, deadline, read_record, yield_now};
 
 pub const NEXT: u16 = 1;
@@ -19,7 +21,6 @@ const MOST_ENTRIES: u16 = 256;
 /// How long a reset may take before the device counts as stuck.
 const RESET_LIMIT: u64 = 1000;
 
-const CONFIG_BYTES: usize = 256;
 const STATUS_REGISTER: usize = 0x06;
 const HAS_CAPABILITIES: u8 = 1 << 4;
 const CAPABILITY_POINTER: usize = 0x34;
@@ -182,6 +183,21 @@ impl Device {
 
     pub fn ready(&mut self) {
         self.set_status(ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
+    }
+
+    /// Runs `setup` on the device, and resets the device when `setup`
+    /// fails, so that a driver that gives up leaves no queue running.
+    pub fn set_up<T, E>(
+        mut self,
+        setup: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<(Self, T), E> {
+        match setup(&mut self) {
+            Ok(value) => Ok((self, value)),
+            Err(error) => {
+                let _ = self.reset();
+                Err(error)
+            }
+        }
     }
 
     /// Resets the device and waits until it says it has, so that it no
@@ -379,7 +395,8 @@ fn notify_at(device: &Device, offset: u16) -> Result<usize, Error> {
             .ok_or(Error::BadAddress)?,
     )
     .map_err(|_| Error::BadAddress)?;
-    (within.saturating_add(2) <= area.len)
-        .then(|| area.offset.saturating_add(within))
+    let at = area.offset.checked_add(within).ok_or(Error::BadAddress)?;
+    (within.saturating_add(2) <= area.len && at.is_multiple_of(2))
+        .then_some(at)
         .ok_or(Error::BadAddress)
 }

@@ -143,8 +143,9 @@ pub trait Platform: Write + pci::Config {
     /// Writes `index` to the device register at physical address `select`
     /// and reads the register after it, as a device's select and window
     /// registers work. The kernel checked that both lie in one page of the
-    /// device's claimed registers.
-    fn read_indexed_register(&mut self, select: u64, index: u32) -> u32;
+    /// device's claimed registers. `None` when the registers cannot be
+    /// mapped.
+    fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32>;
     /// Records that `pci`'s DMA goes around the IOMMU, so that it is never
     /// isolated and gets DMA only where a device the IOMMU cannot isolate
     /// would: in test mode, or without an IOMMU in an install or `no-iommu`
@@ -845,8 +846,13 @@ fn claim_common(
         pci::allow_dma(platform, pci, false);
         return None;
     }
-    if platform.read_indexed_register(select, 1) & ACCESS_PLATFORM == 0 {
-        platform.bypass_iommu(pci);
+    match platform.read_indexed_register(select, 1) {
+        Some(u32::MAX) | None => {
+            pci::allow_dma(platform, pci, false);
+            return None;
+        }
+        Some(features) if features & ACCESS_PLATFORM == 0 => platform.bypass_iommu(pci),
+        Some(_) => {}
     }
     Some(registers)
 }
@@ -2090,10 +2096,10 @@ mod tests {
             self.kernel_registers.clone()
         }
 
-        fn read_indexed_register(&mut self, select: u64, index: u32) -> u32 {
+        fn read_indexed_register(&mut self, select: u64, index: u32) -> Option<u32> {
             self.registers.insert(select, index);
             let window = select.saturating_add(4);
-            self.registers.get(&window).copied().unwrap_or(u32::MAX)
+            Some(self.registers.get(&window).copied().unwrap_or(u32::MAX))
         }
 
         fn bypass_iommu(&mut self, pci: &process::Pci) {
@@ -3294,9 +3300,16 @@ mod tests {
         let mut platform = FakePlatform::new();
         let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
         platform.config.insert(0x8000_1004, 0);
+        let ids = u32::from(disk.id) << 16 | u32::from(VIRTIO);
+        let class = u32::from(disk.class) << 16;
+        for (offset, value) in [(0x00, ids), (0x08, class), (0x0c, 0)] {
+            platform.config.insert(0x8000_1000 | offset, value);
+        }
         assert!(!has_driver(&mut platform, &disk));
         let claims = &mut pci::Claims::new(&[], Vec::new());
+        reserve(&mut platform, claims);
         assert!(claim_virtio(&mut platform, claims, &[disk], (VIRTIO_BLOCK, 4)).is_empty());
+        assert!(!claims.take(0xfeb0_0000, 0x4000), "registers reserved");
     }
 
     #[test]
@@ -3324,6 +3337,20 @@ mod tests {
         let claimed = claim_virtio(&mut platform, claims, &functions, (VIRTIO_BLOCK, 4));
         assert_eq!(claimed.len(), 2);
         assert_eq!(platform.bypassing, [functions[1]]);
+    }
+
+    /// A feature word that reads as all ones, as a read that master-aborts
+    /// does, never counts as offering `VIRTIO_F_ACCESS_PLATFORM`: the device
+    /// gets no driver and no DMA.
+    #[test]
+    fn an_unreadable_feature_word_never_counts_as_offering_access_platform() {
+        let mut platform = FakePlatform::new();
+        let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, false);
+        platform.registers.remove(&(0xfeb0_0000 + 4));
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_virtio(&mut platform, claims, &[disk], (VIRTIO_BLOCK, 4));
+        assert!(claimed.is_empty(), "claimed {claimed:?}");
+        assert_eq!(platform.config[&0x8000_1004] & 4, 0, "no bus mastering");
     }
 
     #[test]

@@ -63,9 +63,7 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
-/// The bytes of a device's configuration space a driver may read: the
-/// standard header and its capability list.
-pub const CONFIG_BYTES: usize = 256;
+pub use adkos_abi::CONFIG_BYTES;
 const LAUNCH_SHARE: u64 = 4;
 /// The most messages one sender keeps queued in one direction of a
 /// channel. A peer that reads slowly then holds at most this many of the

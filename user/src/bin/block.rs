@@ -51,11 +51,14 @@ struct Disk {
 
 impl Disk {
     fn open(interrupts: bool) -> Result<Self, Error> {
-        let mut device = Device::open(DEVICE, CONFIG)?;
-        let features = device.begin(FEATURE_FLUSH)?;
-        let queue = Queue::open(&mut device, MEMORY, 0, interrupts)?;
-        let buffer = Dma::allocate(MEMORY, 2)?;
-        device.ready();
+        let (device, (features, queue, buffer)) =
+            Device::open(DEVICE, CONFIG)?.set_up(|device| {
+                let features = device.begin(FEATURE_FLUSH)?;
+                let queue = Queue::open(device, MEMORY, 0, interrupts)?;
+                let buffer = Dma::allocate(MEMORY, 2)?;
+                device.ready();
+                Ok::<_, Error>((features, queue, buffer))
+            })?;
         let line = interrupts.then_some(INTERRUPT);
         Ok(Self {
             device,

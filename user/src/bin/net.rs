@@ -93,33 +93,9 @@ struct Card {
 
 impl Card {
     fn open(interrupts: bool) -> Result<(Self, Mac), driver::Failure> {
-        let mut device = Device::open(DEVICE, CONFIG).step("registers")?;
-        let features = device.begin(MAC_FEATURE).step("features")?;
-        if features & MAC_FEATURE == 0 {
-            return Err(Error::NotFound).step("features");
-        }
-        let mut mac = [0; 6];
-        for (offset, byte) in (0..).zip(&mut mac) {
-            *byte = device.config_byte(offset).step("address")?;
-        }
-        let mut receive = Queue::open(&mut device, MEMORY, 0, interrupts).step("queues")?;
-        let transmit = Queue::open(&mut device, MEMORY, 1, interrupts).step("queues")?;
-        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
-        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
-        let count = u16::try_from(slots.len / SLOT)
-            .map_err(|_| Error::BadAddress)
-            .step("memory")?
-            .min(receive.size());
-        for slot in 0..count {
-            let physical = slots
-                .bus(usize::from(slot).saturating_mul(SLOT))
-                .step("receive buffers")?;
-            if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
-                return Err(Error::BadAddress).step("receive buffers");
-            }
-            receive.offer(&mut device, slot).step("receive buffers")?;
-        }
-        device.ready();
+        let device = Device::open(DEVICE, CONFIG).step("registers")?;
+        let (device, (mac, receive, transmit, slots, outgoing)) =
+            device.set_up(|device| Self::start(device, interrupts))?;
         Ok((
             Self {
                 device,
@@ -131,6 +107,42 @@ impl Card {
             },
             mac,
         ))
+    }
+
+    /// Negotiates the features, reads the address, opens both queues,
+    /// says the driver is ready and only then posts every receive buffer,
+    /// since a driver must not notify the device before that.
+    fn start(
+        device: &mut Device,
+        interrupts: bool,
+    ) -> Result<(Mac, Queue, Queue, Dma, Dma), driver::Failure> {
+        let features = device.begin(MAC_FEATURE).step("features")?;
+        if features & MAC_FEATURE == 0 {
+            return Err(Error::NotFound).step("features");
+        }
+        let mut mac = [0; 6];
+        for (offset, byte) in (0..).zip(&mut mac) {
+            *byte = device.config_byte(offset).step("address")?;
+        }
+        let mut receive = Queue::open(device, MEMORY, 0, interrupts).step("queues")?;
+        let transmit = Queue::open(device, MEMORY, 1, interrupts).step("queues")?;
+        let slots = Dma::allocate(MEMORY, RECEIVE_PAGES).step("memory")?;
+        let outgoing = Dma::allocate(MEMORY, 1).step("memory")?;
+        let count = u16::try_from(slots.len / SLOT)
+            .map_err(|_| Error::BadAddress)
+            .step("memory")?
+            .min(receive.size());
+        device.ready();
+        for slot in 0..count {
+            let physical = slots
+                .bus(usize::from(slot).saturating_mul(SLOT))
+                .step("receive buffers")?;
+            if !receive.describe(slot, physical, SLOT_LEN, DEVICE_WRITES) {
+                return Err(Error::BadAddress).step("receive buffers");
+            }
+            receive.offer(device, slot).step("receive buffers")?;
+        }
+        Ok((mac, receive, transmit, slots, outgoing))
     }
 
     fn send(&mut self, frame: &[u8]) -> Result<(), Error> {
