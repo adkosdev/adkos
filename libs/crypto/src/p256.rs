@@ -2,6 +2,8 @@
 //! generated HACL\* code, proved correct, memory safe and free of
 //! secret-dependent timing. A secret outside `1..n` or a point off the
 //! curve, or with a coordinate not below the prime, is refused.
+//!
+//! Attack: pending AUD-1, replaced by audited libraries
 
 use libcrux_p256::P256;
 use libcrux_p256::ecdh_api::EcdhArrayref;

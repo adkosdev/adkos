@@ -1,4 +1,7 @@
 //! How a measurement's tries spread, as test mode's report shows it.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 /// The largest value a report shows, so that a whole [`Spread`] fits a
 /// report value of 96 bytes; a larger one shows as this.
