@@ -7,6 +7,7 @@
 
 mod attack_map;
 mod build;
+mod build_time;
 mod chaos;
 mod fail_open;
 mod fat;
@@ -54,9 +55,10 @@ commands:
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
-             model and whether a reset interrupts a first boot; ends with
-             `chaos seed=<n> scenarios=<n> failed=<n> skipped=<n>`, and a
-             failed boot prints the command that boots its machine again
+             model and whether a reset or a power cut interrupts a first
+             boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
+             skipped=<n>`, and a failed boot prints the command that boots
+             its machine again
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
@@ -81,6 +83,8 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  build-time fail if an external crate whose code runs while building is
+             missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
@@ -103,8 +107,8 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, idl --check, size,
-             guarantees, power cuts, attack map, lint, deny, unused, vet
-             and host unit tests: minutes, for every pull request
+             guarantees, power cuts, attack map, lint, deny, unused, vet,
+             build-time and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -189,6 +193,7 @@ fn execute(args: &[String]) -> Result {
         Some("unused") => unused_dependencies(),
         Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("outdated") => outdated::check(),
+        Some("build-time") => build_time::check(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -237,6 +242,7 @@ fn ci_fast() -> Result {
     deny()?;
     unused_dependencies()?;
     vet(false)?;
+    build_time::check()?;
     host_tests()
 }
 

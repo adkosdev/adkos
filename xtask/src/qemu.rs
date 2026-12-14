@@ -29,7 +29,7 @@ const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the serial port stays quiet once the lines a machine wrote
-/// before a reset have all arrived; the firmware takes longer to start the
+/// before a reset or a stop have all arrived; the firmware takes longer to start the
 /// loader again.
 const RESET_SILENCE: Duration = Duration::from_millis(300);
 
@@ -126,7 +126,7 @@ impl Virtio {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Machine {
     esp: PathBuf,
     iommu: Option<&'static str>,
@@ -908,16 +908,21 @@ impl Session {
     pub fn reset(&mut self) -> Result {
         self.monitor("system_reset")
             .map_err(|error| self.failure("the reset", &error.to_string()))?;
-        while Instant::now() < self.deadline
-            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
-        {
-            self.transcript.push(line);
-        }
+        self.settle();
         self.reject("panic")?;
         self.reject("exception")?;
         self.transcript.clear();
         self.deadline = Instant::now() + BOOT_TIMEOUT;
         Ok(())
+    }
+
+    /// Reads what the machine has written, until it stays quiet.
+    pub fn settle(&mut self) {
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+        {
+            self.transcript.push(line);
+        }
     }
 
     /// Gives the session `more` time, for a long run of steps.
