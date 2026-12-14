@@ -4,6 +4,8 @@
 //! The firmware's own timer sets the accuracy. `Stall` may wait longer than asked but never
 //! shorter, so the shortest of a few waits counts, which also drops a wait a hypervisor
 //! stretched; a fixed overshoot, such as the call itself, stays in the result.
+//!
+//! Attack: none, times the firmware's own service against the CPU's counter before the kernel runs
 
 use core::fmt::Write;
 
