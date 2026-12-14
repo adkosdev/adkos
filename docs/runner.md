@@ -75,7 +75,8 @@ runner went down.
 the page of the run and in its `nightly-report` artifact: the commit, the
 runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
 whether it passed and how long it took, with the error of each one that
-failed. A stage's time is only comparable between nights on the same CPU,
+failed. The report is rewritten after each stage, so a night cut short still
+shows what it finished. A stage's time is only comparable between nights on the same CPU,
 which is why the report names it.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under

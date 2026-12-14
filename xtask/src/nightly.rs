@@ -21,32 +21,34 @@ struct Outcome {
     took: Duration,
 }
 
-/// Runs each of `stages` in turn, writes the report and fails if a stage
-/// failed.
+/// Runs each of `stages` in turn, whatever the ones before it did, and
+/// fails if one failed. The report is written again after every stage, so
+/// that a night cut short still leaves what it had finished.
 pub fn run(stages: &[Stage]) -> Result {
-    let outcomes = timed(stages);
-    let report = render(&machine(), &outcomes);
+    let machine = machine_facts();
     let directory = build::target_directory().join("nightly");
     fs::create_dir_all(&directory)?;
-    fs::write(directory.join("report.md"), &report)?;
-    print!("{report}");
+    let mut outcomes = Vec::new();
+    for stage in stages {
+        outcomes.push(timed(stage));
+        fs::write(directory.join("report.md"), render(&machine, &outcomes))?;
+    }
+    print!("{}", render(&machine, &outcomes));
     verdict(&outcomes)
 }
 
-/// Runs every stage, whatever the ones before it did.
-fn timed(stages: &[Stage]) -> Vec<Outcome> {
-    stages
-        .iter()
-        .map(|(stage, run)| {
-            let start = Instant::now();
-            let result = run();
-            Outcome {
-                stage,
-                result,
-                took: start.elapsed(),
-            }
-        })
-        .collect()
+/// Runs one stage and says at once if it failed, beside its own output.
+fn timed((stage, run): &Stage) -> Outcome {
+    let start = Instant::now();
+    let result = run();
+    if let Err(error) = &result {
+        eprintln!("nightly: {stage} failed: {error}");
+    }
+    Outcome {
+        stage,
+        result,
+        took: start.elapsed(),
+    }
 }
 
 /// Fails with the names of the stages that failed.
@@ -64,7 +66,7 @@ fn verdict(outcomes: &[Outcome]) -> Result {
 }
 
 /// What the report says of the machine: a name and a value per line.
-fn machine() -> Vec<(&'static str, String)> {
+fn machine_facts() -> Vec<(&'static str, String)> {
     let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
     let cores = thread::available_parallelism().map_or(0, usize::from);
     let qemu = qemu::version().map_or_else(
@@ -74,17 +76,20 @@ fn machine() -> Vec<(&'static str, String)> {
     vec![
         (
             "commit",
-            said(Command::new("git").args(["rev-parse", "HEAD"])),
+            first_line_of(Command::new("git").args(["rev-parse", "HEAD"])),
         ),
         ("cpu", field(&read("/proc/cpuinfo"), "model name")),
         ("cores", cores.to_string()),
         ("memory", field(&read("/proc/meminfo"), "MemTotal")),
         ("kvm", if qemu::has_kvm() { "yes" } else { "no" }.to_owned()),
         ("qemu", qemu),
-        ("rustc", said(Command::new("rustc").arg("--version"))),
+        (
+            "rustc",
+            first_line_of(Command::new("rustc").arg("--version")),
+        ),
         (
             "nightly rustc",
-            said(Command::new("rustup").args([
+            first_line_of(Command::new("rustup").args([
                 "run",
                 &crate::nightly_toolchain(),
                 "rustc",
@@ -95,7 +100,7 @@ fn machine() -> Vec<(&'static str, String)> {
 }
 
 /// The first line `command` prints, or `unknown` if it cannot run.
-fn said(command: &mut Command) -> String {
+fn first_line_of(command: &mut Command) -> String {
     command
         .output()
         .ok()
@@ -143,7 +148,7 @@ fn render(machine: &[(&str, String)], outcomes: &[Outcome]) -> String {
     }
     for outcome in outcomes {
         if let Err(error) = &outcome.result {
-            let _ = writeln!(report, "\n{} failed: {error}", outcome.stage);
+            let _ = writeln!(report, "\n{} failed:\n\n```\n{error}\n```", outcome.stage);
         }
     }
     report
@@ -199,19 +204,20 @@ mod tests {
              | Stage | Result | Time |\n|---|---|---|\n\
              | fuzz | ok | 0 h 01 min 01 s |\n\
              | mutants | FAILED | 2 h 00 min 00 s |\n\n\
-             mutants failed: 2 mutants missed\n"
+             mutants failed:\n\n```\n2 mutants missed\n```\n"
         );
     }
 
     #[test]
-    fn every_stage_runs_and_the_night_fails_with_the_names_of_those_that_failed() {
+    fn the_night_fails_with_the_names_of_the_stages_that_failed() {
         let stages: [Stage; 3] = [
             ("first", || Err("broken".into())),
             ("second", || Ok(())),
             ("third", || Err("broken too".into())),
         ];
-        let error = verdict(&timed(&stages)).map_err(|error| error.to_string());
+        let outcomes: Vec<Outcome> = stages.iter().map(timed).collect();
+        let error = verdict(&outcomes).map_err(|error| error.to_string());
         assert_eq!(error, Err("nightly stages failed: first, third".to_owned()));
-        assert_eq!(verdict(&timed(&stages[1..2])).ok(), Some(()));
+        assert_eq!(verdict(&outcomes[1..2]).ok(), Some(()));
     }
 }
