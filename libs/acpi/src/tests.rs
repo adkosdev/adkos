@@ -841,6 +841,7 @@ fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
     let mut regions = SegmentZero::default();
     assert!(regions.is_empty());
     assert!(regions.add(region(0, 0x80, 0xff), limit));
+    assert!(!regions.is_empty());
     assert!(regions.add(region(0, 0, 0x7f), limit));
     assert_eq!(regions.config_address(0x00a0, 0), Some(0xb00a_0000));
     assert_eq!(regions.config_address(0x8000, 4), Some(0xb800_0004));
