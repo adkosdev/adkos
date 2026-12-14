@@ -10,6 +10,7 @@ mod attack_map;
 mod build;
 mod fat;
 mod guarantees;
+mod hidden_chars;
 mod idl;
 mod markers;
 mod outdated;
@@ -20,6 +21,7 @@ mod report;
 mod scenarios;
 mod size;
 mod slots;
+mod tracked;
 #[cfg(test)]
 mod workflows;
 
@@ -90,9 +92,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, idl --check, size, guarantees, power cuts,
-             attack map, lint, deny, unused, vet and host unit tests:
-             minutes, for every pull request
+  ci-fast    conflict markers, hidden characters, idl --check, size,
+             guarantees, power cuts, attack map, lint, deny, unused, vet
+             and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -212,7 +214,9 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
-    markers::check(&build::workspace())?;
+    let texts = tracked::texts(&build::workspace())?;
+    markers::check(&texts)?;
+    hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
@@ -251,7 +255,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 13] = [
+const VERIFIED: [&str; 14] = [
     "libs/bootinfo",
     "libs/bytes",
     "libs/hid",
@@ -265,6 +269,7 @@ const VERIFIED: [&str; 13] = [
     "libs/net",
     "libs/wire",
     "kernel",
+    "libs/sign",
 ];
 
 /// The crate that `verify <crate>` names, or `None` for every crate of
