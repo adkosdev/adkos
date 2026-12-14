@@ -14,7 +14,7 @@ use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
-const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
+pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
 /// A CPU without IBRS or IBPB, that does not say it runs under a hypervisor,
@@ -77,6 +77,10 @@ const SCENARIOS: &[(&str, Check)] = &[
     (
         "enrols_its_own_secure_boot_key_with_a_tpm",
         enrols_its_own_secure_boot_key_with_a_tpm,
+    ),
+    (
+        "forgets_what_was_typed_as_a_secret",
+        forgets_what_was_typed_as_a_secret,
     ),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
         if qemu::version().is_some_and(|version| version < (10, 1)) {
@@ -285,6 +289,12 @@ fn skip(reason: &str) -> Result {
     Err(Box::new(Skipped { reason }))
 }
 
+/// Whether `error` says the check could not run here, where that is allowed
+/// ([`skips_fail`]).
+pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    !skips_fail() && error.downcast_ref::<Skipped>().is_some()
+}
+
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
@@ -391,12 +401,11 @@ pub fn run_one(profile: Profile, name: &str) -> Result {
 
 /// Prints how each scenario ended and the totals; fails if one failed.
 fn report(results: &[(&str, Result)]) -> Result {
-    let skips_fail = skips_fail();
     let (mut failed, mut not_run) = (0, 0);
     for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+            Err(error) if is_skipped(error.as_ref()) => {
                 not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
@@ -452,7 +461,7 @@ fn runs_no_dma_probe(esp: &Path) -> Result {
     session.reject("adkos: iommu probe")
 }
 
-fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
+pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let copy = build::target_directory().join("scenarios").join(name);
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
@@ -570,7 +579,7 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     session.reject("adkos: iommu units=")
 }
 
-fn boots(machine: Machine, hardware: &str) -> Result {
+pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
@@ -2651,6 +2660,68 @@ fn physical_window(tlb: &str) -> Result<String> {
                 .then(|| format!("window={virtual_address:#x}"))
         })
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
+}
+
+/// A user's sealed text, a new password, a wrong password and the password
+/// at an unlock, typed in the shell, never reach the serial port, and once
+/// the user is locked no part of them is left in the guest's memory: not in
+/// the shell's line editor and history, nor in a message buffer of the
+/// shell, `users` or the kernel.
+fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
+    let secrets = [
+        "CANARY-ITEM-7f3a1c",
+        "CANARY-PASS-9b2e4d",
+        "CANARY-MISS-5d8a0f",
+    ];
+    let [item, password, wrong] = secrets;
+    session.type_serial(&format!(
+        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+    ))?;
+    for line in [
+        "stored notes sealed=",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "locked ana",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.reject("CANARY-")?;
+    let left = parts_left(&session.memory()?, &secrets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("after the lock the guest's memory still holds {left:?}").into())
+    }
+}
+
+/// The first and the last 8 bytes of each of `secrets` that are still in
+/// `memory`, so that a copy cut at either end, or split across two pages,
+/// is still found.
+fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+    let parts: Vec<&[u8]> = secrets
+        .iter()
+        .map(|secret| secret.as_bytes())
+        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
+        .flatten()
+        .collect();
+    let left: std::collections::BTreeSet<String> = memory
+        .windows(8)
+        .filter_map(|window| parts.iter().find(|part| **part == window))
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    left.into_iter().collect()
 }
 
 /// The first word of `line` that starts with `name`.

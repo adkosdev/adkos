@@ -1,4 +1,7 @@
 //! Starting programs, and what happens when they exit or are killed.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;

@@ -1,4 +1,6 @@
 //! The block protocol, served by the disk drivers.
+//!
+//! Attack: `fuzz serve_block`
 
 use adkos_abi::Error;
 use adkos_protocols::block::{

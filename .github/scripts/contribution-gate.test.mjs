@@ -108,12 +108,31 @@ test("the comment lists every problem", () => {
   assert.match(comment, /^- Second\.$/m);
 });
 
-function fakeApi(fields, permission, files) {
+function commit(sha, email, message) {
+  return { sha: sha.repeat(40), commit: { author: { email }, message } };
+}
+
+const SIGNED = commit("a", "ada@example.org", "Fix\n\nSigned-off-by: Ada <ada@example.org>");
+
+test("every outside commit is signed off by its author", () => {
+  const files = [file("libs/shell/src/line.rs", 20, 3)];
+  assert.deepEqual(problems(pr(), files, [SIGNED]), []);
+  const unsigned = commit("b", "ada@example.org", "Fix");
+  const other = commit("c", "ada@example.org", "Fix\n\nSigned-off-by: Eve <eve@example.org>");
+  const found = problems(pr(), files, [SIGNED, unsigned, other]);
+  assert.equal(found.length, 2);
+  assert.match(found[0], /^Commit bbbbbbbbbbbb /);
+  assert.match(found[1], /^Commit cccccccccccc /);
+  assert.match(problems(pr({ commits: 251 }), files, [SIGNED]).join(), /more than 250 commits/);
+});
+
+function fakeApi(fields, permission, files, commits = [SIGNED]) {
   const calls = [];
   const answers = {
     [`GET ${BASE}`]: pr(fields),
     [`GET /repos/owner/repo/collaborators/someone/permission`]: { permission },
     [`GET ${BASE}/files?per_page=100`]: files,
+    [`GET ${BASE}/commits?per_page=100&page=1`]: commits,
   };
   const api = async (method, path, body) => {
     calls.push([method, path, body]);
@@ -134,6 +153,19 @@ test("run comments on and closes a pull request that misses the minimum", async 
   await run({ api, ...target });
   assert.deepEqual(actions(calls), ["POST /repos/owner/repo/issues/7/comments", `PATCH ${BASE}`]);
   assert.deepEqual(calls.at(-1)[2], { state: "closed" });
+});
+
+test("run closes a described pull request with an unsigned commit", async () => {
+  const { api, calls } = fakeApi({}, "read", [], [commit("d", "ada@example.org", "Fix")]);
+  await run({ api, ...target });
+  assert.deepEqual(actions(calls), ["POST /repos/owner/repo/issues/7/comments", `PATCH ${BASE}`]);
+  assert.match(calls.at(-2)[2].body, /Signed-off-by/);
+});
+
+test("run leaves a described, small and signed pull request open", async () => {
+  const { api, calls } = fakeApi({}, "read", [file("libs/shell/src/line.rs", 20, 3)]);
+  await run({ api, ...target });
+  assert.deepEqual(actions(calls), []);
 });
 
 test("run leaves closed, draft and maintainers' pull requests alone", async () => {

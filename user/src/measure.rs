@@ -4,6 +4,8 @@
 //! converted to nanoseconds with its rate against the system clock. The
 //! figures compare versions on one machine; test mode relaxes some rules,
 //! so they are never published.
+//!
+//! Attack: none, reads the processor's clock
 
 use alloc::vec::Vec;
 
