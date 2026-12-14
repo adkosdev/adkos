@@ -2,6 +2,9 @@
 //! What the kernel tells a process about another: a child's arguments, sent
 //! on the channel to its parent before it runs, and how a child ended, sent
 //! to the parent on the child's process handle. Nobody answers either.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

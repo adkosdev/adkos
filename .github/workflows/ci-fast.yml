@@ -40,6 +40,16 @@ jobs:
           # The base branch, for the public API check.
           fetch-depth: 0
       - run: node --test .github/scripts/*.test.mjs
+      # A person answers for every pull request of the project with a
+      # `Signed-off-by` line; bots' pull requests are answered for by the
+      # maintainer who merges them. See CONTRIBUTING.md.
+      - if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        run: >-
+          node --input-type=module -e
+          'import { main } from "./.github/scripts/sign-off.mjs"; main();'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - uses: ./.github/actions/setup
         with:
           # The cache of ci-full's `checks` job, which runs the same command.

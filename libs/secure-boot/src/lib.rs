@@ -16,6 +16,8 @@
 //! headers without the checksum and the certificate table entry, each
 //! section's raw data in file order, then any data after the sections, up
 //! to the certificate table.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 #![no_std]
 #![forbid(unsafe_code)]
 

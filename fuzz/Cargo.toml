@@ -149,3 +149,6 @@ path = "fuzz_targets/tpm_event_log.rs"
 test = false
 doc = false
 bench = false
+
+[lints.rust]
+non_ascii_idents = "forbid"
