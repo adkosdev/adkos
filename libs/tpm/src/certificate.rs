@@ -8,6 +8,8 @@
 //!
 //! The TPM gives at most `TPM_PT_NV_BUFFER_MAX` bytes per `TPM2_NV_Read`, so
 //! the certificate is read in [`pieces`].
+//!
+//! Attack: `fuzz tpm_responses`
 
 use alloc::vec::Vec;
 

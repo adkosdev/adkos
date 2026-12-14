@@ -5,6 +5,8 @@
 //! answer that identifies one TPM (its endorsement key, its certificate or
 //! serial) is asked for, and the values of PCRs 0 to 7 are read only to
 //! compare them with the event log, never reported.
+//!
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
 
 use alloc::format;
 use alloc::string::String;
