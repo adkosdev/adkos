@@ -251,7 +251,7 @@ impl Platform for Machine {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
-        ranges.extend(pci::region());
+        ranges.extend(pci::regions());
         ranges
     }
 

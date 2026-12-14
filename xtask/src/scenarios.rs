@@ -511,6 +511,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
         .iommu(None)
         .option("-machine", "acpi=off")
         .boot()?;
+    session.expect("adkos-boot: pci config=none")?;
     session.expect("adkos: pci config=none")?;
     expect_hardware(
         &mut session,
