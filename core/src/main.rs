@@ -363,7 +363,7 @@ fn discover(
     let _ = writeln!(
         machine,
         "adkos: pci config={}",
-        if ecam { "ecam" } else { "ports" }
+        if ecam { "ecam" } else { "none" }
     );
     let mut processors = Vec::new();
     let topology =

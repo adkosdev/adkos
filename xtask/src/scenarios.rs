@@ -62,14 +62,7 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
+    ("boots_without_acpi", boots_without_acpi),
     (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
@@ -511,6 +504,27 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 }
 
 /// Boots a machine without an IOMMU, whose drivers start without DMA.
+/// Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// never falls back to the legacy configuration ports, sees no PCI device
+/// and starts no driver, and the rest of the system still comes up.
+fn boots_without_acpi(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-machine", "acpi=off")
+        .boot()?;
+    session.expect("adkos: pci config=none")?;
+    expect_hardware(
+        &mut session,
+        "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+    )?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    let started = session.expect("adkos: drivers started ")?;
+    if !started.contains(" pci=0 ") {
+        return Err(format!("PCI devices seen without ECAM: {started:?}").into());
+    }
+    session.reject("panic")
+}
+
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
