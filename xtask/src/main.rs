@@ -14,6 +14,7 @@ mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod jump_tables;
 mod markers;
 mod outdated;
 mod power_cuts;
