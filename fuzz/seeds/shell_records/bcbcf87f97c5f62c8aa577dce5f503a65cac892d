@@ -1,0 +1,3 @@
+ls /srv | where name like *a*b* | last 1
+name=aXb size=10
+name=ab size=2G
