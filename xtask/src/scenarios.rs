@@ -658,6 +658,113 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     boots_from(machine, hardware, protections, |_| Ok(()))
 }
 
+const CUT_FILES: usize = 24;
+const MOUNTED: &str = "adkos: process 14 says files ok disk=";
+/// What the shell may take to read one file back on a slow emulated CPU.
+const READ_TIME: Duration = Duration::from_secs(4);
+
+/// A file the power cut may catch half written: its path and its text.
+fn cut_file(index: usize) -> (String, String) {
+    (
+        format!("/file/cut-{index}"),
+        format!("whole-{index}-").repeat(6),
+    )
+}
+
+/// Writes files on a first boot and cuts the power `after` that long into
+/// the writes. The boot that follows, from the disk as the cut left it,
+/// mounts the same volume, holds the files in the order they were written
+/// ([`kept_files_in_order`]) and writes again.
+pub fn survives_a_power_cut(machine: impl Fn() -> Machine, after: Duration) -> Result {
+    let mut cut = machine().boot()?;
+    opens_the_scratch_disk(&mut cut)?;
+    cut.sees(MOUNTED)?;
+    for index in 0..CUT_FILES {
+        let (path, text) = cut_file(index);
+        cut.type_serial(&format!("set {path} {text}\r"))?;
+    }
+    thread::sleep(after);
+    cut.monitor("stop")?;
+    drop(cut);
+    let mut session = machine().kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the cut cost the volume: {mounted:?}").into());
+    }
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    kept_files_in_order(&mut session)?;
+    session.type_serial("set /file/after-the-cut written\rget /file/after-the-cut\r")?;
+    session.expect(&format!("{SHELL_SAYS}written"))?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// How much of a file [`survives_a_power_cut`] wrote is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kept {
+    Whole,
+    /// Created, with the start of its text or none of it.
+    Started,
+    Missing,
+}
+
+fn kept(answer: Option<&str>, text: &str) -> Option<Kept> {
+    match answer {
+        Some(answer) if answer == text => Some(Kept::Whole),
+        Some("error: NotFound") => Some(Kept::Missing),
+        Some(answer) => text.starts_with(answer).then_some(Kept::Started),
+        None => Some(Kept::Started),
+    }
+}
+
+/// The volume keeps whole operations in their order, and a write may leave
+/// the start of its data: the first files are whole, at most one is started
+/// and the rest are missing.
+fn kept_files_in_order(session: &mut Session) -> Result {
+    let paths: Vec<String> = (0..CUT_FILES).map(|index| cut_file(index).0).collect();
+    let answers = shell_answers(session, &paths)?;
+    let mut last = Kept::Whole;
+    for (index, answer) in answers.iter().enumerate() {
+        let (path, text) = cut_file(index);
+        let kept =
+            kept(answer.as_deref(), &text).ok_or_else(|| format!("{path} is torn: {answer:?}"))?;
+        if kept < last || (kept == Kept::Started && last == Kept::Started) {
+            return Err(format!("{path} is {kept:?} after a file that is {last:?}").into());
+        }
+        last = kept;
+    }
+    Ok(())
+}
+
+const SHELL_SAYS: &str = "adkos: process 9 says ";
+
+/// What the shell answers to `get` of each of `paths`, or nothing for an
+/// empty file: the line after the command's echo, unless that is the next
+/// echo.
+fn shell_answers(session: &mut Session, paths: &[String]) -> Result<Vec<Option<String>>> {
+    for path in paths {
+        session.type_serial(&format!("get {path}\r"))?;
+    }
+    session.type_serial("get /sys/release\r")?;
+    session.expect("says name=release keys=")?;
+    let said: Vec<&str> = session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect();
+    paths
+        .iter()
+        .map(|path| {
+            let echo = format!("> get {path}");
+            let asked = said.iter().position(|said| *said == echo);
+            let asked = asked.ok_or_else(|| format!("the shell did not read {echo:?}"))?;
+            let answer = said.get(asked + 1).filter(|said| !said.starts_with("> "));
+            Ok(answer.map(|answer| (*answer).to_owned()))
+        })
+        .collect()
+}
+
 /// Checks a whole boot, from the lines that come after `start` returns.
 fn boots_from(
     machine: Machine,
@@ -2778,6 +2885,15 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_file_is_whole_started_or_missing() {
+        assert_eq!(kept(Some("whole"), "whole"), Some(Kept::Whole));
+        assert_eq!(kept(Some("who"), "whole"), Some(Kept::Started));
+        assert_eq!(kept(None, "whole"), Some(Kept::Started));
+        assert_eq!(kept(Some("error: NotFound"), "whole"), Some(Kept::Missing));
+        assert_eq!(kept(Some("hole"), "whole"), None);
+    }
 
     #[test]
     fn emulated_guests_run_half_as_many_at_once() {
