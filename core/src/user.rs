@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
-use adkos_kernel::random::{Pool, Sources};
+use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
@@ -22,27 +22,27 @@ const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
+/// Whether system calls count the cycles they wait for and hold
+/// [`SYSTEM`], which a `selftest` boot turns on for its report.
+pub static TIME_LOCK: AtomicBool = AtomicBool::new(false);
+static LOCK_TIMES: adkos_kernel::LockTimes = adkos_kernel::LockTimes::new();
+
+/// The calls counted since the last call, and how their cycles spread;
+/// `None` unless [`TIME_LOCK`] is on.
+pub fn take_lock_cycles() -> Option<adkos_kernel::LockCycles> {
+    TIME_LOCK.load(Ordering::Relaxed).then(|| LOCK_TIMES.take())
+}
+
+/// Adds a call that asked for the lock at `asked`, got it at `got` and let
+/// it go at `released`, in cycles.
+fn count_lock(asked: u64, got: u64, released: u64) {
+    LOCK_TIMES.count(got.wrapping_sub(asked), released.wrapping_sub(got));
+}
 
 struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
     output: String,
-}
-
-struct Cpu;
-
-impl Sources for Cpu {
-    fn seed(&mut self) -> Option<u64> {
-        arch::hardware_seed()
-    }
-
-    fn random(&mut self) -> Option<u64> {
-        arch::hardware_random()
-    }
-
-    fn jitter(&mut self) -> u64 {
-        arch::jitter()
-    }
 }
 
 impl Access<'_> {
@@ -106,7 +106,8 @@ impl UserAccess for Access<'_> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
         let (start, end) = (0..8)
-            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find_map(|start| {
                 let end = start.checked_add(size)?;
                 self.space.free(start, end).then_some((start, end))
@@ -193,18 +194,24 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_shared(address, frames, writable, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_shared(address, frames, writable, crate::allocate_frame)
+            })
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
         self.space.unmap_heap(address, pages, crate::free_frame)
     }
 
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
-        self.space.unmap_shared(address, pages)
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.space.reserve_shared(address, pages)
+    }
+
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.space.release_shared(address, pages, crate::free_frame)
     }
 
     fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
@@ -217,7 +224,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut Cpu);
+        pool.harvest(&mut crate::entropy::Cpu);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
@@ -227,10 +234,12 @@ impl UserAccess for Access<'_> {
 
 impl Access<'_> {
     fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_physical(address, physical, size, kind, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+            })
     }
 }
 
@@ -241,9 +250,10 @@ struct Session<'a> {
     outcome: Option<UserOutcome>,
 }
 
-fn random_page(start: u64) -> u64 {
-    let page = arch::random() % REGION_PAGES;
-    start.saturating_add(page.saturating_mul(PAGE))
+/// A random page of the region from `start`, or `None` without randomness.
+fn random_page(start: u64) -> Option<u64> {
+    let page = crate::entropy::layout_word()? % REGION_PAGES;
+    Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -314,7 +324,16 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let (code, stack) = (random_page(CODE_START), random_page(STACK_START));
+    crate::entropy::refresh();
+    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let Some((code, stack)) = layout else {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} no randomness for its layout"
+        );
+        return (UserRun::default(), true);
+    };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
         code,
@@ -391,9 +410,11 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn. The entry must stay until the second is gone, the
-/// user root must match the root below the kernel half throughout, and every
-/// frame must come back.
+/// and unmaps them in turn, then maps a borrowed page there, copies into it,
+/// maps it uncached as a device page that a copy must refuse, then reserves
+/// and releases it. The entry must stay until the last page is gone, the user
+/// root must match the root below the kernel half throughout, and every frame
+/// must come back.
 pub fn check_page_tables() -> bool {
     const TOP: u64 = 1 << 39;
     let pages = [TOP, 2 * TOP - PAGE];
@@ -413,10 +434,34 @@ pub fn check_page_tables() -> bool {
         let unmapped = space.unmap_heap(page, 1, crate::free_frame);
         space.top_entries().filter(|_| unmapped)
     });
+    let borrowed = crate::allocate_frame();
+    let shared = borrowed.is_some_and(|frame| {
+        space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_physical(
+                TOP,
+                frame,
+                PAGE,
+                (false, Caching::Uncached),
+                crate::allocate_frame,
+            )
+            && !space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.reserve_shared(TOP, 1)
+            && space.top_entries() == Some(1)
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.top_entries() == Some(0)
+    });
     arch::set_root(None);
     arch::restore_interrupts(interrupts);
+    if let Some(frame) = borrowed {
+        crate::free_frame(frame);
+    }
     let (held, released) = space.release(crate::free_frame);
     mapped
+        && shared
         && top == Some(1)
         && tops == [Some(1), Some(0)]
         && held == released
@@ -509,16 +554,22 @@ pub extern "sysv64" fn dispatch(
         output: String::new(),
     };
     loop {
-        let (outcome, wakes) = {
+        let timed = TIME_LOCK.load(Ordering::Relaxed);
+        let asked = if timed { arch::timestamp() } else { 0 };
+        let (outcome, wakes, got) = {
             let mut system = SYSTEM.lock();
+            let got = if timed { arch::timestamp() } else { 0 };
             let outcome = system.syscall(
                 session.id,
                 &mut access,
                 number,
                 [first, second, third, fourth],
             );
-            (outcome, Events::take(&mut system))
+            (outcome, Events::take(&mut system), got)
         };
+        if timed {
+            count_lock(asked, got, arch::timestamp());
+        }
         wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();

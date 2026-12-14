@@ -222,7 +222,7 @@ built yet ([Known debt](debt.md#known-debt)).
 ## Disks
 
 Disks are named by their bus and order: `nvme0`, `sata0`, `usb0`,
-`virtio0`, the same on x86-64 and AArch64. The order can change between
+`virtio0`, the same on x86-64 and, once it is built, AArch64. The order can change between
 boots, so a name is good for reading, and an irreversible step on a disk
 asks for the end of its serial number, which belongs to the disk itself.
 `ls disk` shows a disk's model, size, free space and the end of its
@@ -472,7 +472,7 @@ owning service grants with some rights.
 9. **Aliases are optional.** Unix aliases (`cat`, `ps`, `kill`) can be turned
    on, and they only expand to the native verbs and actions.
 
-## Packages and `adk`
+## Packages and `cargo adkos`
 
 On the machine, packages are objects of the shell, like everything else:
 `search editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`, `update
@@ -492,7 +492,7 @@ another publisher key is another capsule ([names](naming.md#capsules)) and is
 listed apart. `rm pkg nginx` removes the app and its data, after showing how
 much data that is; `rm pkg nginx data=keep` keeps the data. The base is the
 package `base`, and its new version applies at the next restart
-([updates](updates.md)). There is no separate package tool: `adk` is the
+([updates](updates.md)). There is no separate package tool: `cargo adkos` is the
 developer's tool on top of cargo ([developing](developers.md)), and it runs on
 the developer's machine, not in the base.
 
@@ -502,7 +502,7 @@ A script is shell lines saved in a file, for jobs repeated on any machine,
 from a laptop to a server: backups, cleanups and health checks, run by hand or
 on a schedule. It is a list of commands, not a language: anything that needs
 values, conditions or loops is a program, written in Rust or for WASI from the
-`cli` template of [`adk`](developers.md), so the base keeps one way to write
+`cli` template of [`cargo adkos`](developers.md), so the base keeps one way to write
 logic and no interpreter of its own. Three keywords are added; they control
 the lines and are not commands, so the common verbs stay the only ones. A
 keyword counts only at the start of a line or block.
@@ -599,6 +599,16 @@ slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
+The grammar above, but for the script keywords, is already parsed, without
+running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+verb or action, its object, fields, options, `with` list, filters and
+`> file`, refuses a bad line with what to type instead, and writes a line
+back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
+`libs/shell/src/units.rs` reads sizes, durations and dates.
+`libs/shell/src/records.rs` runs the filters over records, comparing a
+value with a unit as what it measures. The commands below move onto it kind
+by kind.
+
 The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
 `/sys` and `/dev`, answered by the kernel through a namespace handle, and
 `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
@@ -623,7 +633,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

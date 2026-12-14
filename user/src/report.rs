@@ -21,7 +21,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use adkos_crypto::hmac;
-use adkos_proto::block::{MAX_SECTORS, SECTOR};
+use adkos_protocols::block::{MAX_SECTORS, SECTOR};
 use adkos_serve::block::Disk;
 
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";
@@ -497,6 +497,12 @@ mod tests {
             crate::block::find_partition(&mut disk, adkos_gpt::REPORTS),
             None
         );
+    }
+
+    #[test]
+    fn keeps_a_tpm_firmware_version() {
+        let line = b"[tpm]\nfirmware=3.87 build 0.5\nfirmware=255.255 build 255.255\nfirmware=0.0 build 0.0\n";
+        assert_eq!(scrub(line), line.to_vec());
     }
 
     #[test]

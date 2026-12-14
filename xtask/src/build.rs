@@ -22,7 +22,7 @@ pub const HOST_PACKAGES: [&str; 27] = [
     "adkos-kernel",
     "adkos-keys",
     "adkos-net",
-    "adkos-proto",
+    "adkos-protocols",
     "adkos-report",
     "adkos-ring",
     "adkos-secure-boot",
@@ -128,6 +128,30 @@ const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg ka
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
     -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
     -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes";
+
+/// Clippy over the kernel as KASAN builds it, so code behind `cfg(kasan)`
+/// meets the same lints. The pinned toolchain lints it: the unstable
+/// `sanitize` attribute only needs to parse, and nothing built here ships.
+pub fn kasan_lint() -> Command {
+    let mut command = cargo();
+    command
+        .env("RUSTC_BOOTSTRAP", "1")
+        .env(
+            "RUSTFLAGS",
+            "--cfg kasan --cfg chacha20_backend=\"soft\" --cfg no_io_statics",
+        )
+        .args([
+            "clippy",
+            "--package",
+            KERNEL.package,
+            "--target",
+            KERNEL.target,
+        ])
+        .arg("--target-dir")
+        .arg(target_directory().join("kasan-lint"))
+        .args(["--", "-D", "warnings"]);
+    command
+}
 
 /// The kernel under KASAN: nightly, with `core` and `alloc` instrumented too.
 fn kasan_kernel(features: &[&str]) -> Result<PathBuf> {

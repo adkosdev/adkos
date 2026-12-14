@@ -22,6 +22,7 @@ struct User {
     refuse: bool,
     free_kib: Option<u64>,
     unmapped: Vec<(u64, u64)>,
+    released: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
@@ -149,8 +150,13 @@ impl UserAccess for User {
         !self.refuse
     }
 
-    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+    fn reserve_shared(&mut self, address: u64, pages: u64) -> bool {
         self.unmapped.push((address, pages));
+        !self.refuse
+    }
+
+    fn release_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.released.push((address, pages));
         !self.refuse
     }
 
@@ -746,17 +752,62 @@ fn messages_over_one_page_are_refused() {
     assert_eq!(system.processes[&A].messages, QUOTA.messages);
 }
 
+/// Connects `A` to `B` on one more channel and returns `A`'s handle.
+fn connect_again(system: &mut System) -> u64 {
+    let [a, b] = system.channel();
+    let both = Rights::READ.with(Rights::WRITE);
+    system.grant(B, b, both).unwrap();
+    system.grant(A, a, both).unwrap()
+}
+
+fn send_byte(system: &mut System, user: &mut User, handle: u64) -> u64 {
+    call(system, user, A, call::SEND, [handle, 0x2000, 1, NO_HANDLE])
+}
+
 #[test]
-fn full_queues_push_back() {
+fn a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels() {
     let (mut system, mut user) = connected();
-    for _ in 0..QUOTA.messages {
+    for _ in 0..CHANNEL_DEPTH {
+        assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+    }
+    assert_eq!(
+        send_byte(&mut system, &mut user, 1),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(
+        system.processes[&A].messages,
+        QUOTA.messages - CHANNEL_DEPTH as u64
+    );
+    let other = connect_again(&mut system);
+    assert_eq!(send_byte(&mut system, &mut user, other), 1);
+    let received = call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x3000, 16, 0x4000],
+    );
+    assert_eq!(received, 1);
+    assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+}
+
+#[test]
+fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
+    const C: u32 = 9;
+    let (mut system, mut user) = connected();
+    assert!(system.create(C, QUOTA));
+    let Some((object, _)) = system.processes[&A].handles.get(1) else {
+        panic!("A holds its end");
+    };
+    let flooder = system.grant(C, object, Rights::WRITE).unwrap();
+    for _ in 0..CHANNEL_DEPTH {
         assert_eq!(
             call(
                 &mut system,
                 &mut user,
-                A,
+                C,
                 call::SEND,
-                [1, 0x2000, 1, NO_HANDLE]
+                [flooder, 0x2000, 1, NO_HANDLE]
             ),
             1
         );
@@ -765,10 +816,31 @@ fn full_queues_push_back() {
         call(
             &mut system,
             &mut user,
-            A,
+            C,
             call::SEND,
-            [1, 0x2000, 1, NO_HANDLE]
+            [flooder, 0x2000, 1, NO_HANDLE]
         ),
+        Error::WouldBlock.code()
+    );
+    assert_eq!(send_byte(&mut system, &mut user, 1), 1);
+}
+
+#[test]
+fn a_sender_out_of_quota_is_pushed_back_on_every_channel() {
+    let (mut system, mut user) = connected();
+    let mut handles = vec![1];
+    let mut sent = 0;
+    while sent < QUOTA.messages {
+        let handle = *handles.last().unwrap();
+        if send_byte(&mut system, &mut user, handle) == 1 {
+            sent += 1;
+        } else {
+            handles.push(connect_again(&mut system));
+        }
+    }
+    let fresh = connect_again(&mut system);
+    assert_eq!(
+        send_byte(&mut system, &mut user, fresh),
         Error::WouldBlock.code()
     );
 }
@@ -1481,6 +1553,61 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
     assert_eq!(system.freed(), [0x10_0000]);
 }
 
+#[test]
+fn a_process_maps_and_unmaps_shared_memory_without_end() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    for _ in 0..1000 {
+        let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+        assert_eq!(
+            call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+            0
+        );
+    }
+    assert_eq!(user.released.len(), 1000);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.freed(), [0x10_0000]);
+}
+
+#[test]
+fn unmap_takes_only_a_shared_mapping_at_its_address() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    for at in [address + 0x1000, 0x9000_0000] {
+        assert_eq!(
+            call(&mut system, &mut user, A, call::UNMAP, [at, 0, 0, 0]),
+            Error::BadAddress.code()
+        );
+    }
+    user.refuse = true;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    user.refuse = false;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(user.released, [(address, 1), (address, 1)]);
+}
+
+#[test]
+fn closing_the_handle_of_an_unmapped_memory_frees_its_frames() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let address = call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert!(system.freed().is_empty());
+    call(&mut system, &mut user, A, call::UNMAP, [address, 0, 0, 0]);
+    assert_eq!(system.freed(), [0x10_0000]);
+}
+
 fn launcher() -> (System, User, u64) {
     let (mut system, mut user) = system();
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
@@ -1574,7 +1701,7 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
 
 fn event(bytes: &[u8]) -> Event<'_> {
     let (header, body) = adkos_wire::Header::decode(bytes).unwrap();
-    Event::decode(&header, body, &[], adkos_proto::process::SINCE).unwrap()
+    Event::decode(&header, body, &[], adkos_protocols::process::SINCE).unwrap()
 }
 
 fn killed(code: u64, fault: &str) -> Event<'_> {
@@ -2433,7 +2560,7 @@ fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Lau
 #[test]
 fn arguments_are_text_that_fills_at_most_one_message() {
     let (mut system, mut user, launcher) = launcher();
-    let len = adkos_proto::process::MAX_ARGUMENTS as u64;
+    let len = adkos_protocols::process::MAX_ARGUMENTS as u64;
     let options = |len| Launch {
         arguments: (0x2600, len),
         ..Launch::default()
@@ -2916,7 +3043,7 @@ fn a_timer_tick_expires_and_closes_a_mapping_without_any_call() {
 }
 
 #[test]
-fn closed_mappings_keep_counting_against_the_limit_until_exit() {
+fn expired_mappings_count_against_the_limit_until_unmapped() {
     let (mut system, mut user) = system();
     let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
     let lent = call(
@@ -2935,6 +3062,20 @@ fn closed_mappings_keep_counting_against_the_limit_until_exit() {
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
         Error::NoMemory.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::UNMAP,
+            [0x5000_0000, 0, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
+        0x5000_0000
     );
 }
 

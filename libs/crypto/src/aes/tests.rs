@@ -2,7 +2,7 @@ extern crate std;
 
 use std::format;
 
-use super::{Aes256, Xts, double, multiply, substitute, substitute_back};
+use super::{Aes128, Aes256, Xts, double, multiply, substitute, substitute_back};
 
 /// The S-box and its inverse from their definition, as a reference for the circuit.
 fn tables() -> ([u8; 256], [u8; 256]) {
@@ -56,6 +56,7 @@ fn debug_hides_the_keys() {
     let key = [0x42; 64];
     assert_eq!(format!("{:?}", Xts::new(&key)), "Xts { .. }");
     assert_eq!(format!("{:?}", Aes256::new(&[0x42; 32])), "Aes256 { .. }");
+    assert_eq!(format!("{:?}", Aes128::new(&[0x42; 16])), "Aes128 { .. }");
 }
 
 #[test]

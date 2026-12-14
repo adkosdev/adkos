@@ -354,6 +354,34 @@ const COUNTER_READ: &str = concat!(
 );
 
 #[test]
+fn the_release_index_is_written_only_by_its_own_writer() {
+    let writer = [&[0, 0x0b][..], &[0x77; 32]].concat();
+    let other = [&[0, 0x0b][..], &[0x78; 32]].concat();
+    let answer = |public: &[u8]| {
+        let size = u16::try_from(public.len()).unwrap();
+        let mut body = size.to_be_bytes().to_vec();
+        body.extend_from_slice(public);
+        body.extend_from_slice(&release_name(&writer, false));
+        response(0, &body)
+    };
+    let public = release_public(&writer);
+    let mut written = public.clone();
+    written[6] |= 1 << 5;
+    assert_eq!(read_release_public(), hex("80010000000e000001690180ad01"));
+    assert_eq!(release_written_by(&answer(&public), &writer), Ok(true));
+    assert_eq!(release_written_by(&answer(&written), &writer), Ok(true));
+    assert_eq!(release_written_by(&answer(&public), &other), Ok(false));
+    assert_eq!(
+        release_written_by(&answer(&public[..6]), &writer),
+        Ok(false)
+    );
+    assert_eq!(
+        release_written_by(&response(0x18b, &[]), &writer),
+        Err(0x18b)
+    );
+}
+
+#[test]
 fn only_our_counter_is_genuine_and_its_value_is_read() {
     let public = |attributes: u32, size: u16| {
         let mut body = hex("000e0180ad00000b");
@@ -922,6 +950,57 @@ fn a_secure_boot_keys_name_follows_from_its_modulus() {
     }
 }
 
+#[test]
+fn the_writer_is_persisted_and_evicted_at_its_own_handle() {
+    let password = "00000009400000090000000000";
+    assert_eq!(
+        persist(0x8000_0001),
+        hex(&format!(
+            "800200000023000001204000000180000001{password}8102ad01"
+        ))
+    );
+    assert_eq!(
+        evict(),
+        hex(&format!(
+            "80020000002300000120400000018102ad01{password}8102ad01"
+        ))
+    );
+    assert_eq!(
+        read_public(WRITER_HANDLE),
+        hex("80010000000e000001738102ad01")
+    );
+    assert!((0x8102_0000..0x8180_0000).contains(&WRITER_HANDLE));
+}
+
+#[test]
+fn a_persistent_writer_is_taken_only_by_the_name_its_public_area_hashes_to() {
+    let answer = |public: &[u8]| {
+        let sized = [
+            &u16::try_from(public.len()).unwrap().to_be_bytes()[..],
+            public,
+        ]
+        .concat();
+        response(0, &[&sized[..], &hex("0002000b0002000b")].concat())
+    };
+    for hash in [Hash::Sha256, Hash::Sha384] {
+        let public = [&signing_template(hash)[..], &hex("0100"), &[0x5a; MODULUS]].concat();
+        let writer = name(hash, &public);
+        assert_eq!(
+            public_signing_key(&answer(&public), &writer),
+            Some([0x5a; MODULUS])
+        );
+        let other = [&signing_template(hash)[..], &hex("0100"), &[0x5b; MODULUS]].concat();
+        assert_eq!(public_signing_key(&answer(&other), &writer), None);
+        let mut decrypts = public.clone();
+        decrypts[5] |= 0x02;
+        assert_eq!(public_signing_key(&answer(&decrypts), &writer), None);
+        let short = &public[..public.len() - 1];
+        assert_eq!(public_signing_key(&answer(short), &writer), None);
+        assert_eq!(public_signing_key(&response(0x18b, &[]), &writer), None);
+        assert_eq!(public_signing_key(&answer(&public), &writer[1..]), None);
+    }
+}
+
 fn test_session(hash: Hash) -> Session {
     Session {
         handle: 0x0200_0000,
@@ -1406,6 +1485,10 @@ fn a_report_asks_only_questions_that_read() {
         assert!(probe::reads_only(&question));
     }
     assert!(probe::reads_only(&probe::read_boot_pcrs()));
+    for question in probe::certificate_questions() {
+        assert!(probe::reads_only(&question));
+    }
+    assert!(!probe::reads_only(&read_counter_public()));
     assert!(!probe::reads_only(&startup()));
     assert!(!probe::reads_only(&random(8)));
     assert!(!probe::reads_only(&extend(&[Hash::Sha256], b"event")));
@@ -1439,7 +1522,7 @@ fn describes_the_tpm_from_its_answers() {
     let expected: [(&str, &str); 7] = [
         ("started", "yes"),
         ("vendor", "AMD"),
-        ("firmware", "3.87.0.5"),
+        ("firmware", "3.87 build 0.5"),
         ("lockout", "1/32"),
         ("lockout-interval-s", "600"),
         ("lockout-recovery-s", "86400"),
@@ -1505,4 +1588,41 @@ fn reads_pcrs_0_to_7_and_takes_their_values_only_when_all_are_there() {
         None
     );
     assert_eq!(probe::boot_pcr_values(&response(INITIALIZE, &[])), None);
+}
+
+/// An `NV_ReadPublic` answer for `index` holding `size` bytes.
+fn nv_public(index: u32, size: u16) -> Vec<u8> {
+    let mut public = Vec::new();
+    public.extend(index.to_be_bytes());
+    public.extend(0x000b_u16.to_be_bytes());
+    public.extend(0x2004_0002_u32.to_be_bytes());
+    public.extend(0_u16.to_be_bytes());
+    public.extend(size.to_be_bytes());
+    let mut body = Vec::new();
+    body.extend(u16::try_from(public.len()).unwrap().to_be_bytes());
+    body.extend(public);
+    body.extend(34_u16.to_be_bytes());
+    body.extend([0; 34]);
+    response(0, &body)
+}
+
+#[test]
+fn says_which_certificate_indices_hold_something_and_roughly_how_much() {
+    let [rsa, p256, _] = probe::CERTIFICATES.map(|(index, _)| index);
+    let answers = [
+        Some(nv_public(rsa, 1250)),
+        Some(response(0x18b, &[])),
+        Some(nv_public(p256, 900)),
+    ];
+    assert_eq!(
+        probe::describe_certificates(&answers),
+        vec![
+            ("ek-cert-rsa", alloc::string::String::from("1216")),
+            ("ek-cert-p256", alloc::string::String::from("no")),
+        ]
+    );
+    assert_eq!(
+        probe::describe_certificates(&[None, Some(response(0x28b, &[])), Some(vec![0; 3])]),
+        Vec::new()
+    );
 }

@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_proto::echo::{self, LendRequest, PingResponse, Request};
+use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
 use adkos_user::{Ring, Shared, protocol, write};
 use adkos_wire::control::{HELLO, Hello};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};
@@ -109,7 +109,7 @@ fn main(_: u64) -> u64 {
                     handle: Handle(memory),
                     ..
                 }),
-            )) if rounds == ROUNDS => return drain(memory, console),
+            )) if rounds >= ROUNDS => return drain(memory, console),
             _ => return 3,
         };
         rounds = rounds.saturating_add(1);

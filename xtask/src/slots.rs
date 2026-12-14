@@ -79,6 +79,10 @@ impl Disk for File {
         true
     }
 
+    fn flush(&mut self) -> bool {
+        true
+    }
+
     fn last_block(&self) -> u64 {
         self.0.len() as u64 - 1
     }
@@ -148,6 +152,28 @@ pub fn set_mode(path: &Path, mode: installed::Mode) -> Result {
         .ok_or("no data partition")?;
     if !table.set(&mut disk, index, mode.attributes()) {
         return Err("cannot write the table".into());
+    }
+    Ok(())
+}
+
+/// Replaces the volume header of the installed disk at `path` with what
+/// `change` makes of it, as someone with the disk in hand could: the
+/// header area's older copy takes it at the next generation.
+pub fn change_volume_header(path: &Path, change: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result {
+    use adkos_vault::area;
+    let mut disk = Sparse::open(path)?;
+    let mut buffer = vec![0; TABLE_BUFFER];
+    let table = Table::load(&mut disk, &mut buffer).ok_or("invalid installed disk")?;
+    let data = table.sole(adkos_gpt::DATA).ok_or("no data partition")?;
+    let mut start = vec![0; area::SECTORS * area::SECTOR];
+    if !disk.read(data.first, &mut start) {
+        return Err("cannot read the volume header".into());
+    }
+    let newest = area::newest(&start).ok_or("no volume header")?;
+    let (sector, copy) = area::replace(&newest, &change(newest.header)?).ok_or("bad header")?;
+    let block = data.first + u64::try_from(sector * area::SECTOR / BLOCK)?;
+    if !disk.write(block, &copy) {
+        return Err("cannot write the volume header".into());
     }
     Ok(())
 }
@@ -284,6 +310,10 @@ impl Disk for Sparse {
     fn write(&mut self, block: u64, data: &[u8]) -> bool {
         self.range(block, data.len())
             .is_some_and(|at| self.file.write_all_at(data, at).is_ok())
+    }
+
+    fn flush(&mut self) -> bool {
+        self.file.sync_data().is_ok()
     }
 
     fn last_block(&self) -> u64 {

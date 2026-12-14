@@ -228,7 +228,7 @@ authority for both loaders.
    certificate and a SHA-256 list for option ROM hashes, each entry owned
    by adkos's GUID, with `Update::digest` for the TPM to sign; a time
    stamp outside `EFI_TIME`'s ranges or an empty list is refused. All of it
-   is the same for x86-64 and AArch64. Done: on every boot with Secure
+   is meant to be the same on AArch64, whose loader is not built yet. Done on x86-64: on every boot with Secure
    Boot off, once its key is ready and the loader is the one measured,
    `users` has the TPM sign the loader and the writes (`enrol::payloads`:
    `db` holds the certificate and the option ROMs of PCR 2, those drivers
