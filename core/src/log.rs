@@ -27,7 +27,7 @@ pub fn start(command_line: &str) {
     if log.try_reserve_exact(LOG_BYTES).is_ok() {
         *LOG.lock() = Some(log);
     } else {
-        Serial::attach().write_bytes(b"adkos: no memory for the boot log\n");
+        Serial::write_bytes(b"adkos: no memory for the boot log\n");
     }
 }
 

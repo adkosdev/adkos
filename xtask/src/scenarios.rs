@@ -513,6 +513,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
         .option("-machine", "acpi=off")
         .boot()?;
     session.expect("adkos-boot: pci config=none")?;
+    session.expect("adkos: console uart ports=0x3f8 from=scenario")?;
     session.expect("adkos: pci config=none")?;
     expect_hardware(
         &mut session,
@@ -757,6 +758,7 @@ fn boots_from(
     let mut session = machine.boot()?;
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
+    session.expect("adkos: console uart ports=0x3f8 from=spcr")?;
     stops_firmware_dma(&mut session)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;

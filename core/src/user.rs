@@ -279,7 +279,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 }
                 let _guard = OUTPUT.lock();
                 let _ = writeln!(
-                    Serial::attach(),
+                    Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
@@ -299,7 +299,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
 
 fn report(id: u32, run: &UserRun) {
     let _guard = OUTPUT.lock();
-    let mut serial = Serial::attach();
+    let mut serial = Serial::console();
     let _ = match run.outcome {
         Some(UserOutcome::Exited(code)) => {
             writeln!(serial, "adkos: process {id} exited code={code}")
@@ -332,7 +332,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let Some((code, stack)) = layout else {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} no randomness for its layout"
         );
         return (UserRun::default(), true);
@@ -387,7 +387,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.large_pages() > 0 {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} large-pages={}",
             space.large_pages()
         );
@@ -395,7 +395,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.top_entries().is_none() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} user root differs from its root"
         );
     }
@@ -405,7 +405,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} keeps its frames: iommu could not clear its domain"
         );
     }
@@ -576,7 +576,7 @@ pub extern "sysv64" fn dispatch(
         wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
+            let _ = Serial::console().write_str(&core::mem::take(&mut access.output));
         }
         return match outcome {
             Outcome::Return(value) => value,
@@ -652,7 +652,7 @@ pub fn unmap_expired() {
         events.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&access.output);
+            let _ = Serial::console().write_str(&access.output);
         }
     }
 }

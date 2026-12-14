@@ -147,10 +147,6 @@ would otherwise have to do twice:
   Intel or the P0 state on AMD families 17h to 1Ah, checked against the HPET or
   the ACPI PM timer, with the loader's measure across UEFI `Stall` kept as the
   fallback; the test-mode report names the source and the difference.
-- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: the
-  serial console found through the ACPI SPCR table, as an MMIO or port UART,
-  instead of COM1 at a fixed port. The PS/2 keyboard stays until another path
-  exists.
 - Every architecture prepared: the memory map constants and the DMA barriers
   moved into each architecture's layer, `riscv64` added to the portable lint
   beside `aarch64`, and [architecture](architecture.md) updated. The layer

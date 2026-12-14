@@ -298,7 +298,7 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
     if frame.code_segment & 3 == 3 {
         crate::user::kill(name, frame.error_code, address);
     }
-    let mut serial = Serial::com1();
+    let mut serial = Serial::console();
     let _ = write!(
         serial,
         "adkos: exception {name} code={:#x} rip={:#x} rsp={:#x}",

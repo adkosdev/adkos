@@ -30,13 +30,16 @@ use core::fmt::{self, Write};
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use adkos_acpi::spcr::{Uart, UartRegisters};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
 use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
-use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
+use adkos_kernel::{
+    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, SerialPort, Work,
+};
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -96,7 +99,6 @@ fn free_frames() -> usize {
 const LINE: usize = 256;
 
 struct Machine {
-    serial: Serial,
     line: [u8; LINE],
     len: usize,
     physical_offset: u64,
@@ -113,7 +115,7 @@ impl Write for Machine {
             self.len = self.len.saturating_add(1);
             if byte == b'\n' || self.len == LINE {
                 let _guard = user::OUTPUT.lock();
-                self.serial.write_bytes(&self.line[..self.len]);
+                Serial::write_bytes(&self.line[..self.len]);
                 self.len = 0;
             }
         }
@@ -252,6 +254,11 @@ impl Platform for Machine {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
+        if let Some(UartRegisters::Memory { address, stride }) =
+            CONSOLE.lock().map(|uart| uart.registers)
+        {
+            ranges.push((address, u64::from(stride).saturating_mul(8)));
+        }
         ranges
     }
 
@@ -300,6 +307,8 @@ static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 /// The chipset's power management, timer and event ports the FADT lists.
 static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
+/// The console UART, if one answered.
+static CONSOLE: sync::SpinLock<Option<Uart>> = sync::SpinLock::new(None);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -338,6 +347,31 @@ impl PhysicalMemory for Firmware<'_> {
                 unsafe { core::slice::from_raw_parts(pointer, len) }
             })
     }
+}
+
+/// Uses the UART the SPCR table names as the console, and logs where it is.
+fn start_console(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    let named = adkos_acpi::spcr::console_uart(&firmware, rsdp)
+        .ok()
+        .flatten();
+    let Some(uart) = Serial::start(named, machine.physical_offset) else {
+        return;
+    };
+    *CONSOLE.lock() = Some(uart);
+    let from = if named.is_some() { "spcr" } else { "scenario" };
+    let _ = match uart.registers {
+        UartRegisters::Ports(port) => {
+            writeln!(machine, "adkos: console uart ports={port:#x} from={from}")
+        }
+        UartRegisters::Memory { address, stride } => writeln!(
+            machine,
+            "adkos: console uart memory={address:#x} stride={stride} from={from}"
+        ),
+    };
 }
 
 /// Reaches PCI configuration through the MCFG table's ECAM region, before anything walks the
@@ -480,6 +514,14 @@ fn boot<'a>(
         loader: info.loader().map(slice::<u8>).unwrap_or_default(),
         install_image: info.install_image(),
         install_mode: info.mode(),
+        serial: CONSOLE.lock().and_then(|uart| match uart {
+            Uart {
+                registers: UartRegisters::Ports(base),
+                line: Some(line),
+                ..
+            } => Some(SerialPort { base, line }),
+            _ => None,
+        }),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,
@@ -557,10 +599,9 @@ impl Machine {
 }
 
 extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
-    let mut serial = Serial::com1();
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
     let Some(info) = (unsafe { boot_info.as_ref() }).filter(|info| info.is_compatible()) else {
-        let _ = writeln!(serial, "adkos: incompatible boot information");
+        let _ = writeln!(Serial::console(), "adkos: incompatible boot information");
         halt()
     };
     arch::init(info.physical_offset);
@@ -568,13 +609,13 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
     let mut machine = Machine {
-        serial,
         line: [0; LINE],
         len: 0,
         physical_offset: info.physical_offset,
     };
     let framebuffer = info.display.is_usable();
     let memory = slice::<MemoryRegion>(info.memory_map);
+    start_console(&mut machine, memory, info.acpi_rsdp);
     start_pci(&mut machine, memory, info.acpi_rsdp);
     let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
     let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
@@ -673,7 +714,7 @@ fn slice<T>(span: Span) -> &'static [T] {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    let _ = writeln!(Serial::com1(), "adkos: panic: {info}");
+    let _ = writeln!(Serial::console(), "adkos: panic: {info}");
     halt()
 }
 

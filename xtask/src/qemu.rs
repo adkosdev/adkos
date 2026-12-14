@@ -369,6 +369,22 @@ impl Machine {
         })
     }
 
+    /// An SPCR table that names the PC's first UART, at port `0x3f8` and
+    /// line 4, as the console, as server firmware lists it: QEMU makes none
+    /// on a PC, and the kernel finds its console only through one. A machine
+    /// without ACPI gets none.
+    fn console_table(&self) -> Result<Vec<String>> {
+        if self.options.contains(&"acpi=off") {
+            return Ok(Vec::new());
+        }
+        let path = sibling(&self.esp, "spcr.bin");
+        fs::write(&path, spcr_body())?;
+        Ok(vec![
+            "-acpitable".to_owned(),
+            format!("sig=SPCR,rev=2,data={}", escape(&path)),
+        ])
+    }
+
     /// The options, with QEMU's default CPU named when none is, and the CPU
     /// model adjusted under KVM, where the guest runs on the host's CPU,
     /// which speculates: see `cpu_for_kvm`.
@@ -523,6 +539,7 @@ impl Machine {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
             .args(self.options_for_accelerator())
+            .args(self.console_table()?)
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
@@ -1256,6 +1273,26 @@ impl adkos_fs::Device for &mut Disk {
 
 fn fs_error(error: adkos_fs::Error) -> String {
     format!("scratch file system: {error:?}")
+}
+
+/// The body of an SPCR table, after its header: a full 16550 at I/O port
+/// `0x3f8`, PC-AT line 4, 115200 baud, 8 bits, no parity, one stop bit.
+fn spcr_body() -> Vec<u8> {
+    const INTERFACE_16550: u8 = 0;
+    const SYSTEM_IO: u8 = 1;
+    const BYTE_ACCESS: u8 = 1;
+    const PC_AT_INTERRUPT: u8 = 1;
+    const BAUD_115200: u8 = 7;
+    const NO_PCI_DEVICE: u16 = 0xffff;
+    let mut body = vec![INTERFACE_16550, 0, 0, 0, SYSTEM_IO, 8, 0, BYTE_ACCESS];
+    body.extend_from_slice(&0x3f8_u64.to_le_bytes());
+    body.extend_from_slice(&[PC_AT_INTERRUPT, 4]);
+    body.extend_from_slice(&0_u32.to_le_bytes());
+    body.extend_from_slice(&[BAUD_115200, 0, 1, 0, 0, 0]);
+    body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
+    body.extend_from_slice(&NO_PCI_DEVICE.to_le_bytes());
+    body.resize(80 - 36, 0);
+    body
 }
 
 #[cfg(test)]
