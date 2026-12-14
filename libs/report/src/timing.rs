@@ -2,6 +2,9 @@
 //! kernel's own lines in a boot log. Of the lines programs wrote, which
 //! start with `adkos: process <id> says`, only `ping`'s round trip times are
 //! read, by the fixed process id the kernel's user-mode check gives `ping`.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::format;
 use alloc::string::String;

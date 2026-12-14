@@ -1,5 +1,8 @@
 //! Keys over the `input` protocol, at its first level. The channel runs one
 //! way, from the drivers to the shell.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 pub use adkos_protocols::input::*;
 use adkos_wire::MAX_MESSAGE;

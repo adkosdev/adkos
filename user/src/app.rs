@@ -1,3 +1,6 @@
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};

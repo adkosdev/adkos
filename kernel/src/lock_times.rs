@@ -1,6 +1,8 @@
 //! How long system calls wait for and hold the lock on the process table,
 //! and how many kernel heap allocations each makes, which a `selftest` boot
 //! measures for its report.
+//!
+//! Attack: none, measures the kernel's own lock hold times
 
 use alloc::format;
 use alloc::string::String;

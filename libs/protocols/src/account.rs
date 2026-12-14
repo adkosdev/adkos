@@ -6,6 +6,9 @@
 //! `get`, `set`, `keep`, `write` and `erase` are served, for that account
 //! alone. Closing it locks the account; those methods are refused on the
 //! shell's channel, and the others on a session.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

@@ -1,3 +1,6 @@
+//! Attack: `fuzz pci_config`,
+//! `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`
+
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 
