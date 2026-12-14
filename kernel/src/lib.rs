@@ -3308,6 +3308,7 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
+            assert!(!platform.console.contains("only-in-test-mode"));
         }
     }
 
