@@ -832,6 +832,21 @@ it is never queued and runs only when nothing else is ready, so it serves as
 the idle loop (and, on the bootstrap CPU, as the thread that runs the kernel's
 start-up code).
 
+An idle CPU halts until an interrupt. Before it looks at the queue it marks
+itself halted, and a CPU that queues a thread reads the marks afterwards, so
+a thread made ready while another CPU halts never waits for that CPU's tick
+when the CPU that woke it will not run it soon: such a CPU takes one mark and
+sends it a reschedule interrupt (Loom checks that no wake is lost and that
+two wakers kick a CPU once). It does so when a device interrupt wakes a
+driver on a busy CPU, when a switch leaves more threads waiting, and when a
+system call returns for the third time since its thread woke another
+without waiting in between. Most programs that wake another wait within two
+calls (send, a receive that finds nothing yet, then wait), and the woken
+thread then runs on the same CPU with its caches warm; kicking at once made
+an IPC round trip on two CPUs twice as slow in QEMU. A thread that wakes
+another and then computes without system calls still leaves it to the next
+tick, until each CPU has its own queue.
+
 The kernel checks it at boot: it starts 16 threads that each record their CPU
 and then spin until all 16 have started. They never yield, so the check only
 finishes if the timer preempts them, and it reports how many CPUs ran them.

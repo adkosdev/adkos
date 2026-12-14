@@ -3,7 +3,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::{null_mut, with_exposed_provenance_mut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Work;
 
@@ -21,6 +21,18 @@ const TABLE_RESERVE: u64 = 3;
 /// timed until a CPU runs it, which a `selftest` boot turns on for its
 /// report.
 pub static TIMING: AtomicBool = AtomicBool::new(false);
+
+mod halted;
+
+/// CPUs halted on their home thread until an interrupt, so that a CPU that
+/// makes a thread ready can wake one with `kick_halted`.
+static HALTED: AtomicU64 = AtomicU64::new(0);
+const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
+/// The return, counted from that of the system call that made a thread
+/// ready, at which a halted CPU is kicked to run it: a program that sends,
+/// finds nothing to receive yet and waits never reaches it, so the woken
+/// thread runs on this CPU with its caches warm.
+const KICK_AT_RETURN: u8 = 3;
 
 #[derive(Clone, Copy)]
 pub struct UserThread {
@@ -88,6 +100,9 @@ struct Cpu {
     current: *mut Thread,
     previous: *mut Thread,
     after: After,
+    /// System calls the running thread returned from since one of them
+    /// made a thread ready, that one included; zero if none did.
+    returns_since_wake: u8,
 }
 
 struct Cpus([UnsafeCell<Cpu>; MAX_CPUS]);
@@ -107,6 +122,7 @@ static CPUS: Cpus = Cpus(
             current: null_mut(),
             previous: null_mut(),
             after: After::Keep,
+            returns_since_wake: 0,
         })
     }; MAX_CPUS],
 );
@@ -197,12 +213,60 @@ fn fresh(top: u64) -> u64 {
 
 pub fn yield_now() {
     let interrupts = arch::disable_interrupts();
-    if idle() && QUEUE.lock().ready.is_empty() {
-        arch::wait_for_interrupt();
+    if idle() {
+        wait_for_work();
     } else {
         schedule(After::Requeue);
     }
     arch::restore_interrupts(interrupts);
+}
+
+/// Runs a ready thread, or halts until an interrupt. The CPU is marked
+/// halted before it looks at the queue, so a thread made ready after the
+/// look finds the mark and `kick_halted` interrupts the halt.
+fn wait_for_work() {
+    halted::mark(&HALTED, arch::cpu());
+    let empty = QUEUE.lock().ready.is_empty();
+    if empty {
+        arch::wait_for_interrupt();
+    }
+    halted::clear(&HALTED, arch::cpu());
+    if !empty {
+        schedule(After::Requeue);
+    }
+}
+
+/// Called as a system call returns to its thread, with whether it made a
+/// thread ready. Most programs that wake a thread wait soon after, and this
+/// CPU then runs the woken one, so a halted CPU is kicked only at the
+/// `KICK_AT_RETURN`th return.
+pub fn returning(woke: bool) {
+    // SAFETY: interrupts are disabled and only this CPU touches its entry.
+    let returns = unsafe { &mut (*this_cpu()).returns_since_wake };
+    if woke || *returns > 0 {
+        *returns = returns.saturating_add(1);
+    }
+    if *returns >= KICK_AT_RETURN {
+        *returns = 0;
+        kick_halted();
+    }
+}
+
+/// Interrupts one halted CPU if a thread is ready to run and this CPU will
+/// not run it soon itself, so the thread does not wait for that CPU's next
+/// timer tick. Call it without the queue's lock, after making a thread
+/// ready, from a thread that goes on running.
+pub fn kick_halted() {
+    if !idle() && !QUEUE.lock().ready.is_empty() {
+        kick_other();
+    }
+}
+
+/// Interrupts one halted CPU other than this one.
+fn kick_other() {
+    if let Some(cpu) = halted::claim_other(&HALTED, arch::cpu()) {
+        arch::kick(cpu);
+    }
 }
 
 pub fn preempt() {
@@ -281,7 +345,14 @@ pub fn user() -> Option<*mut UserThread> {
 fn schedule(after: After) {
     let cpu = this_cpu();
     let (current, home) = running(cpu);
-    let next = match QUEUE.lock().ready.pop_front() {
+    let (popped, more) = {
+        let mut queue = QUEUE.lock();
+        (queue.ready.pop_front(), !queue.ready.is_empty())
+    };
+    if more {
+        kick_other();
+    }
+    let next = match popped {
         Some((next, woken)) => {
             if let Some((woken_at, woken_on)) = woken {
                 let cycles = arch::timestamp().saturating_sub(woken_at);
@@ -292,9 +363,13 @@ fn schedule(after: After) {
         None if matches!(after, After::Exit | After::Block(..)) => home,
         None => return,
     };
+    if current == home {
+        halted::clear(&HALTED, arch::cpu());
+    }
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {
         (*cpu).previous = current;
+        (*cpu).returns_since_wake = 0;
         (*cpu).after = if current == home { After::Keep } else { after };
         (*cpu).current = next;
         let user = (*next).user;

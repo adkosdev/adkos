@@ -590,13 +590,16 @@ pub extern "sysv64" fn dispatch(
             (outcome, Events::take(&mut system), got)
         };
         let released = arch::timestamp();
-        wakes.apply();
+        let woke = wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
         }
         if let Some(start) = start {
             count_call(start, got, released);
+        }
+        if let Outcome::Return(_) = outcome {
+            scheduler::returning(woke);
         }
         return match outcome {
             Outcome::Return(value) => value,
@@ -630,13 +633,16 @@ impl Events {
         }
     }
 
-    fn apply(self) {
+    /// Wakes and frees what the call left, and says whether it woke anyone.
+    fn apply(self) -> bool {
+        let woke = !self.wakes.is_empty();
         for id in self.wakes {
             scheduler::wake(id);
         }
         for frame in self.freed {
             crate::free_frame(frame);
         }
+        woke
     }
 }
 

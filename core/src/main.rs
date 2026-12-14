@@ -638,7 +638,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     }
     loop {
-        arch::wait_for_interrupt();
+        scheduler::yield_now();
     }
 }
 

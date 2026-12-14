@@ -6,7 +6,11 @@
 //! atomics in place of `core`'s.
 
 #[cfg(test)]
-use loom::sync::atomic::{AtomicU32, Ordering};
+use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+#[cfg(test)]
+#[path = "../../core/src/scheduler/halted.rs"]
+mod halted;
 
 #[cfg(test)]
 #[path = "../../libs/ring/src/ring.rs"]
@@ -14,3 +18,6 @@ mod ring;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod halted_tests;

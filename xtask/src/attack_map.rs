@@ -131,6 +131,7 @@ const FILES: &[(&str, Answer)] = &[
     ("core/src/main.rs", LOADER),
     ("core/src/pci.rs", LOADER),
     ("core/src/scheduler.rs", NoOutsideInput("orders threads by the kernel's own state")),
+    ("core/src/scheduler/halted.rs", Attacked(&["loom/src/halted_tests.rs::a_cpu_never_halts_past_a_thread_made_ready", "loom/src/halted_tests.rs::two_wakers_kick_a_halted_cpu_once"])),
     ("core/src/screen.rs", LOADER),
     ("core/src/sync.rs", NoOutsideInput("locks used by kernel code only")),
     ("core/src/user.rs", LOADER),
