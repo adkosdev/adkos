@@ -150,9 +150,12 @@ fn every_workflow_only_reads_the_code_unless_listed() {
             );
         }
     }
-    for (name, permission, _) in EXTRA_PERMISSIONS {
+    for &(name, permission, _) in EXTRA_PERMISSIONS {
         let still_used = workflows.iter().any(|(each, text)| {
-            each == *name && permissions(text).contains(&(*permission).to_owned())
+            each == name
+                && permissions(text)
+                    .iter()
+                    .any(|granted| granted == permission)
         });
         assert!(
             still_used,

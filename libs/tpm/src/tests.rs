@@ -1608,7 +1608,9 @@ fn nv_public(index: u32, size: u16) -> Vec<u8> {
 
 #[test]
 fn says_which_certificate_indices_hold_something_and_roughly_how_much() {
-    let [rsa, p256, _] = probe::CERTIFICATES.map(|(index, _)| index);
+    let &[(rsa, _), (p256, _), ..] = probe::CERTIFICATES else {
+        panic!("two certificate indices")
+    };
     let answers = [
         Some(nv_public(rsa, 1250)),
         Some(response(0x18b, &[])),

@@ -520,7 +520,7 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: check user-mode ok processes=7")?;
+    session.expect(&user_mode_ok())?;
     session.expect("adkos: dma refused for ")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" isolated=0 ") {
@@ -665,21 +665,32 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
 /// Checks that each process of the kernel's `user-mode` check ended as it
 /// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
 fn user_processes_ended_right(session: &mut Session) -> Result {
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-        (7, "killed general-protection code=0x0"),
-    ] {
+    for (id, outcome) in USER_PROCESSES {
         let line = session.expect(&format!("adkos: process {id} code="))?;
         if !line.contains(outcome) {
             return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
         }
     }
     Ok(())
+}
+
+/// The processes the kernel's user-mode check runs, by id, with how each ends.
+const USER_PROCESSES: &[(u32, &str)] = &[
+    (1, "exited code=0"),
+    (2, "killed page-fault code=0x5 address=0xffff800000000000"),
+    (3, "killed general-protection code=0x0"),
+    (4, "killed page-fault code=0x7 address="),
+    (5, "exited code=0"),
+    (6, "exited code=0"),
+    (7, "killed general-protection code=0x0"),
+];
+
+/// The line of a user-mode check that ran every one of [`USER_PROCESSES`].
+fn user_mode_ok() -> String {
+    format!(
+        "adkos: check user-mode ok processes={}",
+        USER_PROCESSES.len()
+    )
 }
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
@@ -735,7 +746,7 @@ fn boots_from(
         build::USER_PROGRAMS.len()
     ))?;
     user_processes_ended_right(&mut session)?;
-    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
+    session.expect(&format!("{} aslr=yes", user_mode_ok()))?;
     session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
@@ -805,17 +816,18 @@ fn sleeps_on_time(session: &mut Session) -> Result {
     }
 }
 
-/// With the `stress` boot option, six processes make system calls in a loop
+/// With the `stress` boot option, the stress processes make system calls in a loop
 /// for half a second while the timer preempts them and moves them between
 /// CPUs, and each must exit with 0.
 fn survives_user_stress(session: &mut Session) -> Result {
-    for id in 20..=25 {
+    let ids = 20..=25;
+    for id in ids.clone() {
         let line = session.expect(&format!("adkos: process {id} code="))?;
         if !line.ends_with(" exited code=0") {
             return Err(format!("stress process {id} failed: {line}").into());
         }
     }
-    session.expect("adkos: check stress ok processes=6")?;
+    session.expect(&format!("adkos: check stress ok processes={}", ids.count()))?;
     Ok(())
 }
 
@@ -1481,7 +1493,10 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
+    session.sees(&format!(
+        "adkos: process 19 says selftest done checks={} failed=0",
+        checks.len()
+    ))?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -2721,7 +2736,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
         .boot()?;
-    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
+    session.expect(&format!("{} aslr=yes", user_mode_ok()))?;
     let mut stacks = session
         .saw_all("adkos: process 4 ")
         .filter_map(|line| field(line, "stack=").ok())

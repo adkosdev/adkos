@@ -6,7 +6,7 @@ use std::vec::Vec;
 use super::{Error, apply, like, write};
 use crate::grammar::Line;
 
-const PROCESSES: [&str; 5] = [
+const PROCESSES: &[&str] = &[
     "id=1 name=init cpu=2 mem=1048576 age=864000",
     "id=7 name=web cpu=40 mem=52428800 age=3600",
     "id=9 name=backup cpu=40 mem=10485760 age=60",
@@ -17,7 +17,7 @@ const PROCESSES: [&str; 5] = [
 /// Runs the filters of `line` over the processes and gives what it writes.
 fn run(line: &str) -> Result<String, Error> {
     let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
-    let mut records = PROCESSES;
+    let mut records = PROCESSES.to_vec();
     let view = apply(&mut records, parsed.filters.iter())?;
     let mut out = String::new();
     write(&records, view, &mut out).unwrap_or_else(|error| panic!("{error}"));

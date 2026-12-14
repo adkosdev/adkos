@@ -18,6 +18,7 @@ mod markers;
 mod outdated;
 mod power_cuts;
 mod qemu;
+#[cfg(test)]
 mod registries;
 mod report;
 mod scenarios;
