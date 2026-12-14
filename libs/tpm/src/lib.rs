@@ -173,13 +173,6 @@ impl Hash {
         }
     }
 
-    const fn block(self) -> usize {
-        match self {
-            Self::Sha256 => 64,
-            Self::Sha384 => 128,
-        }
-    }
-
     #[must_use]
     pub fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
@@ -1412,22 +1405,10 @@ fn authenticated<'r>(
     let hash = session.hash;
     let rp_hash = hash.digest(&[&0u32.to_be_bytes()[..], &code.to_be_bytes(), parameters].concat());
     let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
-    if !same_bytes(&expected, proof) {
+    if !adkos_crypto::same_bytes(&expected, proof) {
         return Err(MALFORMED);
     }
     Ok((parameters, fresh, attributes))
-}
-
-/// Whether `one` and `other` hold the same bytes, compared in constant time
-/// for a given length.
-fn same_bytes(one: &[u8], other: &[u8]) -> bool {
-    let differences = one
-        .iter()
-        .zip(other)
-        .fold(u8::from(one.len() != other.len()), |any, (a, b)| {
-            any | (a ^ b)
-        });
-    differences == 0
 }
 
 /// The values of [`SEALED_PCRS`] in the `hash` bank, in that order.
@@ -1649,15 +1630,10 @@ fn name(hash: Hash, public: &[u8]) -> Vec<u8> {
 }
 
 fn hmac(hash: Hash, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-    let mut padded = if key.len() > hash.block() {
-        hash.digest(key)
-    } else {
-        Vec::from(key)
-    };
-    padded.resize(hash.block(), 0);
-    let masked = |mask: u8| padded.iter().map(|byte| byte ^ mask).collect::<Vec<_>>();
-    let inner = hash.digest(&[&masked(0x36)[..], &parts.concat()].concat());
-    hash.digest(&[masked(0x5c), inner].concat())
+    match hash {
+        Hash::Sha256 => adkos_crypto::hmac_sha256(key, parts).to_vec(),
+        Hash::Sha384 => adkos_crypto::hmac_sha384(key, parts).to_vec(),
+    }
 }
 
 /// `KDFa` with the HMAC of `hash` (TPM 2.0 part 1, 11.4.10.2), `len` bytes
