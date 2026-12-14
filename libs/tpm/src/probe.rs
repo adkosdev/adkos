@@ -51,7 +51,7 @@ const SIZE_MASK: u16 = SIZE_STEP - 1;
 const _: () = assert!(SIZE_STEP.is_power_of_two());
 /// `TPM_RC_HANDLE` on the first handle: the answer to an `NV_ReadPublic`
 /// of an index that does not exist.
-const NO_SUCH_INDEX: u32 = 0x18b;
+pub(crate) const NO_SUCH_INDEX: u32 = 0x18b;
 
 /// The questions a report asks, in the order [`describe`] reads their
 /// answers: the manufacturer, the firmware version, the lockout counter
@@ -154,7 +154,7 @@ pub fn boot_pcr_values(response: &[u8]) -> Option<[[u8; 32]; 8]> {
     Some(values)
 }
 
-fn properties(first: u32, count: u32) -> Vec<u8> {
+pub(crate) fn properties(first: u32, count: u32) -> Vec<u8> {
     Command::new(false, GET_CAPABILITY)
         .u32(CAP_PROPERTIES)
         .u32(first)
@@ -207,7 +207,7 @@ pub fn describe(answers: &[Option<Vec<u8>>; 4]) -> Vec<(&'static str, String)> {
 /// The values of a `GetCapability` answer about properties, if they are
 /// those of `first` and the properties right after it, in order: a TPM
 /// skips the ones it lacks.
-fn property_values(response: &[u8], first: u32) -> Option<Vec<u32>> {
+pub(crate) fn property_values(response: &[u8], first: u32) -> Option<Vec<u32>> {
     let mut reader = body(response).ok()?;
     reader.u8()?;
     if reader.u32()? != CAP_PROPERTIES {
