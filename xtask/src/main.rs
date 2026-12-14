@@ -98,7 +98,7 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, idl --check, size,
+  ci-fast    conflict markers, hidden characters, port use, idl --check, size,
              guarantees, power cuts, attack map, lint, deny, unused, vet
              and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,

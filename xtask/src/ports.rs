@@ -1,27 +1,35 @@
 //! I/O ports, the PC's oldest way to reach a device, stay where a reviewer can
-//! see each one. Only `core/src/arch/x86_64/port.rs` holds the `in` and `out`
-//! instructions, and any other Rust file that opens a port with `Port::new`
-//! says why in a `//! Ports:` line, so that a fixed legacy port (the PIT, the
-//! PCI configuration ports, COM1) cannot come back unnoticed: each port must
-//! come from a firmware table, a grant, or a reason a reviewer accepts.
+//! see each one in the kernel, the loader and the libraries. Only
+//! `core/src/arch/x86_64/port.rs` holds the `in` and `out` instructions, and
+//! any other Rust file that opens a port with `Port::new` says how many times
+//! and why in a `//! Ports (<count>):` line, so that a new fixed legacy port
+//! (the PIT, the PCI configuration ports, COM1) changes that line in the diff:
+//! each port must come from a firmware table, a grant, or a reason a reviewer
+//! accepts. Ports granted to programs are reviewed with the grants.
 
 use crate::Result;
 
 /// The one file that may hold port instructions.
 const INSTRUCTIONS: &str = "core/src/arch/x86_64/port.rs";
-/// What a port instruction looks like in `asm!`: its port is always in `dx`.
-const PORT_OPERAND: &str = "in(\"dx\")";
+/// This check, whose tests spell out what it looks for.
+const ITSELF: &str = "xtask/src/ports.rs";
 const OPENS_A_PORT: &str = "Port::new(";
-const REASON: &str = "//! Ports:";
+const REASON: &str = "//! Ports (";
+/// String instructions, which reach a port whatever their operands.
+const STRING_INSTRUCTIONS: [&str; 8] = [
+    "ins", "insb", "insw", "insd", "outs", "outsb", "outsw", "outsd",
+];
+/// The accumulator registers `in` reads a port into.
+const ACCUMULATORS: [&str; 3] = ["al", "ax", "eax"];
 
 /// Fails with each Rust file of `texts`, pairs of path and contents, that
-/// holds a port instruction outside [`INSTRUCTIONS`], or opens a port without
-/// saying why.
+/// holds a port instruction outside [`INSTRUCTIONS`], renames `Port`, or opens
+/// a port a number of times its `//! Ports` line does not give.
 pub fn check(texts: &[(String, String)]) -> Result {
     let found: Vec<String> = texts
         .iter()
-        .filter(|(path, _)| is_rust(path) && !path.starts_with("xtask/"))
-        .filter_map(|(path, text)| problem(path, text).map(|problem| format!("{path}: {problem}")))
+        .filter(|(path, _)| is_rust(path) && path != ITSELF && path != INSTRUCTIONS)
+        .filter_map(|(path, text)| problem(text).map(|problem| format!("{path}: {problem}")))
         .collect();
     if found.is_empty() {
         Ok(())
@@ -36,54 +44,124 @@ fn is_rust(path: &str) -> bool {
         .is_some_and(|extension| extension == "rs")
 }
 
-fn problem(path: &str, text: &str) -> Option<&'static str> {
-    if path == INSTRUCTIONS {
-        return None;
+fn problem(text: &str) -> Option<String> {
+    let code: Vec<&str> = text
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    if code.iter().any(|line| has_port_instruction(line)) {
+        return Some(format!("port instructions belong in {INSTRUCTIONS}"));
     }
-    if text.contains(PORT_OPERAND) {
-        return Some("port instructions belong in core/src/arch/x86_64/port.rs");
+    if code.iter().any(|line| line.contains("Port as ")) {
+        return Some("renames `Port`, which hides where ports are opened".to_owned());
     }
-    let opens = text.lines().any(|line| {
-        let code = line.trim_start();
-        !code.starts_with("//") && code.contains(OPENS_A_PORT)
-    });
-    let explained = text.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix(REASON)
-            .is_some_and(|why| !why.trim().is_empty())
-    });
-    (opens && !explained).then_some("opens a port with `Port::new` but has no `//! Ports:` line")
+    let opened = code
+        .iter()
+        .map(|line| line.matches(OPENS_A_PORT).count())
+        .sum::<usize>();
+    let declared = declared(text);
+    match declared {
+        _ if opened == 0 => None,
+        Some(count) if count == opened => None,
+        Some(count) => Some(format!(
+            "opens a port {opened} times with `Port::new`, but its `//! Ports ({count}):` line says otherwise"
+        )),
+        None => Some(
+            "opens a port with `Port::new` but has no `//! Ports (<count>): <why>` line".to_owned(),
+        ),
+    }
+}
+
+/// The count of a `//! Ports (<count>): <why>` line with a reason.
+fn declared(text: &str) -> Option<usize> {
+    text.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(REASON)?;
+        let (count, why) = rest.split_once("):")?;
+        (!why.trim().is_empty()).then(|| count.trim().parse().ok())?
+    })
+}
+
+/// Whether a string literal on `line` starts with a port instruction: a
+/// string instruction, `in` into an accumulator, or `out` to `dx` or an
+/// immediate port, after an optional `rep`.
+fn has_port_instruction(line: &str) -> bool {
+    line.split('"').skip(1).step_by(2).any(|literal| {
+        literal.split(['\n', ';']).any(|statement| {
+            let mut words = statement
+                .split([' ', ',', '\t'])
+                .filter(|word| !word.is_empty())
+                .skip_while(|&word| word == "rep");
+            let (Some(mnemonic), operand) = (words.next(), words.next()) else {
+                return false;
+            };
+            let operand = operand.unwrap_or_default();
+            STRING_INSTRUCTIONS.contains(&mnemonic)
+                || mnemonic == "in" && ACCUMULATORS.contains(&operand)
+                || mnemonic == "out"
+                    && (operand == "dx" || operand.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn texts(path: &str, text: &str) -> Vec<(String, String)> {
-        vec![(path.to_owned(), text.to_owned())]
+    fn checked(path: &str, text: &str) -> Result {
+        check(&[(path.to_owned(), text.to_owned())])
     }
 
     #[test]
     fn port_instructions_stay_in_their_file() {
-        let asm = "asm!(\"out dx, al\", in(\"dx\") port, in(\"al\") value);";
-        assert!(check(&texts(INSTRUCTIONS, asm)).is_ok());
-        assert!(check(&texts("boot/src/x86_64.rs", asm)).is_err());
+        let forms = [
+            r#"asm!("out dx, al", in("dx") port, in("al") value);"#,
+            r#"asm!("out dx, al", in("edx") port, in("al") value);"#,
+            r#"asm!("in eax, dx", inout("dx") port => _, out("eax") v);"#,
+            r#"asm!("out 0x43, al", in("al") value);"#,
+            r#"asm!("in al, 0x60", out("al") value);"#,
+            r#"global_asm!("rep outsb");"#,
+            r#"asm!("mov dx, 0xcf8", "out dx, eax", in("eax") a);"#,
+        ];
+        for form in forms {
+            assert!(checked(INSTRUCTIONS, form).is_ok(), "{form}");
+            assert!(checked("boot/src/x86_64.rs", form).is_err(), "{form}");
+        }
     }
 
     #[test]
-    fn a_file_that_opens_a_port_says_why() {
+    fn words_that_only_look_like_instructions_pass() {
+        let text = r#"writeln!(out, "in the boot log, out of {count}")?; let s = "outside";"#;
+        assert!(checked("kernel/src/lib.rs", text).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_opens_ports_says_how_often_and_why() {
         let opens = "let port = unsafe { Port::new(0xcf8) };";
-        assert!(check(&texts("core/src/pci.rs", opens)).is_err());
-        let empty = format!("{REASON}\n{opens}");
-        assert!(check(&texts("core/src/pci.rs", &empty)).is_err());
-        let explained = format!("{REASON} the FADT's timer port.\n{opens}");
-        assert!(check(&texts("core/src/pci.rs", &explained)).is_ok());
+        assert!(checked("core/src/pci.rs", opens).is_err());
+        for line in [
+            "//! Ports (1):",
+            "//! Ports (2): the FADT's timer.",
+            "//! Ports (x): the FADT's timer.",
+        ] {
+            assert!(
+                checked("core/src/pci.rs", &format!("{line}\n{opens}")).is_err(),
+                "{line}"
+            );
+        }
+        let explained = format!("//! Ports (1): the FADT's timer.\n{opens}");
+        assert!(checked("core/src/pci.rs", &explained).is_ok());
+    }
+
+    #[test]
+    fn renaming_port_is_refused() {
+        assert!(checked("core/src/a.rs", "use super::port::Port as P;").is_err());
     }
 
     #[test]
     fn mentions_in_comments_and_other_files_pass() {
-        assert!(check(&texts("core/src/a.rs", "// Port::new(0x61) is gone")).is_ok());
-        assert!(check(&texts("docs/boot.md", "Port::new(0x3f8)")).is_ok());
-        assert!(check(&texts("xtask/src/ports.rs", "in(\"dx\") Port::new(")).is_ok());
+        assert!(checked("core/src/a.rs", "// Port::new(0x61) is gone").is_ok());
+        assert!(checked("docs/boot.md", "Port::new(0x3f8)").is_ok());
+        assert!(checked(ITSELF, r#""out dx, al" Port::new("#).is_ok());
     }
 }

@@ -1,4 +1,4 @@
-//! Ports: only the ranges a process was granted through a ports handle.
+//! Ports (2): only the ranges a process was granted through a ports handle.
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
