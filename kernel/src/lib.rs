@@ -1221,7 +1221,7 @@ fn claim_registers(
 
 /// Whether a driver may take a function of this kind.
 fn has_driver(platform: &mut impl Platform, pci: &process::Pci) -> bool {
-    [(VIRTIO, VIRTIO_BLOCK), (VIRTIO, VIRTIO_NET)].contains(&(pci.vendor, pci.id))
+    bypasses_iommu(pci)
         || [NVME_CLASS, AHCI_CLASS].contains(&pci.class)
         || pci::is_xhci(platform, pci)
 }
@@ -1373,6 +1373,21 @@ fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> Strin
 
 type Driven = (u32, process::Object, process::Pci);
 
+/// Whether `pci`'s DMA goes around the IOMMU, so that no domain holds it
+/// back and it is isolated by nothing: a legacy virtio disk or network
+/// card, which its driver runs through the legacy transport. That transport
+/// cannot ask for DMA through the IOMMU (`VIRTIO_F_ACCESS_PLATFORM` is past
+/// its 32 feature bits), so QEMU lets the device bypass the IOMMU. Such a
+/// device gets DMA only where one the IOMMU cannot isolate would: in test
+/// mode, or without an IOMMU in an install or `no-iommu` boot.
+#[must_use]
+pub fn bypasses_iommu(pci: &process::Pci) -> bool {
+    [(VIRTIO, VIRTIO_BLOCK), (VIRTIO, VIRTIO_NET)].contains(&(pci.vendor, pci.id))
+}
+
+/// Puts each driven device in a domain of its own, gives it DMA by the
+/// mode's rules and an interrupt, and counts those the IOMMU isolates; one
+/// that [`bypasses_iommu`] never counts.
 fn protect(
     platform: &mut impl Platform,
     claims: &mut pci::Claims,
@@ -1383,7 +1398,7 @@ fn protect(
     let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
     for (id, _, pci) in hardware {
-        let own_domain = platform.isolate(pci) && trusted;
+        let own_domain = platform.isolate(pci) && trusted && !bypasses_iommu(pci);
         isolated = isolated.saturating_add(usize::from(own_domain));
         let (name, address, alone) = (driver(*id, pci), Address(pci), yes(own_domain));
         let _ = writeln!(
@@ -1440,12 +1455,18 @@ fn is_dma_probe(pci: &process::Pci) -> bool {
 }
 
 /// Runs the DMA probe on `pci`'s registers at `base` before any driver gets
-/// DMA, and says whether the IOMMU may be trusted: not once a stray DMA was
-/// not seen blocked.
+/// DMA, and says whether the IOMMU may be trusted: only once the probe saw a
+/// stray DMA blocked. A probe that could not run with an IOMMU present proves
+/// nothing, so it fails closed like a stray DMA let through; without an IOMMU
+/// there is nothing to trust and the mode's own rules apply.
 fn probe_isolation(platform: &mut impl Platform, pci: &process::Pci, base: u64) -> bool {
     let Some((allowed, blocked)) = platform.probe_isolation(pci, base) else {
         let _ = writeln!(platform, "adkos: iommu probe unavailable");
-        return true;
+        if !platform.iommu().0 {
+            return true;
+        }
+        platform.distrust_iommu();
+        return false;
     };
     if !blocked {
         platform.distrust_iommu();
@@ -2009,9 +2030,11 @@ mod tests {
         }
 
         fn isolate(&mut self, pci: &process::Pci) -> bool {
-            self.iommu
-                .as_ref()
-                .is_some_and(|isolated| isolated.contains(&pci.device))
+            (!bypasses_iommu(pci) || self.dma == DmaRules::Relaxed)
+                && self
+                    .iommu
+                    .as_ref()
+                    .is_some_and(|isolated| isolated.contains(&pci.device))
         }
 
         fn allows_dma(&mut self, pci: &process::Pci) -> bool {
@@ -2025,8 +2048,8 @@ mod tests {
             self.dma = DmaRules::Relaxed;
         }
 
-        fn only_relaxed(&mut self, _: &process::Pci) -> bool {
-            self.dma == DmaRules::Relaxed && self.iommu.is_none()
+        fn only_relaxed(&mut self, pci: &process::Pci) -> bool {
+            self.dma == DmaRules::Relaxed && (self.iommu.is_none() || bypasses_iommu(pci))
         }
 
         fn iommu(&mut self) -> (bool, bool) {
@@ -3406,7 +3429,7 @@ mod tests {
     }
 
     #[test]
-    fn only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through() {
+    fn only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run() {
         let pci = |device, id, class| process::Pci {
             bus: 0,
             device,
@@ -3420,7 +3443,9 @@ mod tests {
         let command = 0x8000_2004;
         let hardware = [(1, process::Object::Console, disk)];
         for (probed, rules, allowed) in [
-            (None, DmaRules::Strict, true),
+            (None, DmaRules::Strict, false),
+            (None, DmaRules::WithoutIommu, false),
+            (None, DmaRules::Relaxed, true),
             (Some((true, true)), DmaRules::Strict, true),
             (Some((true, false)), DmaRules::Strict, false),
             (Some((false, false)), DmaRules::Strict, false),
@@ -3441,14 +3466,85 @@ mod tests {
                 Some((&probe, PROBE_REGISTERS)),
                 false,
             );
-            let distrusted = probed.is_some_and(|(_, blocked)| !blocked);
+            let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(isolated, usize::from(!distrusted));
             assert_eq!(
                 platform.console.contains("dma refused for 00:04.0"),
                 !allowed
             );
-            assert_eq!(platform.console.contains("blocked=no"), distrusted);
+            assert_eq!(
+                platform.console.contains("blocked=no"),
+                probed.is_some() && distrusted
+            );
+            assert_eq!(
+                platform.console.contains("probe unavailable"),
+                probed.is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working() {
+        let disk = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let probe = dma_probe_at(5);
+        let command = 0x8000_2004;
+        let mut platform = FakePlatform {
+            dma: DmaRules::WithoutIommu,
+            ..FakePlatform::new()
+        };
+        platform.config.insert(command, 0x0010_0002);
+        protect(
+            &mut platform,
+            &mut pci::Claims::new(&[], Vec::new()),
+            &[(1, process::Object::Console, disk)],
+            Some((&probe, PROBE_REGISTERS)),
+            false,
+        );
+        assert!(platform.config[&command] & 4 != 0);
+        assert!(platform.dma == DmaRules::WithoutIommu);
+    }
+
+    /// A legacy virtio device is never counted or logged as isolated, since
+    /// its DMA can bypass the IOMMU, and gets DMA behind one only in test
+    /// mode, in neither the strict nor the `no-iommu` mode.
+    #[test]
+    fn a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode() {
+        let disk = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class: 0x0100,
+        };
+        for (dma, said) in [
+            (DmaRules::Strict, "dma refused for 00:04.0"),
+            (DmaRules::WithoutIommu, "dma refused for 00:04.0"),
+            (DmaRules::Relaxed, "dma only-in-test-mode=00:04.0"),
+        ] {
+            let mut platform = FakePlatform {
+                iommu: Some(vec![4]),
+                dma,
+                ..FakePlatform::new()
+            };
+            let hardware = [(BLOCK, process::Object::Console, disk)];
+            let claims = &mut pci::Claims::new(&[], Vec::new());
+            let (isolated, _) = protect(&mut platform, claims, &hardware, None, false);
+            assert_eq!(isolated, 0);
+            assert!(
+                platform
+                    .console
+                    .contains("driver block for 00:04.0 process=10 isolated=no")
+            );
+            assert!(platform.console.contains(said), "{}", platform.console);
         }
     }
 

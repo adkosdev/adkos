@@ -103,6 +103,10 @@ criteria = "safe-to-deploy"
 version = "0.0.8"
 criteria = "safe-to-deploy"
 
+[[exemptions.libcrux-hmac]]
+version = "0.0.11"
+criteria = "safe-to-deploy"
+
 [[exemptions.libcrux-intrinsics]]
 version = "0.0.11"
 criteria = "safe-to-deploy"
@@ -113,6 +117,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.libcrux-ml-dsa]]
 version = "0.0.13"
+criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-p256]]
+version = "0.0.11"
 criteria = "safe-to-deploy"
 
 [[exemptions.libcrux-platform]]

@@ -51,7 +51,11 @@ version = "0.1.0"
 dependencies = [
  "adkos-sign",
  "libcrux-blake2",
+ "libcrux-hmac",
+ "libcrux-p256",
+ "libcrux-secrets",
  "libcrux-sha2",
+ "subtle",
 ]
 
 [[package]]
@@ -602,6 +606,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcrux-hmac"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7f92240b4f18d5cc2ea24fd67c5fda319c02220bccb8ead294b39f1de263944"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "libcrux-sha3",
+ "libcrux-traits",
+]
+
+[[package]]
 name = "libcrux-intrinsics"
 version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -635,6 +653,19 @@ dependencies = [
  "libcrux-platform",
  "libcrux-secrets",
  "libcrux-sha3",
+]
+
+[[package]]
+name = "libcrux-p256"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cfd6a39a99ea9975cd0f5be62b8c7e602c73c9355cb35e74cf68f29ca305210"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "libcrux-traits",
 ]
 
 [[package]]
@@ -1127,6 +1158,8 @@ dependencies = [
  "adkos-sign",
  "adkos-tpm",
  "adkos-vault",
+ "semver",
+ "serde_json",
 ]
 
 [[package]]
