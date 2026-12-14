@@ -7,6 +7,7 @@
 
 mod attack_map;
 mod build;
+mod doc_lines;
 mod fat;
 mod guarantees;
 mod idl;
@@ -88,9 +89,9 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, idl --check, size, guarantees, power cuts,
-             attack map, lint, deny, unused, vet and host unit tests:
-             minutes, for every pull request
+  ci-fast    conflict markers, doc lines, idl --check, size, guarantees,
+             power cuts, attack map, lint, deny, unused, vet and host unit
+             tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -211,6 +212,7 @@ fn execute(args: &[String]) -> Result {
 
 fn ci_fast() -> Result {
     markers::check(&build::workspace())?;
+    doc_lines::check(&build::workspace())?;
     idl::run(&build::workspace(), true)?;
     size::check(&build::workspace())?;
     guarantees::check(&build::workspace())?;
