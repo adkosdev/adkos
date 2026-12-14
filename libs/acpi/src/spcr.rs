@@ -2,7 +2,7 @@
 //! UART behind I/O ports or memory-mapped registers, which the kernel writes its log to. Other
 //! interface types, such as Arm's PL011, are left to their architecture's layer.
 //!
-//! Attack: pending LF-8, fuzz the firmware and disk tables
+//! Attack: `mutants libs/acpi/src/spcr.rs`
 
 use super::{Error, PhysicalMemory, array_at, find, u32_at, u64_at};
 
