@@ -3,7 +3,8 @@
 //! merge base of `HEAD` and `<rev>`, unless a commit after that base says
 //! why in a `Size:` trailer. Each change is measured against its own base,
 //! so no pull request edits a shared limit to grow the code. `ci-fast` runs
-//! it on every pull request against the `main` it merges into.
+//! it on every pull request and merge queue entry against `HEAD^1` (set in
+//! `ADKOS_SIZE_SINCE`): the `main`, or the queue entry, it lands on.
 
 use std::fs;
 use std::path::Path;
@@ -35,38 +36,49 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
         );
         return Ok(());
     };
-    let base = git(workspace, &["merge-base", "HEAD", since])?;
+    if since.starts_with('-') {
+        return Err(format!("size: {since} is not a revision").into());
+    }
+    let base = git(workspace, &["merge-base", "HEAD", since])
+        .map_err(|error| format!("{error}\nno merge base of HEAD and {since}; fetch it first"))?;
     let before = measure_at(workspace, &base)?;
-    println!(
-        "size: kernel {} lines (was {}), unsafe {} sites (was {}) since {base}",
-        now.kernel_lines, before.kernel_lines, now.unsafe_sites, before.unsafe_sites
-    );
-    if !grew(before, now) {
-        return Ok(());
-    }
     let log = git(workspace, &["log", "--format=%B", &format!("{base}..HEAD")])?;
-    let reasons = reasons(&log);
-    if reasons.is_empty() {
-        return Err(format!(
-            "size budget exceeded: shrink the change, or say why it must grow in a commit trailer `{TRAILER} <why>`"
-        )
-        .into());
-    }
-    for reason in reasons {
-        println!("size: allowed by `{TRAILER} {reason}`");
-    }
+    let change =
+        verdict(before, now, &log).map_err(|error| format!("size since {base}: {error}"))?;
+    println!("size since {base}: {change}");
     Ok(())
 }
 
-fn grew(before: Size, now: Size) -> bool {
-    now.kernel_lines > before.kernel_lines || now.unsafe_sites > before.unsafe_sites
+/// What a change from `before` to `now` adds, and whether `log` holds a
+/// `Size:` trailer that allows it to grow.
+fn verdict(before: Size, now: Size, log: &str) -> std::result::Result<String, String> {
+    let lines = now.kernel_lines.cast_signed() - before.kernel_lines.cast_signed();
+    let sites = now.unsafe_sites.cast_signed() - before.unsafe_sites.cast_signed();
+    let change = format!(
+        "kernel {} lines ({lines:+}), unsafe {} sites ({sites:+})",
+        now.kernel_lines, now.unsafe_sites
+    );
+    if lines <= 0 && sites <= 0 {
+        return Ok(change);
+    }
+    let reasons = reasons(log);
+    if reasons.is_empty() {
+        return Err(format!(
+            "{change}: the budget grew; shrink the change, or say why it must grow in a commit trailer `{TRAILER} <why>`"
+        ));
+    }
+    Ok(format!("{change}, allowed by: {}", reasons.join("; ")))
 }
 
-/// The text of each `Size:` trailer that gives a reason.
+/// The text of each `Size:` line (in any letter case) that gives a reason.
 fn reasons(log: &str) -> Vec<&str> {
     log.lines()
-        .filter_map(|line| line.trim().strip_prefix(TRAILER))
         .map(str::trim)
+        .filter(|line| {
+            line.get(..TRAILER.len())
+                .is_some_and(|key| key.eq_ignore_ascii_case(TRAILER))
+        })
+        .map(|line| line[TRAILER.len()..].trim())
         .filter(|reason| !reason.is_empty())
         .collect()
 }
@@ -74,7 +86,7 @@ fn reasons(log: &str) -> Vec<&str> {
 fn measure(tree: &Path) -> Result<Size> {
     let mut kernel_lines = 0;
     for crate_path in KERNEL_CRATES {
-        for file in rust_files(&tree.join(crate_path))? {
+        for file in rust_files_if_any(&tree.join(crate_path))? {
             if !is_test_file(file.strip_prefix(tree)?) {
                 kernel_lines += code_lines(&fs::read_to_string(&file)?);
             }
@@ -82,7 +94,7 @@ fn measure(tree: &Path) -> Result<Size> {
     }
     let mut unsafe_sites = 0;
     for root in SOURCE_ROOTS {
-        for file in rust_files(&tree.join(root))? {
+        for file in rust_files_if_any(&tree.join(root))? {
             unsafe_sites += unsafe_sites_in(&fs::read_to_string(&file)?);
         }
     }
@@ -92,31 +104,63 @@ fn measure(tree: &Path) -> Result<Size> {
     })
 }
 
-/// The size at `revision`, measured in a temporary worktree.
-fn measure_at(workspace: &Path, revision: &str) -> Result<Size> {
-    let tree = workspace.join("target").join("size-base");
-    if tree.exists() {
-        git(
-            workspace,
-            &["worktree", "remove", "--force", &tree.to_string_lossy()],
-        )?;
+/// The Rust files under `directory`, or none when the base has no such
+/// directory yet.
+fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+    if directory.exists() {
+        rust_files(directory)
+    } else {
+        Ok(Vec::new())
     }
-    git(
-        workspace,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            &tree.to_string_lossy(),
-            revision,
-        ],
-    )?;
-    let size = measure(&tree);
-    git(
-        workspace,
-        &["worktree", "remove", "--force", &tree.to_string_lossy()],
-    )?;
+}
+
+/// The size at `revision`, measured on its source roots unpacked into a
+/// directory of this process's own.
+fn measure_at(workspace: &Path, revision: &str) -> Result<Size> {
+    let tree = workspace
+        .join("target")
+        .join(format!("size-base-{}", std::process::id()));
+    if tree.exists() {
+        fs::remove_dir_all(&tree)?;
+    }
+    fs::create_dir_all(&tree)?;
+    let size = unpack(workspace, revision, &tree).and_then(|()| measure(&tree));
+    fs::remove_dir_all(&tree)?;
     size
+}
+
+/// Writes the source roots of `revision` under `tree` with `git archive`.
+fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
+    let roots: Vec<&str> = SOURCE_ROOTS
+        .iter()
+        .copied()
+        .filter(|root| {
+            git(
+                workspace,
+                &["cat-file", "-e", &format!("{revision}:{root}")],
+            )
+            .is_ok()
+        })
+        .collect();
+    let mut archive = Command::new("git")
+        .current_dir(workspace)
+        .args(["archive", "--format=tar", revision, "--"])
+        .args(&roots)
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let stdout = archive.stdout.take().ok_or("git archive has no output")?;
+    let untar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(tree)
+        .stdin(stdout)
+        .status()?;
+    let archived = archive.wait()?;
+    if archived.success() && untar.success() {
+        Ok(())
+    } else {
+        Err(format!("unpacking {revision} failed: git archive {archived}, tar {untar}").into())
+    }
 }
 
 /// Runs git in the workspace and returns what it printed, trimmed.
@@ -256,37 +300,76 @@ mod tests {
         );
     }
 
+    const BASE: Size = Size {
+        kernel_lines: 100,
+        unsafe_sites: 10,
+    };
+
     #[test]
-    fn any_growth_needs_a_reason() {
-        let base = Size {
-            kernel_lines: 100,
-            unsafe_sites: 10,
-        };
-        assert!(!grew(base, base));
+    fn a_change_that_does_not_grow_needs_no_reason() {
         let smaller = Size {
             kernel_lines: 90,
-            unsafe_sites: 9,
+            unsafe_sites: 10,
         };
-        assert!(!grew(base, smaller));
+        assert!(verdict(BASE, BASE, "").is_ok());
+        assert_eq!(
+            verdict(BASE, smaller, ""),
+            Ok("kernel 90 lines (-10), unsafe 10 sites (+0)".into())
+        );
+    }
+
+    #[test]
+    fn any_growth_needs_a_reason() {
         for bigger in [
             Size {
                 kernel_lines: 101,
-                ..base
+                ..BASE
             },
             Size {
                 unsafe_sites: 11,
-                ..base
+                ..BASE
+            },
+            Size {
+                kernel_lines: 50,
+                unsafe_sites: 11,
             },
         ] {
-            assert!(grew(base, bigger));
+            assert!(
+                verdict(BASE, bigger, "Add a driver\n").is_err(),
+                "{bigger:?}"
+            );
+            assert!(verdict(BASE, bigger, "Add a driver\n\nSize: its ring\n").is_ok());
         }
     }
 
     #[test]
-    fn only_trailers_with_a_reason_count() {
-        let log = "Add a driver\n\nSize: the xHCI ring needs two unsafe blocks\nSize:\n  Size:  \nSigned-off-by: x\n";
-        assert_eq!(reasons(log), ["the xHCI ring needs two unsafe blocks"]);
-        assert!(reasons("Resize the window\nSizes: no\n").is_empty());
+    fn only_size_lines_with_a_reason_count() {
+        let log = "Add a driver\n\nSize: the xHCI ring needs two unsafe blocks\nSize:\n  size:  \nSIZE: one more\nSigned-off-by: x\n";
+        assert_eq!(
+            reasons(log),
+            ["the xHCI ring needs two unsafe blocks", "one more"]
+        );
+        assert!(reasons("Resize the window\nSizes: no\n* Size: a subject\n").is_empty());
+    }
+
+    #[test]
+    fn a_root_the_base_lacks_counts_as_empty() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-empty-{}", std::process::id()));
+        fs::create_dir_all(tree.join("kernel/src"))?;
+        fs::write(
+            tree.join("kernel/src/lib.rs"),
+            "fn a() { unsafe { b() } }\n",
+        )?;
+        let size = measure(&tree);
+        fs::remove_dir_all(&tree)?;
+        assert_eq!(
+            size?,
+            Size {
+                kernel_lines: 1,
+                unsafe_sites: 1
+            }
+        );
+        Ok(())
     }
 
     #[test]

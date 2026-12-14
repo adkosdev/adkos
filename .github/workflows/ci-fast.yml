@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The base branch, for the public API check.
+          # The base branch, for the public API check and the size budget.
           fetch-depth: 0
       - run: node --test .github/scripts/*.test.mjs
       # A person answers for every pull request of the project with a
@@ -56,11 +56,11 @@ jobs:
           cache-key: ci-full-checks
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
-      # On a pull request, HEAD is its merge into main and HEAD^1 that main,
-      # so the size budget measures what the pull request adds.
+      # HEAD^1 is the main a pull request merges into, or the entry ahead of
+      # it in the merge queue, so the size budget measures what it adds.
       - run: cargo xtask ci-fast
         env:
-          ADKOS_SIZE_SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          ADKOS_SIZE_SINCE: ${{ github.event_name != 'workflow_dispatch' && 'HEAD^1' || '' }}
       # The vet fetches what each Cargo.lock names, then checks offline. It
       # runs again with no cache at all, so a step that relies on a warm cache
       # fails on the pull request, not in the merge queue. See

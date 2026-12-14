@@ -31,7 +31,8 @@ cargo xtask size --since origin/main   # what the change adds to the kernel's li
 ```
 
 A change that grows the kernel's lines or the `unsafe` sites says why in a
-commit trailer `Size: <why>`; nothing else has to change for it.
+commit trailer `Size: <why>`; nothing else has to change for it. `ci-fast`
+checks this only when `ADKOS_SIZE_SINCE` names the base, as CI does.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
 
