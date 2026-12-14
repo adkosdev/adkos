@@ -1,3 +1,4 @@
+<!-- line-limit: 2464 -->
 # Boot
 
 adkos boots through its own UEFI loader. Nothing from other boot loaders is used.
