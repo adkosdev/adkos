@@ -6,17 +6,22 @@
 use core::arch::x86_64::__cpuid;
 
 use adkos_kernel::speculation::family;
-use adkos_kernel::tsc::{
-    CRYSTAL_LEAF, HARDWARE_CONFIGURATION, HYPERVISOR_TIMING_LEAF, P0_DEFINITION, Reported,
-    from_amd_p0, from_crystal, from_hypervisor,
-};
+use adkos_kernel::tsc::{Frequency, from_amd_p0, from_crystal, from_hypervisor};
 
 use super::{AMD_VENDOR, HYGON_VENDOR, HYPERVISOR, read_msr};
 
 const EXTENDED_POWER: u32 = 0x8000_0007;
 const INVARIANT_TSC: u32 = 1 << 8;
 const HYPERVISOR_LEAVES: u32 = 0x4000_0000;
+/// `VMware`'s timing leaf, whose EAX gives the TSC rate in kHz.
+const HYPERVISOR_TIMING_LEAF: u32 = 0x4000_0010;
+/// Intel's core crystal leaf: the TSC's ratio to the crystal, and the crystal's rate.
+const CRYSTAL_LEAF: u32 = 0x15;
 const BASE_FREQUENCY_LEAF: u32 = 0x16;
+/// AMD's hardware configuration register, which says whether the TSC runs at the P0 rate.
+const HARDWARE_CONFIGURATION: u32 = 0xc001_0015;
+/// AMD's definition of the P0 state.
+const P0_DEFINITION: u32 = 0xc001_0064;
 
 /// The counter keeps one rate: the CPU says its TSC is invariant, or a hypervisor runs it.
 pub fn steady() -> bool {
@@ -27,14 +32,13 @@ pub fn steady() -> bool {
 
 /// The rate the hypervisor's timing leaf, Intel's crystal leaves or, on bare AMD hardware, the
 /// P0 state give, in that order. A guest reads no model-specific register, which a hypervisor
-/// may not emulate.
-pub fn reported() -> Option<Reported> {
+/// may not emulate; a leaf past a hypervisor's highest returns what the CPU makes of it, which
+/// `from_hypervisor` ignores.
+pub fn reported() -> Option<Frequency> {
     if under_hypervisor() {
-        let max_leaf = __cpuid(HYPERVISOR_LEAVES).eax;
-        let timing = (max_leaf >= HYPERVISOR_TIMING_LEAF).then(|| __cpuid(HYPERVISOR_TIMING_LEAF));
-        timing
-            .and_then(|leaf| from_hypervisor(max_leaf, leaf.eax))
-            .or_else(crystal)
+        let leaf = __cpuid(HYPERVISOR_LEAVES);
+        let timing = __cpuid(HYPERVISOR_TIMING_LEAF).eax;
+        from_hypervisor([leaf.ebx, leaf.ecx, leaf.edx], leaf.eax, timing).or_else(crystal)
     } else {
         crystal().or_else(amd_p0)
     }
@@ -44,7 +48,7 @@ fn under_hypervisor() -> bool {
     __cpuid(1).ecx & HYPERVISOR != 0
 }
 
-fn crystal() -> Option<Reported> {
+fn crystal() -> Option<Frequency> {
     let max_leaf = __cpuid(0).eax;
     if max_leaf < CRYSTAL_LEAF {
         return None;
@@ -59,7 +63,7 @@ fn crystal() -> Option<Reported> {
 }
 
 /// The P0 rate on AMD and Hygon families 17h to 1Ah, which define both registers it reads.
-fn amd_p0() -> Option<Reported> {
+fn amd_p0() -> Option<Frequency> {
     let vendor = __cpuid(0).ebx;
     let family = family(__cpuid(1).eax);
     if vendor != AMD_VENDOR && vendor != HYGON_VENDOR || !(0x17..=0x1a).contains(&family) {

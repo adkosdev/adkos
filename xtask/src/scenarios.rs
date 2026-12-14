@@ -538,14 +538,17 @@ fn boots_without_acpi(esp: &Path) -> Result {
 /// checked it against a measure taken `by` the PM timer or the loader.
 fn measures_the_tsc(session: &Session, by: &str) -> Result {
     let line = session.saw("adkos: tsc ").ok_or("no TSC rate in the log")?;
-    if line.contains("adkos: tsc hz=none") || !line.contains(&format!(" measured={by}:")) {
+    if !line.starts_with("adkos: tsc hz=")
+        || line.starts_with("adkos: tsc hz=none")
+        || !line.contains(&format!(" measured={by}:"))
+    {
         return Err(format!("the TSC rate was not measured by {by}: {line:?}").into());
     }
     Ok(())
 }
 
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16; a calibration
-/// within a tenth of that proves the loader's measure of the TSC.
+/// within a tenth of that proves the TSC rate the kernel chose.
 fn timer_input_matches_qemu(session: &Session) -> Result {
     const EXPECTED_HZ: u64 = 1_000_000_000 / 16;
     let line = session.saw(" input=").ok_or("no timer input in the log")?;

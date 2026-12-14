@@ -37,6 +37,7 @@ use adkos_kernel::Message;
 use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
+use adkos_kernel::tsc::LogLine;
 use adkos_kernel::{
     Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, SerialPort, Work,
 };
@@ -505,7 +506,7 @@ fn discover(
         let _ = writeln!(machine, "adkos: no timer: {reason}");
     })
     .ok()?;
-    let _ = writeln!(machine, "adkos: tsc {}", timer.tsc);
+    let _ = writeln!(machine, "adkos: tsc {}", LogLine(timer.counter));
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");

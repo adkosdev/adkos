@@ -74,7 +74,7 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    the TSC, and prints which as `clock=acpi-pm` or `clock=tsc`. The TSC gets a
    rate only when it keeps one: the CPU says it is invariant, or a hypervisor
    runs it. The rate the hardware reports comes from the hypervisor's timing
-   leaf (0x40000010), Intel's CPUID leaf 0x15 (or 0x16 when 0x15 names no
+   leaf (0x40000010, read only from VMware and KVM, which define it), Intel's CPUID leaf 0x15 (or 0x16 when 0x15 names no
    crystal) or, on bare AMD and Hygon families 17h to 1Ah, the P0 state's
    definition when `TscFreqSel` says the TSC runs at it. The kernel checks it
    against a measure: the TSC over the same hundredth of a second of the PM

@@ -1,65 +1,77 @@
 //! The rate of the `x86_64` time stamp counter (TSC), from what the CPU or its
 //! hypervisor reports, checked against a clock the kernel measures it with.
-//! `core` reads the registers and times the counter; this decides.
+//! `core` reads the registers and times the counter; this decodes and decides.
 //!
 //! Attack: none, reads the rate from the processor's own registers
 
-/// The hypervisor's timing leaf, whose EAX gives the TSC rate in kHz.
-pub const HYPERVISOR_TIMING_LEAF: u32 = 0x4000_0010;
-/// The core crystal leaf on Intel: EAX and EBX give the ratio of the TSC to
-/// the crystal, ECX the crystal's rate in Hz, 0 when not reported.
-pub const CRYSTAL_LEAF: u32 = 0x15;
-/// AMD's hardware configuration register, whose bit 24 (`TscFreqSel`) says
-/// the TSC runs at the P0 state's rate.
-pub const HARDWARE_CONFIGURATION: u32 = 0xc001_0015;
-pub const TSC_AT_P0: u64 = 1 << 24;
-/// AMD's definition of the P0 state.
-pub const P0_DEFINITION: u32 = 0xc001_0064;
-const P_STATE_ENABLED: u64 = 1 << 63;
+use core::fmt;
+use core::num::{NonZeroU32, NonZeroU64};
+
 /// The largest difference allowed between the reported and the measured rate,
 /// in parts per million: 1 %, the difference at which Linux stops trusting
 /// its first calibration of the TSC.
 pub const MAX_DIFFERENCE_PPM: u64 = 10_000;
-use core::fmt;
-
+/// The hypervisors whose leaf 0x40000010 gives the TSC rate in kHz, by the
+/// signature in EBX, ECX and EDX of leaf 0x40000000: `VMware`'s convention,
+/// which KVM under QEMU (`vmware-cpuid-freq`) follows too.
+const TIMING_LEAF_SIGNATURES: [&[u8; 12]; 2] = [b"VMwareVMware", b"KVMKVMKVM\0\0\0"];
+const TIMING_LEAF: u32 = 0x4000_0010;
+/// AMD's `TscFreqSel`, bit 24 of the hardware configuration register: the TSC
+/// runs at the P0 state's rate.
+const TSC_AT_P0: u64 = 1 << 24;
+const P_STATE_ENABLED: u64 = 1 << 63;
 const HZ_PER_KHZ: u64 = 1_000;
 const HZ_PER_MHZ: u64 = 1_000_000;
 
-/// A TSC rate the hardware reports, and who reports it.
+/// A rate of the TSC, and who reported or measured it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reported {
+pub struct Frequency {
     pub hz: u64,
     pub source: &'static str,
 }
 
-/// The rate the hypervisor's timing leaf gives, when the hypervisor's
-/// highest leaf (`max_leaf`) includes it.
+impl fmt::Display for Frequency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.source, self.hz)
+    }
+}
+
+/// The rate leaf 0x40000010 gives (`eax`, in kHz), when the hypervisor's
+/// `signature` is one that defines it and its highest leaf (`max_leaf`)
+/// includes it.
 #[must_use]
-pub fn from_hypervisor(max_leaf: u32, eax: u32) -> Option<Reported> {
-    (max_leaf >= HYPERVISOR_TIMING_LEAF && eax != 0).then(|| Reported {
+pub fn from_hypervisor(signature: [u32; 3], max_leaf: u32, eax: u32) -> Option<Frequency> {
+    let mut name = [0; 12];
+    for (bytes, word) in name.chunks_exact_mut(4).zip(signature) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    let known = TIMING_LEAF_SIGNATURES.contains(&&name);
+    (known && max_leaf >= TIMING_LEAF && eax != 0).then(|| Frequency {
         hz: u64::from(eax).saturating_mul(HZ_PER_KHZ),
         source: "hypervisor",
     })
 }
 
-/// The rate Intel's crystal leaf gives (`eax`, `ebx`, `ecx`): the crystal's
-/// rate times EBX over EAX. A CPU that gives the ratio but not its crystal
-/// (ECX 0, as Skylake and Kaby Lake do) runs its TSC at the base frequency
-/// that leaf 0x16 gives in MHz (`base_mhz`, 0 without it), as Linux reads it.
+/// The rate Intel's crystal leaf 0x15 gives (`eax`, `ebx`, `ecx`): the
+/// crystal's rate times EBX over EAX. A CPU that gives the ratio but not its
+/// crystal (ECX 0, as Skylake and Kaby Lake do) runs its TSC at the base
+/// frequency that leaf 0x16 gives in MHz (`base_mhz`, 0 without it), as Linux
+/// reads it.
 #[must_use]
-pub fn from_crystal(eax: u32, ebx: u32, ecx: u32, base_mhz: u32) -> Option<Reported> {
-    if eax == 0 || ebx == 0 {
+pub fn from_crystal(eax: u32, ebx: u32, ecx: u32, base_mhz: u32) -> Option<Frequency> {
+    let eax = NonZeroU32::new(eax)?;
+    if ebx == 0 {
         return None;
     }
     let (hz, source) = if ecx == 0 {
         (u64::from(base_mhz).saturating_mul(HZ_PER_MHZ), "cpuid-16")
     } else {
-        let hz = u64::from(ecx)
-            .saturating_mul(u64::from(ebx))
-            .checked_div(u64::from(eax))?;
-        (hz, "cpuid-15")
+        (
+            u64::from(ecx).saturating_mul(u64::from(ebx)) / NonZeroU64::from(eax),
+            "cpuid-15",
+        )
     };
-    (hz != 0).then_some(Reported { hz, source })
+    (hz != 0).then_some(Frequency { hz, source })
 }
 
 /// The rate of the P0 state on AMD families 17h to 1Ah, when `hardware`
@@ -69,7 +81,7 @@ pub fn from_crystal(eax: u32, ebx: u32, ecx: u32, base_mhz: u32) -> Option<Repor
 /// frequency ID (bits 11 to 0) times 5 MHz (AMD's processor programming
 /// references).
 #[must_use]
-pub fn from_amd_p0(family: u32, hardware: u64, p0: u64) -> Option<Reported> {
+pub fn from_amd_p0(family: u32, hardware: u64, p0: u64) -> Option<Frequency> {
     if hardware & TSC_AT_P0 == 0 || p0 & P_STATE_ENABLED == 0 {
         return None;
     }
@@ -80,7 +92,7 @@ pub fn from_amd_p0(family: u32, hardware: u64, p0: u64) -> Option<Reported> {
         0x1a => (p0 & 0xfff).saturating_mul(5),
         _ => return None,
     };
-    (mhz != 0).then(|| Reported {
+    (mhz != 0).then(|| Frequency {
         hz: mhz.saturating_mul(HZ_PER_MHZ),
         source: "amd-p0",
     })
@@ -110,7 +122,7 @@ pub fn difference_ppm(reported: u64, measured: u64) -> Option<u64> {
 /// agrees within [`MAX_DIFFERENCE_PPM`], otherwise the measure, since a
 /// reported rate can be wrong and a measured one only imprecise.
 #[must_use]
-pub fn choose(reported: Option<Reported>, measured: Option<Reported>) -> Option<Reported> {
+pub fn choose(reported: Option<Frequency>, measured: Option<Frequency>) -> Option<Frequency> {
     match (reported, measured) {
         (Some(reported), Some(measured)) => {
             let agrees = difference_ppm(reported.hz, measured.hz)
@@ -121,76 +133,65 @@ pub fn choose(reported: Option<Reported>, measured: Option<Reported>) -> Option<
     }
 }
 
-/// What the kernel learned of the TSC's rate: what the hardware reports, what
-/// the kernel or the loader measured, and the rate it chose; none of them
-/// when the counter does not keep one rate.
+/// What the kernel learned of the rate of a counter that keeps one: what the
+/// hardware reports, what the kernel or the loader measured, and the rate it
+/// chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rate {
-    pub steady: bool,
-    pub reported: Option<Reported>,
-    pub measured: Option<Reported>,
-    pub chosen: Option<Reported>,
+    pub reported: Option<Frequency>,
+    pub measured: Option<Frequency>,
+    pub chosen: Option<Frequency>,
 }
 
 impl Rate {
     #[must_use]
-    pub fn new(reported: Option<Reported>, measured: Option<Reported>) -> Self {
+    pub fn new(reported: Option<Frequency>, measured: Option<Frequency>) -> Self {
         Self {
-            steady: true,
             reported,
             measured,
             chosen: choose(reported, measured),
         }
     }
-
-    /// A counter whose rate changes with the CPU's, so no rate is kept.
-    #[must_use]
-    pub const fn unsteady() -> Self {
-        Self {
-            steady: false,
-            reported: None,
-            measured: None,
-            chosen: None,
-        }
-    }
 }
 
-/// `hz=<chosen> source=<who> reported=<who>:<hz> measured=<by>:<hz>
-/// difference-ppm=<n>`, with `none` for what is missing and `unsteady` as the
-/// source of a counter without one rate.
-impl fmt::Display for Rate {
+/// The TSC's line in the boot log: `hz=<chosen> source=<who>
+/// reported=<who>:<hz> measured=<by>:<hz> difference-ppm=<n>`, with `none`
+/// for what is missing, and `source=unsteady` for a counter without one rate.
+#[derive(Debug)]
+pub struct LogLine(pub Option<Rate>);
+
+impl fmt::Display for LogLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let source = match self.chosen {
-            Some(chosen) => chosen.source,
-            None if self.steady => "none",
-            None => "unsteady",
+        let rate = self.0.unwrap_or(Rate::new(None, None));
+        let source = match (self.0, rate.chosen) {
+            (None, _) => "unsteady",
+            (Some(_), Some(chosen)) => chosen.source,
+            (Some(_), None) => "none",
         };
-        write!(f, "hz=")?;
-        write_hz(f, self.chosen.map(|rate| rate.hz))?;
-        write!(f, " source={source} reported=")?;
-        write_rate(f, self.reported)?;
-        write!(f, " measured=")?;
-        write_rate(f, self.measured)?;
-        write!(f, " difference-ppm=")?;
-        let difference = self
+        let difference = rate
             .reported
-            .zip(self.measured)
+            .zip(rate.measured)
             .and_then(|(reported, measured)| difference_ppm(reported.hz, measured.hz));
-        write_hz(f, difference)
+        write!(
+            f,
+            "hz={} source={source} reported={} measured={} difference-ppm={}",
+            OrNone(rate.chosen.map(|chosen| chosen.hz)),
+            OrNone(rate.reported),
+            OrNone(rate.measured),
+            OrNone(difference),
+        )
     }
 }
 
-fn write_rate(f: &mut fmt::Formatter<'_>, rate: Option<Reported>) -> fmt::Result {
-    match rate {
-        Some(rate) => write!(f, "{}:{}", rate.source, rate.hz),
-        None => write!(f, "none"),
-    }
-}
+/// A value, or `none` without one.
+struct OrNone<T>(Option<T>);
 
-fn write_hz(f: &mut fmt::Formatter<'_>, value: Option<u64>) -> fmt::Result {
-    match value {
-        Some(value) => write!(f, "{value}"),
-        None => write!(f, "none"),
+impl<T: fmt::Display> fmt::Display for OrNone<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(value) => value.fmt(f),
+            None => f.write_str("none"),
+        }
     }
 }
 
@@ -200,11 +201,22 @@ mod tests {
     use alloc::string::ToString;
 
     #[test]
-    fn the_hypervisor_reports_in_khz_when_its_leaf_exists() {
-        let rate = from_hypervisor(HYPERVISOR_TIMING_LEAF, 2_400_000).unwrap();
+    fn only_a_hypervisor_that_defines_the_timing_leaf_reports_through_it() {
+        let words = |name: &[u8; 12]| {
+            let word = |i: usize| u32::from_le_bytes(name[i..i + 4].try_into().unwrap());
+            [word(0), word(4), word(8)]
+        };
+        let kvm = words(b"KVMKVMKVM\0\0\0");
+        let rate = from_hypervisor(kvm, TIMING_LEAF, 2_400_000).unwrap();
         assert_eq!(rate.hz, 2_400_000_000);
-        assert_eq!(from_hypervisor(HYPERVISOR_TIMING_LEAF - 1, 2_400_000), None);
-        assert_eq!(from_hypervisor(HYPERVISOR_TIMING_LEAF, 0), None);
+        assert!(from_hypervisor(words(b"VMwareVMware"), TIMING_LEAF, 2_400_000).is_some());
+        assert_eq!(
+            from_hypervisor(words(b"Microsoft Hv"), 0x4000_00ff, 2_400_000),
+            None
+        );
+        assert_eq!(from_hypervisor(kvm, TIMING_LEAF - 1, 2_400_000), None);
+        assert_eq!(from_hypervisor(kvm, TIMING_LEAF, 0), None);
+        assert!(from_hypervisor(kvm, TIMING_LEAF, u32::MAX).is_some());
     }
 
     #[test]
@@ -244,25 +256,25 @@ mod tests {
 
     #[test]
     fn the_log_line_names_every_rate_and_their_difference() {
-        let reported = Some(Reported {
+        let reported = Some(Frequency {
             hz: 2_002_000_000,
             source: "cpuid-15",
         });
-        let measured = Some(Reported {
+        let measured = Some(Frequency {
             hz: 2_000_000_000,
             source: "acpi-pm",
         });
         assert_eq!(
-            Rate::new(reported, measured).to_string(),
+            LogLine(Some(Rate::new(reported, measured))).to_string(),
             "hz=2002000000 source=cpuid-15 reported=cpuid-15:2002000000 \
              measured=acpi-pm:2000000000 difference-ppm=1000"
         );
         assert_eq!(
-            Rate::new(None, None).to_string(),
+            LogLine(Some(Rate::new(None, None))).to_string(),
             "hz=none source=none reported=none measured=none difference-ppm=none"
         );
         assert_eq!(
-            Rate::unsteady().to_string(),
+            LogLine(None).to_string(),
             "hz=none source=unsteady reported=none measured=none difference-ppm=none"
         );
     }
@@ -296,12 +308,12 @@ mod tests {
     #[test]
     fn a_report_is_kept_only_when_the_measure_agrees() {
         let reported = |hz| {
-            Some(Reported {
+            Some(Frequency {
                 hz,
                 source: "cpuid-15",
             })
         };
-        let measured = Some(Reported {
+        let measured = Some(Frequency {
             hz: 2_000_000_000,
             source: "acpi-pm",
         });

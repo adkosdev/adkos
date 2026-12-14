@@ -12,7 +12,7 @@ use adkos_acpi::PmTimer;
 use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
 use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
-use adkos_kernel::tsc::{Rate, Reported, measured_hz};
+use adkos_kernel::tsc::{Frequency, Rate, measured_hz};
 
 use super::gdt::MAX_CPUS;
 use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
@@ -62,7 +62,16 @@ pub struct Timer {
     pub apic: &'static str,
     pub clock: &'static str,
     pub input_hz: u32,
-    pub tsc: Rate,
+    /// The TSC's rate, or `None` when it does not keep one.
+    pub counter: Option<Rate>,
+}
+
+/// What a hundredth of a second of the PM timer counted: the local APIC timer's input, and
+/// the TSC's rate, unless the counter did not move.
+#[derive(Debug, Clone, Copy)]
+struct PmCalibration {
+    per_calibration: u32,
+    counter_hz: Option<u64>,
 }
 
 pub fn ticks() -> u64 {
@@ -130,10 +139,13 @@ pub fn start_timer(
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
     prepare();
-    let with_pm_timer = pm_timer.and_then(calibrate_with_pm_timer);
-    let tsc = tsc_rate(with_pm_timer.map(|(_, counter_hz)| counter_hz), counter_hz);
-    let (clock, per_calibration) = match (with_pm_timer, tsc.chosen) {
-        (Some((per_calibration, _)), _) => ("acpi-pm", per_calibration),
+    let by_pm_timer = pm_timer.and_then(calibrate_with_pm_timer);
+    let counter = tsc_rate(
+        by_pm_timer.and_then(|calibration| calibration.counter_hz),
+        counter_hz,
+    );
+    let (clock, per_calibration) = match (by_pm_timer, counter.and_then(|rate| rate.chosen)) {
+        (Some(calibration), _) => ("acpi-pm", calibration.per_calibration),
         (None, Some(chosen)) => (
             "tsc",
             calibrate_with_counter(chosen.hz).ok_or("calibration failed")?,
@@ -151,26 +163,26 @@ pub fn start_timer(
         apic,
         clock,
         input_hz: per_calibration.saturating_mul(CALIBRATION_HZ),
-        tsc,
+        counter,
     })
 }
 
 /// The TSC's rate: what the hardware reports, checked against what the PM timer measured
 /// (`by_pm_timer`) or, without it, what the loader measured across UEFI `Stall`
 /// (`by_loader`), so that a wrong report gives way to the measure.
-fn tsc_rate(by_pm_timer: Option<u64>, by_loader: Option<u64>) -> Rate {
+fn tsc_rate(by_pm_timer: Option<u64>, by_loader: Option<u64>) -> Option<Rate> {
     if !tsc::steady() {
-        return Rate::unsteady();
+        return None;
     }
-    let by_pm_timer = by_pm_timer.map(|hz| Reported {
+    let by_pm_timer = by_pm_timer.map(|hz| Frequency {
         hz,
         source: "acpi-pm",
     });
-    let by_loader = by_loader.map(|hz| Reported {
+    let by_loader = by_loader.map(|hz| Frequency {
         hz,
         source: "uefi-stall",
     });
-    Rate::new(tsc::reported(), by_pm_timer.or(by_loader))
+    Some(Rate::new(tsc::reported(), by_pm_timer.or(by_loader)))
 }
 
 pub fn start_local_timer() {
@@ -296,20 +308,31 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
 
 /// Counts the timer's input over a hundredth of a second of the PM timer, and the TSC's rate
 /// over the same time.
-fn calibrate_with_pm_timer(timer: PmTimer) -> Option<(u32, u64)> {
+fn calibrate_with_pm_timer(timer: PmTimer) -> Option<PmCalibration> {
     // SAFETY: the port comes from the ACPI FADT and only the PM timer is read from it.
     let port = unsafe { Port::new(timer.port) };
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
     (0..PM_STUCK_READS).find(|_| port.read_wide() != start)?;
-    let start = port.read_wide();
-    let counter_start = super::timestamp();
+    let (start, counter_start) = read_with_counter(port);
     let target = PM_FREQUENCY / CALIBRATION_HZ;
     let per_calibration = measure(|| port.read_wide().wrapping_sub(start) & mask >= target)?;
-    let ticks = port.read_wide().wrapping_sub(start) & mask;
-    let cycles = super::timestamp().wrapping_sub(counter_start);
-    let counter_hz = measured_hz(cycles, u64::from(ticks), u64::from(PM_FREQUENCY))?;
-    Some((per_calibration, counter_hz))
+    let (end, counter_end) = read_with_counter(port);
+    let ticks = end.wrapping_sub(start) & mask;
+    let cycles = counter_end.wrapping_sub(counter_start);
+    Some(PmCalibration {
+        per_calibration,
+        counter_hz: measured_hz(cycles, u64::from(ticks), u64::from(PM_FREQUENCY)),
+    })
+}
+
+/// The PM timer, and the TSC halfway through reading it, since a read of the port can take
+/// microseconds under a hypervisor.
+fn read_with_counter(port: Port) -> (u32, u64) {
+    let before = super::timestamp();
+    let ticks = port.read_wide();
+    let after = super::timestamp();
+    (ticks, before.wrapping_add(after.wrapping_sub(before) / 2))
 }
 
 /// Counts the timer's input against the time stamp counter running at `counter_hz`.
