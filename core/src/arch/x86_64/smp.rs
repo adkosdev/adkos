@@ -1,3 +1,7 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+//!
+//! Size: at most 287 code lines
+
 use core::arch::global_asm;
 use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};

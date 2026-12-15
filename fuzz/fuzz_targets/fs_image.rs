@@ -1,3 +1,5 @@
+//! Coverage: at least 1310 code edges
+//!
 //! An adkfs volume as a hostile disk or a power cut may leave it. Random
 //! bytes never get past the superblock's checks, and libFuzzer's inputs are
 //! too short to hold a volume, so the target starts from real volumes, one

@@ -9,6 +9,7 @@ xtask = "run --quiet --package xtask --"
 rustflags = [
     "-C", "relocation-model=pie",
     "-C", "code-model=kernel",
+    "-C", "jump-tables=no",
     "--cfg", 'chacha20_backend="soft"',
 ]
 

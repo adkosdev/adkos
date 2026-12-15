@@ -1,3 +1,5 @@
+//! Coverage: at least 127 code edges
+//!
 //! Any bytes as a run of pushes, pops, stalled producers and hostile writes
 //! on one ring. Until the first hostile write the ring must behave exactly
 //! like a queue, and a stalled producer must never hide a published message;
