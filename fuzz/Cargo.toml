@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gpt_table"
+path = "fuzz_targets/gpt_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "net_frames"
 path = "fuzz_targets/net_frames.rs"
 test = false
@@ -150,13 +157,6 @@ bench = false
 [[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "gpt_table"
-path = "fuzz_targets/gpt_table.rs"
 test = false
 doc = false
 bench = false
