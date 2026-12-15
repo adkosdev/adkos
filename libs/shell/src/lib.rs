@@ -606,20 +606,17 @@ pub fn show<'a>(
     Ok(records::write(lines, view, out)?)
 }
 
-/// Writes `text` with every control character but the line break
-/// escaped, so a file's text can neither move the cursor nor drive the
-/// terminal.
+/// Writes `text` line by line, each line ended, with every other control
+/// character escaped, so a file's text can neither move the cursor nor
+/// drive the terminal. An empty text writes nothing.
 ///
 /// # Errors
 ///
 /// Fails when `out` does.
 pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
-    for line in text.split_inclusive('\n') {
-        let (body, end) = line
-            .strip_suffix('\n')
-            .map_or((line, ""), |body| (body, "\n"));
-        records::write_escaped(body, out)?;
-        out.write_str(end)?;
+    for line in text.lines() {
+        records::write_escaped(line, out)?;
+        writeln!(out)?;
     }
     Ok(())
 }

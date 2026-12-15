@@ -56,7 +56,8 @@ impl Place {
     ///
     /// # Errors
     ///
-    /// Fails when the result is longer than [`MAX_PATH`].
+    /// Fails when the result, or the path on the way to it before a `..`,
+    /// is longer than [`MAX_PATH`].
     pub fn join<'p>(&self, path: &'p str) -> Result<Self, Refused<'p>> {
         let mut place = if path.starts_with('/') {
             Self::root()
@@ -122,8 +123,8 @@ pub struct Request<'a> {
     pub action: Action<'a>,
     /// The file or directory acted on.
     pub at: Place,
-    /// Where `mv` moves it; `None` for every other action.
-    pub to: Option<Place>,
+    /// Where `mv` moves it, and the same place for every other action.
+    pub to: Place,
     /// The filters `ls` runs on the entries; none for every other action.
     pub filters: Few<Filter<'a>, MAX_FILTERS>,
 }
@@ -290,8 +291,8 @@ fn checked<'a>(
         return Err(Refused::Root);
     }
     let to = match action {
-        Action::Move => Some(resolve(here, line.word.ok_or(Refused::NoTarget)?)?),
-        _ => None,
+        Action::Move => resolve(here, line.word.ok_or(Refused::NoTarget)?)?,
+        _ => at,
     };
     Ok(Request {
         action,
@@ -384,12 +385,12 @@ pub fn old_form(line: &str) -> Option<NewForm<'_>> {
             let after_verb = line.trim_start().split_once(char::is_whitespace)?.1;
             let text = after_verb
                 .trim_start()
-                .split_once(char::is_whitespace)
+                .split_once(' ')
                 .map_or("", |(_, text)| text);
             return Some(NewForm {
                 verb,
                 path,
-                rest: Rest::Text(text.trim()),
+                rest: Rest::Text(text),
             });
         }
         _ => return None,

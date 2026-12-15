@@ -485,8 +485,9 @@ fn a_files_text_keeps_its_lines_but_not_its_control_characters() {
         super::write_text(text, &mut out).unwrap();
         out
     };
-    assert_eq!(written("hola\nadkos"), "hola\nadkos");
-    assert_eq!(written("a\r\nb\n"), "a\\u{d}\nb\n");
-    assert_eq!(written("\u{1b}[2J\u{7}"), "\\u{1b}[2J\\u{7}");
+    assert_eq!(written("hola\nadkos"), "hola\nadkos\n");
+    assert_eq!(written("hola adkos"), "hola adkos\n");
+    assert_eq!(written("a\rb\n\n"), "a\\u{d}b\n\n");
+    assert_eq!(written("\u{1b}[2J\u{7}"), "\\u{1b}[2J\\u{7}\n");
     assert_eq!(written(""), "");
 }

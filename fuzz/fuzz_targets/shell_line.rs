@@ -42,9 +42,7 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Some(Ok(request)) = files::request(&line, &here) {
         assert_whole(request.at.as_str(), text);
-        if let Some(to) = request.to {
-            assert_whole(to.as_str(), text);
-        }
+        assert_whole(request.to.as_str(), text);
     }
     let written = line.to_string();
     assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");

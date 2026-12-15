@@ -76,7 +76,7 @@ fn a_path_longer_than_the_service_takes_is_refused() {
 /// What `line` does, from `/srv`, and the place it acts on.
 fn done(line: &str) -> (Action<'_>, String) {
     let request = ran(line, "/srv");
-    assert!(request.to.is_none(), "{line}");
+    assert_eq!(request.to, request.at, "{line}");
     (request.action, request.at.to_string())
 }
 
@@ -110,7 +110,7 @@ fn each_verb_on_a_file_names_whole_paths() {
     let moved = ran("mv a.txt ../b.txt", "/srv");
     assert_eq!(moved.action, Action::Move);
     assert_eq!(moved.at, place("/srv/a.txt"));
-    assert_eq!(moved.to, Some(place("/b.txt")));
+    assert_eq!(moved.to, place("/b.txt"));
 }
 
 #[test]
@@ -214,9 +214,10 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
             "set /notes/a.txt text=\"hola adkos\"",
         ),
         (
-            "  set   /file/a.txt   two  spaces ",
+            "  set   /file/a.txt two  spaces",
             "set /a.txt text=\"two  spaces\"",
         ),
+        ("set /file/a.txt  lead", "set /a.txt text=\" lead\""),
         ("set /file/a.txt", "set /a.txt text=\"\""),
     ] {
         let written = old_form(line).map(|new| new.to_string());

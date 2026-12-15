@@ -47,6 +47,9 @@ const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
+/// The most entries of one directory the shell reads, for `ls` and `cd`.
+const MAX_LISTED: u32 = 4096;
+const _: () = assert!(files::MAX_PATH == file::MAX_PATH);
 const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 /// A buffer for a line typed at a secret prompt, wiped when dropped.
@@ -301,10 +304,13 @@ fn listing(path: &str) -> Result<String, file::Fault> {
     Ok(records)
 }
 
-/// Calls `each` with every entry of `path`, page after page.
+/// Calls `each` with every entry of `path`, page after page, up to
+/// [`MAX_LISTED`] of them. A page that says more follow but holds no
+/// entry is a bad answer, so a listing always ends.
 fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), file::Fault> {
     let mut start: u32 = 0;
     loop {
+        let before = start;
         let more = file::list(FILES, path, start, |entry| {
             each(entry);
             start = start.saturating_add(1);
@@ -312,18 +318,22 @@ fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), 
         if !more {
             return Ok(());
         }
+        if start == before {
+            return Err(file::Fault::Channel(Error::BadCall));
+        }
+        if start > MAX_LISTED {
+            return Err(file::Fault::Channel(Error::NoMemory));
+        }
     }
 }
 
 /// Whether `at` is a directory: the root, or an entry of its parent of
 /// that kind.
 fn is_directory(at: &Place) -> Result<bool, file::Fault> {
-    let Some((parent, name)) = at.as_str().rsplit_once('/') else {
-        return Ok(false);
-    };
     if at.is_root() {
         return Ok(true);
     }
+    let (parent, name) = at.as_str().rsplit_once('/').unwrap_or_default();
     let parent = if parent.is_empty() { "/" } else { parent };
     let mut found = false;
     each_entry(parent, |entry| {
@@ -370,10 +380,7 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
             })
         }
         Action::Write { text } => file::set(FILES, path, text.as_bytes()),
-        Action::Move => {
-            let to = asked.to.unwrap_or(asked.at);
-            file::rename(FILES, path, to.as_str())
-        }
+        Action::Move => file::rename(FILES, path, asked.to.as_str()),
         Action::Remove => file::remove(FILES, path),
     };
     match done {
