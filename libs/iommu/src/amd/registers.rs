@@ -3,6 +3,12 @@
 //! "MMIO Registers"), decoded over their whole range: reserved bits and
 //! sizes this driver did not program never move a ring pointer off an
 //! entry or outside the driver's ring.
+//!
+//! Attack:
+//! `libs/iommu/src/amd/registers.rs::every_pointer_lands_on_an_entry_inside_the_ring`,
+//! `libs/iommu/src/amd/registers.rs::every_ring_length_is_read_from_its_own_bits`
+//!
+//! Size: at most 18 code lines
 
 /// The size of a command or event; the unit's ring pointers are multiples of it.
 pub(super) const ENTRY: u64 = 16;

@@ -4,6 +4,8 @@
 //! An item of the unlocked class opens only while its account is unlocked;
 //! one of the after-first-unlock class, once the account was unlocked
 //! since boot.
+//!
+//! Attack: `fuzz vault_items`, `mutants libs/vault/src/items.rs`
 
 use alloc::format;
 use alloc::string::String;

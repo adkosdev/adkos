@@ -1,3 +1,7 @@
+//! Attack: pending COB-6, mutants over the crate, every survivor killed
+//!
+//! Size: at most 388 code lines
+
 use alloc::vec::Vec;
 
 use format::{FRAME, InterruptEntry, PageEntry, command, device};

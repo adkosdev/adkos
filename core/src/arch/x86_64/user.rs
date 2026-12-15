@@ -1,3 +1,8 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 590 code lines
+
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;

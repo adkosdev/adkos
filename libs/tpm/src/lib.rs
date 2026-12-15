@@ -1,9 +1,13 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! TPM 2.0 commands and responses for sealing the machine secret to the
 //! measured boot. The secret is released through a policy session salted with
 //! an ECDH share against the storage primary key, so it crosses the bus
 //! encrypted, and the primary is checked against the name pinned when sealing.
 //! A sealed blob records its [`Profile`], the hash and AES key size chosen
 //! when sealing, and is always released with it.
+//!
+//! Attack: `fuzz tpm_responses`,
+//! `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -1754,6 +1758,13 @@ pub fn read_release_plainly() -> Vec<u8> {
 /// The key list version and the floor in an answer to
 /// [`read_release_plainly`].
 pub fn plain_release(response: &[u8]) -> Result<(u64, u64), u32> {
+    let values = plain_nv(response)?.try_into().map_err(|_| MALFORMED)?;
+    split_release(values)
+}
+
+/// The data of an answer to a `TPM2_NV_Read` authorized by a password,
+/// whose parameters hold nothing else.
+fn plain_nv(response: &[u8]) -> Result<&[u8], u32> {
     let mut reader = body(response)?;
     let size = reader.u32().ok_or(MALFORMED)?;
     let parameters = usize::try_from(size)
@@ -1761,12 +1772,10 @@ pub fn plain_release(response: &[u8]) -> Result<(u64, u64), u32> {
         .and_then(|size| reader.take(size))
         .ok_or(MALFORMED)?;
     let mut fields = Reader(parameters);
-    let values = fields
+    fields
         .sized()
-        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .filter(|_| fields.0.is_empty())
-        .ok_or(MALFORMED)?;
-    split_release(values)
+        .ok_or(MALFORMED)
 }
 
 fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
@@ -1776,6 +1785,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
     Ok((u64::from_be_bytes(*version), u64::from_be_bytes(*floor)))
 }
 
+pub mod certificate;
 pub mod endorsement;
 pub mod probe;
 #[cfg(kani)]

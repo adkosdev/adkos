@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "adkos-abi"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-acpi"
@@ -29,8 +32,15 @@ name = "adkos-bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-bytes"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-console"
 version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "adkos-core"
@@ -56,6 +66,7 @@ dependencies = [
  "libcrux-secrets",
  "libcrux-sha2",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -73,6 +84,9 @@ dependencies = [
 [[package]]
 name = "adkos-gpt"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-heap"
@@ -103,6 +117,7 @@ dependencies = [
  "adkos-sign",
  "adkos-wire",
  "chacha20",
+ "zeroize",
 ]
 
 [[package]]
@@ -115,6 +130,9 @@ dependencies = [
 [[package]]
 name = "adkos-net"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-protocols"
@@ -195,6 +213,7 @@ dependencies = [
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
+ "zeroize",
 ]
 
 [[package]]
@@ -203,6 +222,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-crypto",
  "proptest",
+ "zeroize",
 ]
 
 [[package]]
@@ -240,7 +260,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1161,6 +1181,12 @@ dependencies = [
  "semver",
  "serde_json",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zmij"

@@ -10,6 +10,8 @@
 //! which words of a system object name children and which one a field is
 //! left to the object's description. [`Line`]'s `Display` writes the line
 //! back in its one canonical form, which parses to the same [`Line`].
+//!
+//! Attack: `fuzz shell_line`
 
 use core::fmt::{self, Display, Formatter};
 use core::iter::Peekable;
@@ -135,6 +137,14 @@ const KINDS: [(&str, &str, Kind); 10] = [
     ("log", "log", Kind::Log),
     ("sys", "system", Kind::Sys),
 ];
+
+impl Kind {
+    /// The kind's short word, as `help` and the canonical form write it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        kind_word(self)
+    }
+}
 
 /// The shell's own commands, which keep fixed forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

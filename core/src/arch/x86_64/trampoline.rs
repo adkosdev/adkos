@@ -4,6 +4,10 @@
 //! thread; `return_to_user!` moves it back before `iretq`. Only these
 //! pages, the stubs, the descriptor tables and the mitigation flags that
 //! `exit_barrier!` reads need to stay mapped while user code runs.
+//!
+//! Attack: none, drives the processor or firmware state it set up itself
+//!
+//! Size: at most 138 code lines
 
 use core::mem::offset_of;
 

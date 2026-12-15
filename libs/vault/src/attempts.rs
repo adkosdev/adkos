@@ -1,6 +1,8 @@
 //! The wait between wrong password attempts. The count of failures lives on
 //! disk with each account; the time of the last one is kept here, for the
 //! last [`KEPT`] names that failed.
+//!
+//! Attack: pending AUD-2, account logic moved to a library with host tests
 
 use alloc::string::String;
 use alloc::vec::Vec;

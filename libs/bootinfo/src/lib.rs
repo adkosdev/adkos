@@ -1,3 +1,6 @@
+//! Attack: `libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 

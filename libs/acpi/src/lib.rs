@@ -1,3 +1,7 @@
+//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -476,6 +480,100 @@ pub struct Ecam {
     pub segment: u16,
     pub first_bus: u8,
     pub last_bus: u8,
+}
+
+impl Ecam {
+    /// The physical address of the configuration dword at `offset` of function `source` (bus,
+    /// device and function, as in a requester id) in this region (PCI Express Base Specification,
+    /// "Enhanced Configuration Access Mechanism"), or `None` when the region does not cover the
+    /// function's bus or `offset` is not an aligned dword of its 4 KiB space.
+    #[must_use]
+    pub fn config_address(&self, source: u16, offset: u16) -> Option<u64> {
+        let [_, bus] = source.to_le_bytes();
+        ((self.first_bus..=self.last_bus).contains(&bus)
+            && offset < 0x1000
+            && offset.is_multiple_of(4))
+        .then(|| {
+            self.base
+                .checked_add(u64::from(source) << 12)?
+                .checked_add(u64::from(offset))
+        })
+        .flatten()
+    }
+}
+
+/// The most ECAM regions of segment 0 kept: firmware that splits the segment's 256 buses lists a
+/// few.
+pub const MAX_SEGMENT_ZERO_REGIONS: usize = 8;
+
+const BUS_SIZE: u64 = 1 << 20;
+
+/// The ECAM regions of PCI segment 0, which the MCFG table may split by bus range.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SegmentZero {
+    regions: [Option<Ecam>; MAX_SEGMENT_ZERO_REGIONS],
+}
+
+impl SegmentZero {
+    /// No region.
+    pub const EMPTY: Self = Self {
+        regions: [None; MAX_SEGMENT_ZERO_REGIONS],
+    };
+
+    /// Keeps `region` if it is of segment 0, its buses are in order, its base is aligned to a bus,
+    /// it ends at or below `limit` counted from bus 0, it shares no bus with a region already kept,
+    /// and there is room; returns whether it was kept.
+    pub fn add(&mut self, region: Ecam, limit: u64) -> bool {
+        let end = region.base.checked_add(span(&region));
+        let usable = region.segment == 0
+            && region.first_bus <= region.last_bus
+            && region.base.is_multiple_of(BUS_SIZE)
+            && end.is_some_and(|end| end <= limit)
+            && !self
+                .kept()
+                .any(|kept| kept.first_bus <= region.last_bus && region.first_bus <= kept.last_bus);
+        let free = self.regions.iter_mut().find(|slot| slot.is_none());
+        match free {
+            Some(slot) if usable => {
+                *slot = Some(region);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether no region was kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kept().next().is_none()
+    }
+
+    /// The address of the configuration dword at `offset` of function `source`, through the
+    /// region that covers its bus, as [`Ecam::config_address`] gives it.
+    #[must_use]
+    pub fn config_address(&self, source: u16, offset: u16) -> Option<u64> {
+        self.kept()
+            .find_map(|region| region.config_address(source, offset))
+    }
+
+    /// Each region's base and length counted from bus 0, which no driver may claim.
+    pub fn ranges(self) -> impl Iterator<Item = (u64, u64)> {
+        self.regions
+            .into_iter()
+            .flatten()
+            .map(|region| (region.base, span(&region)))
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Ecam> {
+        self.regions.iter().flatten()
+    }
+}
+
+/// The length of `region` counted from bus 0, at most 256 MiB.
+fn span(region: &Ecam) -> u64 {
+    u64::from(region.last_bus)
+        .saturating_add(1)
+        .saturating_mul(BUS_SIZE)
 }
 
 /// Calls `region` with each ECAM region the MCFG table lists, and returns whether the table

@@ -1,3 +1,9 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 593 code lines
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]
@@ -248,7 +254,7 @@ impl Platform for Machine {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
-        ranges.extend(pci::region());
+        ranges.extend(pci::regions());
         ranges
     }
 
@@ -337,6 +343,22 @@ impl PhysicalMemory for Firmware<'_> {
     }
 }
 
+/// Reaches PCI configuration through the MCFG table's ECAM region, before anything walks the
+/// bus, so that the first walk already sees every function of segment 0.
+fn start_pci(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    let mut ecam = false;
+    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region));
+    let _ = writeln!(
+        machine,
+        "adkos: pci config={}",
+        if ecam { "ecam" } else { "none" }
+    );
+}
+
 fn discover(
     machine: &mut Machine,
     memory: &[MemoryRegion],
@@ -355,13 +377,6 @@ fn discover(
         );
         halt()
     }
-    let mut ecam = false;
-    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region));
-    let _ = writeln!(
-        machine,
-        "adkos: pci config={}",
-        if ecam { "ecam" } else { "ports" }
-    );
     let mut processors = Vec::new();
     let topology =
         adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {
@@ -556,9 +571,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         physical_offset: info.physical_offset,
     };
     let framebuffer = info.display.is_usable();
+    let memory = slice::<MemoryRegion>(info.memory_map);
+    start_pci(&mut machine, memory, info.acpi_rsdp);
     let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
     let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
-    let memory = slice::<MemoryRegion>(info.memory_map);
     let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or_else(|_| {
         let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
         ""
