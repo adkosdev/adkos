@@ -594,7 +594,7 @@ restart sys
 ## Status
 
 The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
+slash before the system kinds (`/net`, `/user`),
 `/file` before file paths and `do <path> <action>` for actions. It moves to
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
@@ -609,9 +609,15 @@ back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
 value with a unit as what it measures. The commands below move onto it kind
 by kind.
 
-The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
-`/sys` and `/dev`, answered by the kernel through a namespace handle, and
-`ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
+`ls`, `get` and `help` on `proc`, `sys` and `dev` already follow the
+grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
+width`, `help dev`. The kernel answers them through a namespace handle,
+and every filter runs on its records. These kinds take no fields, options,
+`with` or `> file` yet, and a pipeline does not end in a verb. The first
+spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
+with the line to type instead, until it is removed.
+
+The first shell runs `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
 service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
 allowed test program from the boot archive (`hello`, `fault`, and in the
 scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mode, through a launcher
