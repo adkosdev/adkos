@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_712;
+const KERNEL_LINES: usize = 12_714;
 const UNSAFE_SITES: usize = 312;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
@@ -108,7 +108,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites(source: &str) -> usize {
+pub(crate) fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)

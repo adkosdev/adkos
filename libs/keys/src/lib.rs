@@ -1,5 +1,6 @@
 //! Attack: `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 

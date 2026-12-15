@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! Makes system calls in a tight loop for half a second while the timer
 //! preempts it and moves it between CPUs, and checks after every round that
 //! the results are right and that a value it carries across the calls, kept
