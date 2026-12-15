@@ -3,6 +3,11 @@
 //! offset inside the span [`register_bytes`] reports, provided both come
 //! from the same register reads.
 //!
+//! Attack:
+//! `libs/iommu/src/registers.rs::every_iotlb_offset_lies_in_the_span`,
+//! `libs/iommu/src/registers.rs::every_fault_record_lies_in_the_span`,
+//! `libs/iommu/src/registers.rs::domain_bits_cover_every_field_value`
+//!
 //! Size: at most 38 code lines
 
 use super::PAGE;
