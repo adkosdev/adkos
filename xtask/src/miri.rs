@@ -4,12 +4,13 @@
 //! for parallel runners. The parts are cut by the time each test took
 //! (`xtask/miri-times.txt`), so that every runner ends at about the same
 //! time; a test the file does not list counts as `DEFAULT_SECONDS`.
+//! `--since <rev>` keeps only the packages the changes since `rev` reach.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run};
+use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -61,34 +62,64 @@ pub struct Shard {
 }
 
 impl Shard {
-    pub fn parse(args: &[String]) -> Result<Option<Self>> {
-        let [flag, value] = args else {
-            return match args {
-                [] => Ok(None),
-                _ => Err(format!("miri takes only --shard <n>/<count>\n\n{USAGE}").into()),
-            };
-        };
+    fn parse(value: &str) -> Result<Self> {
         let parsed = value
             .split_once('/')
             .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
         match parsed {
-            Some((index, count)) if flag == "--shard" && index < count => {
-                Ok(Some(Self { index, count }))
-            }
-            _ => {
-                Err(format!("bad shard {flag} {value}: want --shard <n>/<count>, n < count").into())
+            Some((index, count)) if index < count => Ok(Self { index, count }),
+            _ => Err(format!("bad shard {value}: want --shard <n>/<count>, n < count").into()),
+        }
+    }
+}
+
+/// The options of `cargo xtask miri`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    shard: Option<Shard>,
+    since: Option<String>,
+}
+
+impl Options {
+    pub fn parse(args: &[String]) -> Result<Self> {
+        let mut options = Self::default();
+        for pair in args.chunks(2) {
+            match pair {
+                [flag, value] if flag == "--shard" && options.shard.is_none() => {
+                    options.shard = Some(Shard::parse(value)?);
+                }
+                [flag, value] if flag == "--since" && options.since.is_none() => {
+                    options.since = Some(value.clone());
+                }
+                _ => {
+                    return Err(format!(
+                        "miri takes only --shard <n>/<count> and --since <rev>\n\n{USAGE}"
+                    )
+                    .into());
+                }
             }
         }
+        Ok(options)
     }
 }
 
 /// Runs the Miri tests, or this shard's part of them. cargo-nextest runs no
 /// doc tests, so the first shard runs those with Cargo.
-pub fn miri(shard: Option<Shard>) -> Result {
+pub fn miri(options: &Options) -> Result {
+    let selected = match &options.since {
+        Some(since) => touched::packages(since, &PACKAGES)?,
+        None => PACKAGES.to_vec(),
+    };
+    if selected.is_empty() {
+        println!("miri: no change reaches a package with Miri tests");
+        return Ok(());
+    }
+    println!("miri: {}", selected.join(" "));
+    let shard = options.shard;
     let toolchain = nightly_toolchain();
-    let packages: Vec<&str> = PACKAGES
+    let packages: Vec<&str> = selected
         .iter()
-        .flat_map(|package| ["--package", package])
+        .flat_map(|package| ["--package", *package])
         .collect();
     let mut tests = nightly_cargo(&toolchain);
     tests
@@ -98,6 +129,13 @@ pub fn miri(shard: Option<Shard>) -> Result {
         let times = read_times(&read(&build::workspace().join(TIMES))?)?;
         let parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
         let part = &parts[shard.index];
+        if part.is_empty() && options.since.is_some() {
+            println!(
+                "miri: shard {} of {} holds no test",
+                shard.index, shard.count
+            );
+            return Ok(());
+        }
         if part.is_empty() {
             return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
         }
@@ -320,11 +358,21 @@ mod tests {
     }
 
     #[test]
-    fn shards_parse() -> Result {
-        assert_eq!(Shard::parse(&[])?, None);
+    fn options_parse() -> Result {
+        assert_eq!(Options::parse(&[])?, Options::default());
         assert_eq!(
-            Shard::parse(&options("--shard 5/6"))?,
-            Some(Shard { index: 5, count: 6 })
+            Options::parse(&options("--shard 5/6"))?,
+            Options {
+                shard: Some(Shard { index: 5, count: 6 }),
+                since: None
+            }
+        );
+        assert_eq!(
+            Options::parse(&options("--since HEAD^1 --shard 0/2"))?,
+            Options {
+                shard: Some(Shard { index: 0, count: 2 }),
+                since: Some("HEAD^1".into())
+            }
         );
         for bad in [
             "--shard",
@@ -334,9 +382,12 @@ mod tests {
             "--shard -1/6",
             "--part 0/2",
             "--shard 0/2 x",
+            "--shard 0/2 --shard 1/2",
+            "--since",
+            "--since a --since b",
             "--release",
         ] {
-            assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
+            assert!(Options::parse(&options(bad)).is_err(), "{bad}");
         }
         Ok(())
     }
