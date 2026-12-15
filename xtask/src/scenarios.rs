@@ -596,6 +596,15 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.reject("panic")
 }
 
+/// Boots the system in test mode with its echo on port 7, and returns once
+/// the echo listens.
+pub fn boots_with_echo(esp: &Path) -> Result<Session> {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    Ok(session)
+}
+
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
 fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     let mut dmar = vec![47, 0];

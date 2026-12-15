@@ -8,6 +8,7 @@
 
 mod age;
 mod attack_map;
+mod bench;
 mod build;
 mod build_time;
 mod chaos;
@@ -192,6 +193,7 @@ fn execute(args: &[String]) -> Result {
         Some("scenarios") => boot_scenarios(profile, options),
         Some("kasan") => boot_scenarios(Profile::Kasan, options),
         Some("chaos") => chaos::run(profile, options),
+        Some("bench") => bench::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
