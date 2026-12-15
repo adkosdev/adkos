@@ -391,7 +391,9 @@ fn writes_through_a_handle_with_the_write_right() {
 fn outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited() {
     let (mut system, mut user) = system();
     assert!(system.create(B, QUOTA));
+    assert!(system.testing());
     system.set_testing(false);
+    assert!(!system.testing());
     let marked = 0x4141_4141;
     let refused = |system: &mut System, user: &mut User, id| {
         let answer = call(system, user, id, call::DUPLICATE, [marked, 1, FOREVER, 0]);
