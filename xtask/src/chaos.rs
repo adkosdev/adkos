@@ -6,7 +6,7 @@
 //! boot after that is checked only for its volume and those files. The run
 //! ends with one line a script can count, and a failed boot prints the
 //! command that boots its machine again and keeps what it printed in
-//! `target/chaos/failed-seed-<seed>.txt`.
+//! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -291,7 +291,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             );
             println!(
                 "{failure}\n{}",
-                kept(&build::target_directory(), seed, &failure)
+                keep_failure(&build::target_directory(), seed, &failure)
             );
             End::Failed
         }
@@ -300,11 +300,13 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
 
 /// Keeps what a failed boot printed in a file of its own under `target`, so
 /// that it outlives a terminal that scrolled or an output that was filtered,
-/// and says where.
-fn kept(target: &Path, seed: u64, failure: &str) -> String {
+/// and says where. No run removes the file: a loop of runs keeps every
+/// failure it met.
+fn keep_failure(target: &Path, seed: u64, failure: &str) -> String {
     let folder = target.join("chaos");
     let file = folder.join(format!("failed-seed-{seed}.txt"));
-    let written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, failure));
+    let written = std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, format!("{failure}\n")));
     match written {
         Ok(()) => format!("its output is kept in {}", file.display()),
         Err(error) => format!(
@@ -321,12 +323,13 @@ mod tests {
     #[test]
     fn a_failed_boot_keeps_its_output_in_a_file_named_after_its_seed() {
         let target = build::target_directory().join("chaos-test");
-        let said = kept(&target, 7, "what the boot printed");
+        let _ = std::fs::remove_dir_all(&target);
+        let said = keep_failure(&target, 7, "what the boot printed");
         let file = target.join("chaos").join("failed-seed-7.txt");
         assert_eq!(said, format!("its output is kept in {}", file.display()));
         assert_eq!(
             std::fs::read_to_string(&file).ok().as_deref(),
-            Some("what the boot printed")
+            Some("what the boot printed\n")
         );
     }
 
