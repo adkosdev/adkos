@@ -164,7 +164,7 @@ jobs:
           cache-key: ci-full-miri-${{ matrix.shard }}
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
-          tools: ""
+          tools: cargo-nextest
       - run: cargo xtask miri --shard "$SHARD/$SHARDS"
         env:
           SHARD: ${{ matrix.shard }}
@@ -300,29 +300,36 @@ jobs:
             mutants.out/timeout.txt
           if-no-files-found: ignore
 
+  # Three runners prove the crates of VERIFIED in xtask/src/main.rs, a unit
+  # test keeping the two in step. The crates are grouped by their past run
+  # times so that no runner waits long on the others, and the run asks for few of the 20 runners a
+  # free account has at once.
   kani:
     if: github.event_name != 'pull_request'
-    name: kani (${{ matrix.crate }})
+    name: kani (${{ matrix.crates }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # VERIFIED in xtask/src/main.rs; a unit test keeps the two in step.
       matrix:
-        crate: [libs/net, libs/acpi, libs/fs, libs/gpt, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo, libs/wire, libs/hid, libs/tpm, libs/sign]
+        crates:
+          - libs/ring libs/wire libs/initrd libs/bytes
+          - kernel libs/fs libs/hid libs/tpm libs/sign
+          - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-kani-${{ matrix.crate }}
+          cache-key: ci-full-kani-${{ strategy.job-index }}
           save-cache: ${{ env.SAVE_CACHE }}
           kani: "true"
           tools: ""
-      - run: cargo xtask verify "$CRATE"
+      # Word splitting is wanted: each word is one crate.
+      - run: cargo xtask verify $CRATES
         env:
-          CRATE: ${{ matrix.crate }}
+          CRATES: ${{ matrix.crates }}
 
   ci-full:
     if: always()
