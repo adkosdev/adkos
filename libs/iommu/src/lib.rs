@@ -178,7 +178,7 @@ impl Iommu {
     /// values it keeps. A unit that reports more than it did when it was
     /// measured must not be driven.
     #[must_use]
-    pub const fn span(&self) -> u64 {
+    pub fn span(&self) -> u64 {
         registers::register_bytes(self.capability, self.extended)
     }
 

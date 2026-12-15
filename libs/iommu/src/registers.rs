@@ -38,9 +38,8 @@ pub const fn iotlb_register(extended: u64) -> u32 {
 
 /// The offset of fault record `index` (FSTS.FRI), or of the last record
 /// when `index` is past it.
-pub const fn fault_record(capability: u64, index: u64) -> u32 {
-    let last = last_fault(capability);
-    let index = if index < last { index } else { last };
+pub fn fault_record(capability: u64, index: u64) -> u32 {
+    let index = index.min(last_fault(capability));
     fault_units(capability)
         .saturating_add(index)
         .saturating_mul(RECORD) as u32
@@ -48,21 +47,18 @@ pub const fn fault_record(capability: u64, index: u64) -> u32 {
 
 /// The bytes the unit's registers span, in whole pages: at least one page,
 /// and enough to hold the IOTLB registers and every fault record.
-pub const fn register_bytes(capability: u64, extended: u64) -> u64 {
+pub fn register_bytes(capability: u64, extended: u64) -> u64 {
     let iotlb = iotlb_units(extended).saturating_add(1);
     let faults = fault_units(capability)
         .saturating_add(last_fault(capability))
         .saturating_add(1);
-    let units = if iotlb > faults { iotlb } else { faults };
-    units.saturating_mul(RECORD).next_multiple_of(PAGE)
+    iotlb.max(faults).saturating_mul(RECORD).next_multiple_of(PAGE)
 }
 
 /// CAP.ND (bits 2:0): the domain ID bits the unit supports, 4, 6, 8, ...,
 /// 16; the reserved value 7 counts as 16.
-pub const fn domain_bits(capability: u64) -> u64 {
-    let field = capability & 7;
-    let field = if field < 6 { field } else { 6 };
-    field.saturating_mul(2).saturating_add(4)
+pub fn domain_bits(capability: u64) -> u64 {
+    (capability & 7).min(6).saturating_mul(2).saturating_add(4)
 }
 
 #[cfg(test)]
