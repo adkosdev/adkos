@@ -793,8 +793,13 @@ reads the kernel only there.
 Outside test mode the serial port carries the kernel's own messages alone:
 how the boot went (with the lines of the programs of its own user-mode
 check, which run before any service), audits and faults, none of which holds a secret a
-program shows (a program can still choose some of their numbers, see
-[Known debt](debt.md#known-debt)). What
+program shows. Those lines name the process and the event alone, never a
+number a program chooses: a program's end reads `process N exited` or
+`process N killed page-fault`, without its exit code, faulting address or
+stack, and an audit reads `process N used a bad handle`, without the handle,
+at most one line for each process each second (`kernel/src/process/audit.rs`),
+and the end of a program another one launched is told to its parent alone;
+test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
 disk code or server secret it shows, the names of accounts and files, and
 every service's log) is dropped by the kernel, and `input` gets neither the
@@ -2131,7 +2136,9 @@ are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:
 unlocking another user, `lock` or removing the user closes it, and `users`
 then wipes that user's "only while unlocked" key. A file of any other user
-answers `locked`, whatever its class. Setting up the disk leaves the first
+answers `locked`, whatever its class. The keys held and the sealing of
+files live in `adkos_vault::keyring` and `adkos_vault::items`, apart from the
+service's system calls, so host tests check them. Setting up the disk leaves the first
 user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
@@ -2330,11 +2337,14 @@ prints the records that come back, following [shell.md](shell.md).
   `ls proc` asks for `/proc`, `get sys mem free` for `/sys/mem` and prints
   its field `free`, and `help dev` lists the fields of `/dev`'s records. The
   first spelling, `ls /proc` or `get /sys/mem free`, still runs and is
-  followed by a note with the line to type instead. Under `/file`
-  the shell asks the `files` service instead: `ls` lists a directory, `get`
-  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes,
-  `mv <from> <to>` moves or renames and `rm <path>` removes; writing anywhere
-  else answers `ReadOnly`. `run` starts a program
+  followed by a note with the line to type instead. On files the
+  shell asks the `files` service instead, with whole paths it resolves
+  from the current directory: `ls` lists a directory, `get` prints a file,
+  `cd` changes the current directory, `new <path>` creates a file
+  (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
+  writes, `mv <from> <to>` moves or renames and `rm <path>` removes
+  ([shell.md](shell.md#status)). The first spelling, `/file` before the
+  path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
@@ -2345,8 +2355,8 @@ prints the records that come back, following [shell.md](shell.md).
 
 The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through
 the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
-the serial line, then create, write, read, list and remove files under
-`/file`, and check every answer.
+the serial line, then create, write, read, list and remove files, moving
+into a directory with `cd`, and check every answer.
 
 `do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
 text and a newline, prints what comes back until the peer closes (at most

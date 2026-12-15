@@ -147,6 +147,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vault_items"
+path = "fuzz_targets/vault_items.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
 test = false
