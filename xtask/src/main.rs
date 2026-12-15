@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![forbid(unsafe_code)]
 #![allow(
     clippy::indexing_slicing,
@@ -5,6 +6,7 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod age;
 mod attack_map;
 mod build;
 mod build_time;
@@ -16,9 +18,11 @@ mod hidden_chars;
 mod idl;
 mod jump_tables;
 mod markers;
+mod nightly;
 mod outdated;
 mod power_cuts;
 mod qemu;
+mod raw_bytes;
 mod report;
 mod scenarios;
 mod size;
@@ -43,6 +47,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
+       cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
@@ -87,6 +92,10 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  age        fail if a crates.io version the lock files gained since <rev> (default
+             origin/main) is less than 7 days old and has no RustSec exception in
+             supply-chain/cooldown-exceptions.txt, or if an exception is no longer
+             needed (needs git, curl and the network)
   build-time fail if an external crate whose code runs while building is
              missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
@@ -118,7 +127,9 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+             the boot scenarios under KASAN, then mutants: every stage runs
+             even after one fails, and target/nightly/report.md says how each
+             ended and how long it took";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -165,7 +176,7 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
+        let checks_its_own_options = matches!(command, Some("semver" | "report" | "age" | "chaos"));
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -206,6 +217,7 @@ fn execute(args: &[String]) -> Result {
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(options),
+        Some("age") => age::check(since(options, "age")?),
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
@@ -220,17 +232,13 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => {
-            let fuzzed = fuzz(600);
-            let properties = long_properties();
-            let sanitized = sanitize();
-            let kasan = scenarios::run_all(Profile::Kasan);
-            mutants()
-                .and(fuzzed)
-                .and(properties)
-                .and(sanitized)
-                .and(kasan)
-        }
+        Some("nightly") => nightly::run(&[
+            ("fuzz", || fuzz(600)),
+            ("properties", long_properties),
+            ("sanitizers", sanitize),
+            ("kasan", || scenarios::run_all(Profile::Kasan)),
+            ("mutants", mutants),
+        ]),
         _ => Err(USAGE.into()),
     }
 }
@@ -280,8 +288,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 13] = [
+const VERIFIED: [&str; 14] = [
     "libs/bootinfo",
+    "libs/bytes",
     "libs/hid",
     "libs/tpm",
     "libs/ring",
@@ -387,6 +396,7 @@ const FEATURED_PACKAGES: [&str; 4] = [
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
+    raw_bytes::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])
@@ -436,11 +446,21 @@ fn documentation() -> Command {
 }
 
 /// Runs cargo-deny on the workspace and on `fuzz/` and `loom/`, which are
-/// workspaces of their own under the same `deny.toml`.
+/// workspaces of their own under the same `deny.toml`. When Cargo is offline
+/// (`CARGO_NET_OFFLINE=true`), so is cargo-deny: it reads the advisory
+/// database that `cargo deny fetch` downloaded before.
 fn deny() -> Result {
-    run(build::cargo().args(["deny", "--workspace", "check"]))?;
+    let deny = || {
+        let mut command = build::cargo();
+        command.arg("deny");
+        if std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|value| value == "true") {
+            command.arg("--offline");
+        }
+        command
+    };
+    run(deny().args(["--workspace", "check"]))?;
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
-        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+        run(deny().args(["--manifest-path", manifest, "check"])).map_err(
             |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }
@@ -836,15 +856,20 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-protocols", "libs/protocols"),
 ];
 
+/// The revision of `--since <rev>`, origin/main without it.
+fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
+    match options {
+        [] => Ok("origin/main"),
+        [flag, revision] if flag == "--since" => Ok(revision),
+        _ => Err(format!("{command} takes only --since <rev>\n\n{USAGE}").into()),
+    }
+}
+
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
 /// new minor version of the crate (`0.x` rules).
 fn semver(options: &[String]) -> Result {
-    let since = match options {
-        [] => "origin/main",
-        [flag, revision] if flag == "--since" => revision,
-        _ => return Err(format!("semver takes only --since <rev>\n\n{USAGE}").into()),
-    };
+    let since = since(options, "semver")?;
     let base = Command::new("git")
         .args(["merge-base", "HEAD", since])
         .output()?;

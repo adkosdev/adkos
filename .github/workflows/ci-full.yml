@@ -76,7 +76,8 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-      - run: cargo xtask ci-fast
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
 
   scenarios:
     needs: changes
@@ -313,7 +314,7 @@ jobs:
       fail-fast: false
       matrix:
         crates:
-          - libs/ring libs/wire libs/initrd
+          - libs/ring libs/wire libs/initrd libs/bytes
           - kernel libs/fs libs/hid libs/tpm libs/sign
           - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:

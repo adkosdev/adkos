@@ -62,14 +62,7 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
+    ("boots_without_acpi", boots_without_acpi),
     (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
@@ -568,7 +561,27 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
-/// Boots a machine without an IOMMU, whose drivers start without DMA.
+/// Boots a machine without ACPI and without an IOMMU. Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// never falls back to the legacy configuration ports, sees no PCI device
+/// and starts no driver, and the rest of the system still comes up.
+fn boots_without_acpi(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-machine", "acpi=off")
+        .boot()?;
+    session.expect("adkos: pci config=none")?;
+    expect_hardware(
+        &mut session,
+        "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+    )?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    let started = session.expect("adkos: drivers started ")?;
+    if !started.contains(" pci=0 ") {
+        return Err(format!("PCI devices seen without ECAM: {started:?}").into());
+    }
+    session.reject("panic")
+}
+
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
@@ -670,6 +683,21 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
     }
     session.expect("adkos-boot: starting kernel")?;
     Ok(())
+}
+
+/// The kernel reaches PCI through ECAM before its first walk, so the walk that stops the
+/// firmware's bus mastering finds the functions q35 leaves on.
+fn stops_firmware_dma(session: &mut Session) -> Result {
+    session.expect("adkos: pci config=ecam")?;
+    let line = session.expect("adkos: bus mastering stopped functions=")?;
+    let stopped = line
+        .rsplit('=')
+        .next()
+        .and_then(|count| count.trim().parse::<u32>().ok());
+    match stopped {
+        Some(count) if count > 0 => Ok(()),
+        _ => Err(format!("the firmware's bus mastering was not stopped: {line:?}").into()),
+    }
 }
 
 /// A CPU open to Meltdown must run user code with page table isolation.
@@ -910,6 +938,7 @@ fn boots_from(
     let mut session = machine.boot()?;
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
+    stops_firmware_dma(&mut session)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;
@@ -1078,7 +1107,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         rows,
     };
     let width = field("display ok ")?.to_owned();
-    let typed = "ls /proc | where id > 7 | sort id desc | pick id";
+    let typed = "ls proc | where id > 7 | sort id desc | pick id";
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
@@ -1087,9 +1116,9 @@ fn uses_the_console(session: &mut Session) -> Result {
         "id=10",
         "id=9",
         "id=8",
-        "> help /dev",
+        "> help dev",
         "fields: name kind base count",
-        "> get /dev/display width",
+        "> get dev display width",
         width.as_str(),
         "> ls /net",
         "error: NotFound",
@@ -1121,7 +1150,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     for line in &lines[1..7] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
+    session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
     session.type_serial(
         "new /file/notes dir\rset /file/notes/a.txt hola adkos\rget /file/notes/a.txt\r",
     )?;
@@ -1236,12 +1265,12 @@ fn no_echo(session: &Session) -> Result {
 /// `MIN_IDLE_PERCENT` idle. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
-    session.type_serial("get /sys/release\r")?;
+    session.type_serial("get sys release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
-    session.type_serial("get /sys/secureboot\r")?;
+    session.type_serial("get sys secureboot\r")?;
     session.expect("says name=secureboot enabled=0 setup=")?;
     let mut usage = || -> Result<(u64, u64)> {
-        session.type_serial("get /sys/cpu\r")?;
+        session.type_serial("get sys cpu\r")?;
         let line = session.expect("says name=cpu busy=")?;
         let mut fields = line
             .split(' ')
@@ -1517,9 +1546,9 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
-    session.press_keys("get /sys/mem free\n")?;
+    session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
-    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("panic")
 }
 
@@ -1553,7 +1582,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees(NO_IOMMU_WARNING)?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("ls /sys/machine\r")?;
+    session.type_serial("ls sys machine\r")?;
     session.sees("adkos: process 9 says name=machine tpm=yes iommu=no remapping=no")?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
@@ -1916,8 +1945,8 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
         qemu::SCRATCH_SECTORS
     ))?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.press_keys("get /sys/mem free\n")?;
-    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("panic")
 }
 
@@ -2144,9 +2173,11 @@ fn opens_after_a_cut_raise(esp: &Path) -> Result {
 }
 
 /// The loader read the Secure Boot state, off on the test firmware, and
-/// copied a non-empty TPM event log for the kernel.
+/// copied a non-empty TPM event log for the kernel. Asked in the first
+/// spelling, the shell answers and says how to write it now.
 fn hands_over_the_event_log(session: &mut Session) -> Result {
     session.type_serial("get /sys/secureboot\r")?;
+    session.expect("says note: type get sys secureboot; the form with / goes away")?;
     let line = session.expect("says name=secureboot enabled=0 setup=")?;
     let log = line
         .rsplit_once("log=")
@@ -2760,7 +2791,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
         session.type_serial(&format!("new /file/fill{index} dir\r"))?;
     }
     session.expect("adkos: process 9 says error: Full")?;
-    session.type_serial("help /dev\r")?;
+    session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
