@@ -15,6 +15,8 @@
 //! The partition lies outside the encrypted volume, so anyone with the disk
 //! can write it. The loader needs no MAC, as the firmware checks every
 //! signature; `users` checks it before it trusts what it staged.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
 

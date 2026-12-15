@@ -46,6 +46,11 @@ the shared check once instead of every scenario.
   inside their room:
   `libs/bootinfo/src/lib.rs::slides_are_aligned_and_stay_inside_the_room`,
   `libs/bootinfo/src/proofs.rs::slides_are_aligned_and_stay_inside_the_room`.
+- Layout randomness comes from the kernel's `ChaCha20` pool, seeded by
+  `RDSEED`, `RDRAND` or credited counter jitter; with no generator and a
+  counter that does not change, no program starts:
+  `kernel/src/random.rs::layout_words_never_repeat_with_or_without_cpu_generators`,
+  `kernel/src/random.rs::a_counter_without_jitter_gives_no_layout_word`.
 - No two programs started at boot share a code or stack address:
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`,
   `xtask/src/scenarios.rs::boots_with`.
@@ -68,6 +73,11 @@ the shared check once instead of every scenario.
   `xtask/src/scenarios.rs::boots_with`,
   `scenario isolates_user_mode_with_smep_smap_and_umip`,
   `scenario null_dereference_faults`, `scenario stack_overflow_hits_the_guard_page`.
+- A program cannot read the CPU's performance counters on x86_64: the
+  kernel clears `CR4.PCE` as it starts each CPU, and the boot check kills a
+  program that runs `rdpmc`:
+  `kernel/src/lib.rs::start_reports_memory_and_checks_frames`,
+  `xtask/src/scenarios.rs::boots_with`.
 - A handle is used only with the rights it holds, a copy never widens them
   and an expired handle is revoked:
   `kernel/src/process/proofs.rs::check_grants_only_held_rights`,
@@ -95,6 +105,10 @@ the shared check once instead of every scenario.
 - Bus mastering is off on every endpoint but those that need it:
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display`,
   `kernel/src/tests/pci_tests.rs::bus_mastering_stops_past_a_gap_that_drivers_are_not_offered`.
+- A system call never copies through a page of device registers or the
+  framebuffer, so a driver cannot make the kernel touch device memory
+  through the physical window, nor stop it with registers past its end:
+  `xtask/src/scenarios.rs::checks_kernel_page_tables`.
 - A device cannot make the kernel write past its own registers: the MSI-X
   entry the kernel programs must lie on registers of the device that no
   memory, kernel register or other device holds or decodes, and a refused
@@ -112,6 +126,11 @@ the shared check once instead of every scenario.
   `user/src/tests.rs::dma_stays_inside_its_pages`,
   `scenario isolates_device_dma_with_an_iommu`,
   `scenario isolates_device_dma_with_an_amd_iommu`.
+- DMA runs are whole frames that overlap neither each other, the kernel
+  image nor the allocator's own map, so two buffers, however small, never
+  share a frame:
+  `kernel/src/memory.rs::small_runs_for_two_owners_never_share_a_frame`,
+  `kernel/src/memory.rs::contiguous_runs_are_free_aligned_and_taken_whole`.
 - Only a device isolated by an IOMMU with interrupt remapping gets DMA:
   `kernel/src/lib.rs::only_devices_isolated_by_an_iommu_get_dma`,
   `libs/iommu/src/amd/tests.rs::only_remapped_vectors_reach_the_processor`,
@@ -119,11 +138,25 @@ the shared check once instead of every scenario.
   `scenario refuses_dma_without_interrupt_remapping`,
   `scenario refuses_dma_without_an_iommu`,
   `scenario stops_on_a_pci_segment_other_than_0`.
-- Once the DMA probe sees an IOMMU let a stray DMA through, no driven
-  device gets DMA outside test mode, and every page fault in AMD-Vi's event
-  log is found from any position:
-  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through`,
+- A virtio device, whose DMA can bypass the IOMMU, is never counted as
+  isolated and gets DMA only in test mode or without an IOMMU:
+  `kernel/src/lib.rs::a_legacy_virtio_device_is_never_called_isolated_and_gets_dma_only_in_test_mode`,
+  `scenario refuses_dma_to_legacy_virtio_behind_an_iommu`,
+  `scenario uses_the_network_in_test_mode`.
+- Once the DMA probe sees an IOMMU let a stray DMA through, or cannot run
+  on a machine with an IOMMU, no driven device gets DMA outside test mode
+  (without an IOMMU, the `no-iommu` mode keeps its DMA), and every page fault
+  in AMD-Vi's event log is found from any position:
+  `kernel/src/lib.rs::only_test_mode_gives_dma_once_a_probe_sees_a_stray_dma_go_through_or_cannot_run`,
+  `kernel/src/lib.rs::a_probe_device_without_an_iommu_keeps_the_no_iommu_mode_working`,
   `libs/iommu/src/amd/tests.rs::a_page_fault_is_found_from_any_head_after_any_number_of_events`.
+- The image that ships never runs the DMA probe, and the probe drives only
+  registers claimed as a driver's, never memory or another device's
+  registers:
+  `kernel/src/lib.rs::only_a_kernel_built_for_the_scenarios_drives_the_dma_probe`,
+  `kernel/src/lib.rs::the_dma_probe_gets_only_registers_claimed_as_a_drivers`,
+  `kernel/src/lib.rs::no_driver_gets_the_registers_of_an_edu_device`,
+  `scenario runs_no_dma_probe`.
 - Every invalidation completes before a frame is reused, and a domain that
   cannot be cleared keeps its frames:
   `libs/iommu/src/tests.rs::invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done`,
@@ -143,6 +176,13 @@ the shared check once instead of every scenario.
   `kernel/src/topology/tests.rs::only_one_device_of_a_group_is_alone`,
   `kernel/src/topology/tests.rs::requests_through_bridges_take_the_ids_linux_would_alias`.
 
+- Planned: with hot plug, a device plugged in while the session is locked
+  stays in a blocked domain with no driver until the session is unlocked, a
+  row of [Known debt](debt.md#known-debt).
+- Planned: page tables and IOMMU tables in a physical zone of their own,
+  with guard rows against user memory, and memory encryption where the
+  firmware offers it, a row of [Known debt](debt.md#known-debt).
+
 ## Transient execution mitigations
 
 - Each CPU gets the mitigations its identification and microcode call for:
@@ -154,6 +194,12 @@ the shared check once instead of every scenario.
   `scenario isolates_kernel_page_tables_on_intel`.
 - System call numbers and handle indices are masked against Spectre v1:
   `kernel/src/speculation.rs::indexes_inside_the_bound_are_kept_and_the_rest_refused`.
+- The kernel's code never jumps through a compiler jump table, so a system
+  call number cannot pick the target of an indirect jump through one; every
+  xtask build of the kernel checks its machine code:
+  `xtask/src/jump_tables.rs::a_match_compiled_to_a_table_in_the_kernel_is_found`,
+  `xtask/src/jump_tables.rs::only_the_precompiled_core_tables_and_other_indirect_jumps_pass`,
+  `xtask/src/jump_tables.rs::output_without_kernel_code_fails`.
 - SMT siblings stay offline:
   `kernel/src/cores.rs::with_two_threads_per_core_only_the_first_of_each_starts`,
   `kernel/src/cores.rs::the_boot_processors_sibling_stays_off_whichever_thread_boots`,
@@ -161,6 +207,9 @@ the shared check once instead of every scenario.
 - No program runs on a CPU that would leave the kernel open to it:
   `kernel/src/speculation.rs::user_code_runs_only_when_nothing_is_left_open`,
   `scenario runs_no_programs_on_a_cpu_without_branch_controls`.
+
+- Planned: an NMI or machine check that lands inside another entry repeats
+  its barriers, a row of [Known debt](debt.md#known-debt).
 
 ## Hardware control-flow protection
 
@@ -211,6 +260,16 @@ the shared check once instead of every scenario.
   `libs/keys/src/tests.rs::keys_have_purposes_and_revoked_keys_never_count`,
   `libs/keys/src/proofs.rs::key_lists_from_disk_never_overrun`,
   `scenario rotates_and_revokes_signing_keys`.
+- Once the loader's signature and version checks have answered, a glitch
+  that skips a branch or flips a bit does not let an unsigned or rolled-back
+  key list or image through: each verdict is a value built by two branches
+  and compared twice, and the loader checks a tally of them (a fault inside
+  a verification is Known debt):
+  `libs/keys/src/tests.rs::a_verdict_is_accepted_only_when_both_branches_took_a_pass`,
+  `libs/keys/src/tests.rs::a_flipped_bit_of_an_accepted_verdict_is_not_accepted`,
+  `libs/keys/src/tests.rs::the_tally_needs_every_check_to_have_run_and_accepted`,
+  `libs/keys/src/tests.rs::a_hardened_list_check_agrees_with_the_plain_one`,
+  `scenario rotates_and_revokes_signing_keys`.
 - No version below the highest security floor seen boots, and the release
   index is written only with the machine's writer key (a raise that keeps
   failing leaves the index at the held values, and another system can
@@ -249,6 +308,10 @@ the shared check once instead of every scenario.
 - The loader measures its root key and the release index into the TPM:
   `scenario keeps_users_encrypted_with_a_tpm`.
 
+- Planned: the seal also covers the firmware's PCRs 0 and 2 through signed
+  policies, so a firmware update keeps it, a row of
+  [Known debt](debt.md#known-debt).
+
 ## Encrypted users and disks
 
 - A user key needs the password, the machine secret sealed in the TPM and
@@ -256,6 +319,25 @@ the shared check once instead of every scenario.
   `libs/vault/src/tests.rs::the_user_key_needs_the_password_the_machine_secret_and_the_name`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario keeps_users_sealed_with_a_crb_tpm`.
+- The text of a `set` on a user, a new password, a wrong password and the
+  password at an unlock, typed in the shell, never reach the serial port,
+  and once the user is locked no copy of their text is left in the
+  guest's memory (copies kept in other forms are a row of
+  [Known debt](debt.md#known-debt)): `scenario forgets_what_was_typed_as_a_secret`.
+  The shell wipes a line, its replies and what it printed once they are
+  done, and the line editor leaves nothing past a line's end; a program
+  wipes each message it encoded once it is sent, `users` wipes each request
+  it served, and the kernel wipes each message, and the bytes it reads from
+  a program to queue or write them, when it frees them:
+  `libs/console/src/tests.rs::a_line_left_out_of_the_history_leaves_nothing_behind`,
+  `libs/console/src/tests.rs::deleted_keys_leave_nothing_past_the_line`.
+  Unlocking frees neither Argon2id's work area nor the stretched password
+  with the machine secret, which would open the account without the
+  password, before wiping them:
+  `libs/vault/tests/freed_memory.rs::unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped`.
+  A line with a user's text is kept out of the log and the history:
+  `libs/shell/src/tests.rs::an_items_text_is_neither_echoed_nor_remembered`,
+  `libs/shell/src/tests.rs::echo_never_shows_what_follows_a_user_action`.
 - The machine secret is sealed to the loader, the Secure Boot state, the
   boot options, the root key and the release index, so another loader or
   options cannot release it:
@@ -314,6 +396,12 @@ the shared check once instead of every scenario.
   trust adds SLH-DSA:
   `libs/sign/src/tests.rs::either_broken_half_rejects_the_signature`,
   `libs/sign/src/tests.rs::root_signatures_need_all_three_algorithms`.
+- The chain lengths, FORS leaves and hypertree positions SLH-DSA
+  verification derives from any digest fall within FIPS 205's ranges, so no
+  step underflows and no checksum or position is truncated:
+  `libs/sign/src/slhdsa/proofs.rs::chains_stay_inside_their_length`,
+  `libs/sign/src/slhdsa/proofs.rs::fors_leaves_stay_inside_their_tree`,
+  `libs/sign/src/slhdsa/proofs.rs::hypertree_indices_stay_inside_their_tree`.
 - The primitives, ours and those of the crates behind our modules, match official vectors:
   `libs/sign/src/tests.rs::ed25519_matches_rfc_8032`,
   `libs/sign/src/tests.rs::sha384_matches_the_nist_examples`,
@@ -349,11 +437,31 @@ the shared check once instead of every scenario.
 
 ## Test mode
 
-- Test mode starts no disk driver, `files` or `users`, turns every undriven
-  disk off, and its shell waits for the report; a normal boot starts them:
-  `kernel/src/lib.rs::test_mode_starts_no_disk_driver_files_or_users`,
-  `kernel/src/lib.rs::test_mode_leaves_every_disk_off`,
+- Test mode starts no `files` or `users` and serves no disk, turns every
+  disk off but NVMe and AHCI ones, and its shell waits for the report; a normal boot
+  starts them:
+  `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
+  `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
+  their controller at an address no domain maps; `nvme` and `ahci` start
+  only for that, and make it with what the controller writes back for one
+  command that moves no data (`GET FEATURES`, `CHECK POWER MODE`), so
+  nothing touches the disk, which stays unchanged; a controller
+  no IOMMU serves, or whose IOMMU the kernel's probe saw let a stray DMA
+  through, is never even reset;
+  the report counts, for each kind of driver that tries, those that showed
+  it:
+  `user/src/driver.rs::a_device_that_keeps_faulting_is_never_sent`,
+  `user/src/driver.rs::without_an_iommu_or_a_reset_the_device_is_never_sent`,
+  `user/src/driver.rs::a_reset_that_fails_after_a_stray_is_a_no`,
+  `kernel/src/lib.rs::test_mode_drives_nvme_and_ahci_disks_only_to_prove_their_dma_blocked`,
+  `kernel/src/lib.rs::test_mode_starts_nvme_with_the_test_flag_and_no_files`,
+  `libs/report/src/tests.rs::the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing`,
+  `scenario proves_nvme_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_nvme_dma_without_an_iommu_in_test_mode`,
+  `scenario proves_ahci_dma_blocked_in_test_mode`,
+  `scenario sends_no_stray_ahci_dma_without_an_iommu_in_test_mode`.
 - Apart from the `no-iommu` install mode ([Install modes](#install-modes)),
   only test mode relaxes the DMA rules, and the report names each device
   that gets DMA only through it; there a machine without an IOMMU saves its
@@ -375,13 +483,13 @@ the shared check once instead of every scenario.
   so no one types through it:
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
-  `xtask/src/scenarios.rs::keeps_the_serial_port_quiet`.
+  `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
 - Outside test mode the launcher starts none of the test programs of the
   boot archive, only signed programs from disk; the image that ships leaves
-  `shout` and `fetch` out of the archive:
+  `shout`, `fetch` and `crowd` out of the archive:
   `kernel/src/process/tests.rs::outside_test_mode_no_test_program_is_launched`.
 - Each `xhci` serves the reports zone on a channel of its own, so no two
   drivers answer on one channel (`selftest` saves to the first channel that
@@ -454,10 +562,31 @@ the shared check once instead of every scenario.
   every partition it lists lies inside the disk and outside both tables, and
   changing a partition's attributes writes only table blocks and reads back:
   `fuzz gpt_table`.
+- A hostile TPM event log, changed on disk or by code that ran before the
+  loader, never panics its readers, a loader passes only when its own hash
+  is the one measured, and a key taken from it is refused under any PCR 7
+  one bit away from the TPM's or any other staged `db` or `KEK`:
+  `fuzz tpm_event_log`.
+- Any bytes a peer sends as a request or an event of any protocol never
+  panic the decoders the IDL generates, and whatever they accept encodes
+  back to the same bytes and handles:
+  `fuzz protocol_bytes`,
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
   `fuzz dns_answer`.
+- Any text typed as a shell line never panics the parser of the
+  [shell's grammar](shell.md#grammar), and a line that parses reads back the
+  same from the canonical form the parser writes:
+  `libs/shell/src/grammar/tests.rs::written_back_lines_read_the_same`,
+  `fuzz shell_line`.
+- The filters never panic, whatever records a service or a program hands
+  them, keep only records they were given and write each on one line, with
+  its control characters escaped:
+  `libs/shell/src/records/tests.rs::sorting_records_of_mixed_kinds_never_panics`,
+  `libs/shell/src/records/tests.rs::a_record_is_written_on_one_line_without_control_characters`,
+  `fuzz shell_records`.
 
 ## Identity and sessions
 
@@ -507,6 +636,8 @@ the shared check once instead of every scenario.
   another, also on a full volume:
   `libs/vault/src/attempts/tests.rs::the_delay_starts_at_the_last_free_attempt_and_doubles_up_to_an_hour`,
   `libs/vault/src/attempts/tests.rs::trying_names_that_must_wait_never_locks_out_another`,
+  `libs/vault/src/account/tests.rs::an_attempt_that_cannot_be_counted_is_not_tried`,
+  `libs/vault/src/account/tests.rs::a_restarted_service_still_makes_the_next_attempt_wait`,
   `xtask/src/scenarios.rs::waits_after_three_wrong_passwords`,
   `scenario throttles_passwords_on_a_full_volume`.
 - A killed `users` is not restarted, so a crash cannot make it forget the
@@ -519,6 +650,9 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::the_session_is_salted_and_encrypts_with_xor`.
 - A recovery key resets the password and binds the account to a new machine
   secret after the TPM changed: `xtask/src/scenarios.rs::reseals_to_a_new_tpm`.
+- The account's password replaces a lost recovery key, a wrong password is
+  refused, and the old key then recovers nothing:
+  `xtask/src/scenarios.rs::renews_the_recovery_key`.
 - A changed PCR 7 seals the disk again only on a boot under exactly the
   keys enrolment staged, as the first after enrolment is, with the same
   loader in PCR 4 and an event log the TPM's PCR 7 vouches for, read

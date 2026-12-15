@@ -3,6 +3,8 @@
 //! Baseboard Information (type 2) structures. Serial numbers, asset tags and
 //! UUIDs never appear in a name. SMBIOS is not ACPI, but it is a firmware
 //! table read the same way, through [`PhysicalMemory`].
+//!
+//! Attack: pending LF-8, fuzz the firmware and disk tables
 
 use super::PhysicalMemory;
 
