@@ -8,6 +8,7 @@ extern crate std;
 use std::format;
 
 const PORT_LOW_SPEED: u16 = 1 << 9;
+const PORT_HIGH_SPEED: u16 = 1 << 10;
 
 fn event(kind: u32, code: u32, slot: u32, endpoint: u32) -> Trb {
     Trb {
@@ -148,4 +149,27 @@ fn the_legacy_capability_is_found_and_a_loop_ends() {
     );
     assert_eq!(reads, 64);
     assert_eq!(legacy_support(usize::MAX - 3, |_| 0x0000_ff02), None);
+}
+
+#[test]
+fn a_command_names_its_slot_and_its_bytes_carry_the_cycle_bit() {
+    let command = Trb::command(0x40, 9, 5);
+    assert_eq!((command.slot(), command.kind()), (5, 9));
+    let already_set = Trb::new(0, 0, 9, CYCLE);
+    assert_eq!(already_set.bytes(CYCLE)[12] & 1, 1);
+    assert_eq!(already_set.bytes(0)[12] & 1, 1);
+}
+
+#[test]
+fn a_ring_starts_where_it_was_placed() {
+    let mut ring = Ring::new(4096);
+    ring.consumed();
+    assert_eq!(ring.start(), 4096);
+}
+
+#[test]
+fn a_high_speed_device_behind_a_high_speed_hub_needs_no_translator() {
+    let hub = Place::root(1, HIGH_SPEED);
+    let disk = hub.below(4, PORT_HIGH_SPEED, 7).unwrap();
+    assert_eq!((disk.speed, disk.translator), (HIGH_SPEED, 0));
 }

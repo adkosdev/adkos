@@ -33,6 +33,10 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
+    # and a route adds a port in the 4 bits past the deepest hub, which are
+    # still 0; disjoint bits join the same with | or ^.
+    "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # keys: the second comparison of a verdict repeats the first on purpose,
     # against a glitch that skips one; only a fault can tell them apart.
     "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",
