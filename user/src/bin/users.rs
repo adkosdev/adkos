@@ -1472,7 +1472,11 @@ impl Service {
         if self.machine.is_err() {
             return;
         }
-        let raised = match (self.writer_key(), &mut self.tpm, self.signing_auth.clone()) {
+        let raised = match (
+            self.writer_key(),
+            &mut self.tpm,
+            self.signing_auth.as_deref(),
+        ) {
             (Ok(key), Some(tpm), Some(auth)) if key.name == writer => {
                 tpm.raise_release(&key, &auth[..], values, true)
             }
@@ -1499,7 +1503,7 @@ impl Service {
     fn prepare_signing_key(&mut self) -> Option<(WriterKey, [u8; MODULUS])> {
         let key = self.writer_key();
         let (Ok(_), Some(tpm), Some(auth)) =
-            (&self.machine, &mut self.tpm, self.signing_auth.clone())
+            (&self.machine, &mut self.tpm, self.signing_auth.as_deref())
         else {
             return None;
         };
@@ -1548,7 +1552,7 @@ impl Service {
         (writer, modulus): &(WriterKey, [u8; MODULUS]),
     ) -> Result<Vec<(staging::Kind, Vec<u8>)>, Failure> {
         let (Ok(_), Some(tpm), Some(auth)) =
-            (&self.machine, &mut self.tpm, self.signing_auth.clone())
+            (&self.machine, &mut self.tpm, self.signing_auth.as_deref())
         else {
             return Err("no key");
         };
@@ -1702,7 +1706,7 @@ impl Service {
         }
         let built = self.server_secret(server).and_then(|secret| {
             let pin = secret.as_deref().unwrap_or(password);
-            let code = self.random::<{ slots::CODE }>()?;
+            let code = Zeroizing::new(self.random::<{ slots::CODE }>()?);
             let built = self.build_volume(pin.as_bytes(), &code)?;
             Ok((secret, code, built))
         });
@@ -1743,8 +1747,9 @@ impl Service {
             return Ok(None);
         }
         for _ in 0..4 {
-            let text = slots::code_text(&self.random::<{ slots::CODE }>()?);
-            if slots::strong_pin(&text) {
+            let code = Zeroizing::new(self.random::<{ slots::CODE }>()?);
+            let text = Zeroizing::new(slots::code_text(&code));
+            if slots::strong_pin(&text[..]) {
                 return String::from_utf8(text.to_vec())
                     .map(Some)
                     .map_err(|_| "output");
@@ -1757,10 +1762,10 @@ impl Service {
     /// `pin` (with the TPM when there is one) and one for the recovery `code`.
     fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
         let auth = seal_auth(pin);
-        let key = self.random::<KEY>()?;
-        self.derive_keys(&key);
-        let machine = self.new_machine_secret()?;
-        let mut seal = self.fresh(machine, &auth[..], None)?;
+        let key = Zeroizing::new(self.random::<KEY>()?);
+        self.derive_keys(&key[..]);
+        let machine = Zeroizing::new(self.new_machine_secret()?);
+        let mut seal = self.fresh(*machine, &auth[..], None)?;
         let header = self.volume_header(&key, pin, code, &seal)?;
         let epoch = match (&mut self.tpm, &self.pinned) {
             (Some(tpm), Some(pinned)) => tpm.create_counter(pinned)?,
@@ -1768,7 +1773,7 @@ impl Service {
             (None, _) => 0,
         };
         Ok(Built {
-            key,
+            key: *key,
             header,
             epoch,
             machine: seal.machine,
@@ -1941,8 +1946,8 @@ impl Service {
         let secret = self.server_secret(server)?;
         let pin = secret.as_deref().unwrap_or(password);
         let auth = seal_auth(pin.as_bytes());
-        let machine = self.new_machine_secret()?;
-        let mut seal = self.fresh(machine, &auth[..], Some(old))?;
+        let machine = Zeroizing::new(self.new_machine_secret()?);
+        let mut seal = self.fresh(*machine, &auth[..], Some(old))?;
         let header = self.volume_header(&opened.key, pin.as_bytes(), &opened.code, &seal)?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let pinned = self.pinned.as_ref().ok_or("counter unreadable")?;
@@ -2319,7 +2324,7 @@ impl Service {
     /// its handle.
     fn new_writer(&mut self, proved: &Pinned) -> Result<Writer, Failure> {
         let values = loader_release().ok_or("release unknown")?;
-        let auth = self.signing_auth.clone().ok_or("no signing auth")?;
+        let auth = self.signing_auth.as_deref().ok_or("no signing auth")?;
         let tpm = self.tpm.as_mut().ok_or("gone")?;
         let blob = tpm.create_signing_key(&auth[..], proved)?;
         if blob.len() > slots::MAX_WRITER_KEY {
@@ -2487,8 +2492,9 @@ impl Service {
     }
 
     fn new_code(&mut self) -> Result<String, Failure> {
-        let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
-        core::str::from_utf8(&code)
+        let random = Zeroizing::new(self.random::<RECOVERY>()?);
+        let code = Zeroizing::new(adkos_vault::recovery_code(&random));
+        core::str::from_utf8(&code[..])
             .map(String::from)
             .map_err(|_| "output")
     }
@@ -2744,8 +2750,8 @@ enum Answer {
     Renewed(String),
 }
 
-/// Recovery codes, machine secrets and item data leave memory wiped once
-/// the answer is sent.
+/// Recovery codes, disk secrets, account keys and item data leave memory
+/// wiped once the answer is sent.
 impl Drop for Answer {
     fn drop(&mut self) {
         match self {
@@ -2794,22 +2800,24 @@ fn refuse_files(request: &wire::Header) {
 /// The volume key that `typed` opens: as the disk password or a server's
 /// secret, with the TPM's secret when the header holds one, or as the
 /// recovery code when it parses as one.
-fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
+fn unlock_volume(locked: &Locked, typed: &str) -> Result<Zeroizing<Key>, Failure> {
     let (_, sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
-    let code = slots::parse_code(typed.as_bytes());
-    let shown = code.map(|code| slots::code_text(&code));
-    let pin = shown.as_ref().map_or(typed.as_bytes(), |shown| &shown[..]);
+    let code = slots::parse_code(typed.as_bytes()).map(Zeroizing::new);
+    let pin = typed_pin(typed);
     let by_pin = if sealed.is_empty() {
-        slots::open(header, Factor::Pin, pin, &[], COST)
+        slots::open(header, Factor::Pin, &pin[..], &[], COST)
     } else {
         locked
             .machine
+            .as_ref()
             .ok()
-            .and_then(|machine| slots::open(header, Factor::TpmPin, pin, &machine, COST))
+            .and_then(|machine| slots::open(header, Factor::TpmPin, &pin[..], machine, COST))
     };
-    let key = by_pin
-        .or_else(|| code.and_then(|code| slots::open(header, Factor::Recovery, &code, &[], COST)));
-    match key {
+    let key = by_pin.or_else(|| {
+        let code = code.as_ref()?;
+        slots::open(header, Factor::Recovery, &code[..], &[], COST)
+    });
+    match key.map(Zeroizing::new) {
         Some(key) => Ok(key),
         None if code.is_none() && locked.machine == Err("boot options") => Err("boot options"),
         None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
@@ -2820,11 +2828,11 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
 /// What was typed at the disk prompt as the volume's slots take it: a
 /// recovery code in its shown form, anything else as typed.
 fn typed_pin(typed: &str) -> Zeroizing<Vec<u8>> {
-    let pin = match slots::parse_code(typed.as_bytes()).map(Zeroizing::new) {
-        Some(code) => Zeroizing::new(slots::code_text(&code)).to_vec(),
-        None => Vec::from(typed.as_bytes()),
+    let Some(code) = slots::parse_code(typed.as_bytes()).map(Zeroizing::new) else {
+        return Zeroizing::new(Vec::from(typed.as_bytes()));
     };
-    Zeroizing::new(pin)
+    let shown = Zeroizing::new(slots::code_text(&code));
+    Zeroizing::new(shown.to_vec())
 }
 
 /// The auth value of the seal: a key derived from the disk secret, which the
@@ -2837,7 +2845,8 @@ fn seal_auth(pin: &[u8]) -> Zeroizing<[u8; SECRET]> {
 }
 
 fn code_string(code: &[u8; slots::CODE]) -> String {
-    String::from_utf8(slots::code_text(code).to_vec()).unwrap_or_default()
+    let shown = Zeroizing::new(slots::code_text(code));
+    String::from_utf8(shown.to_vec()).unwrap_or_default()
 }
 
 /// The account every request names first.

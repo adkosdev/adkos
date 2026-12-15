@@ -3133,7 +3133,8 @@ fn physical_window(tlb: &str) -> Result<String> {
 /// at an unlock, typed in the shell, never reach the serial port, and once
 /// the user is locked no part of them is left in the guest's memory: not in
 /// the shell's line editor and history, nor in a message buffer of the
-/// shell, `users` or the kernel.
+/// shell, `users` or the kernel. Nor is the disk password typed at setup
+/// and as the old password, which `users` derives the seal's auth from.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
