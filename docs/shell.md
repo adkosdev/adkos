@@ -631,20 +631,24 @@ with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls` or `get`, on files and on `proc`, `sys` and `dev`, writes what the
 command shows to a new file, or after the end of one with `--append`.
-Until the levels of danger are built, `cp`, `mv` and `>` never replace a
-file that exists: they say so, and the person removes it first. A `*` in
+`rm` is destructive, and so are `cp`, `mv` and `>` when they would
+replace a file: the shell shows the path, drops whatever was typed before
+it asks, and goes ahead only when the person types `yes`. `--force` skips
+the question and writes `audit: --force` to the console log; `--dry`
+shows the path and changes nothing, on `new`, `set`, `rm`, `mv`, `cp` and
+after `>`. A replaced file is removed before the new one is written, so a
+write that fails leaves neither. A `*` in
 the last name of a path is a pattern: `ls logs/*.log` lists the entries it
 matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
-each path it matches and their count, then act on each one; `rm` acts only
-once the person types `yes`, and `cp` and `mv` need a directory as their
-target, and say so when it matches nothing. A `*` before the last
-name is refused, and so is one where a single file is named: after `get`,
-`cd`, `new` and `set`, in the target of `cp` and `mv` and after `>`. A
-directory of more than 4096 entries, the most a listing reads, is refused
-as a whole. The `yes` is the next line read, even one typed before the list
-appeared; dropping what was typed ahead is not built yet. Not built yet:
-`~`, `cp` of a directory, options other than
-`--append`, the levels of danger and the current directory in the
+each path it matches and their count, then ask as above: `rm` always, and
+`cp` and `mv` when a match would replace a file in their target, which
+must be a directory. They say so when the pattern matches nothing. A `*`
+before the last name is refused, and so is one where a single file is
+named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
+and after `>`. A directory of more than 4096 entries, the most a listing
+reads, is refused as a whole. Not built yet: `~`, `cp` of a directory,
+options other than `--append`, `--dry` and `--force`, the levels of other
+kinds and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
 still runs, followed by a note with the line to type instead (`ls /notes`).

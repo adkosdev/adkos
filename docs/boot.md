@@ -2371,7 +2371,9 @@ prints the records that come back, following [shell.md](shell.md).
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
   writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
   `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
-  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  new file, or adds it with `--append` ([shell.md](shell.md#status)).
+  `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
+  first, unless `--force`; `--dry` shows it and changes nothing. The
   first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
