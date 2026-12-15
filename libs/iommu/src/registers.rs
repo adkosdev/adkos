@@ -3,7 +3,7 @@
 //! offset inside the span [`register_bytes`] reports, provided both come
 //! from the same register reads.
 //!
-//! Size: at most 35 code lines
+//! Size: at most 38 code lines
 
 use super::PAGE;
 
