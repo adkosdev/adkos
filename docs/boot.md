@@ -415,7 +415,7 @@ account.
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
 | `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 | `echo` | Start `echo` on TCP and UDP port 7 when there is a network card, for the boot scenarios to test the network (see [Network](#network)); without it no service listens on the network |
-| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no disk driver, `files` or `users` starts (see [Self-test](#self-test)) |
+| `selftest` | Test mode, for diagnosis only: run every check, `stress` among them, keep the boot log and start `selftest`, which shows each check as `ok` or `FAIL` and saves the boot log to a USB stick's reports zone; no `files` or `users` starts and no disk is served (see [Self-test](#self-test)) |
 
 Install mode is not a boot option: the loader reports in the boot information
 that the disk it booted a slot from has no data partition, the install image
@@ -432,9 +432,11 @@ the install image into PCR 13, so the TPM keeps the machine secret from it
 The `selftest` option boots in test mode, which is for diagnosing a machine
 and the kernel, not for using the system. The kernel writes `adkos: test
 mode, not secure: for diagnosis only; disks and accounts stay closed` right
-after the boot's origin, and starts no disk driver, `files` or `users`, so no
-disk, account or key is opened; each disk controller's decoding and bus
-mastering are turned off. The shell says the same, then waits until
+after the boot's origin, and starts no `files` or `users` and serves no disk,
+so no disk, account or key is opened; each disk controller's decoding and
+bus mastering are turned off, but an NVMe or AHCI controller's, whose
+`nvme` or `ahci` driver starts only to show the IOMMU blocking its DMA
+(below) and then stops. The shell says the same, then waits until
 `selftest` writes to a channel the kernel gave both (the shell's handle 7)
 or ends, and only then says `shell ready, type help`; its argument is 1 in
 test mode. Commands that need the disk or the accounts fail. Since `files`
@@ -519,8 +521,11 @@ the verdict and the fixes on the screen. `[proofs]` says how this boot checked e
 run a privileged instruction, write their own code and read a performance
 counter, and its
 `page-tables` check passed too; `dma`
-counts the USB controllers whose driver saw the IOMMU block the DMA it was
-told to make outside its memory, the only driver that tries one yet;
+counts, for each kind of driver that tries the proof (one of its drivers
+says `iommu blocked-dma=`), how many of those the kernel started saw the
+IOMMU block the DMA they were told to make outside their memory, as
+`xhci 1/2`, and names the kinds none of which said `yes` (only `xhci`,
+`nvme` and `ahci` try one yet);
 `boot-log` is computed when the TPM event log replays to the PCRs, and
 otherwise gives the `replay` or `event-log` value that stopped it;
 `interrupts` and `cpu` are only read, since no forged interrupt is sent and
@@ -659,6 +664,46 @@ when the controller did not reset or no IOMMU serves it, without ringing,
 since the controller would then run whatever lies at that address; it
 first reads away the faults its device left before. It then resets the
 controller and starts it as in a normal boot.
+
+In test mode the kernel also starts `nvme` for each NVMe controller, with
+the same flag, and the driver does only that proof (`adkos_user::driver`,
+shared with `xhci`, which also checks once that an IOMMU serves the device
+before it touches it, so without one the controller is never even reset):
+it resets the controller, puts one `GET FEATURES` command for the
+arbitration feature, which moves no data, on a submission queue in its own
+memory, points the admin completion queue at that same address, enables
+the controller and rings the queue's doorbell, so the stray DMA is the
+completion the controller writes; it reads the fault the same way, says
+`nvme iommu blocked-dma=<outcome>`, gives a ready controller a normal
+shutdown notification as before power-off, disables it and exits. An
+`untested` comes only before any stray DMA; once one was sent, a reset that
+then fails gives `no`. The controller only ever runs that command, so
+nothing reads or writes the disk, and even an IOMMU that let the stray DMA
+through would only get 16 bytes written in the first MiB, which the kernel
+never hands out, rather than a command fetched from memory nobody chose.
+The kernel also answers `blocked_dma` as if no IOMMU served the device once
+its own probe saw the units let a stray DMA through, so no driver sends a
+device there then. Nothing serves the disk; the kernel then
+turns the controller's bus mastering off and clears its domain, as for any
+driver that exits. `ahci` does the same for the first port with an ATA
+disk, and touches the controller only once it knows an IOMMU serves it: it
+takes the controller from the firmware, stops the port, turns FIS-based
+switching off, puts one `CHECK POWER MODE`, which moves no data, on a
+command list in its own memory (below 4 GiB when the controller only takes
+32-bit addresses), points the port's received FIS area at that address,
+starts the FIS receive engine and, once the disk is idle, the port and the
+command, so the stray DMA is the FIS the controller writes there (QEMU's
+controller already tries when the receive engine starts); even an IOMMU
+that let it through would get at most 256 bytes written in the first MiB.
+It says `untested` when no port has a disk. virtio disks stay off in test
+mode. The `proves_nvme_dma_blocked_in_test_mode` scenario boots test mode
+with an NVMe disk behind an Intel IOMMU and expects `blocked-dma=yes`, the
+report's `dma` naming `nvme 1/1`, and the disk image unchanged;
+`sends_no_stray_nvme_dma_without_an_iommu_in_test_mode` boots it without an
+IOMMU and expects `blocked-dma=untested` and the disk unchanged;
+`proves_ahci_dma_blocked_in_test_mode` and
+`sends_no_stray_ahci_dma_without_an_iommu_in_test_mode` do the same with a
+SATA disk.
 
 The stick keeps
 reports in a GPT partition of type `adkos-reports\0\0\0`
@@ -937,6 +982,13 @@ kernel stack of the next thread on every switch.
   vendor and no `IA32_ARCH_CAPABILITIES` to run it. Against
   Spectre v1, call numbers and handle indices from user mode are masked to
   their bound without a branch before they select code or a table entry.
+  The kernel is built with `-C jump-tables=no`, so a `match` on such a
+  number compiles to compares and direct branches, never to an indirect
+  jump through a table that a program's value indexes and that would let
+  it steer the CPU's indirect branch predictor from the kernel (Training
+  Solo); every xtask build of the kernel reads its machine code and fails
+  if any function outside four of the precompiled `core` jumps through a
+  table (`xtask/src/jump_tables.rs`).
   Against L1TF, every page table entry that maps nothing is all zeros, so it
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
@@ -2243,7 +2295,12 @@ connection is named by its slot and a generation number, so a stale name never
 reaches a newer connection. Nothing is pushed to the client: it asks, and an
 empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
 `resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
-once something happens or the patience runs out.
+once something happens or the patience runs out. `net` serves at most 16
+programs at once besides the shell and `echo`: past them, `open` is refused at
+once, and a program whose lane `net` cannot map (memory too small for the
+rings, or `net`'s own budget or mappings spent) has its channel closed, so a
+call on it fails with `closed` instead of waiting. A program that ends gives
+its slot and its lane's mapping back.
 
 The `echo` program, started only with the `echo` boot option, is a test
 client: it listens on TCP and UDP port 7 and sends every byte back. A normal

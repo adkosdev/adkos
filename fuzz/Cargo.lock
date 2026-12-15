@@ -5,9 +5,16 @@ version = 4
 [[package]]
 name = "adkos-abi"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-bootinfo"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-bytes"
 version = "0.1.0"
 
 [[package]]
