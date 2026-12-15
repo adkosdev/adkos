@@ -76,7 +76,8 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-      - run: cargo xtask ci-fast
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
 
   scenarios:
     needs: changes

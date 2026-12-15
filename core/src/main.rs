@@ -1,5 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 595 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -496,16 +498,12 @@ fn discover(
     let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
-    let timer = arch::start_timer(
-        machine.physical_offset,
-        TIMER_HZ,
-        pm_timer,
-        info.counter_hz(),
-    )
-    .inspect_err(|reason| {
-        let _ = writeln!(machine, "adkos: no timer: {reason}");
-    })
-    .ok()?;
+    let counter_hz = info.counter_hz();
+    let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
+        .inspect_err(|reason| {
+            let _ = writeln!(machine, "adkos: no timer: {reason}");
+        })
+        .ok()?;
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");

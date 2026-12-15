@@ -18,6 +18,7 @@ mod hidden_chars;
 mod idl;
 mod jump_tables;
 mod markers;
+mod nightly;
 mod outdated;
 mod power_cuts;
 mod qemu;
@@ -126,7 +127,9 @@ commands:
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+             the boot scenarios under KASAN, then mutants: every stage runs
+             even after one fails, and target/nightly/report.md says how each
+             ended and how long it took, beside the nights before it";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -229,17 +232,13 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => {
-            let fuzzed = fuzz(600);
-            let properties = long_properties();
-            let sanitized = sanitize();
-            let kasan = scenarios::run_all(Profile::Kasan);
-            mutants()
-                .and(fuzzed)
-                .and(properties)
-                .and(sanitized)
-                .and(kasan)
-        }
+        Some("nightly") => nightly::run(&[
+            ("fuzz", || fuzz(600)),
+            ("properties", long_properties),
+            ("sanitizers", sanitize),
+            ("kasan", || scenarios::run_all(Profile::Kasan)),
+            ("mutants", mutants),
+        ]),
         _ => Err(USAGE.into()),
     }
 }
@@ -447,11 +446,21 @@ fn documentation() -> Command {
 }
 
 /// Runs cargo-deny on the workspace and on `fuzz/` and `loom/`, which are
-/// workspaces of their own under the same `deny.toml`.
+/// workspaces of their own under the same `deny.toml`. When Cargo is offline
+/// (`CARGO_NET_OFFLINE=true`), so is cargo-deny: it reads the advisory
+/// database that `cargo deny fetch` downloaded before.
 fn deny() -> Result {
-    run(build::cargo().args(["deny", "--workspace", "check"]))?;
+    let deny = || {
+        let mut command = build::cargo();
+        command.arg("deny");
+        if std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|value| value == "true") {
+            command.arg("--offline");
+        }
+        command
+    };
+    run(deny().args(["--workspace", "check"]))?;
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
-        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+        run(deny().args(["--manifest-path", manifest, "check"])).map_err(
             |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }

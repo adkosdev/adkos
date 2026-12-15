@@ -1,4 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
+//!
+//! Size: at most 19 code lines
 
 const STACK_SIZE: usize = 96 * 1024 * crate::STACK_SCALE;
 

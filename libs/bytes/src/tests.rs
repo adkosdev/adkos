@@ -73,3 +73,19 @@ fn the_length_counts_every_byte_and_only_no_bytes_is_empty() {
     assert_eq!(Fields::new(&BYTES[..1]).len(), 1);
     assert!(!Fields::new(&BYTES[..1]).is_empty());
 }
+
+#[test]
+fn arrays_cut_to_width_are_read_in_the_order_they_name() {
+    assert_eq!(super::be::u16([1, 2]), 0x0102);
+    assert_eq!(super::le::u16([1, 2]), 0x0201);
+    assert_eq!(super::be::u32([1, 2, 3, 4]), 0x0102_0304);
+    assert_eq!(super::le::u32([1, 2, 3, 4]), 0x0403_0201);
+    assert_eq!(
+        super::be::u64([1, 2, 3, 4, 5, 6, 7, 8]),
+        0x0102_0304_0506_0708
+    );
+    assert_eq!(
+        super::le::u64([1, 2, 3, 4, 5, 6, 7, 8]),
+        0x0807_0605_0403_0201
+    );
+}
