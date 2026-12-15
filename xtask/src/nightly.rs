@@ -24,8 +24,9 @@ const SLOW_PERCENT: u64 = 120;
 pub struct Stage {
     pub name: &'static str,
     pub run: fn() -> Result,
-    /// What the stage did, in a few words, asked once it has run.
-    pub figures: fn() -> String,
+    /// A few words on what the stage covers or left on disk, asked once it
+    /// has run.
+    pub details: fn() -> String,
 }
 
 /// How a stage ended.
@@ -33,7 +34,7 @@ struct Outcome {
     stage: &'static str,
     result: Result,
     took: Duration,
-    figures: String,
+    details: String,
 }
 
 /// Runs each of `stages` in turn, whatever the ones before it did, and
@@ -150,7 +151,7 @@ fn timed(stage: &Stage) -> Outcome {
         stage: stage.name,
         result,
         took,
-        figures: (stage.figures)(),
+        details: (stage.details)(),
     }
 }
 
@@ -244,7 +245,7 @@ fn render(machine: &[(&str, String)], outcomes: &[Outcome], earlier: &[Night]) -
         let _ = writeln!(report, "| {name} | {value} |");
     }
     report.push_str(
-        "\n| Stage | Result | Time | Last pass | Usual | What it did |\n|---|---|---|---|---|---|\n",
+        "\n| Stage | Result | Time | Last pass | Usual | Details |\n|---|---|---|---|---|---|\n",
     );
     for outcome in outcomes {
         let result = if outcome.result.is_ok() {
@@ -259,7 +260,7 @@ fn render(machine: &[(&str, String)], outcomes: &[Outcome], earlier: &[Night]) -
             clock(outcome.took),
             earlier_time(history::last_seconds(earlier, &cpu, outcome.stage)),
             earlier_time(history::usual_seconds(earlier, &cpu, outcome.stage)),
-            outcome.figures
+            outcome.details
         );
     }
     for outcome in outcomes {
@@ -306,13 +307,13 @@ mod tests {
                 stage: "fuzz",
                 result: Ok(()),
                 took: Duration::from_secs(61),
-                figures: "9 targets".to_owned(),
+                details: "9 targets".to_owned(),
             },
             Outcome {
                 stage: "mutants",
                 result: Err("2 mutants missed".into()),
                 took: Duration::from_hours(2),
-                figures: "5 caught, 2 missed".to_owned(),
+                details: "5 caught, 2 missed".to_owned(),
             },
         ];
         let machine = [("cpu", "Some CPU".to_owned())];
@@ -321,7 +322,7 @@ mod tests {
         assert_eq!(
             report,
             "# Nightly report\n\n| Machine | |\n|---|---|\n| cpu | Some CPU |\n\n\
-             | Stage | Result | Time | Last pass | Usual | What it did |\n\
+             | Stage | Result | Time | Last pass | Usual | Details |\n\
              |---|---|---|---|---|---|\n\
              | fuzz | ok | 0 h 01 min 01 s | 0 h 00 min 59 s | 0 h 00 min 59 s | 9 targets |\n\
              | mutants | FAILED | 2 h 00 min 00 s | - | - | 5 caught, 2 missed |\n\n\
@@ -390,7 +391,7 @@ mod tests {
         let stage = |name, run| Stage {
             name,
             run,
-            figures: String::new,
+            details: String::new,
         };
         let stages = [
             stage("first", || Err("broken".into())),

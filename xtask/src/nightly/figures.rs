@@ -3,21 +3,27 @@
 use std::fs;
 use std::path::Path;
 
-use crate::build;
-
-/// How many targets were fuzzed, the inputs their corpus holds now and the
-/// crashes libFuzzer saved.
-pub fn fuzz() -> String {
-    let fuzz = build::workspace().join("fuzz");
-    let (targets, inputs) = folders_and_their_files(&fuzz.join("corpus"));
-    let (_, crashes) = folders_and_their_files(&fuzz.join("artifacts"));
-    format!("{targets} targets, {inputs} corpus inputs, {crashes} crashes")
+/// For the fuzz `targets` in the folder `fuzz`: how many they are, the
+/// inputs their corpus holds now and the findings libFuzzer saved.
+pub fn fuzz(fuzz: &Path, targets: &[String]) -> String {
+    let files_under = |kind: &str| -> usize {
+        targets
+            .iter()
+            .map(|target| files_in(&fuzz.join(kind).join(target)))
+            .sum()
+    };
+    format!(
+        "{} targets, {} corpus inputs, {} saved findings",
+        targets.len(),
+        files_under("corpus"),
+        files_under("artifacts")
+    )
 }
 
-/// How many mutants the tests caught and missed, how many ran out of time
-/// and how many did not build.
-pub fn mutants() -> String {
-    let lines = |list: &str| mutants_list(list).lines().count();
+/// From the folder cargo-mutants wrote: how many mutants the tests caught
+/// and missed, how many ran out of time and how many did not build.
+pub fn mutants(output: &Path) -> String {
+    let lines = |list: &str| mutants_list(output, list).lines().count();
     format!(
         "{} caught, {} missed, {} timed out, {} unviable",
         lines("caught"),
@@ -27,63 +33,68 @@ pub fn mutants() -> String {
     )
 }
 
-/// The mutants no test caught, one per line, or a line that says the list
-/// is empty.
-pub fn missed_mutants() -> String {
-    let missed = mutants_list("missed");
-    if missed.is_empty() {
-        "none listed\n".to_owned()
-    } else {
-        missed
-    }
+/// A list cargo-mutants wrote in `output`, empty if it wrote none.
+pub fn mutants_list(output: &Path, list: &str) -> String {
+    fs::read_to_string(output.join(format!("{list}.txt"))).unwrap_or_default()
 }
 
-/// A list cargo-mutants wrote, empty if it wrote none.
-fn mutants_list(list: &str) -> String {
-    let file = build::workspace()
-        .join("mutants.out")
-        .join(format!("{list}.txt"));
-    fs::read_to_string(file).unwrap_or_default()
-}
-
-/// How many folders `parent` holds and how many files they hold together;
-/// zero of each if `parent` is missing.
-fn folders_and_their_files(parent: &Path) -> (usize, usize) {
-    let folders: Vec<_> = entries(parent).filter(|path| path.is_dir()).collect();
-    let files = folders
-        .iter()
-        .flat_map(|folder| entries(folder))
-        .filter(|path| path.is_file())
-        .count();
-    (folders.len(), files)
-}
-
-/// The paths in `folder`, none if it cannot be read.
-fn entries(folder: &Path) -> impl Iterator<Item = std::path::PathBuf> {
-    fs::read_dir(folder)
-        .into_iter()
+/// How many files `folder` holds; none if it cannot be read.
+fn files_in(folder: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
         .flatten()
-        .flatten()
-        .map(|entry| entry.path())
+        .filter(|entry| entry.path().is_file())
+        .count()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
+    /// An empty folder for a test to fill.
+    fn empty_folder(name: &str) -> PathBuf {
+        let folder = crate::build::target_directory().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
     #[test]
-    fn counts_the_folders_and_the_files_inside_them() {
-        let parent = build::target_directory().join("nightly-figures-test");
-        let _ = fs::remove_dir_all(&parent);
-        for (folder, files) in [("wire", 2), ("elf", 1)] {
-            fs::create_dir_all(parent.join(folder)).unwrap();
-            for file in 0..files {
-                fs::write(parent.join(folder).join(file.to_string()), "").unwrap();
+    fn fuzz_counts_what_its_targets_hold() {
+        let fuzz_folder = empty_folder("nightly-figures-fuzz");
+        let files = [
+            ("corpus/wire", 2),
+            ("corpus/elf", 1),
+            ("corpus/gone", 5),
+            ("artifacts/wire", 1),
+        ];
+        for (folder, count) in files {
+            fs::create_dir_all(fuzz_folder.join(folder)).unwrap();
+            for file in 0..count {
+                fs::write(fuzz_folder.join(folder).join(file.to_string()), "").unwrap();
             }
         }
-        fs::write(parent.join("loose"), "").unwrap();
-        assert_eq!(folders_and_their_files(&parent), (2, 3));
-        assert_eq!(folders_and_their_files(&parent.join("missing")), (0, 0));
-        fs::remove_dir_all(&parent).unwrap();
+        let targets = ["elf", "wire", "new"].map(str::to_owned);
+        assert_eq!(
+            fuzz(&fuzz_folder, &targets),
+            "3 targets, 3 corpus inputs, 1 saved findings"
+        );
+    }
+
+    #[test]
+    fn mutants_counts_the_lines_of_each_list() {
+        let output = empty_folder("nightly-figures-mutants");
+        fs::write(output.join("caught.txt"), "a\nb\nc\n").unwrap();
+        fs::write(output.join("missed.txt"), "d\n").unwrap();
+        fs::write(output.join("timeout.txt"), "").unwrap();
+        assert_eq!(
+            mutants(&output),
+            "3 caught, 1 missed, 0 timed out, 0 unviable"
+        );
+        assert_eq!(mutants_list(&output, "missed"), "d\n");
     }
 }

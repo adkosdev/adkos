@@ -74,11 +74,14 @@ runner went down.
 `nightly` runs every stage even after one fails, and ends with a report on
 the page of the run and in its `nightly-report` artifact: the commit, the
 runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
-whether it passed, how long it took and what it did (the fuzz targets, the
-inputs their corpus holds and the crashes saved; the cases of each property
-test; the sanitizers; the scenarios under KASAN; the mutants caught, missed,
-timed out and unviable), with the error of each one that failed, which for
-`mutants` lists the mutants no test caught. The report is rewritten after each stage, so a night cut short still
+whether it passed, how long it took and a few details, with the error of
+each one that failed. The details of `fuzz` and `mutants` are counted from
+what they leave: the targets, the inputs their corpus holds and the findings
+saved, and the mutants caught, missed, timed out and unviable. A failed
+`mutants` lists the mutants no test caught. The details of the other stages
+are what they are set to cover: the cases of each long property test, the
+sanitizers and the number of scenarios under KASAN.
+The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 
 The report also compares the night with the ones before it. `cargo xtask
@@ -97,7 +100,7 @@ nights the history holds.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
-under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in
+under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run

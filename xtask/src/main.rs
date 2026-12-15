@@ -129,47 +129,40 @@ commands:
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              the boot scenarios under KASAN, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
-             ended and how long it took, beside the nights before it";
+             ended, how long it took and what it did, beside the nights before
+             it";
 
-/// The stages of `cargo xtask nightly`, in the order they run.
-const NIGHTLY_STAGES: [nightly::Stage; 5] = [
+/// The stages of `cargo xtask nightly`, in the order they run. The details
+/// of the stages in the middle are what they are set to cover.
+const NIGHTLY_STAGES: &[nightly::Stage] = &[
     nightly::Stage {
         name: "fuzz",
         run: || fuzz(600),
-        figures: nightly::figures::fuzz,
+        details: fuzz_figures,
     },
     nightly::Stage {
         name: "properties",
         run: long_properties,
-        figures: || {
-            format!("{PROPERTY_CASES} cases per property, {POWER_CUT_MASKS} power-cut masks")
+        details: || {
+            format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
         },
     },
     nightly::Stage {
         name: "sanitizers",
         run: sanitize,
-        figures: || SANITIZERS.join(" and "),
+        details: || SANITIZERS.join(" and "),
     },
     nightly::Stage {
         name: "kasan",
         run: || scenarios::run_all(Profile::Kasan),
-        figures: || format!("{} scenarios", scenarios::count()),
+        details: || format!("{} scenarios", scenarios::count()),
     },
     nightly::Stage {
         name: "mutants",
         run: mutants,
-        figures: nightly::figures::mutants,
+        details: || nightly::figures::mutants(&mutants_output()),
     },
 ];
-
-/// How many cases the night gives each long property test.
-const PROPERTY_CASES: &str = "200000";
-
-/// How many torn-write masks the night gives each power-cut test.
-const POWER_CUT_MASKS: &str = "256";
-
-/// The sanitizers the host tests run under.
-const SANITIZERS: [&str; 2] = ["thread", "address"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -272,7 +265,7 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => nightly::run(&NIGHTLY_STAGES),
+        Some("nightly") => nightly::run(NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
 }
@@ -596,6 +589,9 @@ fn timing() -> Result {
         "--nocapture",
     ]))
 }
+
+/// The sanitizers the host tests run under.
+const SANITIZERS: [&str; 2] = ["thread", "address"];
 
 /// The sanitizers instrument the standard library too, so it is rebuilt with
 /// them (`-Zbuild-std`), each into a target directory of its own. Tests
@@ -947,6 +943,14 @@ fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
             .any(|line| line.trim() == named))
 }
 
+/// How many cases the night gives each long property test, as
+/// `PROPTEST_CASES` takes it.
+const PROPERTY_CASES: &str = "200000";
+
+/// How many torn-write masks the night gives each power-cut test, as
+/// `POWER_CUT_MASKS` takes it.
+const POWER_CUT_MASKS: &str = "256";
+
 /// The property tests, with many more cases than the host tests run, and
 /// the slot table's power cuts with every subset of up to eight cached
 /// writes at each cut.
@@ -973,15 +977,35 @@ fn long_properties() -> Result {
         .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`.
+/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
+/// earlier run are removed first, so that what is read afterwards is this
+/// run's. A failure names the mutants no test caught.
 fn mutants() -> Result {
+    let output = mutants_output();
+    if output.exists() {
+        std::fs::remove_dir_all(&output)?;
+    }
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!(
-            "{error}\nmutants no test caught:\n{}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants",
-            nightly::figures::missed_mutants()
-        )
-        .into()
+        let missed = nightly::figures::mutants_list(&output, "missed");
+        let missed = if missed.is_empty() {
+            String::new()
+        } else {
+            format!("mutants no test caught:\n{}\n", missed.trim_end())
+        };
+        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
     })
+}
+
+/// The folder cargo-mutants writes its lists to.
+fn mutants_output() -> std::path::PathBuf {
+    build::workspace().join("mutants.out")
+}
+
+/// What the fuzz targets hold after a run, for the nightly report.
+fn fuzz_figures() -> String {
+    let fuzz = build::workspace().join("fuzz");
+    let targets = fuzz_targets(&fuzz).unwrap_or_default();
+    nightly::figures::fuzz(&fuzz, &targets)
 }
 
 fn run(command: &mut Command) -> Result {
