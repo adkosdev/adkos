@@ -159,3 +159,25 @@ fn absurd_lines_are_refused_cleanly() {
     let many = std::format!("unlock user ana{}", " x".repeat(10_000));
     assert!(matches!(ask(&many), Some(Err(_))));
 }
+
+#[test]
+fn a_refusal_says_what_to_type() {
+    for (refused, text) in [
+        (
+            Refused::Grammar,
+            "this line on a user does not follow the grammar",
+        ),
+        (
+            Refused::Words,
+            "name the account, as in unlock user ana; a password is asked for afterwards",
+        ),
+        (Refused::NotHere("|"), "| does not go with a user"),
+    ] {
+        assert_eq!(refused.to_string(), text);
+    }
+    assert!(
+        Refused::Unknown
+            .to_string()
+            .starts_with("a user takes new, unlock")
+    );
+}
