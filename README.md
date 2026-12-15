@@ -180,6 +180,10 @@ cargo xtask chaos --seed 7                 # eight boots on machines drawn from 
 cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
+A boot of `chaos` that fails keeps what it printed in
+`target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
+so a loop of runs keeps every failure it met.
+
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
