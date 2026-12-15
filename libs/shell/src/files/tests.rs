@@ -1,0 +1,283 @@
+extern crate std;
+
+use std::string::{String, ToString};
+
+use super::{Action, MAX_PATH, Place, Refused, Request, ask, old_form, request};
+use crate::grammar::Line;
+
+fn place(path: &str) -> Place {
+    Place::root()
+        .join(path)
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn asked<'a>(line: &'a str, here: &str) -> Option<Result<Request<'a>, Refused<'a>>> {
+    let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    request(&parsed, &place(here))
+}
+
+fn ran<'a>(line: &'a str, here: &str) -> Request<'a> {
+    match asked(line, here) {
+        Some(Ok(request)) => request,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn refused<'a>(line: &'a str, here: &str) -> Refused<'a> {
+    match asked(line, here) {
+        Some(Err(error)) => error,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+#[test]
+fn paths_resolve_from_the_root_or_from_here() {
+    for (here, path, expected) in [
+        ("/", "notes", "/notes"),
+        ("/srv/www", "web.conf", "/srv/www/web.conf"),
+        ("/srv/www", "/etc", "/etc"),
+        ("/srv/www", "..", "/srv"),
+        ("/srv/www", "../..", "/"),
+        ("/srv/www", "../../../..", "/"),
+        ("/", "..", "/"),
+        ("/srv", "./a//b/./c/", "/srv/a/b/c"),
+        ("/srv", "a/../b", "/srv/b"),
+        ("/", "/", "/"),
+        ("/", "//", "/"),
+        ("/a", "...", "/a/..."),
+        ("/", "a b", "/a b"),
+    ] {
+        assert_eq!(
+            place(here).join(path).unwrap().as_str(),
+            expected,
+            "{here} {path}"
+        );
+    }
+}
+
+#[test]
+fn a_path_longer_than_the_service_takes_is_refused() {
+    let at_limit = std::format!("/{}", "a".repeat(MAX_PATH - 1));
+    assert_eq!(Place::root().join(&at_limit).unwrap().as_str(), at_limit);
+    for len in [MAX_PATH, 10 * MAX_PATH, 1_000_000] {
+        let path = "a".repeat(len);
+        assert_eq!(
+            Place::root().join(&path),
+            Err(Refused::TooLong(&path)),
+            "{len}"
+        );
+    }
+    let deep = "a/".repeat(MAX_PATH);
+    assert!(Place::root().join(&deep).is_err());
+    let back = std::format!("{}{}", "a/".repeat(200), "../".repeat(200));
+    assert_eq!(Place::root().join(&back).unwrap().as_str(), "/");
+}
+
+/// What `line` does, from `/srv`, and the place it acts on.
+fn done(line: &str) -> (Action<'_>, String) {
+    let request = ran(line, "/srv");
+    assert_eq!(request.to, request.at, "{line}");
+    (request.action, request.at.to_string())
+}
+
+#[test]
+fn each_verb_on_a_file_names_whole_paths() {
+    let created = |directory, text| Action::Create { directory, text };
+    for (line, action, at) in [
+        ("ls", Action::List, "/srv"),
+        ("ls | where size > 10K | pick name", Action::List, "/srv"),
+        ("get web.conf", Action::Read, "/srv/web.conf"),
+        ("cd www", Action::Enter, "/srv/www"),
+        ("cd", Action::Enter, "/"),
+        ("cd ..", Action::Enter, "/"),
+        ("new notes kind=dir", created(true, ""), "/srv/notes"),
+        ("new a.txt", created(false, ""), "/srv/a.txt"),
+        (
+            "new a.txt text=\"hola adkos\"",
+            created(false, "hola adkos"),
+            "/srv/a.txt",
+        ),
+        (
+            "set a.txt text=hola",
+            Action::Write { text: "hola" },
+            "/srv/a.txt",
+        ),
+        ("rm \"a b.txt\"", Action::Remove, "/srv/a b.txt"),
+        ("rm ./proc", Action::Remove, "/srv/proc"),
+    ] {
+        assert_eq!(done(line), (action, String::from(at)), "{line}");
+    }
+    let moved = ran("mv a.txt ../b.txt", "/srv");
+    assert_eq!(moved.action, Action::Move);
+    assert_eq!(moved.at, place("/srv/a.txt"));
+    assert_eq!(moved.to, place("/b.txt"));
+}
+
+#[test]
+fn other_lines_are_left_to_the_rest_of_the_shell() {
+    for line in [
+        "ls proc",
+        "get sys mem",
+        "ls disk",
+        "ls /file",
+        "ls /file/notes",
+        "rm /file/notes",
+        "set /file/a.txt",
+        "get /user/ana/notes",
+        "ls /net",
+        "ls /proc",
+        "get /sys/mem free",
+        "help /dev",
+        "cp a b",
+        "run /bin/hello",
+        "watch a.txt",
+        "notes",
+        "help a.txt",
+        "start svc web",
+        "new user ana",
+    ] {
+        assert_eq!(asked(line, "/"), None, "{line}");
+    }
+    assert!(asked("ls /files", "/").is_some());
+    assert!(asked("ls /filex/a", "/").is_some());
+}
+
+#[test]
+fn a_line_files_cannot_take_says_what_to_type() {
+    for (line, error) in [
+        ("rm /", Refused::Root),
+        ("rm ..", Refused::Root),
+        ("mv / a", Refused::Root),
+        ("mv a.txt", Refused::NoTarget),
+        ("set a.txt", Refused::NoText),
+        ("rm *.log", Refused::Pattern("*.log")),
+        ("ls ~", Refused::Home),
+        ("get ~/notes", Refused::Home),
+        ("mv a ~/b", Refused::Home),
+        ("get a.txt extra", Refused::Extra("extra")),
+        ("rm a.txt b.txt", Refused::Extra("b.txt")),
+        ("ls a --deep", Refused::NotHere("an --option")),
+        ("rm a --force", Refused::NotHere("an --option")),
+        ("ls > list.txt", Refused::NotHere("> file")),
+        ("get a.txt | count", Refused::NotHere("| after this verb")),
+        ("ls | rm", Refused::NotHere("a verb after |")),
+        ("rm a size=1", Refused::NotHere("field=value")),
+        ("new a kind=file", Refused::BadField("kind")),
+        ("new a kind=dir text=x", Refused::BadField("text")),
+        ("new a text=x kind=dir", Refused::BadField("kind")),
+        ("set a text=x text=y", Refused::BadField("text")),
+        ("new a text=\"\" text=y", Refused::BadField("text")),
+        ("new a kind=dir kind=dir", Refused::BadField("kind")),
+        ("set a size=1", Refused::BadField("size")),
+    ] {
+        assert_eq!(refused(line, "/"), error, "{line}");
+    }
+}
+
+#[test]
+fn a_refusal_writes_typed_words_escaped() {
+    assert_eq!(
+        Refused::Extra("\u{1b}[2J").to_string(),
+        "\\u{1b}[2J is one word too many; type help"
+    );
+    assert!(
+        Refused::TooLong("\u{7}")
+            .to_string()
+            .starts_with("the path \\u{7} is")
+    );
+}
+
+#[test]
+fn a_place_writes_itself_as_its_path() {
+    let srv = place("/srv/www");
+    assert_eq!(srv.to_string(), "/srv/www");
+    assert_eq!(std::format!("{srv:?}"), "\"/srv/www\"");
+    assert_eq!(Place::default(), Place::root());
+    assert!(!srv.is_root());
+    let mut name = String::from("/");
+    name.push('ñ');
+    assert_eq!(place(&name).as_str(), "/ñ");
+}
+
+#[test]
+fn places_are_equal_when_their_paths_are() {
+    assert_ne!(place("/a"), place("/b"));
+    assert_ne!(place("/a"), place("/a/b"));
+    assert_eq!(place("/ab/cd").join("..").unwrap(), place("/ab"));
+}
+
+#[test]
+fn the_first_spelling_gets_the_line_to_type_instead() {
+    for (line, instead) in [
+        ("ls /file", "ls /"),
+        ("ls /file/notes", "ls /notes"),
+        ("get /file/notes/a.txt", "get /notes/a.txt"),
+        ("rm /file/notes", "rm /notes"),
+        ("new /file/more dir", "new /more kind=dir"),
+        ("new /file/a.txt", "new /a.txt"),
+        ("mv /file/a /file/b/c", "mv /a /b/c"),
+        (
+            "set /file/notes/a.txt hola adkos",
+            "set /notes/a.txt text=\"hola adkos\"",
+        ),
+        (
+            "  set   /file/a.txt two  spaces",
+            "set /a.txt text=\"two  spaces\"",
+        ),
+        ("set /file/a.txt  lead", "set /a.txt text=\" lead\""),
+        ("set /file/a.txt", "set /a.txt text=\"\""),
+    ] {
+        let written = old_form(line).map(|new| new.to_string());
+        assert_eq!(written.as_deref(), Some(instead), "{line}");
+        assert!(Line::parse(instead).is_ok(), "{instead}");
+    }
+    for line in [
+        "ls /files",
+        "ls notes",
+        "ls /file/a b",
+        "new /file/a file",
+        "mv /file/a /b",
+        "mv /file/a",
+        "set /file/a.txt \"quoted\"",
+        "cp /file/a /file/b",
+        "ls",
+        "",
+    ] {
+        assert_eq!(old_form(line), None, "{line}");
+    }
+    assert_eq!(
+        old_form("set /file/a.txt \u{1b}[2J").map(|new| new.to_string()),
+        Some(String::from("set /a.txt text=\"\\u{1b}[2J\""))
+    );
+}
+
+#[test]
+fn a_line_on_a_file_the_grammar_refuses_never_reaches_the_first_spelling() {
+    let filters = " | first 1".repeat(crate::grammar::MAX_FILTERS + 1);
+    for line in [
+        std::format!("ls notes{filters}"),
+        String::from("ls | bogus"),
+        String::from("get \"open"),
+        String::from("rm a b c d"),
+        String::from("set a.txt text=\"x"),
+        String::from("cd a|b"),
+    ] {
+        let asked = ask(&line, &Place::root()).map(|asked| asked.map(|request| request.action));
+        assert!(
+            matches!(asked, Some(Err(Refused::Grammar(_) | Refused::Extra(_)))),
+            "{line}: {asked:?}"
+        );
+    }
+    for line in [
+        "ls /file | bogus",
+        "ls disk | bogus",
+        "ls process | bogus",
+        "get /user/ana/notes extra",
+        "do /user/ana lock",
+        "run hello",
+        "check sys",
+        "frob a",
+    ] {
+        assert!(ask(line, &Place::root()).is_none(), "{line}");
+    }
+}
