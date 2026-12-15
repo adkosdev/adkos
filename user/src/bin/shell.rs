@@ -18,6 +18,7 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
+use adkos_shell::Escaped;
 use adkos_shell::files::{self, Action, Place};
 use adkos_shell::grammar::Save;
 use adkos_shell::system::{self, Query};
@@ -435,18 +436,26 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
 
 /// `mv`, which never replaces a file that exists.
 fn moved(asked: &files::Request<'_>) -> Result<(), Failed> {
-    let to = target(asked)?;
-    if entry_of(&to)?.is_some() {
+    move_to(&asked.at, &target(asked)?)
+}
+
+/// Moves `at` to the path `to`, unless something is there.
+fn move_to(at: &Place, to: &Place) -> Result<(), Failed> {
+    if entry_of(to)?.is_some() {
         return Err(Failed::Exists);
     }
-    Ok(file::rename(FILES, asked.at.as_str(), to.as_str())?)
+    Ok(file::rename(FILES, at.as_str(), to.as_str())?)
 }
 
 /// `cp` of one file, which never replaces a file that exists.
 fn copied(asked: &files::Request<'_>) -> Result<(), Failed> {
-    let to = target(asked)?;
-    let bytes = read(asked.at.as_str(), b"")?;
-    store(&to, &bytes, false)
+    copy_to(&asked.at, &target(asked)?)
+}
+
+/// Copies the file `at` to the path `to`, unless something is there.
+fn copy_to(at: &Place, to: &Place) -> Result<(), Failed> {
+    let bytes = read(at.as_str(), b"")?;
+    store(to, &bytes, false)
 }
 
 /// Keeps what is written, up to [`LARGEST`] bytes, for `>`.
@@ -545,39 +554,45 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
 /// `rm`, `cp` or `mv` on every entry a pattern matches. It shows how many
 /// match and which, and `rm` asks before it removes them.
 fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
+    if !matches!(asked.action, Action::Remove | Action::Copy | Action::Move) {
+        return writeln!(console, "error: this verb takes one file");
+    }
     let (names, skipped) = match matching(asked) {
         Ok(found) => found,
         Err(fault) => return file_fault(fault, console),
     };
-    if skipped > 0 {
-        writeln!(
+    let at = Escaped(asked.at.as_str());
+    match (names.len(), skipped) {
+        (0, 0) => return writeln!(console, "error: nothing in {at} matches"),
+        (0, _) => {
+            return writeln!(
+                console,
+                "error: in {at} only names that cannot be acted on match"
+            );
+        }
+        (_, 0) => {}
+        (_, skipped) => writeln!(
             console,
             "{skipped} skipped: not one name, or a path too long"
-        )?;
-    }
-    if names.is_empty() {
-        return writeln!(console, "error: nothing in {} matches", asked.at);
+        )?,
     }
     for name in &names {
-        let path = asked.on(name).map(|one| one.at).unwrap_or_default();
-        adkos_shell::write_line(path.as_str(), console)?;
+        writeln!(console, "{}", Escaped(path_of(asked, name).as_str()))?;
     }
     writeln!(console, "{} match", names.len())?;
     if !may_go_on(asked, console)? {
         return Ok(());
     }
-    let done = names
-        .iter()
-        .filter(|name| match each_of(asked, name) {
-            Ok(()) => true,
+    let mut done = 0_usize;
+    for name in &names {
+        match each_of(asked, name) {
+            Ok(()) => done = done.saturating_add(1),
             Err(failure) => {
-                let path = asked.on(name).map(|one| one.at).unwrap_or_default();
-                let _ = adkos_shell::write_line(path.as_str(), console);
-                let _ = failed(failure, console);
-                false
+                write!(console, "{}: ", Escaped(path_of(asked, name).as_str()))?;
+                failed(failure, console)?;
             }
-        })
-        .count();
+        }
+    }
     writeln!(console, "done for {done} of {}", names.len())
 }
 
@@ -595,7 +610,14 @@ fn may_go_on(asked: &files::Request<'_>, console: &mut Console) -> Result<bool, 
     }
     match is_directory(&asked.to) {
         Ok(true) => Ok(true),
-        Ok(false) => writeln!(console, "error: {} is no directory", asked.to).map(|()| false),
+        Ok(false) => {
+            writeln!(
+                console,
+                "error: {} is no directory",
+                Escaped(asked.to.as_str())
+            )?;
+            Ok(false)
+        }
         Err(fault) => file_fault(fault, console).map(|()| false),
     }
 }
@@ -616,13 +638,21 @@ fn matching(asked: &files::Request<'_>) -> Result<(Vec<String>, usize), file::Fa
     Ok((names, skipped))
 }
 
-/// The pattern's verb on the one entry `name`, which [`matching`] found.
+/// The path of `name`, an entry [`matching`] found in `asked.at`.
+fn path_of(asked: &files::Request<'_>, name: &str) -> Place {
+    asked.on(name).map_or(asked.at, |one| one.at)
+}
+
+/// The pattern's verb on the one entry `name`, which [`matching`] found;
+/// `cp` and `mv` take it into their target, a directory.
 fn each_of(asked: &files::Request<'_>, name: &str) -> Result<(), Failed> {
     let one = asked.on(name).ok_or(Failed::TooLong)?;
+    let into = || asked.to.join(name).map_err(|_| Failed::TooLong);
     match one.action {
-        Action::Move => moved(&one),
-        Action::Copy => copied(&one),
-        _ => Ok(file::remove(FILES, one.at.as_str())?),
+        Action::Remove => Ok(file::remove(FILES, one.at.as_str())?),
+        Action::Move => move_to(&one.at, &into()?),
+        Action::Copy => copy_to(&one.at, &into()?),
+        _ => Err(Failed::Fault(file::Fault::Channel(Error::BadCall))),
     }
 }
 

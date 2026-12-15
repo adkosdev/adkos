@@ -153,8 +153,7 @@ pub struct Request<'a> {
 }
 
 impl Request<'_> {
-    /// Whether the verb acts on the entry `name` of `at`: the one entry
-    /// `at` names, or one its pattern matches.
+    /// Whether `name` matches the request's pattern; false without one.
     #[must_use]
     pub fn matches(&self, name: &str) -> bool {
         self.pattern
@@ -243,11 +242,11 @@ impl Display for Refused<'_> {
             Self::Root => f.write_str("the root cannot be moved or removed"),
             Self::Pattern(path) => {
                 records::write_escaped(path, f)?;
-                f.write_str(": a * goes only in the last name of a path")
+                f.write_str(": a * goes only in the last name of a path, with no / after it")
             }
             Self::OneFile(path) => {
                 records::write_escaped(path, f)?;
-                f.write_str(": this names one file, so a * is not a pattern here")
+                f.write_str(": this names one file, so it cannot hold a *")
             }
             Self::TooManyFilters => write!(
                 f,

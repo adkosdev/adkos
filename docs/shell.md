@@ -640,8 +640,10 @@ once the person types `yes`, and `cp` and `mv` need a directory as their
 target, and say so when it matches nothing. A `*` before the last
 name is refused, and so is one where a single file is named: after `get`,
 `cd`, `new` and `set`, in the target of `cp` and `mv` and after `>`. A
-pattern acts on at most 4096 entries, the most a listing reads. Not built
-yet: `~`, `cp` of a directory, options other than
+directory of more than 4096 entries, the most a listing reads, is refused
+as a whole. The `yes` is the next line read, even one typed before the list
+appeared; dropping what was typed ahead is not built yet. Not built yet:
+`~`, `cp` of a directory, options other than
 `--append`, the levels of danger and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`

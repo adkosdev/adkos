@@ -1331,6 +1331,7 @@ fn acts_on_patterns(session: &mut Session) -> Result {
         "new old kind=dir\rcp logs/*.log old\r",
         "rm logs/*.log\rno\rrm logs/*.log\ryes\r",
         "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
+        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
     ))?;
     for line in [
         "process 9 says count=2",
@@ -1344,6 +1345,9 @@ fn acts_on_patterns(session: &mut Session) -> Result {
         "process 9 says name=c.txt",
         "process 9 says count=2",
         "process 9 says error: nothing in /logs matches",
+        "process 9 says error: /logs/c.txt is no directory",
+        "process 9 says done for 1 of 1",
+        "process 9 says count=1",
     ] {
         session.expect(line)?;
     }

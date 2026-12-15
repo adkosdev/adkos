@@ -621,16 +621,16 @@ pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
-/// Writes `text` as one line, every control character escaped, newlines
-/// too, so a name from a listing can neither break the line nor drive the
-/// terminal.
-///
-/// # Errors
-///
-/// Fails when `out` does.
-pub fn write_line(text: &str, out: &mut impl Write) -> fmt::Result {
-    records::write_escaped(text, out)?;
-    writeln!(out)
+/// Text shown with every control character escaped, newlines too, so a
+/// name from a listing or a typed path can neither break its line nor
+/// drive the terminal.
+#[derive(Debug, Clone, Copy)]
+pub struct Escaped<'a>(pub &'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        records::write_escaped(self.0, f)
+    }
 }
 
 #[expect(
