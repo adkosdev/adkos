@@ -5,11 +5,12 @@
 //! first spelling is rewritten without panicking. A line on a file names
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
-//! directory, whatever names the files service lists.
+//! directory, whatever names the files service lists. A line on a user
+//! shows at most its verb, `user`, the name and one known word.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{grammar::Line, system, units};
+use adkos_shell::{grammar::Line, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -20,6 +21,15 @@ fuzz_target!(|data: &[u8]| {
     if let Some(instead) = files::old_form(text) {
         let _ = Line::parse(&instead.to_string());
     }
+    if users::is_on_a_user(text) {
+        let mut shown = String::new();
+        let _ = users::write_shown(text, &mut shown);
+        assert!(shown.split(' ').count() <= 4, "{text:?} showed {shown:?}");
+        if let Some(Err(refused)) = users::ask(text) {
+            let _ = refused.to_string();
+        }
+    }
+    let _ = users::old_form(text).map(|instead| instead.to_string());
     let here = Place::root().join(text).unwrap_or_default();
     assert_whole(here.as_str(), text);
     if let Some(instead) = system::old_form(text) {

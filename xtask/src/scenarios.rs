@@ -1790,14 +1790,14 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 9 says kind=data first=")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
-    session.sees(
+    session.expect(
         "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
-    session.sees("adkos: process 9 says this erases virtio0")?;
+    session.expect("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
     session.sees("adkos: process 9 says installed on virtio0")?;
     session.reject("process 18 says")?;
@@ -2612,9 +2612,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial("set /user/ana/plans secret plans\r")?;
-    session.type_serial(&format!(
-        "do /user/bob create\rswordfish\rdo /user/bob create\r{code}\r"
-    ))?;
+    session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [
         "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
@@ -2642,29 +2640,44 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     session.sees("adkos: process 18 says users create bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users create bob proof accepted")?;
     session.type_serial(&format!(
-        "do /user/bob unlock\r{first}\rdo /user/bob recover\r{first}\rbobpass9\rbobpass9\r"
+        "unlock user bob\r{first}\runlock user bob recovery\r{first}\rbobpass9\rbobpass9\r"
     ))?;
     session.expect(&says("error: wrong password"))?;
     session.expect(&says("error: wrong password"))?;
-    session.type_serial(&format!(
-        "do /user/bob remove\rbobpass2\rdo /user/bob remove\r{DISK_PASSWORD}\r"
-    ))?;
-    session.type_serial(
-        "do /user/ana remove\rbobpass1\rdo /user/ana remove\rswordfish\rdo /user/ana unlock\rswordfish\r",
-    )?;
-    for line in [
-        "to remove bob, their password, or the disk password or recovery code:",
-        "error: wrong password",
-        "removed bob",
-        "error: wrong password",
-        "removed ana",
-        "error: not found",
+    session.type_serial("rm user bob --dry\r")?;
+    session.expect(&says("--dry: nothing changed"))?;
+    removes(session, "rm user bob", "bob", "nobody")?;
+    session.expect(&says("nothing changed"))?;
+    for (line, secret, outcome) in [
+        ("rm user bob", "bobpass2", "error: wrong password"),
+        ("rm user bob", DISK_PASSWORD, "removed bob"),
+        ("do /user/ana remove", "bobpass1", "error: wrong password"),
+        ("rm user ana", "swordfish", "removed ana"),
     ] {
-        session.expect(&says(line))?;
+        let name = if line.contains("bob") { "bob" } else { "ana" };
+        removes(session, line, name, name)?;
+        session.expect(&says(&format!("to remove {name}, their password")))?;
+        session.type_serial(&format!("{secret}\r"))?;
+        session.expect(&says(outcome))?;
+        if line.starts_with("do ") {
+            session.expect(&says("note: type rm user ana; the form with do goes away"))?;
+        }
     }
+    session.type_serial("unlock user ana\rswordfish\r")?;
+    session.expect(&says("error: not found"))?;
     session.sees("adkos: process 18 says users remove bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users remove ana proof accepted")?;
     Ok(())
+}
+
+/// Types `line`, which removes the account `name`, waits for the question
+/// that asks for its name, and types `typed` back.
+fn removes(session: &mut Session, line: &str, name: &str, typed: &str) -> Result {
+    session.type_serial(&format!("{line}\r"))?;
+    session.expect(&format!(
+        "adkos: process 9 says removing {name} cannot be undone; type its name to go on:"
+    ))?;
+    session.type_serial(&format!("{typed}\r"))
 }
 
 /// Fails if any of `clear_text` is found on the installed disk at `disk`
