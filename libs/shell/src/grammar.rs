@@ -144,6 +144,12 @@ impl Kind {
     pub fn word(self) -> &'static str {
         kind_word(self)
     }
+
+    /// The kind that `word`, short or long, names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        kind(word)
+    }
 }
 
 /// The shell's own commands, which keep fixed forms.

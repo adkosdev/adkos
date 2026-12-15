@@ -8,3 +8,7 @@ package(adkos-console) | package(adkos-crypto) | package(adkos-fs) | package(adk
 | package(adkos-tpm) | package(adkos-vault)
 """
 priority = 50
+
+# Each test's time, for `cargo xtask miri-times`.
+[profile.default-miri.junit]
+path = "junit.xml"
