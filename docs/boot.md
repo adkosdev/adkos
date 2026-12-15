@@ -2326,9 +2326,10 @@ prints the records that come back, following [shell.md](shell.md).
   from the current directory: `ls` lists a directory, `get` prints a file,
   `cd` changes the current directory, `new <path>` creates a file
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
-  writes, `mv <from> <to>` moves or renames and `rm <path>` removes
-  ([shell.md](shell.md#status)). The first spelling, `/file` before the
-  path, still runs with a note. `run` starts a program
+  writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
+  `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
+  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and

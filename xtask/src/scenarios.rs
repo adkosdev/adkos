@@ -1292,6 +1292,32 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    copies_and_saves_files(session)
+}
+
+/// `>` saves an answer to a new file or after the end of one, and `cp`
+/// copies a file, into a directory too, but never over a file that exists.
+fn copies_and_saves_files(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "ls proc | first 1 > procs.txt\rget procs.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "get sys mem free --append > again.txt\rls | where name = again.txt\r",
+        "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
+    ))?;
+    for line in [
+        "process 9 says > ls proc | first 1 > procs.txt",
+        "process 9 says ok",
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says error: the target exists",
+        "process 9 says ok",
+        "process 9 says name=again.txt kind=file",
+        "process 9 says ok",
+        "process 9 says ok",
+        "process 9 says name=procs.txt",
+    ] {
+        session.expect(line)?;
+    }
     Ok(())
 }
 
