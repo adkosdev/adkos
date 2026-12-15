@@ -3165,7 +3165,8 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     session.reject("CANARY-")?;
-    let left = parts_left(&session.memory()?, &secrets);
+    let typed = [item, password, wrong, DISK_PASSWORD];
+    let left = parts_left(&session.memory()?, &typed);
     if left.is_empty() {
         Ok(())
     } else {
