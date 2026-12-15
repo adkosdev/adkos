@@ -460,6 +460,9 @@ fn report(results: &[(&str, Result)]) -> Result {
 /// scenarios drive: the serial port shows the kernel's messages, with those
 /// of its own user-mode check, but nothing a service writes, not even the
 /// shell's disk prompt, and what is typed on it reaches no one.
+/// After the kernel's own user-mode check, which runs in test mode on every
+/// boot, its lines about a program's end and its audits carry no number the
+/// program chose.
 fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.expect("adkos: drivers started")?;
@@ -468,7 +471,40 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     for shell_files_and_users in [9, 14, 18] {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
+    if session.saw("adkos: check user-mode ok").is_none() {
+        return Err("the kernel's user-mode check did not end".into());
+    }
+    let after_check = session
+        .saw_all("adkos: ")
+        .skip_while(|line| !line.contains("adkos: check user-mode ok"));
+    for line in after_check {
+        reject_chosen_number(line)?;
+        if audit_detail(line) {
+            return Err(format!("an audit carried a number: {line:?}").into());
+        }
+    }
     Ok(())
+}
+
+/// Whether an audit line goes on past its process number with another number.
+fn audit_detail(line: &str) -> bool {
+    line.split_once("adkos: audit process ")
+        .map(|(_, rest)| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|event| event.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Fails if `line`, a kernel line about a process, carries an exit code, a
+/// faulting address, a stack or a count of large pages.
+fn reject_chosen_number(line: &str) -> Result {
+    let Some((_, rest)) = line.split_once("adkos: process ") else {
+        return Ok(());
+    };
+    let event = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let chosen = ["code=", "address=", "stack=", "large-pages="];
+    if !chosen.iter().any(|number| event.contains(number)) {
+        return Ok(());
+    }
+    Err(format!("a number reached the serial port: {line:?}").into())
 }
 
 /// How many scenarios run at once: one per core with KVM. Without it QEMU
@@ -630,6 +666,15 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.sees("shell ready, type help")?;
     uses_the_network(&mut session)?;
     session.reject("panic")
+}
+
+/// Boots the system in test mode with its echo on port 7, and returns once
+/// the echo listens.
+pub fn boots_with_echo(esp: &Path) -> Result<Session> {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    Ok(session)
 }
 
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
@@ -1253,6 +1298,32 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says HOLA",
         "process 9 says error: Denied",
         "process 9 says error: NotFound",
+    ] {
+        session.expect(line)?;
+    }
+    copies_and_saves_files(session)
+}
+
+/// `>` saves an answer to a new file or after the end of one, and `cp`
+/// copies a file, into a directory too, but never over a file that exists.
+fn copies_and_saves_files(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "ls proc | first 1 > procs.txt\rget procs.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "get sys mem free --append > again.txt\rls | where name = again.txt\r",
+        "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
+    ))?;
+    for line in [
+        "process 9 says > ls proc | first 1 > procs.txt",
+        "process 9 says ok",
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says error: the target exists",
+        "process 9 says ok",
+        "process 9 says name=again.txt kind=file",
+        "process 9 says ok",
+        "process 9 says ok",
+        "process 9 says name=procs.txt",
     ] {
         session.expect(line)?;
     }
@@ -3133,7 +3204,8 @@ fn physical_window(tlb: &str) -> Result<String> {
 /// at an unlock, typed in the shell, never reach the serial port, and once
 /// the user is locked no part of them is left in the guest's memory: not in
 /// the shell's line editor and history, nor in a message buffer of the
-/// shell, `users` or the kernel.
+/// shell, `users` or the kernel. Nor is the disk password typed at setup
+/// and as the old password, which `users` derives the seal's auth from.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3165,7 +3237,8 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     session.reject("CANARY-")?;
-    let left = parts_left(&session.memory()?, &secrets);
+    let typed = [item, password, wrong, DISK_PASSWORD];
+    let left = parts_left(&session.memory()?, &typed);
     if left.is_empty() {
         Ok(())
     } else {
@@ -3210,6 +3283,29 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quiet_check_finds_numbers_a_program_chose() {
+        for quiet in [
+            "adkos: process 9 exited",
+            "adkos: process 9 killed x87-floating-point",
+            "adkos: process 9 restarted 1 of 3",
+            "adkos: check user-mode ok processes=6 aslr=yes",
+        ] {
+            assert!(reject_chosen_number(quiet).is_ok(), "{quiet}");
+        }
+        for loud in [
+            "adkos: process 9 exited code=1094795585",
+            "adkos: process 9 killed page-fault address=0x41414141 stack=0x7000",
+            "adkos: process 1 large-pages=2",
+        ] {
+            assert!(reject_chosen_number(loud).is_err(), "{loud}");
+        }
+        assert!(!audit_detail("adkos: audit process 17 used a bad handle"));
+        assert!(audit_detail(
+            "adkos: audit process 17 used bad handle 65 to send"
+        ));
+    }
 
     #[test]
     fn a_cut_file_is_whole_started_or_missing() {

@@ -44,6 +44,11 @@ fuzz_target!(|data: &[u8]| {
         assert_whole(request.at.as_str(), text);
         assert_whole(request.to.as_str(), text);
     }
+    if let Some(save) = line.save
+        && let Ok(at) = files::resolve(&here, save.path)
+    {
+        assert_whole(at.as_str(), text);
+    }
     let written = line.to_string();
     assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");
 });
