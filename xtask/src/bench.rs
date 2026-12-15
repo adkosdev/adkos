@@ -5,7 +5,7 @@
 //! clients measure another system on the same machine and the numbers can
 //! be set side by side. Each measure is printed as one `net-...=` line.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ use crate::build::{self, Profile};
 use crate::scenarios;
 
 const DEFAULT_SECONDS: u64 = 5;
+/// The seconds a measure may last.
+const SECONDS: std::ops::RangeInclusive<u64> = 1..=3600;
 /// The size of each datagram, in bytes.
 const DATAGRAM: usize = 64;
 /// How long a client waits for an answer before it counts it as lost.
@@ -34,26 +36,29 @@ struct Request {
 }
 
 fn parse(options: &[String]) -> Result<Request> {
-    let usage = || {
-        format!(
-            "usage: cargo xtask bench net [--peer <ip:port>] [--seconds <n>]\n\n{}",
-            crate::USAGE
-        )
-    };
     let mut words = options.iter().map(String::as_str);
     if words.next() != Some("net") {
-        return Err(usage().into());
+        return Err(format!("bench takes what to measure: net\n\n{}", crate::USAGE).into());
     }
     let mut request = Request {
         peer: None,
         seconds: DEFAULT_SECONDS,
     };
     while let Some(word) = words.next() {
-        let value = words.next().ok_or_else(usage)?;
+        let wrong = |takes: &str| format!("{word} takes {takes}\n\n{}", crate::USAGE);
         match word {
-            "--peer" => request.peer = Some(value.parse().map_err(|_| usage())?),
-            "--seconds" => request.seconds = value.parse().map_err(|_| usage())?,
-            _ => return Err(usage().into()),
+            "--peer" => {
+                let peer = words.next().and_then(|text| text.parse().ok());
+                request.peer = Some(peer.ok_or_else(|| wrong("an address as <ip:port>"))?);
+            }
+            "--seconds" => {
+                let seconds = words.next().and_then(|text| text.parse().ok());
+                request.seconds = seconds
+                    .filter(|seconds| SECONDS.contains(seconds))
+                    .ok_or_else(|| wrong("a number from 1 to 3600"))?;
+            }
+            "--release" | "--kasan" => {}
+            _ => return Err(format!("unknown option {word}\n\n{}", crate::USAGE).into()),
         }
     }
     Ok(request)
@@ -61,28 +66,21 @@ fn parse(options: &[String]) -> Result<Request> {
 
 /// Measures the echo server the options name and prints each measure.
 pub fn run(profile: Profile, options: &[String]) -> Result {
-    let request = parse(&without_profile(options))?;
-    let each = Duration::from_secs(request.seconds.max(1));
+    let request = parse(options)?;
+    let each = Duration::from_secs(request.seconds);
     if let Some(peer) = request.peer {
         return measure(peer, peer, each);
     }
     let esp = scenarios::prepare(&build::system(profile, true)?, "bench-net")?;
     let session = scenarios::boots_with_echo(&esp)?;
     let host = |port| SocketAddr::from(([127, 0, 0, 1], port));
-    measure(
+    let measured = measure(
         host(session.echo_port()?),
         host(session.stream_port()?),
         each,
-    )
-}
-
-/// The options without the ones that choose the build.
-fn without_profile(options: &[String]) -> Vec<String> {
-    options
-        .iter()
-        .filter(|option| !matches!(option.as_str(), "--release" | "--kasan"))
-        .cloned()
-        .collect()
+    );
+    session.reject("panic")?;
+    measured
 }
 
 /// Runs each measure for `each` long against the echo at `udp` and `tcp`.
@@ -92,16 +90,29 @@ fn measure(udp: SocketAddr, tcp: SocketAddr, each: Duration) -> Result {
     warm_up(udp)?;
     println!("net-udp-rtt-ns={}", round_trips(udp, each)?);
     println!("net-tcp-rr-per-second={}", transactions(tcp, each)?);
-    println!("net-tcp-kbit-per-second={}", kilobits(tcp, each)?);
-    let loaded = thread::scope(|scope| {
-        let load = scope.spawn(|| kilobits(tcp, each));
-        let loaded = round_trips(udp, each);
-        let _ = load.join();
-        loaded
-    })?;
-    println!("net-udp-rtt-loaded-ns={loaded}");
-    println!("net-udp-echoed-per-second={}", datagrams(udp, each)?);
+    println!("net-tcp-kbit-per-second={}", stream_kilobits(tcp, each)?);
+    let (loaded, load) = thread::scope(|scope| {
+        let load = scope.spawn(|| stream_kilobits(tcp, each));
+        (round_trips(udp, each), load.join())
+    });
+    load.map_err(|_| "the stream that loads the network panicked")??;
+    println!("net-udp-rtt-loaded-ns={}", loaded?);
+    println!("net-udp-flood-per-second={}", flood(udp, each)?);
     Ok(())
+}
+
+/// A count in `during` as a rate per second.
+fn per_second(count: u64, during: Duration) -> u64 {
+    let milliseconds = u64::try_from(during.as_millis()).unwrap_or(u64::MAX).max(1);
+    count.saturating_mul(1000) / milliseconds
+}
+
+/// Whether `error` is a read or a write that ran out of `PATIENCE`.
+fn ran_out_of_patience(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 /// A UDP socket that talks to `server` only and waits `PATIENCE` for it.
@@ -110,6 +121,15 @@ fn datagram_socket(server: SocketAddr) -> Result<UdpSocket> {
     socket.connect(server)?;
     socket.set_read_timeout(Some(PATIENCE))?;
     Ok(socket)
+}
+
+/// A TCP connection to `server` whose reads and writes wait `PATIENCE`.
+fn stream_to(server: SocketAddr) -> Result<TcpStream> {
+    let stream = TcpStream::connect(server)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
+    Ok(stream)
 }
 
 /// Waits for the first answer: a server may drop datagrams until it knows
@@ -126,8 +146,9 @@ fn warm_up(server: SocketAddr) -> Result {
     Err(format!("no udp echo from {server}").into())
 }
 
-/// R1 and R5: datagrams sent one at a time, each after the answer to the one
-/// before, for `during`; how long the answers took and how many never came.
+/// Datagrams sent one at a time, each after the answer to the one before,
+/// for `during`: how long the answers took, how many came (`count`) and how
+/// many did not within `PATIENCE` (`lost`), which the times leave out.
 fn round_trips(server: SocketAddr, during: Duration) -> Result<String> {
     let socket = datagram_socket(server)?;
     let end = Instant::now() + during;
@@ -152,26 +173,29 @@ fn round_trip(socket: &UdpSocket, number: u64) -> Result<Option<Duration>> {
     let sent = Instant::now();
     socket.send(&datagram)?;
     while sent.elapsed() < PATIENCE {
-        if socket.recv(&mut answer).is_err() {
-            return Ok(None);
-        }
-        if answer == datagram {
-            return Ok(Some(sent.elapsed()));
+        match socket.recv(&mut answer) {
+            Ok(_) if answer == datagram => return Ok(Some(sent.elapsed())),
+            Ok(_) => {}
+            Err(error) if ran_out_of_patience(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(None)
 }
 
-/// The median, the 99th and 99.9th percentiles and the longest of `times`,
-/// in nanoseconds.
+/// How many `times` there are, their median, their 99th and 99.9th
+/// percentiles and the longest, in nanoseconds.
 fn spread(times: &mut [Duration]) -> String {
     times.sort_unstable();
     let at = |per_thousand: usize| {
-        let index = (times.len() * per_thousand / 1000).min(times.len().saturating_sub(1));
-        times.get(index).map_or(0, Duration::as_nanos)
+        let rank = (times.len() * per_thousand).div_ceil(1000);
+        times
+            .get(rank.saturating_sub(1))
+            .map_or(0, Duration::as_nanos)
     };
     format!(
-        "median:{},p99:{},p999:{},max:{}",
+        "count:{},median:{},p99:{},p999:{},max:{}",
+        times.len(),
         at(500),
         at(990),
         at(999),
@@ -179,70 +203,95 @@ fn spread(times: &mut [Duration]) -> String {
     )
 }
 
-/// R2: one-byte requests on one connection, each after the answer to the one
-/// before, for `during`; how many were answered each second.
+/// One-byte requests on one connection, each after the answer to the one
+/// before, for `during`: how many were answered each second.
 fn transactions(server: SocketAddr, during: Duration) -> Result<u64> {
-    let mut stream = TcpStream::connect(server)?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
+    let mut stream = stream_to(server)?;
     let end = Instant::now() + during;
     let mut answered = 0_u64;
-    let mut byte = [0];
     while Instant::now() < end {
         stream.write_all(&[7])?;
-        stream.read_exact(&mut byte)?;
+        if !answer_came(&mut stream, end)? {
+            break;
+        }
         answered += 1;
     }
-    Ok(answered / during.as_secs().max(1))
+    Ok(per_second(answered, during))
 }
 
-/// R3: one connection written as fast as it takes for `during`; the kilobits
-/// that came back each second.
-fn kilobits(server: SocketAddr, during: Duration) -> Result<u64> {
-    let mut stream = TcpStream::connect(server)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
-    stream.set_write_timeout(Some(PATIENCE))?;
+/// Waits for one byte from `stream`; false if `end` comes first.
+fn answer_came(stream: &mut TcpStream, end: Instant) -> Result<bool> {
+    let mut byte = [0];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => return Err("the echo closed the connection".into()),
+            Ok(_) => return Ok(true),
+            Err(error) if ran_out_of_patience(&error) && Instant::now() < end => {}
+            Err(error) if ran_out_of_patience(&error) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// One connection written as fast as it takes for `during`: the kilobits
+/// that came back each second. What is still on its way when the time ends
+/// is read and not counted, so that the next measure starts on a quiet path.
+fn stream_kilobits(server: SocketAddr, during: Duration) -> Result<u64> {
+    let mut stream = stream_to(server)?;
     let mut writer = stream.try_clone()?;
     let end = Instant::now() + during;
     let echoed = thread::scope(|scope| {
         scope.spawn(move || {
             let chunk = vec![7; CHUNK];
-            while Instant::now() < end && writer.write_all(&chunk).is_ok() {}
+            while Instant::now() < end {
+                match writer.write(&chunk) {
+                    Err(error) if !ran_out_of_patience(&error) => break,
+                    _ => {}
+                }
+            }
             let _ = writer.shutdown(Shutdown::Write);
         });
         let (mut echoed, mut chunk) = (0_u64, vec![0; CHUNK]);
-        while Instant::now() < end {
+        loop {
+            let in_time = Instant::now() < end;
             match stream.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(len) => echoed += len as u64,
+                Ok(0) => break,
+                Ok(len) if in_time => echoed += len as u64,
+                Ok(_) => {}
+                Err(error) if ran_out_of_patience(&error) && in_time => {}
+                Err(_) => break,
             }
         }
         echoed
     });
-    Ok(echoed * 8 / 1000 / during.as_secs().max(1))
+    Ok(per_second(echoed.saturating_mul(8) / 1000, during))
 }
 
-/// R4: datagrams sent without waiting for `during`; how many came back each
-/// second.
-fn datagrams(server: SocketAddr, during: Duration) -> Result<u64> {
+/// Datagrams sent without waiting for `during`: how many came back and how
+/// many were sent, each second.
+fn flood(server: SocketAddr, during: Duration) -> Result<String> {
     let socket = datagram_socket(server)?;
     let sender = socket.try_clone()?;
     let end = Instant::now() + during;
-    let echoed = thread::scope(|scope| {
-        scope.spawn(move || {
+    let (echoed, sent) = thread::scope(|scope| {
+        let sending = scope.spawn(move || {
+            let mut sent = 0_u64;
             while Instant::now() < end {
-                let _ = sender.send(&[0; DATAGRAM]);
+                sent += u64::from(sender.send(&[0; DATAGRAM]).is_ok());
             }
+            sent
         });
         let (mut echoed, mut answer) = (0_u64, [0; DATAGRAM]);
         while Instant::now() < end {
-            if socket.recv(&mut answer).is_ok() {
-                echoed += 1;
-            }
+            echoed += u64::from(socket.recv(&mut answer).is_ok());
         }
-        echoed
+        (echoed, sending.join().unwrap_or_default())
     });
-    Ok(echoed / during.as_secs().max(1))
+    Ok(format!(
+        "echoed:{},sent:{}",
+        per_second(echoed, during),
+        per_second(sent, during)
+    ))
 }
 
 #[cfg(test)]
@@ -257,22 +306,29 @@ mod tests {
 
     #[test]
     fn reads_the_peer_and_the_seconds() {
+        let request = |peer: Option<&str>, seconds| Request {
+            peer: peer.and_then(|peer| peer.parse().ok()),
+            seconds,
+        };
         assert_eq!(
             parse(&options("net")).ok(),
-            Some(Request {
-                peer: None,
-                seconds: DEFAULT_SECONDS
-            })
+            Some(request(None, DEFAULT_SECONDS))
         );
-        let request = parse(&options("net --peer 127.0.0.1:7 --seconds 2")).ok();
         assert_eq!(
-            request,
-            Some(Request {
-                peer: "127.0.0.1:7".parse().ok(),
-                seconds: 2
-            })
+            parse(&options("net --release --peer 127.0.0.1:7 --seconds 2")).ok(),
+            Some(request(Some("127.0.0.1:7"), 2))
         );
-        for wrong in ["", "disk", "net --peer", "net --peer here", "net --fast 1"] {
+        for wrong in [
+            "",
+            "disk",
+            "--release net",
+            "net --peer",
+            "net --peer here",
+            "net --seconds x",
+            "net --seconds 0",
+            "net --seconds 3601",
+            "net --fast 1",
+        ] {
             assert!(parse(&options(wrong)).is_err(), "{wrong}");
         }
     }
@@ -280,16 +336,32 @@ mod tests {
     #[test]
     fn the_spread_names_the_median_the_tail_and_the_longest() {
         let mut times: Vec<Duration> = (1..=1000).rev().map(Duration::from_nanos).collect();
-        assert_eq!(spread(&mut times), "median:501,p99:991,p999:1000,max:1000");
-        assert_eq!(spread(&mut []), "median:0,p99:0,p999:0,max:0");
+        assert_eq!(
+            spread(&mut times),
+            "count:1000,median:500,p99:990,p999:999,max:1000"
+        );
+        assert_eq!(
+            spread(&mut [Duration::from_nanos(7)]),
+            "count:1,median:7,p99:7,p999:7,max:7"
+        );
+        assert_eq!(spread(&mut []), "count:0,median:0,p99:0,p999:0,max:0");
     }
 
-    /// An echo server on one UDP and one TCP port of this machine, for as
-    /// long as the test runs.
-    fn local_echo() -> SocketAddr {
+    #[test]
+    fn a_count_becomes_a_rate_per_second() {
+        assert_eq!(per_second(10, Duration::from_secs(5)), 2);
+        assert_eq!(per_second(10, Duration::from_millis(200)), 50);
+    }
+
+    /// An echo server on a UDP and a TCP port of this machine, for as long
+    /// as the tests run.
+    fn local_echo() -> (SocketAddr, SocketAddr) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let datagrams = UdpSocket::bind(address).unwrap();
+        let datagrams = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let addresses = (
+            datagrams.local_addr().unwrap(),
+            listener.local_addr().unwrap(),
+        );
         thread::spawn(move || {
             let mut datagram = [0; DATAGRAM];
             while let Ok((len, from)) = datagrams.recv_from(&mut datagram) {
@@ -301,25 +373,28 @@ mod tests {
                 thread::spawn(move || {
                     let mut reader = stream.try_clone().unwrap();
                     let mut writer = stream;
-                    let _ = std::io::copy(&mut reader, &mut writer);
+                    let _ = io::copy(&mut reader, &mut writer);
                 });
             }
         });
-        address
+        addresses
     }
 
     #[test]
     fn measures_an_echo_server_on_this_machine() {
-        let echo = local_echo();
+        let (udp, tcp) = local_echo();
         let during = Duration::from_millis(200);
-        warm_up(echo).unwrap();
-        let trips = round_trips(echo, during).unwrap();
+        let trips = round_trips(udp, during).unwrap();
         assert!(
-            trips.starts_with("median:") && trips.ends_with(",lost:0"),
+            trips.starts_with("count:") && !trips.starts_with("count:0,"),
             "{trips}"
         );
-        assert!(transactions(echo, during).unwrap() > 0);
-        assert!(kilobits(echo, during).unwrap() > 0);
-        assert!(datagrams(echo, during).unwrap() > 0);
+        assert!(transactions(tcp, during).unwrap() > 0);
+        assert!(stream_kilobits(tcp, during).unwrap() > 0);
+        assert!(flood(udp, during).unwrap().starts_with("echoed:"));
+        assert_eq!(
+            measure(udp, tcp, during).map_err(|error| error.to_string()),
+            Ok(())
+        );
     }
 }

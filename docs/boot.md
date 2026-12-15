@@ -2293,24 +2293,27 @@ five seconds each unless `--seconds` says otherwise, and prints one line for
 each:
 
 - `net-udp-rtt-ns`: datagrams of 64 bytes sent one at a time, each after the
-  answer to the one before: the median, the 99th and 99.9th percentiles and
-  the longest round trip, and how many answers never came (`lost`).
+  answer to the one before: how many answers came (`count`), the median, the
+  99th and 99.9th percentiles and the longest round trip, and how many
+  answers did not come within half a second (`lost`), which the times leave
+  out.
 - `net-tcp-rr-per-second`: one-byte requests on one connection, each after
   the answer to the one before.
 - `net-tcp-kbit-per-second`: one connection written as fast as it takes, by
   what comes back.
 - `net-udp-rtt-loaded-ns`: the round trips again while such a connection
   runs.
-- `net-udp-echoed-per-second`: datagrams sent without waiting, by how many
-  come back.
+- `net-udp-flood-per-second`: datagrams sent without waiting: how many come
+  back (`echoed`) of how many leave the host (`sent`).
 
 With `--peer <ip:port>` nothing is booted and the same measures run against
 any echo server that answers on UDP and TCP at that address. That is how
 another system is measured for comparison: start it in QEMU with the same
 network options and an echo service, forward one host port to it for both
 protocols and name that port. The figures compare systems and versions on
-one machine and one QEMU; QEMU's user network is in every one of them, and
-without KVM the machine's speed is too.
+one machine, one QEMU and one build profile (the default is the debug
+build; `--release` measures the optimised one); QEMU's user network is in
+every one of them, and without KVM the machine's speed is too.
 
 ## Shell
 

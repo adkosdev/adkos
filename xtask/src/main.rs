@@ -46,7 +46,7 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
-       cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release]
+       cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
        cargo xtask age [--since <rev>]
@@ -71,7 +71,7 @@ commands:
              system's echo in test mode, or with `--peer` against any echo
              server on UDP and TCP at that address, 5 seconds a measure
              unless `--seconds` says how many: round trips, transactions,
-             throughput, datagrams and round trips under load
+             throughput, round trips under load and a flood of datagrams
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
