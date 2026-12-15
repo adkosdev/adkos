@@ -1,3 +1,4 @@
+//! Coverage: at least 71 code edges
 //! What a hostile SATA disk answers the `ahci` driver's `IDENTIFY DEVICE`:
 //! reading it must not panic, and a disk is taken only when a valid word 83
 //! says it takes 48-bit addresses, with as many sectors as ATA allows (below

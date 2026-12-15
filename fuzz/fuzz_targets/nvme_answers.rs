@@ -1,3 +1,4 @@
+//! Coverage: at least 60 code edges
 //! What a hostile `NVMe` controller reports to the `nvme` driver: its
 //! capabilities register, the last word of completion queue entries and its
 //! `IDENTIFY` namespace data. The readers must not panic, and what they

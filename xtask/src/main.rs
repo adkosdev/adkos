@@ -17,6 +17,7 @@ mod guarantees;
 mod hidden_chars;
 mod idl;
 mod jump_tables;
+mod kani;
 mod markers;
 mod miri;
 mod nightly;
@@ -133,7 +134,40 @@ commands:
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              the boot scenarios under KASAN, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
-             ended and how long it took, beside the nights before it";
+             ended, how long it took and what it did, beside the nights before
+             it";
+
+/// The stages of `cargo xtask nightly`, in the order they run. The details
+/// of the stages in the middle are what they are set to cover.
+const NIGHTLY_STAGES: &[nightly::Stage] = &[
+    nightly::Stage {
+        name: "fuzz",
+        run: || fuzz(600),
+        details: fuzz_figures,
+    },
+    nightly::Stage {
+        name: "properties",
+        run: long_properties,
+        details: || {
+            format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
+        },
+    },
+    nightly::Stage {
+        name: "sanitizers",
+        run: sanitize,
+        details: || SANITIZERS.join(" and "),
+    },
+    nightly::Stage {
+        name: "kasan",
+        run: || scenarios::run_all(Profile::Kasan),
+        details: || format!("{} scenarios", scenarios::count()),
+    },
+    nightly::Stage {
+        name: "mutants",
+        run: mutants,
+        details: || nightly::figures::mutants(&mutants_output()),
+    },
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -240,13 +274,7 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => nightly::run(&[
-            ("fuzz", || fuzz(600)),
-            ("properties", long_properties),
-            ("sanitizers", sanitize),
-            ("kasan", || scenarios::run_all(Profile::Kasan)),
-            ("mutants", mutants),
-        ]),
+        Some("nightly") => nightly::run(NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
 }
@@ -363,17 +391,41 @@ fn prove(crate_path: &str) -> Result {
         "-Z",
         "unstable-options",
         "--harness-timeout",
-        "600s",
+        &format!("{}s", kani::TIMEOUT_SECONDS),
         "--jobs",
         "--output-format",
         "terse",
     ]);
-    run(&mut kani).map_err(|error| {
-        format!(
-            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+    let hint = "if a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup";
+    let mut child = kani
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{kani:?}: {error}\n{hint}"))?;
+    let stdout = child.stdout.take().ok_or("Kani has no output")?;
+    let mut log = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+        let line = line?;
+        println!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("{kani:?} failed with {status}\n{hint}").into());
+    }
+    let times = kani::harness_times(&log);
+    if kani::verified(&log) != Some(times.len()) {
+        return Err(format!(
+            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
+            times.len(),
+            kani::verified(&log)
         )
-        .into()
-    })
+        .into());
+    }
+    for warning in kani::warnings(&times) {
+        println!("::warning::{crate_path}: {warning}");
+    }
+    Ok(())
 }
 
 /// A second architecture, so code that only `x86_64` can build stays in the
@@ -571,6 +623,9 @@ fn timing() -> Result {
     ]))
 }
 
+/// The sanitizers the host tests run under.
+const SANITIZERS: [&str; 2] = ["thread", "address"];
+
 /// The sanitizers instrument the standard library too, so it is rebuilt with
 /// them (`-Zbuild-std`), each into a target directory of its own. Tests
 /// unwind, as build-std must agree on one panic strategy. The heap check
@@ -580,7 +635,7 @@ fn timing() -> Result {
 /// that runs rustfmt and QEMU, not adkos code.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
-    for sanitizer in ["thread", "address"] {
+    for sanitizer in SANITIZERS {
         let flags = format!("-Zsanitizer={sanitizer}");
         let mut test = nightly_cargo(&toolchain);
         test.env("RUSTFLAGS", &flags)
@@ -825,6 +880,14 @@ fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
             .any(|line| line.trim() == named))
 }
 
+/// How many cases the night gives each long property test, as
+/// `PROPTEST_CASES` takes it.
+const PROPERTY_CASES: &str = "200000";
+
+/// How many torn-write masks the night gives each power-cut test, as
+/// `POWER_CUT_MASKS` takes it.
+const POWER_CUT_MASKS: &str = "256";
+
 /// The property tests, with many more cases than the host tests run, and
 /// the slot table's power cuts with every subset of up to eight cached
 /// writes at each cut.
@@ -839,7 +902,7 @@ fn long_properties() -> Result {
             "adkos-vault",
             "props::",
         ])
-        .env("PROPTEST_CASES", "200000"))?;
+        .env("PROPTEST_CASES", PROPERTY_CASES))?;
     run(build::cargo()
         .args([
             "test",
@@ -848,14 +911,38 @@ fn long_properties() -> Result {
             "adkos-gpt",
             "power_cuts::",
         ])
-        .env("POWER_CUT_MASKS", "256"))
+        .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`.
+/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
+/// earlier run are removed first, so that what is read afterwards is this
+/// run's. A failure names the mutants no test caught.
 fn mutants() -> Result {
+    let output = mutants_output();
+    if output.exists() {
+        std::fs::remove_dir_all(&output)?;
+    }
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!("{error}\nif a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        let missed = nightly::figures::mutants_list(&output, "missed");
+        let missed = if missed.is_empty() {
+            String::new()
+        } else {
+            format!("mutants no test caught:\n{}\n", missed.trim_end())
+        };
+        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
     })
+}
+
+/// The folder cargo-mutants writes its lists to.
+fn mutants_output() -> std::path::PathBuf {
+    build::workspace().join("mutants.out")
+}
+
+/// What the fuzz targets hold after a run, for the nightly report.
+fn fuzz_figures() -> String {
+    let fuzz = build::workspace().join("fuzz");
+    let targets = fuzz_targets(&fuzz).unwrap_or_default();
+    nightly::figures::fuzz(&fuzz, &targets)
 }
 
 fn run(command: &mut Command) -> Result {
