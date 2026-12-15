@@ -106,6 +106,7 @@ jobs:
       # The test mode report of the boot, to compare with `cargo xtask report`.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: selftest-report-${{ matrix.profile }}
           path: target/reports/
@@ -173,6 +174,7 @@ jobs:
       # Each test's time, for `cargo xtask miri-times`.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: miri-junit-${{ matrix.shard }}
           path: target/nextest/default-miri/junit.xml
@@ -258,6 +260,7 @@ jobs:
       - run: cargo xtask fuzz-short
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: fuzz-crashes
           path: fuzz/artifacts/
@@ -302,6 +305,7 @@ jobs:
           --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: mutants-report
           path: |
