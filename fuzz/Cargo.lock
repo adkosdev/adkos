@@ -44,6 +44,7 @@ version = "0.0.0"
 dependencies = [
  "adkos-abi",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-hid",
  "adkos-kernel",
  "adkos-net",
@@ -56,6 +57,13 @@ dependencies = [
  "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "adkos-gpt"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
 ]
 
 [[package]]
