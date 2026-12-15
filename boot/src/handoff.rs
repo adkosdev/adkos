@@ -50,6 +50,7 @@ pub struct Handoff {
     loader: Span,
     install_image: bool,
     mode: Mode,
+    counter_hz: u64,
     takeover: Takeover,
     pci: Config,
     kept: &'static [Kept],
@@ -174,6 +175,7 @@ pub fn prepare(
         loader: span(offset, verified.loader),
         install_image: verified.install_image,
         mode: verified.mode,
+        counter_hz: crate::clock::counter_hz(firmware),
         takeover,
         pci,
         kept,
@@ -292,6 +294,7 @@ impl Handoff {
             loader,
             install_image,
             mode,
+            counter_hz,
             takeover,
             pci,
             kept,
@@ -327,6 +330,7 @@ impl Handoff {
         info.loader = loader;
         info.install_image = u32::from(install_image);
         info.mode = u32::from(mode.value());
+        info.counter_hz = counter_hz;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

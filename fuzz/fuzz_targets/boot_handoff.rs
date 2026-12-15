@@ -1,3 +1,4 @@
+//! Coverage: at least 613 code edges
 //! A hostile firmware memory map, as the loader hands it to the kernel: any
 //! number of descriptors of any kind, which may overlap, touch or repeat,
 //! and any pages the loader keeps for the kernel, which the firmware lists

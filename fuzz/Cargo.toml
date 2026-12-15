@@ -17,6 +17,7 @@ libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-bootinfo = { path = "../libs/bootinfo" }
 adkos-fs = { path = "../libs/fs" }
+adkos-gpt = { path = "../libs/gpt" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
@@ -49,6 +50,13 @@ bench = false
 [[bin]]
 name = "fs_image"
 path = "fuzz_targets/fs_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gpt_table"
+path = "fuzz_targets/gpt_table.rs"
 test = false
 doc = false
 bench = false
@@ -150,6 +158,13 @@ bench = false
 [[bin]]
 name = "vault_header"
 path = "fuzz_targets/vault_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_items"
+path = "fuzz_targets/vault_items.rs"
 test = false
 doc = false
 bench = false

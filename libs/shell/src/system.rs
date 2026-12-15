@@ -232,12 +232,7 @@ impl<'a> Query<'a> {
     /// shows, a filter after `count`, or when `out` does.
     pub fn answer(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {
         let mut lines = [""; MAX_RECORDS];
-        let mut len = 0;
-        for line in records.lines().filter(|line| !line.is_empty()) {
-            *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
-            len = len.saturating_add(1);
-        }
-        let lines = lines.get_mut(..len).unwrap_or_default();
+        let lines = crate::gathered(records, &mut lines)?;
         if self.ask == Ask::Fields {
             return fields(lines.first().copied(), out);
         }

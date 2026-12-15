@@ -8,7 +8,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -26,6 +26,8 @@ const LOADER_VERSION: u32 = 10;
 const INSTALL_VERSION: u32 = 11;
 /// The first version with [`BootInfo::mode`].
 const MODE_VERSION: u32 = 12;
+/// The first version with [`BootInfo::counter_hz`].
+const COUNTER_VERSION: u32 = 13;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -80,6 +82,10 @@ pub struct BootInfo {
     /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
     /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
     pub mode: u32,
+    /// Ticks per second of the CPU's free-running counter (the TSC on
+    /// `x86_64`), as the loader measured it across the firmware's `Stall`
+    /// service, or 0. See [`Self::counter_hz`].
+    pub counter_hz: u64,
 }
 
 impl BootInfo {
@@ -112,6 +118,7 @@ impl BootInfo {
             loader: Span { address: 0, len: 0 },
             install_image: 0,
             mode: STRICT,
+            counter_hz: 0,
         }
     }
 
@@ -181,6 +188,17 @@ impl BootInfo {
         match self.mode {
             STRICT | NO_IOMMU => Some(self.mode),
             _ => None,
+        }
+    }
+
+    /// The counter frequency the loader measured, or `None` from a loader
+    /// that predates the field or could not measure it.
+    #[must_use]
+    pub const fn counter_hz(&self) -> Option<u64> {
+        if self.version < COUNTER_VERSION || self.counter_hz == 0 {
+            None
+        } else {
+            Some(self.counter_hz)
         }
     }
 
@@ -1250,6 +1268,24 @@ mod tests {
         assert_eq!(info.mode(), None);
         info.version = MODE_VERSION - 1;
         assert_eq!(info.mode(), Some(STRICT));
+    }
+
+    #[test]
+    fn the_counter_frequency_is_unknown_from_an_older_loader_or_when_zero() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.counter_hz(), None);
+        info.counter_hz = 2_400_000_000;
+        assert_eq!(info.counter_hz(), Some(2_400_000_000));
+        info.version = COUNTER_VERSION - 1;
+        assert_eq!(info.counter_hz(), None);
     }
 
     #[test]
