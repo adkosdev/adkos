@@ -5,6 +5,8 @@
 //! flags the stubs read). The stubs switch between the two roots.
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
+//!
+//! Size: at most 72 code lines
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
