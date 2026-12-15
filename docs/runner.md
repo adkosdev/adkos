@@ -20,7 +20,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios, short fuzzing and mutants of the changed lines only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, short fuzzing and mutants of the changed lines only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -67,6 +67,13 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
+Each Miri runner takes a sixth of the tests by time: `cargo xtask miri`
+gives the longest test to the runner with the least time so far, using the
+times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
+Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
+`cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
+runners drift apart.
+
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It
 checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
@@ -77,8 +84,14 @@ runner went down.
 `nightly` runs every stage even after one fails, and ends with a report on
 the page of the run and in its `nightly-report` artifact: the commit, the
 runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
-whether it passed and how long it took, with the error of each one that
-failed. The report is rewritten after each stage, so a night cut short still
+whether it passed, how long it took and a few details, with the error of
+each one that failed. The details of `fuzz` and `mutants` are counted from
+what they leave: the targets, the inputs their corpus holds and the findings
+saved, and the mutants caught, missed, timed out and unviable. A failed
+`mutants` lists the mutants no test caught. The details of the other stages
+are what they are set to cover: the cases of each long property test, the
+sanitizers and the number of scenarios under KASAN.
+The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 
 The report also compares the night with the ones before it. `cargo xtask
@@ -97,7 +110,7 @@ nights the history holds.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
-under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in
+under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
