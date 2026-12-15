@@ -401,6 +401,11 @@ fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
     })
 }
 
+/// How many scenarios `run_all` runs.
+pub fn count() -> usize {
+    SCENARIOS.len() + SHIPPED_SCENARIOS.len()
+}
+
 /// Runs the scenario called `name` alone.
 pub fn run_one(profile: Profile, name: &str) -> Result {
     let named = |(known, _): &&(&str, Check)| *known == name;
