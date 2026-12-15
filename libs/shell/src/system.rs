@@ -175,6 +175,7 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
             ask == Ask::Fields && !line.filters.is_empty(),
             "| after help",
         ),
+        (ask == Ask::Fields && line.save.is_some(), "> after help"),
     ];
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),

@@ -343,6 +343,8 @@ fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
     Ok(found)
 }
 
+/// Whether `at` is a directory: the root, or an entry of its parent of
+/// that kind.
 fn is_directory(at: &Place) -> Result<bool, file::Fault> {
     Ok(matches!(entry_of(at)?, Some((file::Kind::Directory, _))))
 }
@@ -351,13 +353,17 @@ fn is_directory(at: &Place) -> Result<bool, file::Fault> {
 #[derive(Clone, Copy)]
 enum Failed {
     Fault(file::Fault),
+    /// Showing the answer failed: too many records, a filter after `count`,
+    /// or the console itself.
+    Shown(adkos_shell::Error),
     /// The file to write exists, and replacing it needs a confirmation.
     Exists,
     IsDirectory,
-    NotDirectory,
     NotText,
     /// A path that grew past the service's limit.
     TooLong,
+    /// An answer to save that is larger than [`LARGEST`].
+    TooLarge,
 }
 
 impl From<file::Fault> for Failed {
@@ -369,35 +375,48 @@ impl From<file::Fault> for Failed {
 fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
     match failure {
         Failed::Fault(fault) => file_fault(fault, console),
+        Failed::Shown(error) => shown(Err(error), console),
         Failed::Exists => writeln!(
             console,
-            "error: the file exists; replacing a file is not built yet, so remove it first or add --append"
+            "error: the target exists; replacing a file is not built yet, so remove it first or add --append"
         ),
-        Failed::IsDirectory => writeln!(console, "error: that is a directory"),
-        Failed::NotDirectory => writeln!(console, "error: that is no directory"),
-        Failed::NotText => writeln!(console, "error: the file is not text"),
+        Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
+        Failed::NotText => writeln!(
+            console,
+            "error: the file is not text; cp copies it as it is"
+        ),
         Failed::TooLong => writeln!(
             console,
             "error: the path is longer than {} bytes",
             files::MAX_PATH
         ),
+        Failed::TooLarge => writeln!(console, "error: the answer is larger than {LARGEST} bytes"),
     }
 }
 
 /// Writes `bytes` to the file `at`, after its end when `append`, creating
-/// it if needed; a file that exists is never replaced.
+/// it if needed; a file that exists is never replaced. A file it created
+/// is removed again when a write fails.
 fn store(at: &Place, bytes: &[u8], append: bool) -> Result<(), Failed> {
     let path = at.as_str();
-    let start = match entry_of(at)? {
+    let (start, created) = match entry_of(at)? {
         Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
         Some(_) if !append => return Err(Failed::Exists),
-        Some((_, size)) => size,
+        Some((_, size)) => (size, false),
         None => {
             file::new(FILES, path, false)?;
-            0
+            (0, true)
         }
     };
-    let mut offset = start;
+    let written = write_from(path, start, bytes);
+    if written.is_err() && created {
+        let _ = file::remove(FILES, path);
+    }
+    Ok(written?)
+}
+
+/// Writes `bytes` to the file at `path` from `offset`, a chunk a message.
+fn write_from(path: &str, mut offset: u64, bytes: &[u8]) -> Result<(), file::Fault> {
     for chunk in bytes.chunks(file::MAX_DATA) {
         file::write(FILES, path, offset, chunk)?;
         offset = offset.saturating_add(chunk.len() as u64);
@@ -414,21 +433,60 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
     asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
 }
 
-/// Shows `answer` on the console, or writes it to the file `>` names.
+/// `mv`, which never replaces a file that exists.
+fn moved(asked: &files::Request<'_>) -> Result<(), Failed> {
+    let to = target(asked)?;
+    if entry_of(&to)?.is_some() {
+        return Err(Failed::Exists);
+    }
+    Ok(file::rename(FILES, asked.at.as_str(), to.as_str())?)
+}
+
+/// `cp` of one file, which never replaces a file that exists.
+fn copied(asked: &files::Request<'_>) -> Result<(), Failed> {
+    let to = target(asked)?;
+    let bytes = read(asked.at.as_str(), b"")?;
+    store(&to, &bytes, false)
+}
+
+/// Keeps what is written, up to [`LARGEST`] bytes, for `>`.
+struct Capped(String);
+
+impl Write for Capped {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.0.len().saturating_add(text.len()) > LARGEST {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
+
+/// Writes what `answer` gives to the console, or, after `>`, to the file
+/// it names, read from `here`.
 fn deliver(
-    answer: &str,
     save: Option<Save<'_>>,
     here: &Place,
     console: &mut Console,
+    answer: impl FnOnce(&mut dyn Write) -> Result<(), Failed>,
 ) -> fmt::Result {
     let Some(save) = save else {
-        return console.write_str(answer);
+        return match answer(console) {
+            Ok(()) => Ok(()),
+            Err(failure) => failed(failure, console),
+        };
     };
     let at = match files::resolve(here, save.path) {
         Ok(at) => at,
         Err(error) => return writeln!(console, "error: {error}"),
     };
-    match store(&at, answer.as_bytes(), save.append) {
+    let mut kept = Capped(String::new());
+    let stored = match answer(&mut kept) {
+        Ok(()) => store(&at, kept.0.as_bytes(), save.append),
+        Err(Failed::Shown(adkos_shell::Error::Output)) => Err(Failed::TooLarge),
+        Err(failure) => Err(failure),
+    };
+    match stored {
         Ok(()) => writeln!(console, "ok"),
         Err(failure) => failed(failure, console),
     }
@@ -436,16 +494,14 @@ fn deliver(
 
 /// What `ls` or `get` on a file gives: its listing through the filters, or
 /// its text.
-fn answer_of(asked: &files::Request<'_>, out: &mut String) -> Result<(), Failed> {
+fn answer_of(asked: &files::Request<'_>, mut out: &mut dyn Write) -> Result<(), Failed> {
     let path = asked.at.as_str();
     if asked.action == Action::List {
         let records = listing(path)?;
-        return adkos_shell::show(&records, asked.filters.iter(), out)
-            .map_err(|_| Failed::Fault(file::Fault::Channel(Error::NoMemory)));
+        return adkos_shell::show(&records, asked.filters.iter(), &mut out).map_err(Failed::Shown);
     }
     let text = String::from_utf8(read(path, b"")?).map_err(|_| Failed::NotText)?;
-    adkos_shell::write_text(&text, out)
-        .map_err(|_| Failed::Fault(file::Fault::Channel(Error::NoMemory)))
+    adkos_shell::write_text(&text, &mut out).map_err(|_| Failed::Shown(adkos_shell::Error::Output))
 }
 
 /// Runs a line on a file in the grammar from the current directory
@@ -454,11 +510,7 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
     let path = asked.at.as_str();
     let done = match asked.action {
         Action::List | Action::Read => {
-            let mut answer = String::new();
-            return match answer_of(asked, &mut answer) {
-                Ok(()) => deliver(&answer, asked.save, here, console),
-                Err(failure) => failed(failure, console),
-            };
+            return deliver(asked.save, here, console, |out| answer_of(asked, out));
         }
         Action::Enter => {
             return match is_directory(&asked.at) {
@@ -466,7 +518,7 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
                     *here = asked.at;
                     Ok(())
                 }
-                Ok(false) => failed(Failed::NotDirectory, console),
+                Ok(false) => writeln!(console, "error: {path} is no directory"),
                 Err(fault) => file_fault(fault, console),
             };
         }
@@ -477,10 +529,8 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
             })
             .map_err(Failed::from),
         Action::Write { text } => file::set(FILES, path, text.as_bytes()).map_err(Failed::from),
-        Action::Move => target(asked).and_then(|to| Ok(file::rename(FILES, path, to.as_str())?)),
-        Action::Copy => target(asked)
-            .and_then(|to| Ok((to, read(path, b"")?)))
-            .and_then(|(to, bytes)| store(&to, &bytes, false)),
+        Action::Move => moved(asked),
+        Action::Copy => copied(asked),
         Action::Remove => file::remove(FILES, path).map_err(Failed::from),
     };
     match done {
@@ -1481,11 +1531,9 @@ fn ask_kernel(
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
-    let mut answer = String::new();
-    match asked.answer(records, &mut answer) {
-        Ok(()) => deliver(&answer, asked.save(), here, console),
-        Err(error) => shown(Err(error), console),
-    }
+    deliver(asked.save(), here, console, |mut out| {
+        asked.answer(records, &mut out).map_err(Failed::Shown)
+    })
 }
 
 /// Passes on a failure to write to the console, and writes any other.

@@ -318,9 +318,15 @@ fn checked<'a>(
         return Err(Refused::Root);
     }
     let to = match action {
-        Action::Move | Action::Copy => resolve(here, line.word.ok_or(Refused::NoTarget(verb))?)?,
+        Action::Move | Action::Copy => resolve(
+            here,
+            without_pattern(line.word.ok_or(Refused::NoTarget(verb))?)?,
+        )?,
         _ => at,
     };
+    if let Some(save) = line.save {
+        without_pattern(save.path)?;
+    }
     Ok(Request {
         action,
         at,
@@ -328,6 +334,14 @@ fn checked<'a>(
         filters: line.filters,
         save: line.save,
     })
+}
+
+/// `path` unless it holds a `*`: a target or a saved file names one file.
+fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
+    if path.contains('*') {
+        return Err(Refused::Pattern(path));
+    }
+    Ok(path)
 }
 
 /// `path` as typed, read from `here`; `~` is refused until the session has a

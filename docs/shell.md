@@ -631,8 +631,9 @@ with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls` or `get`, on files and on `proc`, `sys` and `dev`, writes what the
 command shows to a new file, or after the end of one with `--append`.
-Until the levels of danger are built, `cp` and `>` never replace a file
-that exists: they say so, and the person removes it first. Not built yet:
+Until the levels of danger are built, `cp`, `mv` and `>` never replace a
+file that exists: they say so, and the person removes it first. A `*` in
+the target of `cp` or `mv` or in the file after `>` is refused. Not built yet:
 patterns (`rm *.log`), `~`, `cp` of a directory, options other than
 `--append`, the levels of danger and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
