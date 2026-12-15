@@ -18,6 +18,7 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
+use adkos_shell::system::{self, Query};
 use adkos_shell::{
     Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
     checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
@@ -1221,6 +1222,15 @@ fn execute(
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
+    if let Some(asked) = system::ask(line) {
+        return match asked {
+            Ok(asked) => ask_kernel(&asked, reply, console),
+            Err(error) => writeln!(console, "error: {error}"),
+        };
+    }
+    if let Some(instead) = system::old_form(line) {
+        writeln!(console, "note: type {instead}; the form with / goes away")?;
+    }
     let command = match Command::parse(line) {
         Ok(command) => command,
         Err(error) => return writeln!(console, "error: {error:?}"),
@@ -1248,7 +1258,27 @@ fn execute(
             .lines()
             .try_for_each(|line| writeln!(console, "{line}"));
     }
-    match command.render(records, console) {
+    shown(command.render(records, console), console)
+}
+
+/// Runs `ls`, `get` or `help` on `proc`, `sys` or `dev` through the
+/// namespace handle.
+fn ask_kernel(
+    asked: &Query<'_>,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let path = format!("{}", asked.path());
+    let records = match query(NAMESPACE, &path, reply) {
+        Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
+        Err(error) => return writeln!(console, "error: {error:?}"),
+    };
+    shown(asked.answer(records, console), console)
+}
+
+/// Passes on a failure to write to the console, and writes any other.
+fn shown(result: Result<(), adkos_shell::Error>, console: &mut Console) -> fmt::Result {
+    match result {
         Ok(()) => Ok(()),
         Err(adkos_shell::Error::Output) => Err(fmt::Error),
         Err(error) => writeln!(console, "error: {error:?}"),
