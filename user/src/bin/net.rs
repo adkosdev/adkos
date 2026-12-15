@@ -1,6 +1,7 @@
 //! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
 //! card answers
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -57,8 +58,6 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
-/// Set in the argument, above the interrupt count, in test mode.
-const TEST_MODE: u64 = 1 << 8;
 const INTERRUPT: u64 = 5;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
@@ -834,7 +833,11 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let failed = run(argument & !TEST_MODE == 1, argument & TEST_MODE != 0).is_err();
+    let failed = run(
+        argument & !driver::TEST_MODE == 1,
+        argument & driver::TEST_MODE != 0,
+    )
+    .is_err();
     if virtio::reset(DEVICE).is_err() || failed {
         return 1;
     }

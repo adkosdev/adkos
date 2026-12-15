@@ -92,15 +92,15 @@ fn measure(tree: &Path) -> Result<Size> {
             }
         }
     }
-    let mut unsafe_sites = 0;
+    let mut sites = 0;
     for root in SOURCE_ROOTS {
         for file in rust_files_if_any(&tree.join(root))? {
-            unsafe_sites += unsafe_sites_in(&fs::read_to_string(&file)?);
+            sites += unsafe_sites(&fs::read_to_string(&file)?);
         }
     }
     Ok(Size {
         kernel_lines,
-        unsafe_sites,
+        unsafe_sites: sites,
     })
 }
 
@@ -251,7 +251,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites_in(source: &str) -> usize {
+pub(crate) fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)
@@ -296,13 +296,13 @@ mod tests {
     #[test]
     fn unsafe_sites_count_each_form_and_skip_comments() {
         let source = "unsafe fn f() { unsafe { g() } }\nunsafe impl Send for T {}\n// unsafe {\n#![forbid(unsafe_code)]\nunsafe extern \"C\" {\n#[unsafe(no_mangle)]\n";
-        assert_eq!(unsafe_sites_in(source), 5);
+        assert_eq!(unsafe_sites(source), 5);
     }
 
     #[test]
     fn unsafe_function_pointer_types_are_not_sites() {
         assert_eq!(
-            unsafe_sites_in("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
+            unsafe_sites("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
             0
         );
     }

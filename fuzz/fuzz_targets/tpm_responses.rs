@@ -1,5 +1,6 @@
 //! What a fake TPM, or a device on the TPM's bus, answers: the fuzzer's bytes
-//! go to every reader of a response and of a sealed blob, and as changes to
+//! go to every reader of a response (the endorsement key certificate's
+//! among them) and of a sealed blob, and as changes to
 //! a real `Unseal` answer authenticated under a known session. The readers
 //! must not panic, an answer under a session key the fuzzer does not know is
 //! never accepted, and no changed answer passes its HMAC.
@@ -74,6 +75,24 @@ static UNSEAL_ANSWER: LazyLock<Vec<u8>> = LazyLock::new(|| {
     .concat()
 });
 
+/// The readers of the endorsement key certificate: a size or buffer they
+/// accept stays within the largest certificate, and a piece is exactly as
+/// long as asked.
+fn check_certificate_answers(data: &[u8]) {
+    use adkos_tpm::certificate::{MAX_SIZE, buffer_max, piece, stored_size};
+    if let Ok(buffer) = buffer_max(data) {
+        assert!((1..=MAX_SIZE).contains(&buffer));
+    }
+    if let Ok(Some(size)) = stored_size(data) {
+        assert!((1..=MAX_SIZE).contains(&size));
+    }
+    for len in [1, 512, MAX_SIZE] {
+        if let Ok(bytes) = piece(data, len) {
+            assert_eq!(bytes.len(), usize::from(len));
+        }
+    }
+}
+
 fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::expected_len(data);
     let _ = adkos_tpm::done(data);
@@ -86,6 +105,7 @@ fn check_plain_answers(data: &[u8]) {
     let _ = adkos_tpm::unpin(data);
     let _ = adkos_tpm::load(0x8100_0001, data);
     let _ = adkos_tpm::recorded_manager(data);
+    check_certificate_answers(data);
     for profile in PROFILES {
         if let Ok(values) = adkos_tpm::pcr_values(data, profile.hash) {
             assert!(
