@@ -72,7 +72,6 @@
 119 adkos-kernel tests::start_reports_memory_and_checks_frames
 74 adkos-kernel tests::start_skips_the_sleep_without_a_timer
 35 adkos-kernel tests::stress_check_detects_a_failed_process_and_a_missing_program
-115 adkos-kernel tests::test_mode_leaves_every_disk_off
 107 adkos-kernel tests::test_options_need_test_mode
 99 adkos-kernel tests::the_boot_log_lists_functions_past_a_gap
 75 adkos-kernel tests::the_kernel_writes_a_message_table_only_on_the_device_own_pages

@@ -103,9 +103,7 @@ pub fn miri(shard: Option<Shard>) -> Result {
             return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
         }
         tests.args(["--filterset", &filterset(part)]);
-        let config = build::workspace()
-            .join("target")
-            .join(format!("nextest-miri-{}.toml", shard.index));
+        let config = build::target_directory().join(format!("nextest-miri-{}.toml", shard.index));
         let base = read(&build::workspace().join(".config/nextest.toml"))?;
         std::fs::write(&config, priorities(part, &times) + &base)?;
         tests.arg("--config-file").arg(config);
@@ -205,13 +203,16 @@ fn split(mut tests: Vec<Test>, times: &BTreeMap<Test, u32>, count: usize) -> Vec
 }
 
 /// cargo-nextest overrides that start the listed tests of `part` longest
-/// first, ahead of the others: priority 100 for the longest, down to 1.
+/// first, ahead of the others: priority 100 for the longest, down to 51,
+/// above the 50 that `.config/nextest.toml` gives the slow packages.
 fn priorities(part: &[Test], times: &BTreeMap<Test, u32>) -> String {
-    let longest = part.iter().filter_map(|test| times.get(test)).max();
+    let Some(longest) = part.iter().filter_map(|test| times.get(test)).max() else {
+        return String::new();
+    };
     let mut overrides = String::new();
     for test @ (binary, name) in part {
-        if let (Some(seconds), Some(longest)) = (times.get(test), longest) {
-            let priority = (u64::from(*seconds) * 100 / u64::from(*longest)).max(1);
+        if let Some(seconds) = times.get(test) {
+            let priority = 50 + (u64::from(*seconds) * 50 / u64::from(*longest)).max(1);
             let _ = writeln!(
                 overrides,
                 "[[profile.default-miri.overrides]]\nfilter = \"binary_id(={binary}) & test(={name})\"\npriority = {priority}\n"
@@ -410,7 +411,7 @@ mod tests {
         assert_eq!(
             priorities(&part, &times),
             "[[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=long)\"\npriority = 100\n\n\
-             [[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=short)\"\npriority = 1\n\n"
+             [[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=short)\"\npriority = 51\n\n"
         );
         assert_eq!(priorities(&part[2..], &times), "");
     }
