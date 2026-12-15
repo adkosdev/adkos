@@ -1,3 +1,5 @@
+//! Attack: `fuzz xhci_controller`
+//!
 //! What the `xhci` driver reads back from its controller and from hubs: the
 //! transfer request blocks of its rings and events, the place of a device
 //! below a hub, and the controller's extended capabilities. Everything here

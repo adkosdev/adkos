@@ -1,6 +1,8 @@
 //! AES-128 and AES-256 in constant time: no table is indexed and no branch is taken on key or
 //! data. The S-box is the Boyar–Peralta circuit run over the bits of every byte of the state at
 //! once.
+//!
+//! Attack: pending AUD-1, replaced by audited libraries
 
 /// The round keys of AES-256: 14 rounds and the initial key.
 const KEYS_256: usize = 15;

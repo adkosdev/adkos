@@ -594,17 +594,33 @@ restart sys
 ## Status
 
 The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
+slash before the system kinds (`/net`, `/user`),
 `/file` before file paths and `do <path> <action>` for actions. It moves to
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
-The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
-`/sys` and `/dev`, answered by the kernel through a namespace handle, and
-`ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
+The grammar above, but for the script keywords, is already parsed, without
+running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+verb or action, its object, fields, options, `with` list, filters and
+`> file`, refuses a bad line with what to type instead, and writes a line
+back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
+`libs/shell/src/units.rs` reads sizes, durations and dates.
+`libs/shell/src/records.rs` runs the filters over records, comparing a
+value with a unit as what it measures. The commands below move onto it kind
+by kind.
+
+`ls`, `get` and `help` on `proc`, `sys` and `dev` already follow the
+grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
+width`, `help dev`. The kernel answers them through a namespace handle,
+and every filter runs on its records. These kinds take no fields, options,
+`with` or `> file` yet, and a pipeline does not end in a verb. The first
+spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
+with the line to type instead, until it is removed.
+
+The first shell runs `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
 service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
 allowed test program from the boot archive (`hello`, `fault`, and in the
-scenarios build `shout` and `fetch`) in the foreground, only in test mode, through a launcher
+scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mode, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`; `run <program> ... memory <MiB>` sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
@@ -623,7 +639,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

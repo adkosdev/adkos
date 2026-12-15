@@ -1,5 +1,7 @@
 //! TCP connections: each one is owned by a program, which opens, reads, writes and
 //! closes it through the stack, while `tick` retransmits unacknowledged data.
+//!
+//! Attack: `fuzz net_frames`, `mutants libs/net/src/tcp.rs`
 
 use alloc::vec::Vec;
 

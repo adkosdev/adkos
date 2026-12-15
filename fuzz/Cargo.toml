@@ -20,7 +20,9 @@ adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
 adkos-protocols = { path = "../libs/protocols", features = ["arbitrary"] }
+adkos-secure-boot = { path = "../libs/secure-boot" }
 adkos-serve = { path = "../libs/serve" }
+adkos-shell = { path = "../libs/shell" }
 adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
@@ -28,13 +30,6 @@ adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
 [profile.release]
 debug = 1
-
-[[bin]]
-name = "net_frames"
-path = "fuzz_targets/net_frames.rs"
-test = false
-doc = false
-bench = false
 
 [[bin]]
 name = "dns_answer"
@@ -51,15 +46,22 @@ doc = false
 bench = false
 
 [[bin]]
-name = "wire_echo"
-path = "fuzz_targets/wire_echo.rs"
+name = "net_frames"
+path = "fuzz_targets/net_frames.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "ring_ops"
-path = "fuzz_targets/ring_ops.rs"
+name = "pci_config"
+path = "fuzz_targets/pci_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_bytes"
+path = "fuzz_targets/protocol_bytes.rs"
 test = false
 doc = false
 bench = false
@@ -67,6 +69,13 @@ bench = false
 [[bin]]
 name = "protocols"
 path = "fuzz_targets/protocols.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ring_ops"
+path = "fuzz_targets/ring_ops.rs"
 test = false
 doc = false
 bench = false
@@ -93,8 +102,32 @@ doc = false
 bench = false
 
 [[bin]]
-name = "pci_config"
-path = "fuzz_targets/pci_config.rs"
+name = "shell_line"
+path = "fuzz_targets/shell_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shell_records"
+path = "fuzz_targets/shell_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tpm_event_log"
+path = "fuzz_targets/tpm_event_log.rs"
+test = false
+doc = false
+bench = false
+
+[lints.rust]
+non_ascii_idents = "forbid"
+
+[[bin]]
+name = "tpm_responses"
+path = "fuzz_targets/tpm_responses.rs"
 test = false
 doc = false
 bench = false
@@ -114,8 +147,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "tpm_responses"
-path = "fuzz_targets/tpm_responses.rs"
+name = "wire_echo"
+path = "fuzz_targets/wire_echo.rs"
 test = false
 doc = false
 bench = false

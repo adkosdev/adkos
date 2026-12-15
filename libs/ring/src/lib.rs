@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,8 @@
 //! same ring fail (they never wait). Producers that do not trust each other
 //! get a ring each. Every word may be written by a hostile peer, so each
 //! value read is bounds checked before use.
+//!
+//! Attack: none, declares modules and re-exports, with no logic
 
 use core::sync::atomic::{AtomicU32, Ordering};
 

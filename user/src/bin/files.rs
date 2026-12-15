@@ -1,3 +1,6 @@
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
