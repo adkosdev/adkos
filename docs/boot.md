@@ -2309,6 +2309,35 @@ sequence numbers come from `entropy`.
 Not done yet: interrupts instead of polling, the peer's receive window,
 round-trip estimates, lease renewal, and other network cards.
 
+`cargo xtask bench net` measures this path from the host, so that a change
+to `net` or to its driver can be set against what there was before. It boots
+the system in test mode with `echo` and runs five measures against port 7,
+five seconds each unless `--seconds` says otherwise, and prints one line for
+each:
+
+- `net-udp-rtt-ns`: datagrams of 64 bytes sent one at a time, each after the
+  answer to the one before: how many answers came (`count`), the median, the
+  99th and 99.9th percentiles and the longest round trip, and how many
+  answers did not come within half a second (`lost`), which the times leave
+  out.
+- `net-tcp-rr-per-second`: one-byte requests on one connection, each after
+  the answer to the one before.
+- `net-tcp-kbit-per-second`: one connection written as fast as it takes, by
+  what comes back.
+- `net-udp-rtt-loaded-ns`: the round trips again while such a connection
+  runs.
+- `net-udp-flood-per-second`: datagrams sent without waiting: how many come
+  back (`echoed`) of how many leave the host (`sent`).
+
+With `--peer <ip:port>` nothing is booted and the same measures run against
+any echo server that answers on UDP and TCP at that address. That is how
+another system is measured for comparison: start it in QEMU with the same
+network options and an echo service, forward one host port to it for both
+protocols and name that port. The figures compare systems and versions on
+one machine, one QEMU and one build profile (the default is the debug
+build; `--release` measures the optimised one); QEMU's user network is in
+every one of them, and without KVM the machine's speed is too.
+
 ## Shell
 
 The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
@@ -2333,9 +2362,10 @@ prints the records that come back, following [shell.md](shell.md).
   from the current directory: `ls` lists a directory, `get` prints a file,
   `cd` changes the current directory, `new <path>` creates a file
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
-  writes, `mv <from> <to>` moves or renames and `rm <path>` removes
-  ([shell.md](shell.md#status)). The first spelling, `/file` before the
-  path, still runs with a note. `run` starts a program
+  writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
+  `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
+  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and

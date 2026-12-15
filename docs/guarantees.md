@@ -566,6 +566,10 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A hostile disk's or USB stick's partition table never panics its reader,
+  every partition it lists lies inside the disk and outside both tables, and
+  changing a partition's attributes writes only table blocks and reads back:
+  `fuzz gpt_table`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash
   is the one measured, and a key taken from it is refused under any PCR 7

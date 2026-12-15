@@ -1,6 +1,6 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
 # parsers and the kernel's process code, so a run takes minutes. Widen as
-# tests catch up. The merge queue also mutates the changed lines of every
+# tests catch up. Pull requests and the merge queue also mutate the changed lines of every
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 examine_globs = [
