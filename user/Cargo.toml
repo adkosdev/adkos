@@ -96,6 +96,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "crowd"
+test = false
+bench = false
+
+[[bin]]
 name = "stress"
 test = false
 bench = false
@@ -130,6 +135,7 @@ adkos-shell.workspace = true
 adkos-tpm.workspace = true
 adkos-vault.workspace = true
 adkos-wire.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

@@ -149,7 +149,7 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
         }
     }
     let lib = format!(
-        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n#![no_std]\n#![forbid(unsafe_code)]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
+        "{MARK} from `idl/`. Do not edit.\n//! The system protocols, generated from their IDL. See `docs/wire.md`.\n//!\n//! Attack: none, declares modules and re-exports, with no logic\n#![no_std]\n#![forbid(unsafe_code)]\n\n{modules}\n#[cfg(test)]\nmod tests;\n"
     );
     files.push((out.join("lib.rs"), rustfmt(root, &lib)?));
     Ok(files)

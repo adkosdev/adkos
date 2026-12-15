@@ -1,3 +1,5 @@
+//! Attack: `fuzz ahci_answers`, `fuzz nvme_answers`
+//!
 //! What disk controllers report to their drivers: an `NVMe` controller's
 //! capabilities, completions and `IDENTIFY` data, and an AHCI port's
 //! `IDENTIFY DEVICE` data. A controller or disk is hardware the driver

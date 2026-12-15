@@ -1,5 +1,9 @@
+//! Attack: `fuzz ahci_answers`
+//!
 //! ATA `IDENTIFY DEVICE` data (ACS-4, "IDENTIFY DEVICE data"), as an AHCI
 //! port's disk returns it: 256 little-endian words.
+
+use adkos_bytes::Fields;
 
 /// The bytes of `IDENTIFY DEVICE` data.
 pub const IDENTIFY: usize = 512;
@@ -19,10 +23,9 @@ const SIZED_SECTORS: u16 = 1 << 12;
 
 /// Word `index` of `identify`, 0 past its end.
 fn word(identify: &[u8], index: usize) -> u16 {
-    identify
-        .get(index.saturating_mul(2)..)
-        .and_then(<[u8]>::first_chunk)
-        .map_or(0, |bytes| u16::from_le_bytes(*bytes))
+    Fields::new(identify)
+        .u16_le(index.saturating_mul(2))
+        .unwrap_or(0)
 }
 
 /// The sectors a disk addresses, from words 100 to 103. `None` unless a

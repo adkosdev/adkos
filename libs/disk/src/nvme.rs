@@ -1,5 +1,9 @@
+//! Attack: `fuzz nvme_answers`
+//!
 //! `NVMe` (NVM Express Base Specification 2.0): the controller capabilities
 //! register, completion queue entries and the `IDENTIFY` namespace data.
+
+use adkos_bytes::Fields;
 
 /// `CAP.CSS` bit 37: the controller runs the NVM command set.
 const NVM_COMMANDS: u64 = 1 << 37;
@@ -48,13 +52,21 @@ impl Capabilities {
         if capabilities & NVM_COMMANDS == 0 || smallest_page != 0 {
             return None;
         }
-        let timeout = (capabilities >> 24 & 0xff).saturating_mul(TIMEOUT_UNIT);
         Some(Self {
             depth: queue_depth(capabilities, limit)?,
-            timeout: timeout.max(MIN_TIMEOUT),
+            timeout: ready_timeout(capabilities),
             stride: 4 << (capabilities >> 32 & 0xf),
         })
     }
+}
+
+/// How long the controller may take to become ready or reset, in
+/// milliseconds, from `CAP.TO` in `capabilities`: at least 500 ms.
+#[must_use]
+pub fn ready_timeout(capabilities: u64) -> u64 {
+    (capabilities >> 24 & 0xff)
+        .saturating_mul(TIMEOUT_UNIT)
+        .max(MIN_TIMEOUT)
 }
 
 /// The entries a queue gets: the controller's maximum (`CAP.MQES`, a
@@ -139,19 +151,20 @@ impl Default for Position {
 /// counted from 0); a format past the list is refused.
 #[must_use]
 pub fn namespace_sectors(identify: &[u8]) -> Option<u64> {
-    let sectors = u64::from_le_bytes(*identify.first_chunk::<8>()?);
-    let formats = identify
-        .get(FORMATS_AT)?
+    let fields = Fields::new(identify);
+    let sectors = fields.u64_le(0)?;
+    let formats = fields
+        .u8(FORMATS_AT)?
         .checked_add(1)
         .filter(|&formats| formats <= MAX_FORMATS)?;
-    let flbas = identify.get(CHOSEN_AT)?;
+    let flbas = fields.u8(CHOSEN_AT)?;
     let high = if formats > 16 { flbas >> 5 & 3 } else { 0 };
     let chosen = flbas & 0xf | high << 4;
     if chosen >= formats || sectors == 0 {
         return None;
     }
     let at = FORMAT_LIST_AT.saturating_add(usize::from(chosen).saturating_mul(4));
-    let format = u32::from_le_bytes(*identify.get(at..)?.first_chunk::<4>()?);
+    let format = fields.u32_le(at)?;
     let metadata = format & 0xffff;
     (format >> 16 & 0xff == SECTOR_SHIFT && metadata == 0).then_some(sectors)
 }

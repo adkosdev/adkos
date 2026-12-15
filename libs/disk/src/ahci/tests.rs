@@ -24,7 +24,7 @@ fn disk(sectors: u64, more: &[(usize, u16)]) -> [u8; IDENTIFY] {
     set(83, WIDE);
     let bytes = sectors.to_le_bytes();
     for (part, pair) in bytes.chunks_exact(2).take(4).enumerate() {
-        set(100 + part, u16::from_le_bytes([pair[0], pair[1]]));
+        set(100 + part, adkos_bytes::le::u16([pair[0], pair[1]]));
     }
     data
 }
@@ -55,7 +55,7 @@ fn every_sector_count_bit_below_48_is_taken_and_none_above() {
 fn only_512_byte_logical_sectors_are_taken() {
     let sized = |size: u32| {
         let [a, b, c, d] = size.to_le_bytes();
-        let (low, high) = (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
+        let (low, high) = (adkos_bytes::le::u16([a, b]), adkos_bytes::le::u16([c, d]));
         disk(8, &[(106, 0x5000), (117, low), (118, high)])
     };
     assert_eq!(sectors(&sized(256)), Some(8));

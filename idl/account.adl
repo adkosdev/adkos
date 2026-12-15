@@ -5,6 +5,9 @@
 /// `get`, `set`, `keep`, `write` and `erase` are served, for that account
 /// alone. Closing it locks the account; those methods are refused on the
 /// shell's channel, and the others on a session.
+///
+/// Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+/// protocol
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
@@ -113,4 +116,10 @@ protocol account = 8 @since(0) {
     /// code, shown once to the user alone.
     @17 claim(name: string<MAX_NAME>, code: string<MAX_CODE>, password: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
+    /// Replaces the recovery code of account `name`, proved by its
+    /// `password`, and answers the new one, shown once: the old code no
+    /// longer recovers the account. A wrong password counts as a failed
+    /// unlock.
+    @18 renew_recovery(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+        -> (recovery: string<MAX_CODE>) ! Failure;
 }

@@ -806,3 +806,88 @@ fn reserved_regions_list_their_range_and_devices() {
         Ok(false)
     );
 }
+
+#[test]
+fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let base = 0xb000_0000;
+    let full = region(base, 0, 0xff);
+    assert_eq!(full.config_address(0x0000, 0), Some(base));
+    assert_eq!(
+        full.config_address(0x0219, 0x104),
+        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
+    );
+    assert_eq!(region(base, 0, 0x3f).config_address(0x4000, 0), None);
+    assert_eq!(region(base, 1, 0x3f).config_address(0x00f8, 0), None);
+    assert_eq!(full.config_address(0x0100, 0x1000), None);
+    assert_eq!(full.config_address(0x0100, 0x102), None);
+    assert_eq!(region(u64::MAX, 0, 0xff).config_address(0x0100, 0), None);
+}
+
+#[test]
+fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
+    let limit = 1 << 32;
+    let region = |segment, first_bus, last_bus| Ecam {
+        base: 0xb000_0000,
+        segment,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(regions.is_empty());
+    assert!(regions.add(region(0, 0x80, 0xff), limit));
+    assert!(!regions.is_empty());
+    assert!(regions.add(region(0, 0, 0x7f), limit));
+    assert_eq!(regions.config_address(0x00a0, 0), Some(0xb00a_0000));
+    assert_eq!(regions.config_address(0x8000, 4), Some(0xb800_0004));
+    assert!(
+        !regions.add(region(0, 0x70, 0x90), limit),
+        "overlapping buses"
+    );
+    assert!(!regions.add(region(1, 0, 0), limit), "another segment");
+    assert_eq!(
+        regions.ranges().collect::<Vec<_>>(),
+        [(0xb000_0000, 0x1000_0000), (0xb000_0000, 0x0800_0000)]
+    );
+}
+
+#[test]
+fn segment_zero_refuses_misplaced_and_extra_regions() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(
+        !regions.add(region(0xb000_0004, 0, 0), u64::MAX),
+        "unaligned base"
+    );
+    assert!(
+        !regions.add(region(0xb000_0000, 1, 0), u64::MAX),
+        "buses out of order"
+    );
+    assert!(
+        !regions.add(region(0xfff0_0000, 0, 1), 1 << 32),
+        "past the limit"
+    );
+    assert!(
+        !regions.add(region(u64::MAX - 0xf_ffff, 0, 0xff), u64::MAX),
+        "overflow"
+    );
+    for bus in (0..=u8::MAX).take(MAX_SEGMENT_ZERO_REGIONS) {
+        assert!(regions.add(region(0xb000_0000, bus, bus), u64::MAX));
+    }
+    assert!(
+        !regions.add(region(0xb000_0000, 0xf0, 0xff), u64::MAX),
+        "no room"
+    );
+    assert!(regions.config_address(0x0700, 0).is_some());
+    assert_eq!(regions.config_address(0x0800, 0), None);
+}
