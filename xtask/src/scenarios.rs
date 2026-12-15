@@ -335,6 +335,10 @@ const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
+/// The most a busy host adds to the upper limit of the sleep. The longest
+/// sleep seen on a host with fewer free cores than the machine had CPUs was
+/// 4.3 s.
+const SLEEP_HOST_WAIT: Duration = Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
@@ -986,24 +990,31 @@ fn started_once(session: &Session) -> Result {
 }
 
 /// The kernel's sleep of 100 ticks takes about a second of the host's time,
-/// from the line that announces it to the line that ends it. The time some
-/// task of the host waited for a CPU meanwhile does not count against it:
-/// on a host that busy the machine may not have run at all. A timer that
-/// runs slow still fails, since an idle host waits for nothing.
+/// from the line that announces it to the line that ends it.
 fn sleeps_on_time(session: &mut Session) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
     session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     let waited = host_cpu_wait().saturating_sub(waiting_before);
-    if slept >= SLEEP_RANGE.start && slept < SLEEP_RANGE.end + waited {
+    if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
         Err(format!(
-            "a 1 s sleep took {slept:?}, {waited:?} of it with a host task waiting for a CPU"
+            "a 1 s sleep took {slept:?}, outside {:?} ({waited:?} of it with a host task waiting for a CPU)",
+            sleep_limits(waited)
         )
         .into())
     }
+}
+
+/// How long the sleep may take when some task of the host `waited` that long
+/// for a CPU meanwhile. A busy host may not let the machine run, so its wait
+/// is added to the upper limit, up to `SLEEP_HOST_WAIT`: an idle host waits
+/// a few milliseconds and keeps the limit of 3 s, and on any host a sleep of
+/// 6 s fails.
+fn sleep_limits(waited: Duration) -> Range<Duration> {
+    SLEEP_RANGE.start..SLEEP_RANGE.end + waited.min(SLEEP_HOST_WAIT)
 }
 
 /// How long, since the host started, some task of it has waited for a CPU;
@@ -3176,6 +3187,17 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn a_busy_host_raises_the_limit_of_the_sleep_only_so_far() {
+        let seconds = Duration::from_secs;
+        let on_time = |slept, waited| sleep_limits(seconds(waited)).contains(&seconds(slept));
+        assert!(on_time(2, 0));
+        assert!(!on_time(4, 0));
+        assert!(on_time(4, 2));
+        assert!(!on_time(10, 10));
+        assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
     }
 
     #[test]
