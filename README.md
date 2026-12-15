@@ -177,13 +177,14 @@ cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, th
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
 A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
 so a loop of runs keeps every failure it met.
 
-Add `--release` to `build`, `run`, `test` or `chaos` for an optimised build. If OVMF is
+Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
@@ -202,7 +203,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
@@ -216,7 +217,7 @@ hard-coded keys.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests, `node --test .github/scripts/*.test.mjs` for the
-contribution gate and `cargo mutants --in-diff <diff>` for the merge queue's
+contribution gate and `cargo mutants --in-diff <diff>` for the pull requests' and merge queue's
 mutants, so any run can be reproduced locally. The gate itself,
 `contribution-gate`, closes a pull request from outside the project that
 misses the minimum in [CONTRIBUTING.md](CONTRIBUTING.md).

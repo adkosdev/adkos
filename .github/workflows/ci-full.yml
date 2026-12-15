@@ -2,13 +2,12 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios, the short fuzz, which also shows that every fuzz
-# target still builds, and Miri over the packages their changes reach, and
-# none of them when they change only Markdown files; the
-# merge queue tests every pull request in full on top of main before it
-# merges, with cargo mutants on the lines it changes, so main gets no run of
-# its own. The nightly schedule saves the
-# caches that the other runs read. The `ci-full` job sums up and always
+# only the boot scenarios, the short fuzz (which also shows that every fuzz
+# target still builds), cargo mutants on the lines they change and Miri over
+# the packages their changes reach, and none of them when they change only
+# Markdown files; the merge queue tests every pull request in full on top of
+# main before it merges, so main gets no run of its own. The nightly schedule
+# saves the caches that the other runs read. The `ci-full` job sums up and always
 # reports, so it can stay a required check.
 name: ci-full
 
@@ -297,26 +296,34 @@ jobs:
           path: fuzz/artifacts/
           if-no-files-found: ignore
 
-  # The nightly run mutates every file of `.cargo/mutants.toml`. The merge
-  # queue mutates only the lines the queued change touches, in those files
-  # and in every other one of the kernel and the libraries (not the boot
-  # loader, `core`, the user runtime and programs, or `xtask`),
-  # so a change whose tests miss a mutant, or let one hang, stops before it
-  # merges. A change without Rust sources skips the setup.
+  # The nightly run mutates every file of `.cargo/mutants.toml`. A pull
+  # request and the merge queue mutate only the lines the change touches, in
+  # those files and in every other one of the kernel and the libraries (not
+  # the boot loader, `core`, the user runtime and programs, or `xtask`), so a
+  # change whose tests miss a mutant, or let one hang, shows it on its own
+  # run and stops before it merges. A pull request diffs against the `main`
+  # its merge commit is built on (HEAD^1). A change without Rust sources
+  # skips the setup.
   mutants:
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - id: diff
         env:
-          BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          git fetch --quiet --depth=1 origin "$BASE"
-          git diff --no-renames "$BASE" HEAD > "$RUNNER_TEMP/changes.diff"
+          if [ -n "$QUEUE_BASE" ]; then
+            git fetch --quiet --depth=1 origin "$QUEUE_BASE"
+            base=$QUEUE_BASE
+          else
+            base=$(git rev-parse HEAD^1)
+          fi
+          git diff --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
           # grep: 0 found a Rust source, 1 found none, 2 or more failed.
           rust=true
           status=0
