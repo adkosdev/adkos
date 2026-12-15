@@ -313,7 +313,7 @@ jobs:
       fail-fast: false
       matrix:
         crates:
-          - libs/ring libs/wire libs/initrd
+          - libs/ring libs/wire libs/initrd libs/bytes
           - kernel libs/fs libs/hid libs/tpm libs/sign
           - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:

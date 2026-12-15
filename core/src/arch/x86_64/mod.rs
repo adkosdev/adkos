@@ -556,11 +556,11 @@ pub fn halt() -> ! {
 }
 
 pub fn port_in(port: u16, width: u8) -> u32 {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle, or the PCI configuration ports.
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.read_sized(width)
 }
 
 pub fn port_out(port: u16, value: u32, width: u8) {
-    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle, or the PCI configuration ports.
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
     unsafe { port::Port::new(port) }.write_sized(width, value);
 }
