@@ -1,10 +1,12 @@
 //! The file protocol, served by `files` over an `adkfs` volume.
+//!
+//! Attack: `fuzz serve_file`
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use adkos_fs::{Device, Error, Fs, Kind};
-use adkos_proto::file::{
+use adkos_protocols::file::{
     self, Failure, GetRequest, ListRequest, MapRequest, NewDirectoryRequest, NewRequest,
     RemoveRequest, RenameRequest, Request, SetRequest, WriteRequest,
 };

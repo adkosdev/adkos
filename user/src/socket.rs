@@ -1,7 +1,10 @@
 //! Calls to the network service over the `socket` protocol, at its first
 //! level, on the channel or on a lane.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
-pub use adkos_proto::socket::*;
+pub use adkos_protocols::socket::*;
 use adkos_wire::{MAX_MESSAGE, Wire};
 
 use super::lane::{Lane, MESSAGE};

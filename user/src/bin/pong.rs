@@ -1,8 +1,10 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_proto::echo::{self, LendRequest, PingResponse, Request};
+use adkos_protocols::echo::{self, LendRequest, PingResponse, Request};
 use adkos_user::{Ring, Shared, protocol, write};
 use adkos_wire::control::{HELLO, Hello};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, decode, message, status};

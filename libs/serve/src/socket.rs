@@ -1,7 +1,9 @@
 //! The socket protocol, served by `net` over its TCP/IP stack.
+//!
+//! Attack: `fuzz serve_socket`
 
 use adkos_net::{Address, DATAGRAM, FRAME, Owner, Stack};
-use adkos_proto::socket::{
+use adkos_protocols::socket::{
     self, AcceptResponse, CloseResponse, ConnectResponse, Connection, Datagram, Failure,
     ReadResponse, ReceiveFromResponse, Request, ResolveResponse, WritableResponse, WriteResponse,
 };

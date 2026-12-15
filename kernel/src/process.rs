@@ -1,6 +1,11 @@
 //! Processes and the system that runs them: the objects a handle can name,
 //! the quotas charged to each process, the system call entry and handle
 //! checks. Each group of system calls lives in a module of its own.
+//!
+//! Attack: `mutants kernel/src/process.rs`,
+//! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
+//!
+//! Size: at most 737 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -12,7 +17,8 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
-use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use adkos_protocols::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
+use zeroize::{Zeroize, Zeroizing};
 
 mod calls;
 mod collect;
@@ -60,6 +66,11 @@ pub const fn kernel_pages(quota: Quota) -> u64 {
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
+/// The most messages one sender keeps queued in one direction of a
+/// channel. A peer that reads slowly then holds at most this many of the
+/// sender's message quota, the sender's other channels keep working, and a
+/// sender that floods an end shared with others leaves them their own room.
+const CHANNEL_DEPTH: usize = 16;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
@@ -97,7 +108,7 @@ pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
         pressure::NONE
     }
 }
-const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
+const RUNNABLE: [&str; 5] = ["hello", "fault", "shout", "fetch", "crowd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -253,11 +264,19 @@ type Owner = (u32, u64);
 /// inbox keeps no buffer.
 type Inbox = LinkedList<Message>;
 
+/// A queued message. Its bytes are wiped when it is dropped, received or
+/// not, so a secret it carried is not left in the kernel's freed heap.
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
+}
+
+impl Drop for Message {
+    fn drop(&mut self) {
+        self.bytes.as_mut_slice().zeroize();
+    }
 }
 
 /// Each queued message is a heap block of its own, so an inbox that drains
@@ -859,11 +878,12 @@ fn read_message(
     call: &mut Call<'_, impl UserAccess>,
     address: u64,
     len: u64,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     usize::try_from(len)
         .ok()
         .filter(|&len| len <= MAX_MESSAGE)
         .and_then(|len| call.user.read(address, len))
+        .map(Zeroizing::new)
         .ok_or(Error::BadAddress)
 }
 

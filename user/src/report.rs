@@ -16,12 +16,15 @@
 //! without carrying their values; without the stick they mean nothing, and
 //! tags from two sticks never match. Zeros stand for no marks, as in the
 //! headers written before them.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 use alloc::format;
 use alloc::vec::Vec;
 
 use adkos_crypto::hmac;
-use adkos_proto::block::{MAX_SECTORS, SECTOR};
+use adkos_protocols::block::{MAX_SECTORS, SECTOR};
 use adkos_serve::block::Disk;
 
 pub const MAGIC: [u8; 16] = *b"adkos-report-1\0\0";

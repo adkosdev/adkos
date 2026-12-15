@@ -1,8 +1,13 @@
+//! Attack: `libs/gpt/src/proofs.rs::the_chosen_slot_is_bootable_and_highest`,
+//! `libs/gpt/src/power_cuts.rs::a_cut_while_files_confirms_a_slot_keeps_a_table`
+
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod device_path;
 pub mod installed;
+
+use adkos_bytes::Fields;
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
@@ -133,13 +138,13 @@ impl Header {
     #[must_use]
     pub fn partition(&self, entries: &[u8], index: usize) -> Option<Partition> {
         let size = self.entry_size as usize;
-        let entry: &[u8; ENTRY] = entries.get(index.checked_mul(size)?..)?.first_chunk()?;
+        let entry = Fields::new(Fields::new(entries).bytes(index.checked_mul(size)?, ENTRY)?);
         let partition = Partition {
-            kind: entry[..16].try_into().ok()?,
-            unique: entry[16..32].try_into().ok()?,
-            first: long(entry, 32)?,
-            last: long(entry, 40)?,
-            attributes: long(entry, 48)?,
+            kind: entry.array(0)?,
+            unique: entry.array(16)?,
+            first: entry.u64_le(32)?,
+            last: entry.u64_le(40)?,
+            attributes: entry.u64_le(48)?,
         };
         let inside = self.first_usable <= partition.first
             && partition.first <= partition.last
@@ -164,6 +169,24 @@ impl Header {
         *field = attributes.to_le_bytes();
         self.reseal(block, entries);
         Some(())
+    }
+
+    /// This header's `block` moved to `current`, pointing to `alternate`
+    /// and to entries at `entries`, with everything else kept.
+    fn moved(
+        &self,
+        block: &[u8; BLOCK],
+        current: u64,
+        alternate: u64,
+        entries: u64,
+    ) -> [u8; BLOCK] {
+        let mut moved = *block;
+        moved[24..32].copy_from_slice(&current.to_le_bytes());
+        moved[32..40].copy_from_slice(&alternate.to_le_bytes());
+        moved[72..80].copy_from_slice(&entries.to_le_bytes());
+        let crc = header_crc(&moved, self.size as usize);
+        moved[16..20].copy_from_slice(&crc.to_le_bytes());
+        moved
     }
 
     fn reseal(&mut self, block: &mut [u8; BLOCK], entries: &[u8]) {
@@ -192,8 +215,8 @@ impl Partition {
     /// Folds the unique partition GUID into a nonzero token of `TOKEN_BITS`.
     #[must_use]
     pub fn token(&self) -> u64 {
-        let [low, high] = [&self.unique[..8], &self.unique[8..]]
-            .map(|half| half.try_into().map_or(0, u64::from_le_bytes));
+        let unique = Fields::new(&self.unique);
+        let [low, high] = [0, 8].map(|at| unique.u64_le(at).unwrap_or(0));
         let token = (low ^ high) & ((1 << TOKEN_BITS) - 1);
         token.max(1)
     }
@@ -315,6 +338,9 @@ pub fn entry(
 pub trait Disk {
     fn read(&mut self, block: u64, data: &mut [u8]) -> bool;
     fn write(&mut self, block: u64, data: &[u8]) -> bool;
+    /// Makes every write so far durable: a disk with a volatile cache may
+    /// land unflushed writes in any order, or not at all, when power is lost.
+    fn flush(&mut self) -> bool;
     fn last_block(&self) -> u64;
 }
 
@@ -348,11 +374,10 @@ impl<'a> Table<'a> {
         {
             copies[1] = None;
         }
-        if let [Some(first), Some(second)] = &mut copies
+        if let [Some(first), Some(second)] = &copies
             && first.entries != second.entries
         {
-            second.entries.copy_from_slice(first.entries);
-            second.header.reseal(&mut second.block, second.entries);
+            copies[1] = None;
         }
         (copies[0].is_some() || copies[1].is_some()).then_some(Self { copies })
     }
@@ -402,32 +427,95 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// Sets the attributes of partition `index` in both copies, one copy at
+    /// a time with a flush after each, so a power cut leaves at least one
+    /// copy whole. When only one copy is whole (the other was invalid, laid
+    /// out differently or held other entries), the other is first rebuilt
+    /// from it, with the change. Answers whether the copy read first took
+    /// the change; when it did not, the other copy is left as it was.
     pub fn set(&mut self, disk: &mut impl Disk, index: usize, attributes: u64) -> bool {
         let mut written = None;
         for copy in self.copies.iter_mut().flatten() {
-            let blocks = copy.entries.len().div_ceil(BLOCK);
-            let mut whole = [0; BLOCK];
             let updated = copy
                 .header
                 .set_attributes(&mut copy.block, copy.entries, index, attributes)
-                .is_some()
-                && copy
-                    .entries
-                    .chunks(BLOCK)
-                    .zip(0..blocks as u64)
-                    .all(|(chunk, at)| {
-                        whole.fill(0);
-                        copy_into(&mut whole, chunk);
-                        copy.header
-                            .entries
-                            .checked_add(at)
-                            .is_some_and(|block| disk.write(block, &whole))
-                    })
-                && disk.write(copy.header.current, &copy.block);
+                .is_some();
             written.get_or_insert(updated);
+            if !updated {
+                break;
+            }
         }
-        written.unwrap_or(false)
+        if written != Some(true) {
+            return false;
+        }
+        let _ = self.repair(disk);
+        let mut copies = self.copies.iter().flatten();
+        let first = copies
+            .next()
+            .is_some_and(|copy| write_change(disk, copy, index));
+        if first {
+            for copy in copies {
+                let _ = write_change(disk, copy, index);
+            }
+        }
+        first
     }
+
+    /// Writes the missing copy whole from the one that is, entries first,
+    /// and flushes, so that a cut while the whole copy is then updated
+    /// cannot lose both. A copy that cannot be written is left missing.
+    fn repair(&mut self, disk: &mut impl Disk) -> bool {
+        let (good, at, alternate) = match &self.copies {
+            [Some(_), Some(_)] | [None, None] => return true,
+            [None, Some(backup)] => (backup, 1, backup.header.current),
+            [Some(primary), None] => (primary, primary.header.alternate, 1),
+        };
+        let Some(entries_at) = (if at < alternate {
+            Some(2)
+        } else {
+            good.header.last_usable.checked_add(1)
+        }) else {
+            return false;
+        };
+        let block = good.header.moved(&good.block, at, alternate, entries_at);
+        let mut whole = [0; BLOCK];
+        good.entries
+            .chunks(BLOCK)
+            .zip(entries_at..)
+            .all(|(chunk, at)| {
+                whole.fill(0);
+                copy_into(&mut whole, chunk);
+                disk.write(at, &whole)
+            })
+            && disk.flush()
+            && disk.write(at, &block)
+            && disk.flush()
+    }
+}
+
+/// Writes the block of `copy`'s entries that holds entry `index`, then its
+/// header, and flushes.
+fn write_change(disk: &mut impl Disk, copy: &Side<'_>, index: usize) -> bool {
+    write_entry_block(disk, copy, index)
+        && disk.write(copy.header.current, &copy.block)
+        && disk.flush()
+}
+
+/// Writes the block of `copy`'s entries that holds entry `index`.
+fn write_entry_block(disk: &mut impl Disk, copy: &Side<'_>, index: usize) -> bool {
+    let Some(offset) = index.checked_mul(copy.header.entry_size as usize) else {
+        return false;
+    };
+    let block = offset / BLOCK;
+    let Some(chunk) = copy.entries.chunks(BLOCK).nth(block) else {
+        return false;
+    };
+    let mut whole = [0; BLOCK];
+    copy_into(&mut whole, chunk);
+    copy.header
+        .entries
+        .checked_add(block as u64)
+        .is_some_and(|at| disk.write(at, &whole))
 }
 
 fn read_copy<'a>(
@@ -513,17 +601,18 @@ fn copy_into(to: &mut [u8], from: &[u8]) {
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u32::from_le_bytes(*bytes))
+    Fields::new(bytes).u32_le(at)
 }
 
 fn long(bytes: &[u8], at: usize) -> Option<u64> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*bytes))
+    Fields::new(bytes).u64_le(at)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod power_cuts;
 
 #[cfg(kani)]
 mod proofs;

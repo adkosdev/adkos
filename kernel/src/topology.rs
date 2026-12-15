@@ -1,3 +1,8 @@
+//! Attack: pending LF-4, register fields in library functions tested over their
+//! whole range
+//!
+//! Size: at most 299 code lines
+
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 

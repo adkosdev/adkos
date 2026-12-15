@@ -160,7 +160,8 @@ sealed from now on, as far as the TPM allows:
    nothing without the disk secret, and each wrong guess counts towards the
    TPM's dictionary-attack lockout, so it cannot be guessed offline. When it
    seals, `users` sets the lockout limits and gives the lockout hierarchy a
-   random auth value that it forgets, so that no one can reset the count.
+   random auth value that it forgets, so that no one can reset the count
+   (until the final volume keeps it, item 7 below).
    The recovery slot does not use the machine secret, so the recovery code
    still opens the disk, without releasing the secret that boot. A disk
    sealed before seals had an auth value is refused and installed again
@@ -203,8 +204,9 @@ closes in item 11 in two steps:
    device answering for the whole TPM can make an EK of its own and answer
    the credential with it. The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index; it comes with remote attestation, which also needs it, and
-   firmware TPMs, which have no bus, can then be told apart. A device can
+   NV index (the commands and the reading in pieces are built, in
+   `adkos_tpm::certificate`; the check is not); it comes with remote
+   attestation, which also needs it, and firmware TPMs, which have no bus, can then be told apart. A device can
    also refuse to make the EK, which today only gives a warning (step 1);
    once the certificate is checked, a discrete TPM that makes no EK is
    refused instead, so that refusing it cannot skip the check.
@@ -244,3 +246,8 @@ closes in item 11 in two steps:
 6. The endorsement key's certificate checked against its manufacturer's CA
    ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
    nothing against a device that answers for the whole TPM.
+7. The lockout hierarchy's auth value kept in the final volume's header,
+   so `users` resets the count after a right disk secret and the owner can
+   clear the TPM from the shell
+   ([the final volume](volume.md#the-tpms-lockout-auth)); built with the
+   final volume.

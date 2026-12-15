@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/report", "libs/serve", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
+adkos-bytes = { path = "libs/bytes" }
 adkos-console = { path = "libs/console" }
 adkos-crypto = { path = "libs/crypto" }
 adkos-hid = { path = "libs/hid" }
@@ -31,21 +32,27 @@ adkos-sign = { path = "libs/sign" }
 adkos-tpm = { path = "libs/tpm" }
 adkos-vault = { path = "libs/vault" }
 adkos-wire = { path = "libs/wire" }
-adkos-proto = { path = "libs/proto" }
+adkos-protocols = { path = "libs/protocols" }
 adkos-report = { path = "libs/report" }
 adkos-serve = { path = "libs/serve" }
 adkos-kernel = { path = "kernel" }
-libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
+libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["mldsa65"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
-libcrux-sha3 = { version = "=0.0.12", default-features = false }
+libcrux-sha3 = { version = "=0.0.13", default-features = false }
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
-libcrux-sha2 = { version = "=0.0.10", default-features = false, features = ["expose-hacl"] }
-libcrux-blake2 = { version = "=0.0.10", default-features = false }
+libcrux-sha2 = { version = "=0.0.11", default-features = false, features = ["expose-hacl"] }
+libcrux-blake2 = { version = "=0.0.11", default-features = false }
+libcrux-hmac = { version = "=0.0.11", default-features = false }
+libcrux-p256 = { version = "=0.0.11", default-features = false }
+libcrux-secrets = { version = "=0.0.9", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "forbid"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)", 'cfg(chacha20_backend, values("soft"))'] }
 
 [workspace.lints.clippy]
@@ -82,6 +89,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.adkos-crypto]
+opt-level = 3
+
+[profile.dev.package.adkos-gpt]
 opt-level = 3
 
 [profile.release]

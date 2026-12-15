@@ -1,12 +1,21 @@
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
+
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod grammar;
+pub mod records;
+pub mod system;
+pub mod units;
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
 pub const HELP: &str = "verbs: help ls get new set rm mv run do
-branches: /file /user /proc /sys /dev /net
+kinds: proc sys dev, as in ls proc or get sys mem free
+branches: /file /user /net
 filters: where sort pick count first
 ";
 const FILES: &str = "/file";

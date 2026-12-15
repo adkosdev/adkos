@@ -4,6 +4,9 @@
 //! so its kept items stay readable. Each list holds at most
 //! [`MAX_UNLOCKED`] accounts, and a key leaves memory wiped. Each key is
 //! boxed, so the lists can move their entries without leaving copies.
+//!
+//! Attack: `mutants libs/vault/src/keyring.rs`,
+//! `libs/vault/tests/keys_leave_wiped.rs::keys_that_leave_the_ring_leave_no_copy`
 
 use alloc::boxed::Box;
 use alloc::string::String;

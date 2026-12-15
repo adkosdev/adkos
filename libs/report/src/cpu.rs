@@ -2,6 +2,9 @@
 //! architecture layer logs its raw registers after `adkos: processor` and
 //! the architecture's name; this decodes them into the same keys for every
 //! architecture, each `unknown` when no decoder or register tells it.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::String;
 use alloc::vec::Vec;

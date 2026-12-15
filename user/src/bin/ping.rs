@@ -2,6 +2,8 @@
 //! three pings, then shares a ring. Its argument is how many more round
 //! trips it times after the three, which a `selftest` boot sets and every
 //! other boot leaves at zero.
+//!
+//! Attack: pending LF-9, test programs leave the release image
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -10,7 +12,7 @@ extern crate alloc;
 
 use alloc::format;
 
-use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
+use adkos_protocols::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{Error, Ring, Shared, duplicate, measure, protocol, rights, write};
 use adkos_wire::control::{HELLO, Hello, Welcome};
 use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};

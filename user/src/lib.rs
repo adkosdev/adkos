@@ -1,3 +1,7 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 
 extern crate alloc;
@@ -26,14 +30,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
-    pressure, process, queue, rights,
+    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
+    display, pressure, process, queue, rights,
 };
-use adkos_proto::process::Event as ProcessEvent;
-pub use adkos_proto::volume;
+use adkos_protocols::process::Event as ProcessEvent;
+pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 use arch::enter;
-pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
+pub use arch::{NAME as ARCH, privileged, read_counter, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {
@@ -297,7 +301,7 @@ pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
 
 fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
     let (header, body) = adkos_wire::Header::decode(bytes).map_err(|_| Error::BadAddress)?;
-    ProcessEvent::decode(&header, body, &[], adkos_proto::process::SINCE)
+    ProcessEvent::decode(&header, body, &[], adkos_protocols::process::SINCE)
         .map_err(|_| Error::BadAddress)
 }
 
@@ -306,9 +310,9 @@ fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<
         let (len, received) = wait(handle, buffer)?;
         let message = buffer.get(..len).ok_or(Error::BadAddress)?;
         let arguments = adkos_wire::Header::decode(message).is_ok_and(|(header, _)| {
-            header.protocol == adkos_proto::process::PROTOCOL
+            header.protocol == adkos_protocols::process::PROTOCOL
                 && header.kind == adkos_wire::Kind::Event
-                && header.method == adkos_proto::process::ARGUMENTS
+                && header.method == adkos_protocols::process::ARGUMENTS
         });
         if !arguments {
             return Ok((len, received));

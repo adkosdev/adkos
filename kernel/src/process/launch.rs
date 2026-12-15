@@ -1,4 +1,9 @@
 //! Starting programs, and what happens when they exit or are killed.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 385 code lines
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -104,7 +109,7 @@ impl System {
         }
         let text = usize::try_from(len)
             .ok()
-            .filter(|&len| len <= adkos_proto::process::MAX_ARGUMENTS)
+            .filter(|&len| len <= adkos_protocols::process::MAX_ARGUMENTS)
             .and_then(|len| call.user.read(address, len))
             .ok_or(Error::BadAddress)?;
         let text = core::str::from_utf8(&text).map_err(|_| Error::BadAddress)?;
@@ -400,7 +405,7 @@ fn words(
 fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {
     let mut bytes = alloc::vec![0; MAX_MESSAGE];
     let (len, _) = event
-        .encode(adkos_proto::process::SINCE, &mut bytes, &mut [])
+        .encode(adkos_protocols::process::SINCE, &mut bytes, &mut [])
         .map_err(|_| Error::BadAddress)?;
     bytes.truncate(len);
     bytes.shrink_to_fit();

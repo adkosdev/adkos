@@ -1,6 +1,8 @@
 //! Calls to the users service over the `account` protocol, at its first level.
+//!
+//! Attack: pending AUD-2, account logic moved to a library with host tests
 
-pub use adkos_proto::account::*;
+pub use adkos_protocols::account::*;
 use adkos_wire::MAX_MESSAGE;
 
 use super::protocol;
