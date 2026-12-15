@@ -612,8 +612,10 @@ by kind.
 `ls`, `get` and `help` on `proc`, `sys` and `dev` already follow the
 grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
 width`, `help dev`. The kernel answers them through a namespace handle,
-and every filter runs on its records. These kinds take no fields, options,
-`with` or `> file` yet, and a pipeline does not end in a verb. The first
+and every filter runs on its records. Their answer can be saved with
+`> file`, which takes `--append`, `--dry` and `--force`; these kinds take
+no fields, other options or `with` yet, and a pipeline does not end in a
+verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
@@ -631,13 +633,14 @@ with its control characters escaped. `cp <from> <to>` copies a file, and
 `mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
 `ls` or `get`, on files and on `proc`, `sys` and `dev`, writes what the
 command shows to a new file, or after the end of one with `--append`.
-`rm` is destructive, and so are `cp`, `mv` and `>` when they would
+`rm` is destructive, and so are `set`, `cp`, `mv` and `>` when they would
 replace a file: the shell shows the path, drops whatever was typed before
 it asks, and goes ahead only when the person types `yes`. `--force` skips
-the question and writes `audit: --force` to the console log; `--dry`
-shows the path and changes nothing, on `new`, `set`, `rm`, `mv`, `cp` and
-after `>`. A replaced file is removed before the new one is written, so a
-write that fails leaves neither. A `*` in
+the question and writes `audit: --force` and the path to the console log;
+`--dry` shows the path and changes nothing, on `new`, `set`, `rm`, `mv`,
+`cp` and after `>`. `cp` and `>` write a replacing file beside the old
+one first, so a write that fails leaves the old one as it was; `mv` and
+`cp` onto the file itself, or over a directory, are refused before asking. A `*` in
 the last name of a path is a pattern: `ls logs/*.log` lists the entries it
 matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
 each path it matches and their count, then ask as above: `rm` always, and

@@ -1345,11 +1345,17 @@ fn asks_before_destroying(session: &mut Session) -> Result {
     session.expect("process 9 says ok")?;
     answers(session, "rm kept/procs.txt", "remove it", "no")?;
     session.expect("process 9 says nothing changed")?;
-    session.type_serial("get kept/procs.txt\rrm kept/procs.txt --force\rls kept | count\r")?;
+    session.type_serial(concat!(
+        "get kept/procs.txt\rrm kept/procs.txt --force\rls kept | count\r",
+        "mv procs.txt .\rset procs.txt text=x --dry\r",
+    ))?;
     for line in [
         "process 9 says id=",
         "process 9 says ok",
         "process 9 says count=0",
+        "process 9 says error: the target is the file itself",
+        "process 9 says /procs.txt",
+        "process 9 says --dry: nothing changed",
     ] {
         session.expect(line)?;
     }

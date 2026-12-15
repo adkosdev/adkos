@@ -160,8 +160,9 @@ fn checked<'a>(
     })
 }
 
-/// Refuses what the kernel's records cannot take yet: fields, options but
-/// `--append` and, with `>`, `--dry` and `--force`, `with`, a verb at the end of the pipeline, and filters after
+/// Refuses what the kernel's records cannot take yet: fields, options
+/// other than `--append`, `--dry` and `--force`, those two without `>`,
+/// `with`, a verb at the end of the pipeline, and filters or `>` after
 /// `help`.
 fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>> {
     let parts = [
@@ -172,7 +173,7 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
         ),
         (
             line.save.is_none() && Care::of(line.options).any(),
-            "--dry or --force without >",
+            "--dry and --force only with > here",
         ),
         (!line.lent.is_empty(), "with"),
         (

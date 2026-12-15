@@ -34,8 +34,9 @@ pub fn receive(channel: u64) -> Result<u8, Error> {
 /// keys cannot keep it from returning.
 pub const MAX_DROPPED: usize = 4096;
 
-/// Drops the keys already waiting, up to [`MAX_DROPPED`], so that a
-/// confirmation reads only what is typed after it is asked.
+/// Drops the keys already waiting, so that a confirmation reads only what
+/// is typed after it is asked. More than [`MAX_DROPPED`] of them is
+/// [`Error::TimedOut`]: the keys keep coming, so no answer can be trusted.
 pub fn drop_pending(channel: u64) -> Result<(), Error> {
     let mut buffer = [0; MAX_MESSAGE];
     for _ in 0..MAX_DROPPED {
@@ -48,5 +49,5 @@ pub fn drop_pending(channel: u64) -> Result<(), Error> {
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Err(Error::TimedOut)
 }

@@ -109,11 +109,11 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
         ("ls proc --all", Refused::NotHere("an --option")),
         (
             "ls proc --dry",
-            Refused::NotHere("--dry or --force without >"),
+            Refused::NotHere("--dry and --force only with > here"),
         ),
         (
             "get sys mem --force",
-            Refused::NotHere("--dry or --force without >"),
+            Refused::NotHere("--dry and --force only with > here"),
         ),
         ("ls proc | stop", Refused::NotHere("a verb after |")),
         ("help proc | count", Refused::NotHere("| after help")),
