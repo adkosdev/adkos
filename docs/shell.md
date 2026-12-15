@@ -623,7 +623,10 @@ Files follow the grammar too, answered by the `files` service (see
 text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
 starts at the root with `/` and at the current directory otherwise, `.` and
 `..` are resolved by the shell, and `..` at the root stays there; `cd`
-alone goes to the root. `ls` takes every filter. A file's text is shown
+alone goes to the root, and `cd` to a path that is no directory, or is
+missing, says so. `new <file> text=<text>` creates the file and then
+writes it, so a write that fails leaves the file empty. `ls` takes every
+filter. A file's text is shown
 with its control characters escaped. Not built yet: `cp`, `> file`,
 patterns (`rm *.log`), `~`, options, the levels of danger and the current
 directory in the prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
