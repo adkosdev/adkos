@@ -419,6 +419,7 @@ fn a_record_without_a_version_is_an_older_format() {
     assert_eq!(store.failures(), None);
 }
 
+#[cfg(not(miri))]
 proptest::proptest! {
     /// Any bytes read as a record either hold a wrapped key of the right
     /// size after version 1, or are refused.
