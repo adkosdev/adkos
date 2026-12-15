@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader, Read, Write as _};
+use std::io::{self, BufRead, BufReader, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,8 @@ const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a socket that is not there yet is tried again.
+const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the serial port stays quiet once the lines a machine wrote
@@ -750,6 +752,29 @@ fn read_to_prompt(monitor: &mut UnixStream) -> Result<String> {
     Ok(String::from_utf8_lossy(&reply).into_owned())
 }
 
+/// Connects to the socket at `path`, waiting up to `patience` for the
+/// process that makes it: QEMU takes a moment after it starts to make its
+/// monitor's socket and to listen on it.
+fn connect_once_there(path: &Path, patience: Duration) -> io::Result<UnixStream> {
+    let end = Instant::now() + patience;
+    loop {
+        match UnixStream::connect(path) {
+            Err(error) if not_there_yet(&error) && Instant::now() < end => {
+                thread::sleep(SOCKET_POLL);
+            }
+            connected => return connected,
+        }
+    }
+}
+
+/// Whether `error` is the one of a socket not made yet or not listening yet.
+fn not_there_yet(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
 /// Quotes a path as one HMP monitor argument, spaces included.
 fn monitor_argument(path: &Path) -> String {
     let text = path.display().to_string();
@@ -973,7 +998,7 @@ impl Session {
     /// The reply of the QEMU monitor to `command`, which never reaches the
     /// guest's console.
     pub fn monitor(&self, command: &str) -> Result<String> {
-        let mut monitor = UnixStream::connect(&self.monitor)?;
+        let mut monitor = connect_once_there(&self.monitor, MONITOR_TIMEOUT)?;
         monitor.set_read_timeout(Some(MONITOR_TIMEOUT))?;
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
@@ -1348,6 +1373,26 @@ mod tests {
         assert_eq!(
             describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
             "QEMU exited (exit status: 0, after a triple fault of the guest)"
+        );
+    }
+
+    #[test]
+    fn connects_to_a_socket_made_a_moment_later() {
+        let path = env::temp_dir().join(format!("adkos-late-socket-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let late = path.clone();
+        let listener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            std::os::unix::net::UnixListener::bind(late)
+        });
+        let connected = connect_once_there(&path, Duration::from_secs(10));
+        assert!(connected.is_ok(), "{connected:?}");
+        assert!(listener.join().is_ok_and(|bound| bound.is_ok()));
+        let _ = fs::remove_file(&path);
+        let missing = connect_once_there(&path, Duration::from_millis(30));
+        assert_eq!(
+            missing.err().map(|error| error.kind()),
+            Some(io::ErrorKind::NotFound)
         );
     }
 
