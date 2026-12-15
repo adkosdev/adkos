@@ -129,7 +129,7 @@ commands:
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              the boot scenarios under KASAN, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
-             ended and how long it took";
+             ended and how long it took, beside the nights before it";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
