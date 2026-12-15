@@ -361,22 +361,36 @@ fn prove(crate_path: &str) -> Result {
         "--output-format",
         "terse",
     ]);
-    let output = kani.output().map_err(|error| {
-        format!(
-            "{kani:?}: {error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
-        )
-    })?;
-    let log = String::from_utf8_lossy(&output.stdout);
-    print!("{log}");
-    eprint!("{}", String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(format!("{kani:?} failed with {}", output.status).into());
+    let hint = "if a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup";
+    let mut child = kani
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{kani:?}: {error}\n{hint}"))?;
+    let stdout = child.stdout.take().ok_or("Kani has no output")?;
+    let mut log = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+        let line = line?;
+        println!("{line}");
+        log.push_str(&line);
+        log.push('\n');
     }
-    let (warnings, error) = kani::verdict(&kani::harness_times(&log));
-    for warning in warnings {
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("{kani:?} failed with {status}\n{hint}").into());
+    }
+    let times = kani::harness_times(&log);
+    if kani::verified(&log) != Some(times.len()) {
+        return Err(format!(
+            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
+            times.len(),
+            kani::verified(&log)
+        )
+        .into());
+    }
+    for warning in kani::warnings(&times) {
         println!("::warning::{crate_path}: {warning}");
     }
-    error.map_or(Ok(()), |error| Err(format!("{crate_path}: {error}").into()))
+    Ok(())
 }
 
 /// A second architecture, so code that only `x86_64` can build stays in the

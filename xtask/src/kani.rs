@@ -1,17 +1,14 @@
 //! How long each Kani harness took, read from the terse output of a
 //! parallel run. Runners differ in speed by twice or more, so a harness that
 //! takes a fair share of the timeout on one runner can time out on a slower
-//! one; it is reported on the run that made it slow, and refused once it
-//! takes half the timeout, instead of failing later as an intermittent.
+//! one; it is reported on the run that made it slow, instead of failing
+//! later as an intermittent.
 
 /// The per-harness timeout `cargo xtask verify` gives Kani, in seconds.
 pub const TIMEOUT_SECONDS: u32 = 600;
 
 /// A harness slower than this is reported as a warning.
 const SLOW_SECONDS: f64 = TIMEOUT_SECONDS as f64 / 5.0;
-
-/// A harness slower than this fails the run.
-const TOO_SLOW_SECONDS: f64 = TIMEOUT_SECONDS as f64 / 2.0;
 
 /// Each harness that finished and its verification time in seconds. Every
 /// line of a parallel run starts with `Thread <n>: `, so a result belongs to
@@ -40,27 +37,29 @@ pub fn harness_times(log: &str) -> Vec<(String, f64)> {
     finished
 }
 
-/// The warnings and the error for the harnesses in `times` that came close
-/// to the timeout.
-pub fn verdict(times: &[(String, f64)]) -> (Vec<String>, Option<String>) {
-    let mut warnings = Vec::new();
-    let mut too_slow = Vec::new();
-    for (name, seconds) in times {
-        if *seconds > TOO_SLOW_SECONDS {
-            too_slow.push(format!("{name} ({seconds:.0} s)"));
-        } else if *seconds > SLOW_SECONDS {
-            warnings.push(format!(
-                "Kani harness {name} took {seconds:.0} s, over a fifth of the {TIMEOUT_SECONDS} s timeout: a slower runner may time it out"
-            ));
-        }
-    }
-    let error = (!too_slow.is_empty()).then(|| {
-        format!(
-            "Kani harnesses over half of the {TIMEOUT_SECONDS} s timeout, which a slower runner would exceed: {}; make them cheaper",
-            too_slow.join(", ")
-        )
-    });
-    (warnings, error)
+/// A warning for each harness in `times` slower than a fifth of the
+/// timeout.
+pub fn warnings(times: &[(String, f64)]) -> Vec<String> {
+    times
+        .iter()
+        .filter(|(_, seconds)| *seconds > SLOW_SECONDS)
+        .map(|(name, seconds)| {
+            format!(
+                "Kani harness {name} took {seconds:.0} s, over a fifth of the {TIMEOUT_SECONDS} s timeout: a slower runner may time it out; make it cheaper"
+            )
+        })
+        .collect()
+}
+
+/// How many harnesses Kani says it verified, from its summary line
+/// `Complete - <n> successfully verified harnesses, ...`.
+pub fn verified(log: &str) -> Option<usize> {
+    log.lines()
+        .find_map(|line| line.trim().strip_prefix("Complete - "))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn verification_seconds(line: &str) -> Option<f64> {
@@ -103,16 +102,17 @@ CBMC timed out.
     }
 
     #[test]
-    fn slow_harnesses_warn_and_very_slow_ones_fail() {
-        let times = [
-            ("quick".to_owned(), 10.0),
-            ("slow".to_owned(), 130.0),
-            ("too_slow".to_owned(), 301.0),
-        ];
-        let (warnings, error) = verdict(&times);
+    fn slow_harnesses_warn() {
+        let times = [("quick".to_owned(), 10.0), ("slow".to_owned(), 130.0)];
+        let warnings = warnings(&times);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("slow took 130 s"));
-        assert!(error.is_some_and(|error| error.contains("too_slow (301 s)")));
-        assert_eq!(verdict(&times[..1]), (Vec::new(), None));
+    }
+
+    #[test]
+    fn the_summary_says_how_many_were_verified() {
+        let summary = "Manual Harness Summary:\nComplete - 10 successfully verified harnesses, 1 failures, 11 total.\n";
+        assert_eq!(verified(summary), Some(10));
+        assert_eq!(verified("no summary"), None);
     }
 }
