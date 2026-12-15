@@ -71,18 +71,22 @@ fn slept() -> bool {
     clock() >= start.saturating_add(50)
 }
 
-/// A handle lent until a moment is gone once the moment passes, and one
-/// lent for much longer is still there. Both are looked at after the sleep
-/// only, and the lasting one is lent first so that it cannot take the place
-/// of the brief one: a machine that stalls between two calls cannot change
-/// the answer.
+/// A handle lent until a moment is there before the moment and gone once it
+/// passes, and one lent for much longer is still there. A machine that
+/// stalls between two calls cannot change the answer: the first look counts
+/// only if the clock says it came in time, and the lasting handle is lent
+/// first so that it cannot take the place of the brief one.
 fn expires() -> bool {
-    let lend = |after| duplicate_until(CONSOLE, rights::READ, deadline(after));
-    let (Ok(lasting), Ok(brief)) = (lend(LASTING), lend(20)) else {
+    let until = deadline(20);
+    let lend = |until| duplicate_until(CONSOLE, rights::READ, until);
+    let (Ok(lasting), Ok(brief)) = (lend(deadline(LASTING)), lend(until)) else {
         return false;
     };
+    let first_look = wait_any(&[brief], 0);
+    let in_time = clock() < until;
     sleep(30);
-    wait_any(&[brief], 0) == Err(Error::BadHandle)
+    (!in_time || first_look == Err(Error::WrongObject))
+        && wait_any(&[brief], 0) == Err(Error::BadHandle)
         && wait_any(&[lasting], 0) == Err(Error::WrongObject)
         && close(lasting) == Ok(0)
 }
@@ -109,7 +113,10 @@ fn mapping_expires() -> bool {
     };
     let fill = |address| checked(call::ENTROPY, [address, 8, 0, 0]);
     sleep(250);
-    fill(brief) == Err(Error::BadAddress) && fill(lasting) == Ok(8) && close(memory) == Ok(0)
+    fill(brief) == Err(Error::BadAddress)
+        && fill(lasting) == Ok(8)
+        && checked(call::UNMAP, [lasting, 0, 0, 0]) == Ok(0)
+        && close(memory) == Ok(0)
 }
 
 fn heap_returns() -> bool {
