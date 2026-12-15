@@ -1,8 +1,10 @@
-//! The size budget: the kernel's lines and the workspace's `unsafe` sites.
-//! `cargo xtask size --since <rev>` fails when either has grown since the
-//! merge base of `HEAD` and `<rev>`, unless a commit after that base says
-//! why in a `Size:` trailer. Each change is measured against its own base,
-//! so no pull request edits a shared limit to grow the code. `ci-fast` runs
+//! The size budget: each kernel source file may not grow past the code
+//! lines its own `//! Size:` line allows, and the workspace's `unsafe` sites
+//! may not grow without a reason. `cargo xtask size --since <rev>` fails
+//! when the sites grew since the merge base of `HEAD` and `<rev>`, unless a
+//! commit after that base says why in a `Size:` trailer. Keeping each
+//! file's limit in the file, and measuring `unsafe` against each change's own
+//! base, means that no two pull requests edit the same limit. `ci-fast` runs
 //! it on every pull request and merge queue entry against `HEAD^1` (set in
 //! `ADKOS_SIZE_SINCE`): the `main`, or the queue entry, it lands on.
 
@@ -14,57 +16,91 @@ use crate::Result;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
+/// How a kernel source file states its limit, in its leading comments:
+/// `//! Size: at most 120 code lines`.
+const SIZE: &str = "//! Size:";
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
 const TRAILER: &str = "Size:";
 
-/// The kernel's lines and the `unsafe` sites of a source tree.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Size {
-    kernel_lines: usize,
-    unsafe_sites: usize,
+/// Checks each kernel file against its own limit and prints the `unsafe`
+/// sites; with `since`, also fails when the sites grew past the base
+/// without a `Size:` trailer.
+pub fn check(workspace: &Path, since: Option<&str>) -> Result {
+    let mut problems = kernel_problems(workspace)?;
+    let sites = unsafe_sites_under(workspace)?;
+    match since {
+        None => println!("size: unsafe {sites} sites"),
+        Some(since) => match unsafe_since(workspace, since, sites) {
+            Ok(change) => println!("size: {change}"),
+            Err(error) => problems.push(error.to_string()),
+        },
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    problems.push("size budget exceeded: shrink the change, or raise the limit and say why in the pull request".to_owned());
+    Err(problems.join("\n").into())
 }
 
-/// Prints the size of the workspace and, with `since`, fails when it grew
-/// past the base without a `Size:` trailer.
-pub fn check(workspace: &Path, since: Option<&str>) -> Result {
-    let now = measure(workspace)?;
-    let Some(since) = since else {
-        println!(
-            "size: kernel {} lines, unsafe {} sites",
-            now.kernel_lines, now.unsafe_sites
-        );
-        return Ok(());
-    };
+/// Each kernel source file over its own `//! Size:` limit, or stating
+/// none; prints the kernel's lines against the sum of the limits.
+fn kernel_problems(workspace: &Path) -> Result<Vec<String>> {
+    let (mut kernel, mut allowed) = (0, 0_usize);
+    let mut problems = Vec::new();
+    for crate_path in KERNEL_CRATES {
+        for file in rust_files(&workspace.join(crate_path))? {
+            let relative = file.strip_prefix(workspace)?;
+            if is_test_file(relative) {
+                continue;
+            }
+            let source = fs::read_to_string(&file)?;
+            let lines = code_lines(&source);
+            kernel += lines;
+            match written_limit(&source) {
+                Ok(limit) => {
+                    allowed = allowed.saturating_add(limit);
+                    if lines > limit {
+                        problems.push(format!(
+                            "{}: {lines} code lines, over its `{SIZE} at most {limit} code lines`",
+                            relative.display()
+                        ));
+                    }
+                }
+                Err(why) => problems.push(format!("{}: {why}", relative.display())),
+            }
+        }
+    }
+    println!("size: kernel {kernel}/{allowed} lines");
+    Ok(problems)
+}
+
+/// The `unsafe` sites now against the merge base of `HEAD` and `since`,
+/// or why they may not grow.
+fn unsafe_since(workspace: &Path, since: &str, now: usize) -> Result<String> {
     if since.starts_with('-') {
         return Err(format!("size: {since} is not a revision").into());
     }
     let base = git(workspace, &["merge-base", "HEAD", since])
         .map_err(|error| format!("{error}\nno merge base of HEAD and {since}; fetch it first"))?;
-    let before = measure_at(workspace, &base)?;
+    let before = unsafe_sites_at(workspace, &base)?;
     let log = git(workspace, &["log", "--format=%B", &format!("{base}..HEAD")])?;
-    let change =
-        verdict(before, now, &log).map_err(|error| format!("size since {base}: {error}"))?;
-    println!("size since {base}: {change}");
-    Ok(())
+    let change = verdict(before, now, &log).map_err(|error| format!("since {base}: {error}"))?;
+    Ok(format!("since {base}: {change}"))
 }
 
-/// What a change from `before` to `now` adds, and whether `log` holds a
-/// `Size:` trailer that allows it to grow.
-fn verdict(before: Size, now: Size, log: &str) -> std::result::Result<String, String> {
-    let lines = now.kernel_lines.cast_signed() - before.kernel_lines.cast_signed();
-    let sites = now.unsafe_sites.cast_signed() - before.unsafe_sites.cast_signed();
-    let change = format!(
-        "kernel {} lines ({lines:+}), unsafe {} sites ({sites:+})",
-        now.kernel_lines, now.unsafe_sites
-    );
-    if lines <= 0 && sites <= 0 {
+/// What a change from `before` to `now` sites adds, and whether `log` holds
+/// a `Size:` trailer that allows it to grow.
+fn verdict(before: usize, now: usize, log: &str) -> std::result::Result<String, String> {
+    let sites = now.cast_signed() - before.cast_signed();
+    let change = format!("unsafe {now} sites ({sites:+})");
+    if sites <= 0 {
         return Ok(change);
     }
     let reasons = reasons(log);
     if reasons.is_empty() {
         return Err(format!(
-            "{change}: the budget grew; shrink the change, or say why it must grow in a commit trailer `{TRAILER} <why>`"
+            "{change}: unsafe grew; remove it, or say why it must grow in a commit trailer `{TRAILER} <why>`"
         ));
     }
     Ok(format!("{change}, allowed by: {}", reasons.join("; ")))
@@ -83,25 +119,15 @@ fn reasons(log: &str) -> Vec<&str> {
         .collect()
 }
 
-fn measure(tree: &Path) -> Result<Size> {
-    let mut kernel_lines = 0;
-    for crate_path in KERNEL_CRATES {
-        for file in rust_files_if_any(&tree.join(crate_path))? {
-            if !is_test_file(file.strip_prefix(tree)?) {
-                kernel_lines += code_lines(&fs::read_to_string(&file)?);
-            }
-        }
-    }
+/// The `unsafe` sites of every source root of `tree`.
+fn unsafe_sites_under(tree: &Path) -> Result<usize> {
     let mut sites = 0;
     for root in SOURCE_ROOTS {
         for file in rust_files_if_any(&tree.join(root))? {
             sites += unsafe_sites(&fs::read_to_string(&file)?);
         }
     }
-    Ok(Size {
-        kernel_lines,
-        unsafe_sites: sites,
-    })
+    Ok(sites)
 }
 
 /// The Rust files under `directory`, or none when the base has no such
@@ -114,9 +140,9 @@ fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     }
 }
 
-/// The size at `revision`, measured on its source roots unpacked into a
-/// directory of this process's own.
-fn measure_at(workspace: &Path, revision: &str) -> Result<Size> {
+/// The `unsafe` sites at `revision`, counted on its source roots unpacked
+/// into a directory of this process's own.
+fn unsafe_sites_at(workspace: &Path, revision: &str) -> Result<usize> {
     let tree = workspace
         .join("target")
         .join(format!("size-base-{}", std::process::id()));
@@ -124,9 +150,34 @@ fn measure_at(workspace: &Path, revision: &str) -> Result<Size> {
         fs::remove_dir_all(&tree)?;
     }
     fs::create_dir_all(&tree)?;
-    let size = unpack(workspace, revision, &tree).and_then(|()| measure(&tree));
+    let sites = unpack(workspace, revision, &tree).and_then(|()| unsafe_sites_under(&tree));
     fs::remove_dir_all(&tree)?;
-    size
+    sites
+}
+
+/// The code lines a kernel source file allows itself in its leading
+/// comments, or why it states none.
+fn written_limit(source: &str) -> std::result::Result<usize, String> {
+    let limits: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+        .filter_map(|line| line.strip_prefix(SIZE))
+        .collect();
+    match limits.as_slice() {
+        [] => Err(format!(
+            "has no `{SIZE} at most <n> code lines` line in its leading comments"
+        )),
+        [limit] => limit
+            .trim()
+            .strip_prefix("at most ")
+            .and_then(|rest| rest.strip_suffix(" code lines"))
+            .and_then(|number| number.parse().ok())
+            .ok_or_else(|| {
+                format!("cannot read `{SIZE}{limit}`: write `{SIZE} at most <n> code lines`")
+            }),
+        _ => Err(format!("has more than one `{SIZE}` line")),
+    }
 }
 
 /// Writes the source roots of `revision` under `tree` with `git archive`.
@@ -272,6 +323,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_kernel_file_states_one_limit_in_its_leading_comments() {
+        assert_eq!(
+            written_limit("//! Docs.\n//!\n//! Size: at most 12 code lines\nfn a() {}\n"),
+            Ok(12)
+        );
+        assert_eq!(
+            written_limit("// Generated.\n//! Size: at most 3 code lines\n#![no_std]\n"),
+            Ok(3)
+        );
+        for source in [
+            "fn a() {}\n",
+            "fn a() {}\n//! Size: at most 3 code lines\n",
+            "//! Size: at most three code lines\n",
+            "//! Size: 3 code lines\n",
+            "//! Size: at most 3 code lines\n//! Size: at most 4 code lines\n",
+        ] {
+            assert!(written_limit(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
         let source = "fn a() {}\n\n// note\n/// doc\n#[cfg(kani)]\nmod proofs {\n    fn p() { q() }\n}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
         assert_eq!(code_lines(source), 2);
@@ -307,46 +379,19 @@ mod tests {
         );
     }
 
-    const BASE: Size = Size {
-        kernel_lines: 100,
-        unsafe_sites: 10,
-    };
-
     #[test]
     fn a_change_that_does_not_grow_needs_no_reason() {
-        let smaller = Size {
-            kernel_lines: 90,
-            unsafe_sites: 10,
-        };
-        assert!(verdict(BASE, BASE, "").is_ok());
-        assert_eq!(
-            verdict(BASE, smaller, ""),
-            Ok("kernel 90 lines (-10), unsafe 10 sites (+0)".into())
-        );
+        assert_eq!(verdict(10, 10, ""), Ok("unsafe 10 sites (+0)".into()));
+        assert_eq!(verdict(10, 9, ""), Ok("unsafe 9 sites (-1)".into()));
     }
 
     #[test]
     fn any_growth_needs_a_reason() {
-        for bigger in [
-            Size {
-                kernel_lines: 101,
-                ..BASE
-            },
-            Size {
-                unsafe_sites: 11,
-                ..BASE
-            },
-            Size {
-                kernel_lines: 50,
-                unsafe_sites: 11,
-            },
-        ] {
-            assert!(
-                verdict(BASE, bigger, "Add a driver\n").is_err(),
-                "{bigger:?}"
-            );
-            assert!(verdict(BASE, bigger, "Add a driver\n\nSize: its ring\n").is_ok());
-        }
+        assert!(verdict(10, 11, "Add a driver\n").is_err());
+        assert_eq!(
+            verdict(10, 11, "Add a driver\n\nSize: its ring\n"),
+            Ok("unsafe 11 sites (+1), allowed by: its ring".into())
+        );
     }
 
     #[test]
@@ -367,15 +412,9 @@ mod tests {
             tree.join("kernel/src/lib.rs"),
             "fn a() { unsafe { b() } }\n",
         )?;
-        let size = measure(&tree);
+        let sites = unsafe_sites_under(&tree);
         fs::remove_dir_all(&tree)?;
-        assert_eq!(
-            size?,
-            Size {
-                kernel_lines: 1,
-                unsafe_sites: 1
-            }
-        );
+        assert_eq!(sites?, 1);
         Ok(())
     }
 

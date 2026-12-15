@@ -73,9 +73,10 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64
-  size       print the kernel's lines and the unsafe sites; `--since <rev>` fails
-             when either grew since the merge base with <rev>, unless a commit
-             since then has a `Size: <why>` trailer
+  size       fail if a kernel file exceeds its own line limit, and print the
+             unsafe sites; `--since <rev>` also fails when they grew since the
+             merge base with <rev>, unless a commit since then has a
+             `Size: <why>` trailer
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
@@ -132,7 +133,7 @@ commands:
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              the boot scenarios under KASAN, then mutants: every stage runs
              even after one fails, and target/nightly/report.md says how each
-             ended and how long it took";
+             ended and how long it took, beside the nights before it";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
