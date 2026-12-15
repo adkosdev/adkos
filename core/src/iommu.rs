@@ -5,6 +5,8 @@
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 460 code lines
 
 use core::ptr::with_exposed_provenance_mut;
 
