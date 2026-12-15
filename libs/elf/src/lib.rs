@@ -3,6 +3,8 @@
 //! layouts follow the System V ABI's "ELF-64 Object File Format": the file
 //! header, program headers, the dynamic section and `Elf64_Rela`
 //! relocations.
+//!
+//! Attack: `mutants libs/elf/src/lib.rs`
 #![no_std]
 #![forbid(unsafe_code)]
 

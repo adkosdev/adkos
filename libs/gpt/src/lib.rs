@@ -1,3 +1,6 @@
+//! Attack: `libs/gpt/src/proofs.rs::the_chosen_slot_is_bootable_and_highest`,
+//! `libs/gpt/src/power_cuts.rs::a_cut_while_files_confirms_a_slot_keeps_a_table`
+
 #![no_std]
 #![forbid(unsafe_code)]
 

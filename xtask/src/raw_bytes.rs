@@ -23,7 +23,7 @@ const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Crate roots still reading the old way, each allowing the lint for its
 /// whole crate.
-const NOT_YET_MOVED: [&str; 26] = [
+const NOT_YET_MOVED: [&str; 25] = [
     "boot/src/main.rs",
     "core/src/main.rs",
     "kernel/src/lib.rs",
@@ -46,7 +46,6 @@ const NOT_YET_MOVED: [&str; 26] = [
     "user/src/bin/nvme.rs",
     "user/src/bin/shell.rs",
     "user/src/bin/stress.rs",
-    "user/src/bin/users.rs",
     "user/src/bin/xhci.rs",
     "user/src/lib.rs",
     "xtask/src/main.rs",

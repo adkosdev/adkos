@@ -1,3 +1,6 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 
@@ -27,14 +30,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
-    pressure, process, queue, rights,
+    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
+    display, pressure, process, queue, rights,
 };
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
 use arch::enter;
-pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
+pub use arch::{NAME as ARCH, privileged, read_counter, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {

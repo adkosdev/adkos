@@ -1,3 +1,6 @@
+//! Attack: `fuzz net_frames`,
+//! `libs/net/src/proofs.rs::hostile_ipv4_headers_stay_inside_the_frame`
+
 #![no_std]
 #![forbid(unsafe_code)]
 
