@@ -33,6 +33,13 @@ adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 debug = 1
 
 [[bin]]
+name = "boot_handoff"
+path = "fuzz_targets/boot_handoff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dns_answer"
 path = "fuzz_targets/dns_answer.rs"
 test = false
@@ -150,13 +157,6 @@ bench = false
 [[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "boot_handoff"
-path = "fuzz_targets/boot_handoff.rs"
 test = false
 doc = false
 bench = false
