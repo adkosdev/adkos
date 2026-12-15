@@ -3,6 +3,9 @@
 //! way (`libs/ring`), that carry whole messages of the protocol the channel
 //! serves, without handles. The channel then carries `kick`, a doorbell that
 //! says the sender pushed into its ring, beside that protocol's own messages.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

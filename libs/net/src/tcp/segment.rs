@@ -1,4 +1,6 @@
 //! The TCP segment format: parsing a received segment and writing one to send.
+//!
+//! Attack: `fuzz net_frames`, `mutants libs/net/src/tcp/*.rs`
 
 use super::{PROTOCOL, SYN};
 use crate::{

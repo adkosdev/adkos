@@ -1,3 +1,5 @@
+//! Attack: `fuzz dns_answer`, `mutants libs/net/src/dns.rs`
+
 use adkos_bytes::be;
 
 use super::{Address, be16};

@@ -24,7 +24,11 @@ capsule manifest:
   `target_level` ([names and versions](naming.md#capsules)).
 - **Needs**: the IDL protocols it uses, each with a level and the rights it
   wants on the handle, such as `screen.surface` or `socket.connect`. Never a
-  category such as "storage" or "network".
+  category such as "storage" or "network". Planned: the name
+  `energy-counters` is reserved for the right to read the CPU's energy and
+  performance counters at a coarse resolution, the capability the
+  [performance path](architecture.md#performance-path) exposes them through;
+  until it exists no program reads them.
 - **Offers**: the protocols it serves.
 - **Resources**: pages, handles, messages and programs (the `Quota` that already
   exists), a scheduling class (real time, interactive, normal, background or

@@ -14,7 +14,7 @@ use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
-const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
+pub const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
 /// A CPU without IBRS or IBPB, that does not say it runs under a hypervisor,
@@ -35,7 +35,11 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 39] = [
+/// The boot scenarios, in name order, so that two new scenarios land in
+/// different places of the list.
+const SCENARIOS: &[(&str, Check)] = &[
+    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
+    ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -48,6 +52,70 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    ("boots_with_memory_above_4_gib", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(5120)
+                .cpus(8)
+                .option("-cpu", "max")
+                .sata(),
+            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("boots_without_acpi", boots_without_acpi),
+    (
+        "enforces_the_base_security_floor",
+        enforces_the_base_security_floor,
+    ),
+    (
+        "enrols_its_own_secure_boot_key_with_a_tpm",
+        enrols_its_own_secure_boot_key_with_a_tpm,
+    ),
+    (
+        "forgets_what_was_typed_as_a_secret",
+        forgets_what_was_typed_as_a_secret,
+    ),
+    ("isolates_device_dma_with_an_amd_iommu", |esp| {
+        if qemu::version().is_some_and(|version| version < (10, 1)) {
+            return skip(
+                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
+            );
+        }
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .iommu(Some(amd_iommu()))
+                .option("-device", "edu"),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_device_dma_with_an_iommu", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-device", "edu")
+                .nvme_behind_a_root_port(),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("isolates_kernel_page_tables_on_intel", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", MELTDOWN_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on",
+        )
+    }),
+    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", PROTECTED_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on umip=on",
+        )
+    }),
     ("keeps_smt_siblings_offline", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -57,6 +125,133 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
+    (
+        "keeps_users_encrypted_with_a_tpm",
+        keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "keeps_users_sealed_with_a_crb_tpm",
+        keeps_users_sealed_with_a_crb_tpm,
+    ),
+    ("kernel_code_is_read_only", |esp| {
+        faults(
+            esp,
+            "code-write",
+            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
+        )
+    }),
+    ("kernel_data_is_not_executable", |esp| {
+        faults(
+            esp,
+            "data-execute",
+            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
+        )
+    }),
+    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
+    ("null_dereference_faults", |esp| {
+        faults(
+            esp,
+            "null-deref",
+            &["exception page-fault code=0x0 ", " address=0x0"],
+        )
+    }),
+    (
+        "proves_ahci_dma_blocked_in_test_mode",
+        proves_ahci_dma_blocked_in_test_mode,
+    ),
+    (
+        "proves_nvme_dma_blocked_in_test_mode",
+        proves_nvme_dma_blocked_in_test_mode,
+    ),
+    (
+        "raises_the_release_index_with_the_persistent_tpm_key",
+        raises_the_release_index_with_the_persistent_tpm_key,
+    ),
+    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
+    (
+        "reads_usb_storage_behind_a_hub",
+        reads_usb_storage_behind_a_hub,
+    ),
+    ("refuses_a_cpu_without_no_execute", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", "qemu64,-nx")
+            .boot()?;
+        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
+        Ok(())
+    }),
+    (
+        "refuses_dma_to_legacy_virtio_behind_an_iommu",
+        refuses_dma_to_legacy_virtio_behind_an_iommu,
+    ),
+    ("refuses_dma_without_an_iommu", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf()).iommu(None),
+            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("refuses_dma_without_interrupt_remapping", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .iommu(Some("intel-iommu,intremap=off"))
+            .boot()?;
+        session.expect("adkos-boot: iommu units=1 ready to block")?;
+        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.expect("adkos: dma refused for ")?;
+        Ok(())
+    }),
+    (
+        "rejects_kernel_that_is_not_elf",
+        rejects_kernel_that_is_not_elf,
+    ),
+    ("rejects_tampered_initrd", rejects_tampered_initrd),
+    ("rejects_truncated_kernel", rejects_truncated_kernel),
+    ("reports_missing_kernel", reports_missing_kernel),
+    (
+        "rotates_and_revokes_signing_keys",
+        rotates_and_revokes_signing_keys,
+    ),
+    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", UNPROTECTED_CPU)
+            .boot()?;
+        session.expect("adkos: speculation ibrs=off")?;
+        session.expect(
+            "adkos: stopped: programs could read the kernel through its indirect branches",
+        )?;
+        Ok(())
+    }),
+    (
+        "saves_the_report_without_an_iommu_in_test_mode",
+        saves_the_report_without_an_iommu_in_test_mode,
+    ),
+    (
+        "sends_no_stray_ahci_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_ahci_dma_without_an_iommu_in_test_mode,
+    ),
+    (
+        "sends_no_stray_nvme_dma_without_an_iommu_in_test_mode",
+        sends_no_stray_nvme_dma_without_an_iommu_in_test_mode,
+    ),
+    (
+        "shows_every_check_in_selftest",
+        shows_every_check_in_selftest,
+    ),
+    ("stack_overflow_hits_the_guard_page", |esp| {
+        faults(esp, "stack-overflow", &["exception double-fault"])
+    }),
+    (
+        "stops_on_a_pci_segment_other_than_0",
+        stops_on_a_pci_segment_other_than_0,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
+    ),
+    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
+    (
+        "uses_the_network_in_test_mode",
+        uses_the_network_in_test_mode,
+    ),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
@@ -73,185 +268,14 @@ const SCENARIOS: [(&str, Check); 39] = [
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
-    ("refuses_a_cpu_without_no_execute", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", "qemu64,-nx")
-            .boot()?;
-        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
-        Ok(())
-    }),
-    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", PROTECTED_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on umip=on",
-        )
-    }),
-    ("isolates_kernel_page_tables_on_intel", |esp| {
-        boots_with(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", MELTDOWN_CPU),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-            "adkos: protections nx=on smep=on smap=on",
-        )
-    }),
-    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .option("-cpu", UNPROTECTED_CPU)
-            .boot()?;
-        session.expect("adkos: speculation ibrs=off")?;
-        session.expect(
-            "adkos: stopped: programs could read the kernel through its indirect branches",
-        )?;
-        Ok(())
-    }),
-    ("boots_with_memory_above_4_gib", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .memory(5120)
-                .cpus(8)
-                .option("-cpu", "max")
-                .sata(),
-            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_iommu", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-device", "edu")
-                .nvme_behind_a_root_port(),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("isolates_device_dma_with_an_amd_iommu", |esp| {
-        if qemu::version().is_some_and(|version| version < (10, 1)) {
-            return skip(
-                "QEMU before 10.1 never moves AMD-Vi's event log tail, so no blocked DMA shows",
-            );
-        }
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .iommu(Some(amd_iommu()))
-                .option("-device", "edu")
-                .nvme(),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("refuses_dma_without_interrupt_remapping", |esp| {
-        let mut session = Machine::new(esp.to_path_buf())
-            .iommu(Some("intel-iommu,intremap=off"))
-            .nvme()
-            .boot()?;
-        session.expect("adkos-boot: iommu units=1 ready to block")?;
-        session.expect("adkos: iommu units=1 active=yes blocking=1 pre-boot=no translating=1")?;
-        session.expect("adkos: interrupt remapping=no")?;
-        session.expect("adkos: dma refused for ")?;
-        Ok(())
-    }),
-    ("refuses_dma_without_an_iommu", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf()).iommu(None),
-            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
-        )
-    }),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
-    (
-        "stops_on_a_pci_segment_other_than_0",
-        stops_on_a_pci_segment_other_than_0,
-    ),
-    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
-    (
-        "reads_usb_storage_behind_a_hub",
-        reads_usb_storage_behind_a_hub,
-    ),
-    (
-        "shows_every_check_in_selftest",
-        shows_every_check_in_selftest,
-    ),
-    ("boots_the_install_image", boots_the_install_image),
-    (
-        "saves_the_report_without_an_iommu_in_test_mode",
-        saves_the_report_without_an_iommu_in_test_mode,
-    ),
-    (
-        "keeps_users_encrypted_with_a_tpm",
-        keeps_users_encrypted_with_a_tpm,
-    ),
-    (
-        "throttles_passwords_on_a_full_volume",
-        throttles_passwords_on_a_full_volume,
-    ),
-    (
-        "keeps_users_sealed_with_a_crb_tpm",
-        keeps_users_sealed_with_a_crb_tpm,
-    ),
-    ("reads_the_tpm_in_test_mode", reads_the_tpm_in_test_mode),
-    (
-        "raises_the_release_index_with_the_persistent_tpm_key",
-        raises_the_release_index_with_the_persistent_tpm_key,
-    ),
-    (
-        "enrols_its_own_secure_boot_key_with_a_tpm",
-        enrols_its_own_secure_boot_key_with_a_tpm,
-    ),
-    (
-        "rotates_and_revokes_signing_keys",
-        rotates_and_revokes_signing_keys,
-    ),
-    (
-        "enforces_the_base_security_floor",
-        enforces_the_base_security_floor,
-    ),
-    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
-    ("reports_missing_kernel", reports_missing_kernel),
-    (
-        "rejects_kernel_that_is_not_elf",
-        rejects_kernel_that_is_not_elf,
-    ),
-    ("rejects_truncated_kernel", rejects_truncated_kernel),
-    ("rejects_tampered_initrd", rejects_tampered_initrd),
-    ("null_dereference_faults", |esp| {
-        faults(
-            esp,
-            "null-deref",
-            &["exception page-fault code=0x0 ", " address=0x0"],
-        )
-    }),
-    ("kernel_code_is_read_only", |esp| {
-        faults(
-            esp,
-            "code-write",
-            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
-        )
-    }),
-    ("kernel_data_is_not_executable", |esp| {
-        faults(
-            esp,
-            "data-execute",
-            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
-        )
-    }),
-    ("stack_overflow_hits_the_guard_page", |esp| {
-        faults(esp, "stack-overflow", &["exception double-fault"])
-    }),
-    ("moves_programs_on_every_boot", moves_programs_on_every_boot),
 ];
 
 /// The name of every boot scenario.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SCENARIOS.iter().map(|(name, _)| *name)
+    SCENARIOS
+        .iter()
+        .chain(SHIPPED_SCENARIOS)
+        .map(|(name, _)| *name)
 }
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
@@ -274,6 +298,12 @@ fn skip(reason: &str) -> Result {
     Err(Box::new(Skipped { reason }))
 }
 
+/// Whether `error` says the check could not run here, where that is allowed
+/// ([`skips_fail`]).
+pub fn is_skipped(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    !skips_fail() && error.downcast_ref::<Skipped>().is_some()
+}
+
 /// Whether a skipped scenario fails the run: in CI, which sets `CI`, and
 /// wherever `ADKOS_REQUIRE_TOOLS` is set, since a check that does not run
 /// there would pass unseen.
@@ -281,6 +311,11 @@ fn skips_fail() -> bool {
     env::var_os("CI").is_some() || env::var_os("ADKOS_REQUIRE_TOOLS").is_some()
 }
 
+/// The scenarios that boot the image that ships, which has no test programs.
+const SHIPPED_SCENARIOS: &[(&str, Check)] = &[
+    ("keeps_the_serial_port_quiet", keeps_the_serial_port_quiet),
+    ("runs_no_dma_probe", runs_no_dma_probe),
+];
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
@@ -293,17 +328,24 @@ const IDLE_WINDOWS: usize = 4;
 const NETWORK_PROGRAMS: u32 = 128;
 /// The time each of those programs adds to the session.
 const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
+/// Channels to `net` that `crowd` asks for at once: more than ten times the
+/// programs `net` serves at once, and ten times the 64 mappings a process may
+/// hold.
+const CROWD_ASKS: u32 = 640;
+/// The time the runs of `crowd` add to the session.
+const CROWD_TIME: Duration = Duration::from_secs(90);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
-    let shipped = build::system(profile, false).and_then(|esp| prepare(&esp, "shipped"))?;
-    let quiet = keeps_the_serial_port_quiet(&shipped);
+    let shipped = build::system(profile, false)?;
+    let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
     let next = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
-    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let workers = scenarios_at_once(cores, qemu::has_kvm());
     thread::scope(|scope| {
         for _ in 0..workers.min(SCENARIOS.len()) {
             scope.spawn(|| {
@@ -318,7 +360,6 @@ pub fn run_all(profile: Profile) -> Result {
             });
         }
     });
-    let shipped_result = [("keeps_the_serial_port_quiet", quiet)];
     let results: Vec<(&str, Result)> = SCENARIOS
         .iter()
         .zip(
@@ -332,14 +373,54 @@ pub fn run_all(profile: Profile) -> Result {
                 result.unwrap_or_else(|| Err("scenario thread panicked".into())),
             )
         })
-        .chain(shipped_result)
+        .chain(shipped_results)
         .collect();
-    let skips_fail = skips_fail();
+    report(&results)
+}
+
+/// Runs each scenario of the image that ships, all at once.
+fn run_shipped(shipped: &Path) -> Vec<(&'static str, Result)> {
+    thread::scope(|scope| {
+        let running: Vec<_> = SHIPPED_SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let run = move || prepare(shipped, name).and_then(|copy| check(&copy));
+                (*name, scope.spawn(run))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, thread)| {
+                let result = thread.join();
+                (
+                    name,
+                    result.unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    })
+}
+
+/// Runs the scenario called `name` alone.
+pub fn run_one(profile: Profile, name: &str) -> Result {
+    let named = |(known, _): &&(&str, Check)| *known == name;
+    let shipped = SHIPPED_SCENARIOS.iter().find(named);
+    let (_, check) = shipped
+        .or_else(|| SCENARIOS.iter().find(named))
+        .ok_or_else(|| format!("no scenario is called {name}"))?;
+    let result = build::system(profile, shipped.is_none())
+        .and_then(|esp| prepare(&esp, name))
+        .and_then(|copy| check(&copy));
+    report(&[(name, result)])
+}
+
+/// Prints how each scenario ended and the totals; fails if one failed.
+fn report(results: &[(&str, Result)]) -> Result {
     let (mut failed, mut not_run) = (0, 0);
-    for (name, result) in &results {
+    for (name, result) in results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if !skips_fail && error.downcast_ref::<Skipped>().is_some() => {
+            Err(error) if is_skipped(error.as_ref()) => {
                 not_run += 1;
                 println!("scenario {name} ... skipped: {error}");
             }
@@ -375,7 +456,27 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     Ok(())
 }
 
-fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
+/// How many scenarios run at once: one per core with KVM. Without it QEMU
+/// emulates each CPU of a guest on a thread of the host and most machines
+/// here have two, so half as many run: a guest that waits for the host
+/// counts the wait as its own work, and [`stays_idle`] fails.
+fn scenarios_at_once(cores: usize, kvm: bool) -> usize {
+    if kvm { cores } else { (cores / 2).max(1) }
+}
+
+/// The image that ships never runs the DMA probe, even with QEMU's `edu`
+/// present: the probe writes to the registers a device declares, and any
+/// device can report `edu`'s IDs.
+fn runs_no_dma_probe(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "edu")
+        .boot()?;
+    session.expect("adkos: drivers started")?;
+    session.reject("adkos: iommu mapped dma")?;
+    session.reject("adkos: iommu probe")
+}
+
+pub fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     let copy = build::target_directory().join("scenarios").join(name);
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
@@ -424,16 +525,73 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
-/// Boots a machine without an IOMMU, whose drivers start without DMA.
+/// Boots a machine without ACPI and without an IOMMU. Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// never falls back to the legacy configuration ports, sees no PCI device
+/// and starts no driver, and the rest of the system still comes up.
+fn boots_without_acpi(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-machine", "acpi=off")
+        .boot()?;
+    session.expect("adkos: pci config=none")?;
+    expect_hardware(
+        &mut session,
+        "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+    )?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    let started = session.expect("adkos: drivers started ")?;
+    if !started.contains(" pci=0 ") {
+        return Err(format!("PCI devices seen without ECAM: {started:?}").into());
+    }
+    session.reject("panic")
+}
+
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: check user-mode ok processes=6")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
     session.expect("adkos: dma refused for ")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" isolated=0 ") {
         return Err(format!("drivers isolated without an IOMMU: {started:?}").into());
     }
+    session.reject("panic")
+}
+
+/// Legacy virtio disks and network cards bypass QEMU's IOMMU, so behind one
+/// they are isolated by nothing and get no DMA outside test mode, while the
+/// `NVMe` disk beside them is isolated and gets it.
+fn refuses_dma_to_legacy_virtio_behind_an_iommu(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
+    session.sees("adkos: iommu units=1 active=yes")?;
+    session.sees("adkos: interrupt remapping=yes")?;
+    for (driver, isolated) in [("block", "no"), ("nvme", "yes"), ("net", "no")] {
+        let line = session.expect(&format!("adkos: driver {driver} for "))?;
+        if !line.ends_with(&format!(" isolated={isolated}")) {
+            return Err(format!("{driver} not isolated={isolated}: {line:?}").into());
+        }
+        if isolated == "no" {
+            session.expect("adkos: dma refused for ")?;
+        }
+    }
+    let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes ")?;
+    if !started.contains(" isolated=1 ") {
+        return Err(format!("legacy virtio counted as isolated: {started:?}").into());
+    }
+    session.sees("nvme ok sectors=2048")?;
+    session.reject("panic")
+}
+
+/// The network service and `echo`, through a legacy virtio card, which gets
+/// DMA only in test mode on a machine with an IOMMU.
+fn uses_the_network_in_test_mode(esp: &Path) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    session.expect("adkos: driver net for ")?;
+    session.expect("adkos: dma only in test mode for ")?;
+    session.sees("shell ready, type help")?;
+    uses_the_network(&mut session)?;
     session.reject("panic")
 }
 
@@ -456,12 +614,28 @@ fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     session.reject("adkos: iommu units=")
 }
 
-fn boots(machine: Machine, hardware: &str) -> Result {
+pub fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
+/// As [`boots`], on a machine reset `after` that long into a first boot:
+/// the boot that follows finds the hardware as the first one left it.
+pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) -> Result {
+    boots_from(
+        machine.restarts(),
+        hardware,
+        "adkos: protections nx=",
+        |session| {
+            thread::sleep(after);
+            session.reset()
+        },
+    )
+}
+
+const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect(LOADING_KERNEL)?;
     session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     let placed = session.expect("adkos-boot: kernel at 0x")?;
     if rdrand && !placed.ends_with("kaslr=yes") {
@@ -473,6 +647,21 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
     }
     session.expect("adkos-boot: starting kernel")?;
     Ok(())
+}
+
+/// The kernel reaches PCI through ECAM before its first walk, so the walk that stops the
+/// firmware's bus mastering finds the functions q35 leaves on.
+fn stops_firmware_dma(session: &mut Session) -> Result {
+    session.expect("adkos: pci config=ecam")?;
+    let line = session.expect("adkos: bus mastering stopped functions=")?;
+    let stopped = line
+        .rsplit('=')
+        .next()
+        .and_then(|count| count.trim().parse::<u32>().ok());
+    match stopped {
+        Some(count) if count > 0 => Ok(()),
+        _ => Err(format!("the firmware's bus mastering was not stopped: {line:?}").into()),
+    }
 }
 
 /// A CPU open to Meltdown must run user code with page table isolation.
@@ -517,15 +706,191 @@ fn isolation_holds(session: &Session, root_port: bool) -> Result {
     root_port_isolates(session, root_port)
 }
 
+/// Checks that each process of the kernel's `user-mode` check ended as it
+/// must: `hello`, `ping` and `pong` exit, and each `fault` run is killed.
+fn user_processes_ended_right(session: &mut Session) -> Result {
+    for (id, outcome) in [
+        (1, "exited code=0"),
+        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
+        (3, "killed general-protection code=0x0"),
+        (4, "killed page-fault code=0x7 address="),
+        (5, "exited code=0"),
+        (6, "exited code=0"),
+        (7, "killed general-protection code=0x0"),
+    ] {
+        let line = session.expect(&format!("adkos: process {id} code="))?;
+        if !line.contains(outcome) {
+            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
+        }
+    }
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
+    boots_from(machine, hardware, protections, |_| Ok(()))
+}
+
+/// How many files [`survives_a_power_cut`] writes.
+pub const CUT_FILES: usize = 24;
+/// The line with which the `files` service says it mounted the volume.
+const MOUNTED: &str = "adkos: process 14 says files ok disk=";
+/// What starts every line the shell writes.
+const SHELL_SAYS: &str = "adkos: process 9 says ";
+/// What the shell may take to read one file back on a slow emulated CPU.
+const READ_TIME: Duration = Duration::from_secs(4);
+
+/// A file the power cut may catch half written: its name and its text.
+fn cut_file(index: usize) -> (String, String) {
+    (format!("cut-{index}"), format!("whole-{index}-").repeat(6))
+}
+
+/// Writes [`CUT_FILES`] files on a first boot and cuts the power `after`
+/// that long into the write of file number `file`. The boot that follows,
+/// from the disk as the cut left it, mounts the same volume, holds the files
+/// the shell had finished and no file out of order ([`first_misplaced`]),
+/// and writes again.
+///
+/// The cut freezes the machine and ends QEMU, so every block the guest had
+/// written lands whole, flushed or not: this checks the volume at any moment
+/// between two block writes, through the real driver, encryption and
+/// services. It does not check that the flushes are where they must be, nor
+/// a sector torn in half; the property tests of `adkfs` cut there.
+pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> Result {
+    let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the cut cost the volume: {mounted:?}").into());
+    }
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    let kept = kept_files(&mut session)?;
+    if let Some(index) = first_misplaced(&kept, finished) {
+        return Err(format!(
+            "cut-{index} is out of place: the shell finished {finished} files and the volume holds {kept:?}"
+        )
+        .into());
+    }
+    session.type_serial("set /file/after-the-cut written\rget /file/after-the-cut\r")?;
+    session.expect(&format!("{SHELL_SAYS}written"))?;
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Boots, types the writes and cuts the power; returns how many writes the
+/// shell had finished: it echoes a command only once the one before is done.
+fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Result<usize> {
+    let mut session = machine.boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees(MOUNTED)?;
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        session.type_serial(&format!("set /file/{name} {text}\r"))?;
+    }
+    session.expect(&format!("{SHELL_SAYS}> set /file/{} ", cut_file(file).0))?;
+    thread::sleep(after);
+    session.monitor("stop")?;
+    session.settle();
+    session.reject("panic")?;
+    session.reject("exception")?;
+    let started = session
+        .saw_all(&format!("{SHELL_SAYS}> set /file/cut-"))
+        .count();
+    Ok(started.saturating_sub(1))
+}
+
+/// How much of a file [`survives_a_power_cut`] wrote is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kept {
+    Whole,
+    /// Created, with the start of its text or none of it.
+    Started,
+    Missing,
+}
+
+/// What a file of `text` is, from the size the volume lists for it, if it
+/// lists it, and from what the shell printed of it, if anything; nothing if
+/// it holds anything but the start of its text.
+fn kept(size: Option<usize>, printed: Option<&str>, text: &str) -> Option<Kept> {
+    let Some(size) = size else {
+        return Some(Kept::Missing);
+    };
+    let printed = printed.unwrap_or_default();
+    if printed.len() != size || !text.starts_with(printed) {
+        None
+    } else if size == text.len() {
+        Some(Kept::Whole)
+    } else {
+        Some(Kept::Started)
+    }
+}
+
+/// The first file that breaks the order the volume keeps: whole files, then
+/// at most one started, then missing ones, with every file the shell had
+/// `finished` whole.
+fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
+    (0..kept.len()).find(|&index| {
+        let before = index
+            .checked_sub(1)
+            .map_or(Kept::Whole, |before| kept[before]);
+        let after_a_started = before == Kept::Started && kept[index] == Kept::Started;
+        kept[index] < before || after_a_started || (index < finished && kept[index] != Kept::Whole)
+    })
+}
+
+/// What the volume holds of each file, as `ls` sizes it and `get` prints it.
+fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
+    session.type_serial("ls /file\r")?;
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /file/{}\r", cut_file(index).0))?;
+    }
+    session.type_serial("get /sys/release\r")?;
+    session.expect("says name=release keys=")?;
+    let said: Vec<&str> = session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect();
+    (0..CUT_FILES)
+        .map(|index| {
+            let (name, text) = cut_file(index);
+            kept(listed_size(&said, &name), printed(&said, &name), &text)
+                .ok_or_else(|| format!("{name} is torn: the shell said {said:?}").into())
+        })
+        .collect()
+}
+
+/// The size `ls` gave for the file `name`, among the lines the shell `said`.
+fn listed_size(said: &[&str], name: &str) -> Option<usize> {
+    let listed = format!("name={name} kind=file size=");
+    said.iter()
+        .find_map(|said| said.strip_prefix(&listed))
+        .and_then(|size| size.parse().ok())
+}
+
+/// What `get` printed of the file `name`: the line after the command's echo,
+/// unless that is the next echo, as after an empty file, or an error.
+fn printed<'a>(said: &[&'a str], name: &str) -> Option<&'a str> {
+    let echo = format!("> get /file/{name}");
+    let asked = said.iter().position(|said| *said == echo)?;
+    said.get(asked + 1)
+        .copied()
+        .filter(|said| !said.starts_with("> ") && !said.starts_with("error: "))
+}
+
+/// Checks a whole boot, from the lines that come after `start` returns.
+fn boots_from(
+    machine: Machine,
+    hardware: &str,
+    protections: &str,
+    start: impl FnOnce(&mut Session) -> Result,
+) -> Result {
     let memory_mib = machine.memory_mib();
     let probed = machine.uses("edu");
-    let disk = if machine.uses("nvme") {
-        ("nvme", "QEMU NVMe Ctrl")
-    } else if machine.uses("ide-hd") {
+    let disk = if machine.uses("ide-hd") {
         ("ahci", "QEMU HARDDISK")
     } else {
-        ("block", "")
+        ("nvme", "QEMU NVMe Ctrl")
     };
     let huge_pages = machine.uses("max") && memory_mib > 4096;
     let rdrand = ["max", "max,+x2apic", PROTECTED_CPU]
@@ -533,9 +898,11 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
     let root_port = machine.uses(qemu::ROOT_PORT);
-    fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress echo\n")?;
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
+    start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
+    stops_firmware_dma(&mut session)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;
@@ -549,30 +916,16 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
-    session.expect("adkos: woke after 100 ticks")?;
+    sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: check threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=20 hello=")?;
-    for (id, outcome) in [
-        (1, "exited code=0"),
-        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
-        (3, "killed general-protection code=0x0"),
-        (4, "killed page-fault code=0x7 address="),
-        (5, "exited code=0"),
-        (6, "exited code=0"),
-    ] {
-        let line = session.expect(&format!("adkos: process {id} code="))?;
-        if !line.contains(outcome) {
-            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
-        }
-    }
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    session.expect("adkos: initrd files=21 hello=")?;
+    user_processes_ended_right(&mut session)?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
@@ -592,7 +945,6 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    slept_on_time(asleep)?;
     survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
@@ -601,12 +953,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     };
     starts_drivers(&mut session, probed, disk, legacy)?;
     uses_the_console(&mut session)?;
-    uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
     session.reject("user root differs")?;
+    started_once(&session)?;
     let available_mib =
         available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
@@ -620,7 +972,21 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn slept_on_time(asleep: Instant) -> Result {
+/// A machine that [`Machine::restarts`] would boot again after a triple
+/// fault, and that boot could pass the checks the first one left.
+fn started_once(session: &Session) -> Result {
+    match session.saw_all(LOADING_KERNEL).count() {
+        1 => Ok(()),
+        starts => Err(format!("the machine restarted on its own: {starts} boots").into()),
+    }
+}
+
+/// The kernel's sleep of 100 ticks takes about a second of the host's time,
+/// from the line that announces it to the line that ends it.
+fn sleeps_on_time(session: &mut Session) -> Result {
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
     if SLEEP_RANGE.contains(&slept) {
         Ok(())
@@ -645,18 +1011,16 @@ fn survives_user_stress(session: &mut Session) -> Result {
 
 /// `disk` is the scratch disk's driver and the model QEMU reports for it;
 /// every scratch disk has the serial number `adkos`, of which the driver
-/// shows only the end.
+/// shows only the end. The ESP and the network card are modern virtio
+/// devices, which no driver takes.
 fn starts_drivers(
     session: &mut Session,
     probed: bool,
     (disk, model): (&str, &str),
     legacy: usize,
 ) -> Result {
-    let blocks = 2;
-    let started = session.expect(&format!(
-        "adkos: drivers started display=yes blocks={blocks} net=yes pci="
-    ))?;
-    let interrupts = 3 + legacy;
+    let started = session.expect("adkos: drivers started display=yes blocks=1 net=no pci=")?;
+    let interrupts = 1 + legacy;
     if !started.ends_with(&format!(" interrupts={interrupts}")) {
         return Err(format!("drivers lack interrupts: {started:?}").into());
     }
@@ -665,8 +1029,7 @@ fn starts_drivers(
     if probed {
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
     }
-    let isolated = blocks + 1;
-    if !started.contains(&format!(" isolated={isolated} ")) {
+    if !started.contains(" isolated=1 ") {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!(
@@ -708,21 +1071,18 @@ fn uses_the_console(session: &mut Session) -> Result {
         rows,
     };
     let width = field("display ok ")?.to_owned();
-    let typed = "ls /proc | where id > 7 | sort id desc | pick id";
+    let typed = "ls proc | where id > 7 | sort id desc | pick id";
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
         "id=18",
-        "id=16",
-        "id=15",
         "id=14",
-        "id=11",
         "id=10",
         "id=9",
         "id=8",
-        "> help /dev",
+        "> help dev",
         "fields: name kind base count",
-        "> get /dev/display width",
+        "> get dev display width",
         width.as_str(),
         "> ls /net",
         "error: NotFound",
@@ -740,6 +1100,10 @@ fn uses_the_console(session: &mut Session) -> Result {
         "error: NotEmpty",
         "> rm /file/notes/a.txt",
         "ok",
+        "> new /file/more dir",
+        "ok",
+        "> rm /file/more",
+        "ok",
         "> ls /file | pick name",
         "name=bin",
         "name=users",
@@ -747,17 +1111,17 @@ fn uses_the_console(session: &mut Session) -> Result {
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..10] {
+    for line in &lines[1..7] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
+    session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
     session.type_serial(
         "new /file/notes dir\rset /file/notes/a.txt hola adkos\rget /file/notes/a.txt\r",
     )?;
     session.type_serial(
-        "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rls /file | pick name\r",
+        "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rnew /file/more dir\rrm /file/more\rls /file | pick name\r",
     )?;
-    for line in &lines[10..] {
+    for line in &lines[7..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
@@ -832,8 +1196,9 @@ fn uses_the_network(session: &mut Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..ECHO_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             if &answer[..len] != b"hello adkos" {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
@@ -850,8 +1215,9 @@ fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
     for _ in 0..SILENT_ATTEMPTS {
-        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        socket.send_to(b"hello adkos", echo)?;
         if let Ok(len) = socket.recv(&mut answer) {
             return Err(format!("port 7 answered {:?} without echo", &answer[..len]).into());
         }
@@ -863,12 +1229,12 @@ fn no_echo(session: &Session) -> Result {
 /// `MIN_IDLE_PERCENT` idle. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
-    session.type_serial("get /sys/release\r")?;
+    session.type_serial("get sys release\r")?;
     session.expect("says name=release keys=1 floor=0")?;
-    session.type_serial("get /sys/secureboot\r")?;
+    session.type_serial("get sys secureboot\r")?;
     session.expect("says name=secureboot enabled=0 setup=")?;
     let mut usage = || -> Result<(u64, u64)> {
-        session.type_serial("get /sys/cpu\r")?;
+        session.type_serial("get sys cpu\r")?;
         let line = session.expect("says name=cpu busy=")?;
         let mut fields = line
             .split(' ')
@@ -899,7 +1265,7 @@ fn stays_idle(session: &mut Session) -> Result {
 
 fn streams(session: &mut Session) -> Result {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
-    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port))?;
+    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&sent)?;
     stream.shutdown(Shutdown::Write)?;
@@ -1042,10 +1408,52 @@ fn serves_program_after_program(session: &mut Session, port: u16) -> Result {
             return Err(format!("network program {round} ended with {line}").into());
         }
     }
+    refuses_a_crowd_cleanly(session)?;
     session.type_serial(&format!("run fetch {port} with /net\r"))?;
     session.expect("says fetch got hello fetch")?;
     session.expect("process 9 says exited code=0")?;
     Ok(())
+}
+
+/// Runs `crowd`, which opens a lane on too little memory and then holds as
+/// many channels to `net` as it can get: first [`CROWD_ASKS`], which learns
+/// how many programs `net` serves at once, then exactly that many and one
+/// more. Past the limit each ask is refused at
+/// once instead of left unanswered, and every run gets a channel again after
+/// letting go.
+fn refuses_a_crowd_cleanly(session: &mut Session) -> Result {
+    session.allow(CROWD_TIME);
+    let served = crowd(session, CROWD_ASKS)?;
+    if served == 0 || served >= CROWD_ASKS / 10 {
+        return Err(format!("net served {served} programs at once").into());
+    }
+    for asks in [served, served + 1] {
+        if crowd(session, asks)? != served {
+            return Err(format!("net served a different number of {asks} programs").into());
+        }
+    }
+    Ok(())
+}
+
+/// Runs `crowd` with `asks` and returns how many channels it held, once it
+/// checked that the rest were refused.
+fn crowd(session: &mut Session, asks: u32) -> Result<u32> {
+    session.type_serial(&format!("run crowd {asks} with /net memory 4\r"))?;
+    let line = session.expect("says crowd held ")?;
+    let said = line.split_once("crowd held ").map_or("", |(_, said)| said);
+    let counts: Vec<u32> = said
+        .split(' ')
+        .filter_map(|word| word.trim_end_matches(',').parse().ok())
+        .collect();
+    let [held, refused] = counts[..] else {
+        return Err(format!("unreadable crowd line {line:?}").into());
+    };
+    if held + refused != asks {
+        return Err(format!("crowd asked {asks} times but said {line:?}").into());
+    }
+    session.expect("says crowd got a network again")?;
+    session.expect("process 9 says exited code=0")?;
+    Ok(held)
 }
 
 /// The grid of the display service, as its first line reports it.
@@ -1102,9 +1510,9 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     opens_the_scratch_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     session.sees("adkos: process 18 says users ok")?;
-    session.press_keys("get /sys/mem free\n")?;
+    session.press_keys("get sys mem free\n")?;
     session.sees("adkos: process 26 says xhci first key")?;
-    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("panic")
 }
 
@@ -1129,6 +1537,8 @@ fn boots_the_install_image(esp: &Path) -> Result {
         .tpm()
         .kept_disk()
         .other_disk(target.clone())
+        .legacy_virtio()
+        .virtio_disk()
         .iommu(None);
     let disk = machine.disk();
     crate::slots::write_install_image(&disk, esp)?;
@@ -1136,7 +1546,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees(NO_IOMMU_WARNING)?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("ls /sys/machine\r")?;
+    session.type_serial("ls sys machine\r")?;
     session.sees("adkos: process 9 says name=machine tpm=yes iommu=no remapping=no")?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
@@ -1222,7 +1632,7 @@ fn copied_the_image(image: &Path, target: &Path, slot: usize) -> Result {
 }
 
 /// With the `selftest` boot option, the boot warns that it is in test mode,
-/// starts no disk driver, `files` or `users`, and `selftest` reads the boot
+/// serves no disk, starts no `files` or `users`, and `selftest` reads the boot
 /// log and shows each check the boot reports, the stress check among them,
 /// then a summary; the shell is ready only after the report is saved, on
 /// the stick of the second of two USB controllers, and its summary written to
@@ -1233,6 +1643,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf())
         .cpus(2)
         .option("-device", "qemu-xhci,id=empty")
+        .legacy_virtio()
         .usb_storage()
         .kept_disk();
     let stick = machine.disk();
@@ -1298,7 +1709,8 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 
 /// Whether `report` is in the report format, names the build and the
 /// machine, has every check passed, lists the devices with their drivers
-/// (the stick's controller isolated and its stray DMA blocked, the disk off), the USB hub and stick,
+/// (the stick's controller isolated and its stray DMA blocked, the disk off, the
+/// legacy virtio network card not isolated and so given DMA only in test mode), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
 /// protections, how long the drivers took to start and the memory the base
 /// uses, no TPM and so a verdict that misses only it, and the display as
@@ -1324,16 +1736,19 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("checks", "stress") == Some("ok")
         && field("totals", "checks") == Some("6")
         && field("totals", "failed") == Some("0")
-        && field("devices", "00:03.0")
+        && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
-        && field("devices", "00:05.0").is_some_and(|disk| disk.ends_with("driver=block off"))
+        && field("devices", "00:02.0").is_some_and(|disk| disk.ends_with("driver=block off"))
+        && field("devices", "00:03.0")
+            .is_some_and(|card| card.ends_with("driver=net isolated=no dma=test-only"))
+        && field("verdict", "dma-refused") == Some("00:03.0: DMA only in test mode, not isolated")
         && field("missing", "00:01.0").is_some_and(|display| display.starts_with("display: "))
         && field("missing", "00:03.0").is_none()
-        && field("usb", "00:04.0").is_some_and(|usb| {
+        && field("usb", "00:05.0").is_some_and(|usb| {
             usb.starts_with("blocked-dma=yes ") && usb.ends_with("reports-zone=yes")
         })
-        && field("usb", "00:04.0/5").is_some_and(|hub| hub.ends_with("use=hub ports=8"))
-        && field("usb", "00:04.0/5.2")
+        && field("usb", "00:05.0/5").is_some_and(|hub| hub.ends_with("use=hub ports=8"))
+        && field("usb", "00:05.0/5.2")
             .is_some_and(|stick| stick.ends_with("interfaces=08.06.50 use=storage"))
         && field("display", "text").is_some_and(|text| text.contains('x'))
         && field("display", "scroll-16-ms").is_some()
@@ -1372,6 +1787,80 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
+    Ok(())
+}
+
+/// In test mode the `nvme` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the admin completion queue at an address no
+/// domain maps and sends one `GET FEATURES`, which moves no data, then
+/// shuts the controller down; the disk is left as it was and nothing
+/// serves it.
+fn proves_nvme_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).nvme_behind_a_root_port();
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for nvme 1/1")?;
+        Ok(())
+    })
+}
+
+/// Without an IOMMU test mode still gives the `NVMe` controller DMA, so
+/// `nvme` never even resets it, and says the proof was not made.
+fn sends_no_stray_nvme_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None);
+    disk_in_test_mode(machine, "nvme iommu blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
+    })
+}
+
+/// In test mode the `ahci` driver only shows the IOMMU blocking its
+/// controller's DMA: it points the port's received FIS area at an address no
+/// domain maps and sends one `CHECK POWER MODE`, which moves no data, then
+/// stops the port; the disk is left as it was and nothing serves it.
+fn proves_ahci_dma_blocked_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=yes", |session| {
+        session.sees("dma=attack: blocked for ahci 1/1")?;
+        Ok(())
+    })
+}
+
+/// Without an IOMMU `ahci` never even takes the controller from the
+/// firmware, and says the proof was not made.
+fn sends_no_stray_ahci_dma_without_an_iommu_in_test_mode(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf()).iommu(None).sata();
+    disk_in_test_mode(machine, "ahci iommu blocked-dma=untested", |session| {
+        session.reject("dma=attack:")
+    })
+}
+
+/// Boots `machine`, with a disk of known bytes, in test mode, and checks
+/// that its driver says `said`, then `check`, that nothing serves the disk
+/// and that the disk is unchanged.
+fn disk_in_test_mode(
+    machine: Machine,
+    said: &str,
+    check: impl FnOnce(&mut Session) -> Result,
+) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest\n")?;
+    let machine = machine.kept_disk();
+    let disk: Vec<u8> = (0..=u8::MAX)
+        .cycle()
+        .take(qemu::SCRATCH_SECTORS * 512)
+        .collect();
+    let path = machine.disk();
+    fs::write(&path, &disk)?;
+    let mut session = machine.boot()?;
+    session.expect("adkos: test mode, not secure: for diagnosis only")?;
+    session.expect(&format!("says {said}"))?;
+    session.expect("shell ready, type help")?;
+    check(&mut session)?;
+    let driver = said.split(' ').next().unwrap_or(said);
+    session.reject(&format!("{driver} failed at "))?;
+    session.reject("adkos: process 14 says files")?;
+    drop(session);
+    if fs::read(&path)? != disk {
+        return Err("test mode changed the NVMe disk".into());
+    }
     Ok(())
 }
 
@@ -1420,8 +1909,8 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
         qemu::SCRATCH_SECTORS
     ))?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.press_keys("get /sys/mem free\n")?;
-    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.press_keys("get sys mem free\n")?;
+    session.sees("adkos: process 9 says > get sys mem free")?;
     session.reject("panic")
 }
 
@@ -1648,9 +2137,11 @@ fn opens_after_a_cut_raise(esp: &Path) -> Result {
 }
 
 /// The loader read the Secure Boot state, off on the test firmware, and
-/// copied a non-empty TPM event log for the kernel.
+/// copied a non-empty TPM event log for the kernel. Asked in the first
+/// spelling, the shell answers and says how to write it now.
 fn hands_over_the_event_log(session: &mut Session) -> Result {
     session.type_serial("get /sys/secureboot\r")?;
+    session.expect("says note: type get sys secureboot; the form with / goes away")?;
     let line = session.expect("says name=secureboot enabled=0 setup=")?;
     let log = line
         .rsplit_once("log=")
@@ -1713,8 +2204,8 @@ fn unlocks_the_first_user(session: &mut Session) -> Result {
 }
 
 /// Bob's first unlock: a wrong code is refused, and the right one lets him
-/// set his own password and shows him his recovery key.
-fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
+/// set his own password and shows him his recovery key, and answers that key.
+fn claims_a_new_account(session: &mut Session, first: &str) -> Result<String> {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial(&format!(
         "do /user/bob unlock\rnot-the-code\rdo /user/bob unlock\r{first}\rbobpass1\rbobpass1\r"
@@ -1727,7 +2218,33 @@ fn claims_a_new_account(session: &mut Session, first: &str) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    shown_code(session, &says("recovery key "), 49).map(drop)
+    shown_code(session, &says("recovery key "), 49)
+}
+
+/// Bob replaces his recovery key `old` with his password: a wrong password
+/// is refused, and afterwards only the new key recovers the account.
+fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(
+        "do /user/bob new-recovery\rbobpass3\rdo /user/bob new-recovery\rbobpass1\r",
+    )?;
+    for line in [
+        "to replace the recovery key of bob, their password:",
+        "error: wrong password",
+        "new recovery key for bob, the old one no longer works",
+    ] {
+        session.expect(&says(line))?;
+    }
+    let new = shown_code(session, &says("recovery key "), 49)?;
+    if new == old {
+        return Err("the recovery key was not replaced".into());
+    }
+    session.type_serial(&format!(
+        "do /user/bob recover\r{old}\rbobpass3\rbobpass3\rdo /user/bob recover\r{new}\rbobpass1\rbobpass1\r"
+    ))?;
+    session.expect(&says("error: wrong password"))?;
+    session.expect(&says("recovered bob"))?;
+    Ok(())
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -1821,6 +2338,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "swordfish",
         "bobpass1",
         "bobpass2",
+        "bobpass3",
         "panic",
     ] {
         session.reject(secret)?;
@@ -1860,7 +2378,8 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
         session.expect(&says(line))?;
     }
     let first = shown_code(session, &says("first unlock code "), 49)?;
-    claims_a_new_account(session, &first)?;
+    let recovery = claims_a_new_account(session, &first)?;
+    renews_the_recovery_key(session, &recovery)?;
     session.type_serial(
         "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
     )?;
@@ -2236,7 +2755,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
         session.type_serial(&format!("new /file/fill{index} dir\r"))?;
     }
     session.expect("adkos: process 9 says error: Full")?;
-    session.type_serial("help /dev\r")?;
+    session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
@@ -2337,12 +2856,7 @@ fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
     let other = Machine::new(esp.to_path_buf())
         .disk()
         .with_extension("other");
-    let machine = || {
-        Machine::new(esp.to_path_buf())
-            .memory(128)
-            .installed()
-            .kept_disk()
-    };
+    let machine = || Machine::new(esp.to_path_buf()).installed().kept_disk();
     let disk = machine().disk();
     qemu::encrypted_installed_disk(esp)?;
     fs::copy(&disk, &other)?;
@@ -2473,7 +2987,7 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
         .memory(128)
         .option("-cpu", PROTECTED_CPU)
         .boot()?;
-    session.expect("adkos: check user-mode ok processes=6 aslr=yes")?;
+    session.expect("adkos: check user-mode ok processes=7 aslr=yes")?;
     let mut stacks = session
         .saw_all("adkos: process 4 ")
         .filter_map(|line| field(line, "stack=").ok())
@@ -2489,8 +3003,8 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 }
 
 /// The kernel's own checks of its page tables: a process space adds and
-/// removes tables and gives every frame back, and KASLR left the relocated
-/// data read only.
+/// removes tables and gives every frame back, a system call refuses to copy
+/// through a device page, and KASLR left the relocated data read only.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
@@ -2512,6 +3026,68 @@ fn physical_window(tlb: &str) -> Result<String> {
         .ok_or_else(|| "info tlb maps no kernel address to physical address 0".into())
 }
 
+/// A user's sealed text, a new password, a wrong password and the password
+/// at an unlock, typed in the shell, never reach the serial port, and once
+/// the user is locked no part of them is left in the guest's memory: not in
+/// the shell's line editor and history, nor in a message buffer of the
+/// shell, `users` or the kernel.
+fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
+    let secrets = [
+        "CANARY-ITEM-7f3a1c",
+        "CANARY-PASS-9b2e4d",
+        "CANARY-MISS-5d8a0f",
+    ];
+    let [item, password, wrong] = secrets;
+    session.type_serial(&format!(
+        "set /user/ana/notes {item}\rdo /user/ana password\r{DISK_PASSWORD}\r{password}\r{password}\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /user/ana lock\rdo /user/ana unlock\r{wrong}\rdo /user/ana unlock\r{password}\rdo /user/ana lock\r"
+    ))?;
+    for line in [
+        "stored notes sealed=",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "locked ana",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.reject("CANARY-")?;
+    let left = parts_left(&session.memory()?, &secrets);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("after the lock the guest's memory still holds {left:?}").into())
+    }
+}
+
+/// The first and the last 8 bytes of each of `secrets` that are still in
+/// `memory`, so that a copy cut at either end, or split across two pages,
+/// is still found.
+fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
+    let parts: Vec<&[u8]> = secrets
+        .iter()
+        .map(|secret| secret.as_bytes())
+        .flat_map(|bytes| [bytes.get(..8), bytes.get(bytes.len().saturating_sub(8)..)])
+        .flatten()
+        .collect();
+    let left: std::collections::BTreeSet<String> = memory
+        .windows(8)
+        .filter_map(|window| parts.iter().find(|part| **part == window))
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    left.into_iter().collect()
+}
+
 /// The first word of `line` that starts with `name`.
 fn field(line: &str, name: &str) -> Result<String> {
     line.split_whitespace()
@@ -2531,6 +3107,81 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_file_is_whole_started_or_missing() {
+        assert_eq!(kept(Some(5), Some("whole"), "whole"), Some(Kept::Whole));
+        assert_eq!(kept(Some(3), Some("who"), "whole"), Some(Kept::Started));
+        assert_eq!(kept(Some(0), None, "whole"), Some(Kept::Started));
+        assert_eq!(kept(None, None, "whole"), Some(Kept::Missing));
+        assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
+        assert_eq!(kept(Some(5), None, "whole"), None);
+        assert_eq!(kept(Some(5), Some("who"), "whole"), None);
+    }
+
+    #[test]
+    fn cut_files_keep_their_order() {
+        use Kept::{Missing, Started, Whole};
+        assert_eq!(first_misplaced(&[Whole, Whole, Started, Missing], 2), None);
+        assert_eq!(first_misplaced(&[Missing, Missing], 0), None);
+        assert_eq!(first_misplaced(&[Whole, Started, Started], 0), Some(2));
+        assert_eq!(first_misplaced(&[Missing, Whole], 0), Some(1));
+        assert_eq!(first_misplaced(&[Started, Whole], 0), Some(1));
+        assert_eq!(first_misplaced(&[Whole, Started, Missing], 2), Some(1));
+    }
+
+    #[test]
+    fn reads_what_the_shell_said_of_each_file() {
+        let said = [
+            "> ls /file",
+            "name=cut-10 kind=file size=4",
+            "name=cut-1 kind=file size=0",
+            "> get /file/cut-1",
+            "> get /file/cut-10",
+            "text",
+            "> get /file/cut-2",
+            "error: NotFound",
+        ];
+        assert_eq!(listed_size(&said, "cut-1"), Some(0));
+        assert_eq!(listed_size(&said, "cut-10"), Some(4));
+        assert_eq!(listed_size(&said, "cut-2"), None);
+        assert_eq!(printed(&said, "cut-1"), None);
+        assert_eq!(printed(&said, "cut-10"), Some("text"));
+        assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn scenarios_are_listed_once_each_in_name_order() {
+        for list in [SCENARIOS, SHIPPED_SCENARIOS] {
+            let names: Vec<&str> = list.iter().map(|(name, _)| *name).collect();
+            assert!(
+                names.is_sorted_by(|before, after| before < after),
+                "{names:?} is not in name order without repeats"
+            );
+        }
+    }
+
+    #[test]
+    fn emulated_guests_run_half_as_many_at_once() {
+        assert_eq!(scenarios_at_once(8, true), 8);
+        assert_eq!(scenarios_at_once(8, false), 4);
+        assert_eq!(scenarios_at_once(1, false), 1);
+    }
+
+    #[test]
+    fn no_two_scenarios_share_a_name() {
+        let mut names: Vec<&str> = names().collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn a_name_no_scenario_has_is_refused() {
+        let error = run_one(Profile::from_flag(false), "boots_on_the_moon").unwrap_err();
+        assert_eq!(error.to_string(), "no scenario is called boots_on_the_moon");
+    }
 
     #[test]
     fn available_kib_adds_usable_and_reclaimable_memory() {

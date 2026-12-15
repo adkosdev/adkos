@@ -4,6 +4,8 @@
 //!
 //! Nothing allocates while the lock is held: a panic there would write to
 //! the serial console and so come back for the lock.
+//!
+//! Attack: none, writes kernel messages out, reads nothing
 
 use alloc::vec::Vec;
 

@@ -1,3 +1,5 @@
+//! Attack: none, drives the processor or firmware state it set up itself
+
 use crate::uefi::Status;
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
@@ -160,6 +162,19 @@ pub fn huge_pages() -> bool {
     const EXTENDED_FEATURES: u32 = 0x8000_0001;
     const PAGE_1GB: u32 = 1 << 26;
     __cpuid(0x8000_0000).eax >= EXTENDED_FEATURES && __cpuid(EXTENDED_FEATURES).edx & PAGE_1GB != 0
+}
+
+/// The first physical address past those the CPU reaches (CPUID leaf `0x8000_0008`), or past
+/// 36 bits when it does not say.
+pub fn physical_limit() -> u64 {
+    use core::arch::x86_64::__cpuid;
+    const ADDRESS_SIZES: u32 = 0x8000_0008;
+    let bits = if __cpuid(0x8000_0000).eax >= ADDRESS_SIZES {
+        __cpuid(ADDRESS_SIZES).eax & 0xff
+    } else {
+        36
+    };
+    1_u64.checked_shl(bits).unwrap_or(u64::MAX)
 }
 
 pub const NO_EXECUTE: u64 = 1 << 63;
