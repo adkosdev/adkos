@@ -2,9 +2,12 @@
 //! reads back the same from its canonical form. The unit parsers get the
 //! same text. A line on `proc`, `sys` or `dev` asks the kernel only for a
 //! path inside its kind's branch, at most one name deep, and a line of the
-//! first spelling is rewritten without panicking.
+//! first spelling is rewritten without panicking. A line on a file names
+//! whole paths from the root, without `.`, `..` or empty parts, from any
+//! current directory.
 #![no_main]
 
+use adkos_shell::files::{self, MAX_PATH, Place};
 use adkos_shell::{grammar::Line, system, units};
 use libfuzzer_sys::fuzz_target;
 
@@ -13,6 +16,11 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let _ = (units::size(text), units::duration(text), units::date(text));
+    if let Some(instead) = files::old_form(text) {
+        let _ = Line::parse(&instead.to_string());
+    }
+    let here = Place::root().join(text).unwrap_or_default();
+    assert_whole(here.as_str(), text);
     if let Some(instead) = system::old_form(text) {
         let instead = instead.to_string();
         if !instead.contains('"') {
@@ -32,6 +40,23 @@ fuzz_target!(|data: &[u8]| {
         let mut out = String::new();
         let _ = query.answer(text, &mut out);
     }
+    if let Some(Ok(request)) = files::request(&line, &here) {
+        assert_whole(request.at.as_str(), text);
+        assert_whole(request.to.as_str(), text);
+    }
     let written = line.to_string();
     assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");
 });
+
+/// Asserts that `path` is whole: from the root, within the service's limit,
+/// with no `.`, `..` or empty part.
+fn assert_whole(path: &str, text: &str) {
+    assert!(path.starts_with('/') && path.len() <= MAX_PATH, "{text:?} gave {path:?}");
+    if path != "/" {
+        let parts = path[1..].split('/');
+        assert!(
+            parts.into_iter().all(|part| !matches!(part, "" | "." | "..")),
+            "{text:?} gave {path:?}"
+        );
+    }
+}

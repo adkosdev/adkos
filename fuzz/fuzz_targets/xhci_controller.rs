@@ -1,3 +1,4 @@
+//! Coverage: at least 102 code edges
 //! What a hostile xHCI controller or hub hands the `xhci` driver: the event
 //! TRBs it writes into the event ring, the hub ports and port status it
 //! reports while the driver walks down a chain of hubs, and its extended
