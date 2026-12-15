@@ -3437,6 +3437,51 @@ mod tests {
     }
 
     #[test]
+    fn only_modern_virtio_nvme_ahci_and_xhci_functions_have_a_driver() {
+        let mut platform = FakePlatform::new();
+        let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
+        let net = process::Pci {
+            device: 3,
+            id: VIRTIO_NET[1],
+            ..virtio_disk(&mut platform, 3, 0xfeb1_0000, true)
+        };
+        let lookalike = process::Pci {
+            device: 4,
+            vendor: 0x1234,
+            ..virtio_disk(&mut platform, 4, 0xfeb2_0000, true)
+        };
+        let of_class = |device, class| process::Pci {
+            device,
+            vendor: 0x8086,
+            id: 0x1234,
+            class,
+            ..disk
+        };
+        for (pci, driven) in [
+            (disk, true),
+            (net, true),
+            (lookalike, false),
+            (of_class(5, NVME_CLASS), true),
+            (of_class(6, AHCI_CLASS), true),
+            (of_class(7, 0x0300), false),
+        ] {
+            assert_eq!(has_driver(&mut platform, &pci), driven, "{pci:?}");
+        }
+    }
+
+    #[test]
+    fn a_feature_select_that_straddles_a_page_gets_no_driver() {
+        let mut platform = FakePlatform::new();
+        let disk = virtio_disk(&mut platform, 2, 0xfeb0_0000, true);
+        platform.config.insert(0x8000_1048, 0xffc);
+        platform.registers.insert(0xfeb0_1000, ACCESS_PLATFORM);
+        let claims = &mut pci::Claims::new(&[], Vec::new());
+        let claimed = claim_virtio(&mut platform, claims, &[disk], (VIRTIO_BLOCK, 4));
+        assert!(claimed.is_empty(), "claimed {claimed:?}");
+        assert_eq!(platform.config[&0x8000_1004] & 4, 0, "no bus mastering");
+    }
+
+    #[test]
     fn test_mode_gives_dma_without_an_iommu_but_not_past_one() {
         let pci = process::Pci {
             bus: 0,
