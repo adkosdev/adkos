@@ -491,3 +491,10 @@ fn a_files_text_keeps_its_lines_but_not_its_control_characters() {
     assert_eq!(written("\u{1b}[2J\u{7}"), "\\u{1b}[2J\\u{7}\n");
     assert_eq!(written(""), "");
 }
+
+#[test]
+fn a_name_is_one_line_whatever_it_holds() {
+    let mut out = String::new();
+    super::write_line("/logs/a\nb\u{1b}[2J.log", &mut out).unwrap();
+    assert_eq!(out, "/logs/a\\u{a}b\\u{1b}[2J.log\n");
+}
