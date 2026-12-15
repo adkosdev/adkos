@@ -84,10 +84,11 @@ jobs:
             esac
           done
       # HEAD^1 is the main a pull request merges into, or the entry ahead of
-      # it in the merge queue, so the size budget measures what it adds.
+      # it in the merge queue, so the size budget measures what it adds. This
+      # relies on squash merging: each queue entry is one commit.
       - run: .github/scripts/offline.sh cargo xtask ci-fast
         env:
-          ADKOS_SIZE_SINCE: ${{ github.event_name != 'workflow_dispatch' && 'HEAD^1' || '' }}
+          ADKOS_SIZE_SINCE: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 'HEAD^1' || '' }}
       - name: vet from an empty crate cache
         env:
           CARGO_HOME: ${{ runner.temp }}/empty-cargo-home

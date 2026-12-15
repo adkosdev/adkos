@@ -30,8 +30,9 @@ cargo xtask test      # also boots the scenarios in QEMU
 cargo xtask size --since origin/main   # the kernel's lines and what the change adds to the unsafe sites
 ```
 
-A change that adds `unsafe` sites says why in a commit trailer
-`Size: <why>`; nothing else has to change for it. `ci-fast` checks this only
+A change that adds `unsafe` sites says why in a line `Unsafe: <why>` in the
+body of one of its commit messages (not the subject); nothing else has to
+change for it. `ci-fast` checks this only
 when `ADKOS_SIZE_SINCE` names the base, as CI does.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):

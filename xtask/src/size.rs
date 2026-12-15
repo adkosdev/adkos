@@ -2,7 +2,7 @@
 //! lines its own `//! Size:` line allows, and the workspace's `unsafe` sites
 //! may not grow without a reason. `cargo xtask size --since <rev>` fails
 //! when the sites grew since the merge base of `HEAD` and `<rev>`, unless a
-//! commit after that base says why in a `Size:` trailer. Keeping each
+//! commit after that base says why in an `Unsafe: <why>` line. Keeping each
 //! file's limit in the file, and measuring `unsafe` against each change's own
 //! base, means that no two pull requests edit the same limit. `ci-fast` runs
 //! it on every pull request and merge queue entry against `HEAD^1` (set in
@@ -21,13 +21,16 @@ const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz
 const SIZE: &str = "//! Size:";
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
-const TRAILER: &str = "Size:";
+const TRAILER: &str = "Unsafe:";
 
 /// Checks each kernel file against its own limit and prints the `unsafe`
 /// sites; with `since`, also fails when the sites grew past the base
-/// without a `Size:` trailer.
+/// without an `Unsafe:` line in a commit message.
 pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     let mut problems = kernel_problems(workspace)?;
+    if !problems.is_empty() {
+        problems.push("kernel files over their limit: shrink the change, or raise the file's limit and say why in the pull request".to_owned());
+    }
     let sites = unsafe_sites_under(workspace)?;
     match since {
         None => println!("size: unsafe {sites} sites"),
@@ -39,7 +42,6 @@ pub fn check(workspace: &Path, since: Option<&str>) -> Result {
     if problems.is_empty() {
         return Ok(());
     }
-    problems.push("size budget exceeded: shrink the change, or raise the limit and say why in the pull request".to_owned());
     Err(problems.join("\n").into())
 }
 
@@ -90,7 +92,7 @@ fn unsafe_since(workspace: &Path, since: &str, now: usize) -> Result<String> {
 }
 
 /// What a change from `before` to `now` sites adds, and whether `log` holds
-/// a `Size:` trailer that allows it to grow.
+/// an `Unsafe:` line that allows it to grow.
 fn verdict(before: usize, now: usize, log: &str) -> std::result::Result<String, String> {
     let sites = now.cast_signed() - before.cast_signed();
     let change = format!("unsafe {now} sites ({sites:+})");
@@ -100,13 +102,13 @@ fn verdict(before: usize, now: usize, log: &str) -> std::result::Result<String, 
     let reasons = reasons(log);
     if reasons.is_empty() {
         return Err(format!(
-            "{change}: unsafe grew; remove it, or say why it must grow in a commit trailer `{TRAILER} <why>`"
+            "{change}: unsafe grew; remove it, or say why it must grow in a line `{TRAILER} <why>` in a commit message body"
         ));
     }
     Ok(format!("{change}, allowed by: {}", reasons.join("; ")))
 }
 
-/// The text of each `Size:` line (in any letter case) that gives a reason.
+/// The text of each `Unsafe:` line (in any letter case) that gives a reason.
 fn reasons(log: &str) -> Vec<&str> {
     log.lines()
         .map(str::trim)
@@ -151,8 +153,10 @@ fn unsafe_sites_at(workspace: &Path, revision: &str) -> Result<usize> {
     }
     fs::create_dir_all(&tree)?;
     let sites = unpack(workspace, revision, &tree).and_then(|()| unsafe_sites_under(&tree));
-    fs::remove_dir_all(&tree)?;
-    sites
+    let cleaned = fs::remove_dir_all(&tree);
+    let sites = sites?;
+    cleaned?;
+    Ok(sites)
 }
 
 /// The code lines a kernel source file allows itself in its leading
@@ -193,6 +197,9 @@ fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
             .is_ok()
         })
         .collect();
+    if roots.is_empty() {
+        return Ok(());
+    }
     let mut archive = Command::new("git")
         .current_dir(workspace)
         .args(["archive", "--format=tar", revision, "--"])
@@ -389,19 +396,19 @@ mod tests {
     fn any_growth_needs_a_reason() {
         assert!(verdict(10, 11, "Add a driver\n").is_err());
         assert_eq!(
-            verdict(10, 11, "Add a driver\n\nSize: its ring\n"),
+            verdict(10, 11, "Add a driver\n\nUnsafe: its ring\n"),
             Ok("unsafe 11 sites (+1), allowed by: its ring".into())
         );
     }
 
     #[test]
     fn only_size_lines_with_a_reason_count() {
-        let log = "Add a driver\n\nSize: the xHCI ring needs two unsafe blocks\nSize:\n  size:  \nSIZE: one more\nSigned-off-by: x\n";
+        let log = "Add a driver\n\nUnsafe: the xHCI ring needs two unsafe blocks\nUnsafe:\n  unsafe:  \nUNSAFE: one more\nSigned-off-by: x\n";
         assert_eq!(
             reasons(log),
             ["the xHCI ring needs two unsafe blocks", "one more"]
         );
-        assert!(reasons("Resize the window\nSizes: no\n* Size: a subject\n").is_empty());
+        assert!(reasons("Make it safe\nUnsafety: no\n* Unsafe: a subject\n").is_empty());
     }
 
     #[test]
