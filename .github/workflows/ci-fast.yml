@@ -56,19 +56,43 @@ jobs:
           cache-key: ci-full-checks
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
+      # Everything is downloaded first, running no crate's code; the steps
+      # that compile then run with no network, and no step after them runs
+      # with the network on what they could have written, except the public
+      # API check on pull requests, which compiles with the network anyway.
+      # See docs/dependencies.md (Building offline).
+      - name: fetch the crates and the advisory database
+        run: .github/scripts/fetch.sh
+      # The vet also runs from an empty crate cache, so a step that relies on
+      # a warm cache fails on the pull request, not in the merge queue. See
+      # docs/FOUNDATIONS.md (Tools).
+      - name: fetch the crates into an empty crate cache
+        run: |
+          for workspace in . fuzz loom; do
+            CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" \
+              cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
+          done
+      - name: offline.sh blocks the network
+        run: |
+          .github/scripts/offline.sh true
+          for url in https://crates.io https://1.1.1.1; do
+            status=0
+            .github/scripts/offline.sh curl -sS --max-time 5 "$url" > /dev/null || status=$?
+            case $status in
+              6 | 7) ;;
+              *) echo "::error::offline.sh: curl $url exited with $status, not 6 or 7"; exit 1 ;;
+            esac
+          done
       # HEAD^1 is the main a pull request merges into, or the entry ahead of
       # it in the merge queue, so the size budget measures what it adds.
-      - run: cargo xtask ci-fast
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
         env:
           ADKOS_SIZE_SINCE: ${{ github.event_name != 'workflow_dispatch' && 'HEAD^1' || '' }}
-      # The vet fetches what each Cargo.lock names, then checks offline. It
-      # runs again with no cache at all, so a step that relies on a warm cache
-      # fails on the pull request, not in the merge queue. See
-      # docs/FOUNDATIONS.md (Tools).
       - name: vet from an empty crate cache
-        run: |
-          CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" \
-            XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache" cargo xtask vet
+        env:
+          CARGO_HOME: ${{ runner.temp }}/empty-cargo-home
+          XDG_CACHE_HOME: ${{ runner.temp }}/empty-cache
+        run: .github/scripts/offline.sh cargo xtask vet
       - if: github.event_name == 'pull_request'
         run: cargo xtask semver --since "origin/$BASE"
         env:
