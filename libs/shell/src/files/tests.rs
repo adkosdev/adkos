@@ -202,6 +202,11 @@ fn a_refusal_writes_typed_words_escaped() {
             .to_string()
             .starts_with("the path \\u{7} is")
     );
+    assert_eq!(
+        Refused::NoTarget(Verb::Cp).to_string(),
+        "cp needs where to: cp <from> <to>"
+    );
+    assert!(Refused::NoTarget(Verb::Mv).to_string().starts_with("mv "));
 }
 
 #[test]
