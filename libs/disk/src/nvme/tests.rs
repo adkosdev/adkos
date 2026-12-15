@@ -1,4 +1,4 @@
-use super::{Capabilities, Completion, Position, namespace_sectors, queue_depth};
+use super::{Capabilities, Completion, NAMESPACE_FIELDS, Position, namespace_sectors, queue_depth};
 
 const NVM: u64 = 1 << 37;
 
@@ -115,4 +115,9 @@ fn more_than_64_formats_is_refused() {
     assert_eq!(namespace_sectors(&namespace(100, 63, 0, 9)), Some(100));
     assert_eq!(namespace_sectors(&namespace(100, 64, 0, 9)), None);
     assert_eq!(namespace_sectors(&namespace(100, 200, 0, 9)), None);
+}
+
+#[test]
+fn the_fields_read_end_with_the_last_of_64_lba_formats() {
+    assert_eq!(NAMESPACE_FIELDS, 128 + 4 * 64);
 }

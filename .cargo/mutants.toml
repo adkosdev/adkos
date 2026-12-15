@@ -33,6 +33,9 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # disk: the low and high bits of FLBAS's format index share no bit, so
+    # joining them with | or ^ gives the same index.
+    "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
     # keys: the second comparison of a verdict repeats the first on purpose,
     # against a glitch that skips one; only a fault can tell them apart.
     "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",

@@ -28,7 +28,8 @@ fn word(identify: &[u8], index: usize) -> u16 {
         .unwrap_or(0)
 }
 
-/// The sectors a disk addresses, from words 100 to 103. `None` unless a
+/// The sectors a disk addresses, from words 100 to 103, which ATA keeps as
+/// one little-endian 64-bit number. `None` unless a
 /// valid word 83 says the disk takes 48-bit addresses, as the driver sends
 /// only 48-bit commands; and `None` when the disk reports no sectors, more
 /// than ATA allows, or a logical sector size other than 512 bytes.
@@ -38,22 +39,20 @@ pub fn sectors(identify: &[u8]) -> Option<u64> {
     if features & VALIDITY != VALID || features & WIDE == 0 {
         return None;
     }
-    let sectors = (100..104).rev().fold(0, |total, index| {
-        total << 16 | u64::from(word(identify, index))
-    });
+    let sectors = Fields::new(identify).u64_le(2 * 100)?;
     let valid = (1..=MAX_SECTORS).contains(&sectors);
     (valid && sector_bytes(identify) == SECTOR_BYTES).then_some(sectors)
 }
 
-/// The logical sector size in bytes: words 117 and 118 count it in 16-bit
-/// words when word 106 says they are set, 512 otherwise.
+/// The logical sector size in bytes: words 117 and 118, one little-endian
+/// 32-bit number, count it in 16-bit words when word 106 says they are set, 512 otherwise.
 fn sector_bytes(identify: &[u8]) -> u64 {
     let layout = word(identify, 106);
     if layout & VALIDITY != VALID || layout & SIZED_SECTORS == 0 {
         return SECTOR_BYTES;
     }
-    let words = u64::from(word(identify, 118)) << 16 | u64::from(word(identify, 117));
-    words.saturating_mul(2)
+    let words = Fields::new(identify).u32_le(2 * 117).unwrap_or(0);
+    u64::from(words).saturating_mul(2)
 }
 
 /// An ATA string in reading order: ATA stores two characters in each
