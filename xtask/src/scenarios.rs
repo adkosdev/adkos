@@ -62,14 +62,7 @@ const SCENARIOS: &[(&str, Check)] = &[
             "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
-    ("boots_without_acpi", |esp| {
-        refuses_dma(
-            Machine::new(esp.to_path_buf())
-                .iommu(None)
-                .option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
-        )
-    }),
+    ("boots_without_acpi", boots_without_acpi),
     (
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
@@ -532,7 +525,27 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
-/// Boots a machine without an IOMMU, whose drivers start without DMA.
+/// Boots a machine without ACPI and without an IOMMU. Without ACPI there is no MCFG table, so no ECAM region: the kernel
+/// never falls back to the legacy configuration ports, sees no PCI device
+/// and starts no driver, and the rest of the system still comes up.
+fn boots_without_acpi(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .iommu(None)
+        .option("-machine", "acpi=off")
+        .boot()?;
+    session.expect("adkos: pci config=none")?;
+    expect_hardware(
+        &mut session,
+        "cpus=1 online=1 io-apics=0 apic=any clock=pit",
+    )?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    let started = session.expect("adkos: drivers started ")?;
+    if !started.contains(" pci=0 ") {
+        return Err(format!("PCI devices seen without ECAM: {started:?}").into());
+    }
+    session.reject("panic")
+}
+
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
     let mut session = machine.boot()?;
     expect_hardware(&mut session, hardware)?;
@@ -634,6 +647,21 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
     }
     session.expect("adkos-boot: starting kernel")?;
     Ok(())
+}
+
+/// The kernel reaches PCI through ECAM before its first walk, so the walk that stops the
+/// firmware's bus mastering finds the functions q35 leaves on.
+fn stops_firmware_dma(session: &mut Session) -> Result {
+    session.expect("adkos: pci config=ecam")?;
+    let line = session.expect("adkos: bus mastering stopped functions=")?;
+    let stopped = line
+        .rsplit('=')
+        .next()
+        .and_then(|count| count.trim().parse::<u32>().ok());
+    match stopped {
+        Some(count) if count > 0 => Ok(()),
+        _ => Err(format!("the firmware's bus mastering was not stopped: {line:?}").into()),
+    }
 }
 
 /// A CPU open to Meltdown must run user code with page table isolation.
@@ -874,6 +902,7 @@ fn boots_from(
     let mut session = machine.boot()?;
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
+    stops_firmware_dma(&mut session)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;

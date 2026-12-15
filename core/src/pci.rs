@@ -1,7 +1,6 @@
-//! PCI configuration space of segment 0. Once the kernel has read the MCFG table, each
-//! function's whole 4 KiB space is reached through the ECAM region, in the physical window;
-//! before that, or without such a region, the legacy `0xcf8`/`0xcfc` ports reach its first
-//! 256 bytes. One lock serializes every access, so two CPUs never interleave the port pair.
+//! PCI configuration space of segment 0, reached only through the ECAM region that the
+//! MCFG table lists, in the physical window. Without such a region every function reads as
+//! absent: the legacy `0xcf8`/`0xcfc` ports are never used, as on machines without them.
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
@@ -12,9 +11,6 @@ use adkos_kernel::pci::ecam_address;
 use crate::arch;
 use crate::sync::SpinLock;
 
-const PCI_ADDRESS: u16 = 0xcf8;
-const PCI_DATA: u16 = 0xcfc;
-const LEGACY_SPACE: u16 = 0x100;
 const ABSENT: u32 = u32::MAX;
 
 static REGION: SpinLock<Option<Ecam>> = SpinLock::new(None);
@@ -49,10 +45,6 @@ pub fn read(source: u16, offset: u16) -> u32 {
     match (*region).and_then(|region| at(&region, source, offset)) {
         // SAFETY: `start` checked that the region lies inside the physical window, and the offset is an aligned dword inside it.
         Some(at) => unsafe { register(at).read_volatile() },
-        None if offset < LEGACY_SPACE => {
-            select(source, offset);
-            arch::port_in(PCI_DATA, 4)
-        }
         None => ABSENT,
     }
 }
@@ -60,14 +52,9 @@ pub fn read(source: u16, offset: u16) -> u32 {
 /// Writes the dword at `offset`; a function or offset the kernel cannot reach is left alone.
 pub fn write(source: u16, offset: u16, value: u32) {
     let region = REGION.lock();
-    match (*region).and_then(|region| at(&region, source, offset)) {
+    if let Some(at) = (*region).and_then(|region| at(&region, source, offset)) {
         // SAFETY: as in `read`.
-        Some(at) => unsafe { register(at).write_volatile(value) },
-        None if offset < LEGACY_SPACE => {
-            select(source, offset);
-            arch::port_out(PCI_DATA, value, 4);
-        }
-        None => {}
+        unsafe { register(at).write_volatile(value) }
     }
 }
 
@@ -78,11 +65,6 @@ fn at(region: &Ecam, source: u16, offset: u16) -> Option<u64> {
         source,
         offset,
     )
-}
-
-fn select(source: u16, offset: u16) {
-    let address = 0x8000_0000 | u32::from(source) << 8 | u32::from(offset & 0xfc);
-    arch::port_out(PCI_ADDRESS, address, 4);
 }
 
 fn register(physical: u64) -> *mut u32 {
