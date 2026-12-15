@@ -491,3 +491,9 @@ fn a_files_text_keeps_its_lines_but_not_its_control_characters() {
     assert_eq!(written("\u{1b}[2J\u{7}"), "\\u{1b}[2J\\u{7}\n");
     assert_eq!(written(""), "");
 }
+
+#[test]
+fn a_name_is_one_line_whatever_it_holds() {
+    let name = super::Escaped("/logs/a\nb\u{1b}[2J.log").to_string();
+    assert_eq!(name, "/logs/a\\u{a}b\\u{1b}[2J.log");
+}
