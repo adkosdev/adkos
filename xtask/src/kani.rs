@@ -10,13 +10,14 @@ pub const TIMEOUT_SECONDS: u32 = 600;
 /// A harness slower than this is reported as a warning.
 const SLOW_SECONDS: f64 = TIMEOUT_SECONDS as f64 / 5.0;
 
-/// Each harness that finished and its verification time in seconds. Every
-/// line of a parallel run starts with `Thread <n>: `, so a result belongs to
-/// the harness that thread started last.
+/// Each harness that finished and its verification time in seconds. In a
+/// parallel run each result starts with a line `Thread <n>: ` and runs to
+/// the next line from a thread, so it belongs to the harness that thread
+/// started last.
 pub fn harness_times(log: &str) -> Vec<(String, f64)> {
     let mut started: Vec<(String, String)> = Vec::new();
     let mut finished = Vec::new();
-    let mut lines = log.lines();
+    let mut lines = log.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((thread, rest)) = line.strip_prefix("Thread ").and_then(|l| l.split_once(':'))
         else {
@@ -27,7 +28,10 @@ pub fn harness_times(log: &str) -> Vec<(String, f64)> {
             started.retain(|(each, _)| each != thread);
             started.push((thread.to_owned(), name));
         } else if rest.trim().is_empty() {
-            let time = lines.by_ref().take(6).find_map(verification_seconds);
+            let mut time = None;
+            while let Some(result) = lines.next_if(|next| !next.starts_with("Thread ")) {
+                time = time.or_else(|| verification_seconds(result));
+            }
             let index = started.iter().position(|(each, _)| each == thread);
             if let (Some(time), Some(index)) = (time, index) {
                 finished.push((started.remove(index).1, time));
@@ -79,6 +83,10 @@ Thread 1: Checking harness b::quick...
 Thread 1:
 VERIFICATION RESULT:
  ** 0 of 19 failed
+
+ ** 1 of 1 cover properties satisfied
+
+
 VERIFICATION:- SUCCESSFUL
 Verification Time: 0.69s
 Thread 1: Checking harness c::middle...

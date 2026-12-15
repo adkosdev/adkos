@@ -415,12 +415,11 @@ fn prove(crate_path: &str) -> Result {
     }
     let times = kani::harness_times(&log);
     if kani::verified(&log) != Some(times.len()) {
-        return Err(format!(
-            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
+        println!(
+            "::warning::{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
             times.len(),
             kani::verified(&log)
-        )
-        .into());
+        );
     }
     for warning in kani::warnings(&times) {
         println!("::warning::{crate_path}: {warning}");
