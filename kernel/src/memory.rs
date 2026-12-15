@@ -327,6 +327,60 @@ mod tests {
     }
 
     #[test]
+    fn only_whole_pages_of_an_unaligned_region_are_used() {
+        let regions = [MemoryRegion {
+            start: MIB + 0x800,
+            pages: 16,
+            kind: MemoryKind::Usable,
+        }];
+        let (first, end) = (MIB + PAGE_SIZE, MIB + 16 * PAGE_SIZE);
+        with_allocator(&regions, |allocator, storage| {
+            assert_eq!(storage.start, first);
+            let frames: Vec<u64> = core::iter::from_fn(|| allocator.allocate())
+                .map(|frame| frame.address())
+                .collect();
+            assert_eq!(frames.len() as u64, (end - storage.end) / PAGE_SIZE);
+            assert!(
+                frames
+                    .iter()
+                    .all(|&frame| storage.end <= frame && frame < end)
+            );
+        });
+    }
+
+    #[test]
+    fn an_unaligned_end_keeps_only_its_whole_pages() {
+        let regions = [MemoryRegion {
+            start: MIB + 0x800,
+            pages: 3,
+            kind: MemoryKind::Usable,
+        }];
+        with_allocator(&regions, |allocator, storage| {
+            assert_eq!(*storage, MIB + PAGE_SIZE..MIB + 2 * PAGE_SIZE);
+            assert_eq!(allocator.free_frames(), 1);
+            assert_eq!(allocator.allocate().unwrap().address(), MIB + 2 * PAGE_SIZE);
+        });
+    }
+
+    #[test]
+    fn memory_only_below_one_mebibyte_needs_no_free_map() {
+        assert_eq!(
+            FrameAllocator::words(&[region(0, MIB, MemoryKind::Usable)]),
+            0
+        );
+    }
+
+    #[test]
+    fn a_small_run_starts_at_the_first_free_frames_of_a_word() {
+        with_allocator(&machine(), |allocator, storage| {
+            let single = allocator.allocate().unwrap().address();
+            assert_eq!(single, storage.end);
+            let run = allocator.allocate_contiguous(2).unwrap();
+            assert_eq!(run, single + PAGE_SIZE);
+        });
+    }
+
+    #[test]
     fn storage_in_the_middle_of_a_region_splits_it() {
         let regions = [region(MIB, 64 * MIB, MemoryKind::Usable)];
         let storage = 5 * MIB..5 * MIB + 3 * PAGE_SIZE;
