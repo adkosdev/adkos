@@ -5,7 +5,8 @@
 //! those checks. One of three loses power while it writes files, and the
 //! boot after that is checked only for its volume and those files. The run
 //! ends with one line a script can count, and a failed boot prints the
-//! command that boots its machine again.
+//! command that boots its machine again and keeps what it printed in
+//! `target/chaos/failed-seed-<seed>.txt`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -284,18 +285,50 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             End::Skipped
         }
         Err(error) => {
-            println!(
+            let failure = format!(
                 "chaos boot seed={seed} {draw} ... FAILED\n{error}\nrepeat it with: cargo xtask chaos --seed {seed} --boots 1{}",
                 flag(profile)
+            );
+            println!(
+                "{failure}\n{}",
+                kept(&build::target_directory(), seed, &failure)
             );
             End::Failed
         }
     }
 }
 
+/// Keeps what a failed boot printed in a file of its own under `target`, so
+/// that it outlives a terminal that scrolled or an output that was filtered,
+/// and says where.
+fn kept(target: &Path, seed: u64, failure: &str) -> String {
+    let folder = target.join("chaos");
+    let file = folder.join(format!("failed-seed-{seed}.txt"));
+    let written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, failure));
+    match written {
+        Ok(()) => format!("its output is kept in {}", file.display()),
+        Err(error) => format!(
+            "its output could not be kept in {}: {error}",
+            file.display()
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_boot_keeps_its_output_in_a_file_named_after_its_seed() {
+        let target = build::target_directory().join("chaos-test");
+        let said = kept(&target, 7, "what the boot printed");
+        let file = target.join("chaos").join("failed-seed-7.txt");
+        assert_eq!(said, format!("its output is kept in {}", file.display()));
+        assert_eq!(
+            std::fs::read_to_string(&file).ok().as_deref(),
+            Some("what the boot printed")
+        );
+    }
 
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
