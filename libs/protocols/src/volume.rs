@@ -5,6 +5,9 @@
 //! the TPM alone, so `users` answers `new` and `open` only once the person
 //! at the shell has typed a disk secret. An `epoch` is the value of the
 //! TPM's boot counter, or 0 when it is not checked.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

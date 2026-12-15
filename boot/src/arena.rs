@@ -1,5 +1,7 @@
 //! The loader's heap, for the IOMMU drivers' bookkeeping: a fixed arena handed out once and never
 //! taken back, so it needs no firmware and keeps working after `ExitBootServices`.
+//!
+//! Attack: none, a bump allocator over memory the loader owns
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;

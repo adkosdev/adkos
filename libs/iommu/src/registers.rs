@@ -2,6 +2,8 @@
 //! over their whole range: any value the specification allows gives an
 //! offset inside the span [`register_bytes`] reports, provided both come
 //! from the same register reads.
+//!
+//! Size: at most 35 code lines
 
 use super::PAGE;
 
@@ -52,7 +54,10 @@ pub fn register_bytes(capability: u64, extended: u64) -> u64 {
     let faults = fault_units(capability)
         .saturating_add(last_fault(capability))
         .saturating_add(1);
-    iotlb.max(faults).saturating_mul(RECORD).next_multiple_of(PAGE)
+    iotlb
+        .max(faults)
+        .saturating_mul(RECORD)
+        .next_multiple_of(PAGE)
 }
 
 /// CAP.ND (bits 2:0): the domain ID bits the unit supports, 4, 6, 8, ...,
