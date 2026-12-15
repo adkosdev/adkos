@@ -46,6 +46,7 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
+       cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
        cargo xtask age [--since <rev>]
@@ -66,6 +67,11 @@ commands:
              boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again
+  bench      `bench net` measures the network from the host against the
+             system's echo in test mode, or with `--peer` against any echo
+             server on UDP and TCP at that address, 5 seconds a measure
+             unless `--seconds` says how many: round trips, transactions,
+             throughput, datagrams and round trips under load
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
@@ -177,7 +183,10 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "age" | "chaos"));
+        let checks_its_own_options = matches!(
+            command,
+            Some("semver" | "report" | "age" | "chaos" | "bench")
+        );
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());

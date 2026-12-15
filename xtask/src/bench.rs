@@ -53,7 +53,6 @@ fn parse(options: &[String]) -> Result<Request> {
         match word {
             "--peer" => request.peer = Some(value.parse().map_err(|_| usage())?),
             "--seconds" => request.seconds = value.parse().map_err(|_| usage())?,
-            "--release" | "--kasan" => return Err(usage().into()),
             _ => return Err(usage().into()),
         }
     }
@@ -87,19 +86,21 @@ fn without_profile(options: &[String]) -> Vec<String> {
 }
 
 /// Runs each measure for `each` long against the echo at `udp` and `tcp`.
+/// The flood of datagrams comes last: it may leave the server behind for a
+/// while, which would spoil a measure after it.
 fn measure(udp: SocketAddr, tcp: SocketAddr, each: Duration) -> Result {
     warm_up(udp)?;
     println!("net-udp-rtt-ns={}", round_trips(udp, each)?);
     println!("net-tcp-rr-per-second={}", transactions(tcp, each)?);
-    println!("net-tcp-mbit-per-second={}", megabits(tcp, each)?);
-    println!("net-udp-echoed-per-second={}", datagrams(udp, each)?);
+    println!("net-tcp-kbit-per-second={}", kilobits(tcp, each)?);
     let loaded = thread::scope(|scope| {
-        let load = scope.spawn(|| megabits(tcp, each));
+        let load = scope.spawn(|| kilobits(tcp, each));
         let loaded = round_trips(udp, each);
         let _ = load.join();
         loaded
     })?;
     println!("net-udp-rtt-loaded-ns={loaded}");
+    println!("net-udp-echoed-per-second={}", datagrams(udp, each)?);
     Ok(())
 }
 
@@ -195,9 +196,9 @@ fn transactions(server: SocketAddr, during: Duration) -> Result<u64> {
     Ok(answered / during.as_secs().max(1))
 }
 
-/// R3: one connection written as fast as it takes for `during`; the megabits
+/// R3: one connection written as fast as it takes for `during`; the kilobits
 /// that came back each second.
-fn megabits(server: SocketAddr, during: Duration) -> Result<u64> {
+fn kilobits(server: SocketAddr, during: Duration) -> Result<u64> {
     let mut stream = TcpStream::connect(server)?;
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
@@ -205,7 +206,8 @@ fn megabits(server: SocketAddr, during: Duration) -> Result<u64> {
     let end = Instant::now() + during;
     let echoed = thread::scope(|scope| {
         scope.spawn(move || {
-            while Instant::now() < end && writer.write_all(&[7; CHUNK]).is_ok() {}
+            let chunk = vec![7; CHUNK];
+            while Instant::now() < end && writer.write_all(&chunk).is_ok() {}
             let _ = writer.shutdown(Shutdown::Write);
         });
         let (mut echoed, mut chunk) = (0_u64, vec![0; CHUNK]);
@@ -217,7 +219,7 @@ fn megabits(server: SocketAddr, during: Duration) -> Result<u64> {
         }
         echoed
     });
-    Ok(echoed * 8 / 1_000_000 / during.as_secs().max(1))
+    Ok(echoed * 8 / 1000 / during.as_secs().max(1))
 }
 
 /// R4: datagrams sent without waiting for `during`; how many came back each
@@ -317,7 +319,7 @@ mod tests {
             "{trips}"
         );
         assert!(transactions(echo, during).unwrap() > 0);
-        assert!(megabits(echo, during).unwrap() > 0);
+        assert!(kilobits(echo, during).unwrap() > 0);
         assert!(datagrams(echo, during).unwrap() > 0);
     }
 }

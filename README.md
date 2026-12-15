@@ -177,6 +177,7 @@ cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, th
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
 Add `--release` to `build`, `run`, `test` or `chaos` for an optimised build. If OVMF is
