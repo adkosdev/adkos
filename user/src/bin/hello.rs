@@ -15,6 +15,10 @@ adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const MESSAGE: &[u8] = b"hello from user mode";
+/// An hour, in the clock's milliseconds: longer than any run of this program.
+const LASTING: u64 = 3_600_000;
+/// How many times a mapping is tried through a handle that expires soon.
+const BRIEF_TRIES: u32 = 3;
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
 
 fn main(_: u64) -> u64 {
@@ -67,29 +71,45 @@ fn slept() -> bool {
     clock() >= start.saturating_add(50)
 }
 
+/// A handle lent until a moment is gone once the moment passes, and one
+/// lent for much longer is still there. Both are looked at after the sleep
+/// only, and the lasting one is lent first so that it cannot take the place
+/// of the brief one: a machine that stalls between two calls cannot change
+/// the answer.
 fn expires() -> bool {
-    let Ok(lent) = duplicate_until(CONSOLE, rights::READ, deadline(20)) else {
+    let lend = |after| duplicate_until(CONSOLE, rights::READ, deadline(after));
+    let (Ok(lasting), Ok(brief)) = (lend(LASTING), lend(20)) else {
         return false;
     };
-    let live = wait_any(&[lent], 0) == Err(Error::WrongObject);
     sleep(30);
-    live && wait_any(&[lent], 0) == Err(Error::BadHandle)
+    wait_any(&[brief], 0) == Err(Error::BadHandle)
+        && wait_any(&[lasting], 0) == Err(Error::WrongObject)
+        && close(lasting) == Ok(0)
 }
 
+/// Memory mapped through a handle lent until a moment is unmapped once the
+/// moment passes, and memory mapped through one lent for much longer stays.
+/// Both are written after the sleep only, as in `expires`. The brief handle
+/// may be gone before it is mapped on a machine that stalls, so it gets a
+/// few tries.
 fn mapping_expires() -> bool {
     let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
         return false;
     };
-    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(200));
-    let mut pages = 0_u64;
-    let pages_at = (&raw mut pages).addr() as u64;
-    let Ok(address) = lent.and_then(|lent| checked(call::MAP, [lent, 0, pages_at, 0])) else {
+    let map_until = |after| {
+        let lent = duplicate_until(memory, rights::MAP | rights::WRITE, deadline(after))?;
+        let mut pages = 0_u64;
+        let pages_at = (&raw mut pages).addr() as u64;
+        checked(call::MAP, [lent, 0, pages_at, 0])
+    };
+    let lasting = map_until(LASTING);
+    let brief = (0..BRIEF_TRIES).find_map(|_| map_until(200).ok());
+    let (Ok(lasting), Some(brief)) = (lasting, brief) else {
         return false;
     };
-    let fill = || checked(call::ENTROPY, [address, 8, 0, 0]);
-    let mapped = fill() == Ok(8);
+    let fill = |address| checked(call::ENTROPY, [address, 8, 0, 0]);
     sleep(250);
-    mapped && fill() == Err(Error::BadAddress) && close(memory) == Ok(0)
+    fill(brief) == Err(Error::BadAddress) && fill(lasting) == Ok(8) && close(memory) == Ok(0)
 }
 
 fn heap_returns() -> bool {
