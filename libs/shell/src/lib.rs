@@ -4,8 +4,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod files;
 pub mod grammar;
 pub mod records;
+pub mod system;
 pub mod units;
 
 use core::cmp::Ordering;
@@ -13,7 +15,8 @@ use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
 pub const HELP: &str = "verbs: help ls get new set rm mv run do
-branches: /file /user /proc /sys /dev /net
+kinds: proc sys dev, as in ls proc or get sys mem free
+branches: /file /user /net
 filters: where sort pick count first
 ";
 const FILES: &str = "/file";
@@ -565,6 +568,57 @@ impl<'a> Command<'a> {
         }
         Ok(())
     }
+}
+
+/// The records of `records`, one per line, empty lines left out, in
+/// `lines`.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records.
+pub(crate) fn gathered<'l, 'r>(
+    records: &'r str,
+    lines: &'l mut [&'r str; MAX_RECORDS],
+) -> Result<&'l mut [&'r str], Error> {
+    let mut len = 0;
+    for line in records.lines().filter(|line| !line.is_empty()) {
+        *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
+        len = len.saturating_add(1);
+    }
+    Ok(lines.get_mut(..len).unwrap_or_default())
+}
+
+/// Writes `records`, one per line, through `filters`, each control
+/// character escaped.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records, a filter after `count`, or
+/// when `out` does.
+pub fn show<'a>(
+    records: &str,
+    filters: impl IntoIterator<Item = grammar::Filter<'a>>,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let mut lines = [""; MAX_RECORDS];
+    let lines = gathered(records, &mut lines)?;
+    let view = records::apply(lines, filters).map_err(|_| Error::BadFilter)?;
+    Ok(records::write(lines, view, out)?)
+}
+
+/// Writes `text` line by line, each line ended, with every other control
+/// character escaped, so a file's text can neither move the cursor nor
+/// drive the terminal. An empty text writes nothing.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
+    for line in text.lines() {
+        records::write_escaped(line, out)?;
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 #[expect(

@@ -2,6 +2,8 @@
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 438 code lines
 
 mod apic;
 mod context;

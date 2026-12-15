@@ -138,6 +138,20 @@ const KINDS: [(&str, &str, Kind); 10] = [
     ("sys", "system", Kind::Sys),
 ];
 
+impl Kind {
+    /// The kind's short word, as `help` and the canonical form write it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        kind_word(self)
+    }
+
+    /// The kind that `word`, short or long, names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        kind(word)
+    }
+}
+
 /// The shell's own commands, which keep fixed forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Own {

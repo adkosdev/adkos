@@ -41,6 +41,31 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Building offline
+
+A build script or a procedural macro runs on the machine that builds, so a
+hostile one could download a payload or send out what it finds. In CI,
+downloading and running are separate steps. `.github/scripts/fetch.sh`,
+with the network, downloads every crate the lock files of the workspace,
+`fuzz/` and `loom/` name, each checked against its SHA-256 there, and
+cargo-deny's advisory database and crates.io index; it runs no crate's code.
+Then `.github/scripts/offline.sh` runs `cargo xtask ci-fast` in new network
+and mount namespaces of the runner's kernel: only the loopback interface, an
+empty `/run` that hides the local sockets that could still reach out
+(systemd-resolved's DNS, D-Bus, Docker), the runner's own user with no
+supplementary group and no way to gain privileges (so no `sudo`), only a
+short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
+cargo-deny reads the database it was given. A step of `ci-fast` checks that
+connections made through `offline.sh` fail.
+
+What it does not cover: files the runner's user can write stay writable, so
+the workflows run nothing with the network after an offline step; and the
+public API check (`cargo xtask semver`) on pull requests and the jobs of
+`ci-full` other than its checks still compile with the network (see the
+Supply chain row of [Known debt](debt.md#known-debt)). On a Linux machine,
+`fetch.sh` and then `offline.sh cargo xtask …` build the same way; Cargo's
+`--offline` alone only stops Cargo's own downloads, not a build script's.
+
 ## Sources archive
 
 Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`

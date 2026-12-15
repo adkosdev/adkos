@@ -76,7 +76,8 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-      - run: cargo xtask ci-fast
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
 
   scenarios:
     needs: changes
@@ -169,6 +170,14 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+      # Each test's time, for `cargo xtask miri-times`.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: miri-junit-${{ matrix.shard }}
+          path: target/nextest/default-miri/junit.xml
+          if-no-files-found: ignore
+          overwrite: true
 
   loom:
     if: github.event_name != 'pull_request'
