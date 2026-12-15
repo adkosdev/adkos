@@ -6,7 +6,7 @@
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
-//! shows at most its verb, `user`, the name and one known word.
+//! shows at most its first two words, a plain name and one known word.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
@@ -24,7 +24,13 @@ fuzz_target!(|data: &[u8]| {
     if users::is_on_a_user(text) {
         let mut shown = String::new();
         let _ = users::write_shown(text, &mut shown);
-        assert!(shown.split(' ').count() <= 4, "{text:?} showed {shown:?}");
+        let shown: Vec<&str> = shown.split(' ').collect();
+        assert!(shown.len() <= 4, "{text:?} showed {shown:?}");
+        assert!(shown.get(2).is_none_or(|name| users::is_plain(name)), "{text:?} showed {shown:?}");
+        assert!(
+            shown.get(3).is_none_or(|word| ["recovery", "password"].contains(word)),
+            "{text:?} showed {shown:?}"
+        );
         if let Some(Err(refused)) = users::ask(text) {
             let _ = refused.to_string();
         }

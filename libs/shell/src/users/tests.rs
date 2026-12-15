@@ -4,7 +4,6 @@ use std::string::{String, ToString};
 
 use super::{Refused, ask, is_on_a_user, old_form, write_shown};
 use crate::Account;
-use crate::danger::Level;
 
 fn shown(text: &str) -> String {
     let mut out = String::new();
@@ -33,14 +32,7 @@ fn each_line_on_a_user_names_its_step() {
         assert_eq!((asked.request.item, asked.request.text), ("", ""));
     }
     assert!(ask("rm user ana --dry").unwrap().unwrap().care.dry);
-    assert_eq!(
-        ask("rm user ana").unwrap().unwrap().level(),
-        Level::Irreversible
-    );
-    assert_eq!(
-        ask("lock user ana").unwrap().unwrap().level(),
-        Level::Normal
-    );
+    assert!(ask("rm user ana --force").unwrap().unwrap().care.force);
 }
 
 #[test]
@@ -74,7 +66,15 @@ fn a_line_it_cannot_take_says_what_to_type() {
         ("lock user ana with /net", Refused::Grammar),
         ("lock user ana | count", Refused::NotHere("|")),
         ("rm user ana > a.txt", Refused::NotHere("> file")),
-        ("stop user ana", Refused::Unknown),
+        ("stop user ana", Refused::NotBuilt),
+        ("ls user", Refused::NotBuilt),
+        ("lock user ana --dry", Refused::NotHere("--dry or --force")),
+        (
+            "unlock user ana --force",
+            Refused::NotHere("--dry or --force"),
+        ),
+        ("lock user ana,hunter2", Refused::Name),
+        ("lock user \"a b\"", Refused::Name),
         ("ls user ana \"a b", Refused::Grammar),
     ] {
         assert_eq!(ask(line), Some(Err(refused)), "{line}");
@@ -89,14 +89,19 @@ fn a_refusal_never_repeats_a_word_past_the_name() {
         "set user ana password=hunter2",
         "set user ana hunter2 --json",
         "ls user ana \"hunter2",
+        "lock user ana|hunter2",
+        "lock user ana>hunter2",
+        "unlock user ana\"hunter2",
+        "lock user ana,hunter2",
+        "unlock users ana hunter2",
+        "unlock usr ana hunter2",
     ] {
-        let Some(Err(refused)) = ask(line) else {
-            panic!("{line} ran");
-        };
-        assert!(
-            !refused.to_string().contains("hunter2"),
-            "{line}: {refused}"
-        );
+        if let Some(Err(refused)) = ask(line) {
+            assert!(
+                !refused.to_string().contains("hunter2"),
+                "{line}: {refused}"
+            );
+        }
         assert!(!shown(line).contains("hunter2"), "{line}: {}", shown(line));
     }
 }
@@ -110,11 +115,20 @@ fn only_the_verb_the_name_and_a_known_word_are_shown() {
         ("unlock user ana hunter2", "unlock user ana"),
         ("unlock user password=hunter2", "unlock user"),
         ("rm user", "rm user"),
+        ("rm user a\u{1b}b", "rm user"),
+        ("unlock usr ana hunter2", "unlock usr ana"),
     ] {
         assert!(is_on_a_user(line));
         assert_eq!(shown(line), echo, "{line}");
     }
-    assert!(!is_on_a_user("ls proc user"));
+    for line in [
+        "ls proc user",
+        "set useful.txt text=a",
+        "rm us/a",
+        "get usb",
+    ] {
+        assert!(!is_on_a_user(line), "{line}");
+    }
 }
 
 #[test]
@@ -172,6 +186,14 @@ fn a_refusal_says_what_to_type() {
             "name the account, as in unlock user ana; a password is asked for afterwards",
         ),
         (Refused::NotHere("|"), "| does not go with a user"),
+        (
+            Refused::NotBuilt,
+            "only new, unlock, lock, set and rm on a user are built",
+        ),
+        (
+            Refused::Name,
+            "a user's name has only letters, digits, -, _ and .",
+        ),
     ] {
         assert_eq!(refused.to_string(), text);
     }

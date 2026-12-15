@@ -6,7 +6,7 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use crate::danger::{Care, Level};
+use crate::danger::Care;
 use crate::grammar::{Kind, Line, Object};
 use crate::{Account, Request};
 
@@ -34,18 +34,6 @@ pub struct Asked<'a> {
     pub care: Care,
 }
 
-impl Asked<'_> {
-    /// How much the step can undo: removing an account cannot be undone.
-    #[must_use]
-    pub fn level(&self) -> Level {
-        if self.request.action == Account::Remove {
-            Level::Irreversible
-        } else {
-            Level::Normal
-        }
-    }
-}
-
 /// Why a line on a user cannot run. Its text never repeats a word past the
 /// account's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +44,10 @@ pub enum Refused {
     Words,
     /// A verb and word with no account step behind them.
     Unknown,
+    /// A verb on users that is not built yet, as `ls user`.
+    NotBuilt,
+    /// A name with more than letters, digits, `-`, `_` and `.`.
+    Name,
     /// A part of the grammar these lines do not take.
     NotHere(&'static str),
 }
@@ -70,6 +62,8 @@ impl Display for Refused {
             Self::Unknown => f.write_str(
                 "a user takes new, unlock, lock, rm, set <name> password, and recovery after new and unlock",
             ),
+            Self::NotBuilt => f.write_str("only new, unlock, lock, set and rm on a user are built"),
+            Self::Name => f.write_str("a user's name has only letters, digits, -, _ and ."),
             Self::NotHere(part) => write!(f, "{part} does not go with a user"),
         }
     }
@@ -97,9 +91,15 @@ fn asked<'a>(first: &str, line: &Line<'a>) -> Result<Asked<'a>, Refused> {
     else {
         return Err(Refused::Grammar);
     };
+    if !FORMS.iter().any(|&(verb, _, _)| verb == first) {
+        return Err(Refused::NotBuilt);
+    }
     refuse_other_parts(line)?;
     let mut words = words.iter();
     let name = words.next().ok_or(Refused::Words)?;
+    if !is_plain(name) {
+        return Err(Refused::Name);
+    }
     let word = words.next();
     if words.next().is_some() || line.word.is_some() {
         return Err(Refused::Words);
@@ -109,6 +109,9 @@ fn asked<'a>(first: &str, line: &Line<'a>) -> Result<Asked<'a>, Refused> {
         .find(|&&(verb, after, _)| verb == first && after == word)
         .map(|&(_, _, action)| action)
         .ok_or(Refused::Unknown)?;
+    if action != Account::Remove && Care::of(line.options).any() {
+        return Err(Refused::NotHere("--dry or --force"));
+    }
     Ok(Asked {
         request: Request {
             action,
@@ -138,8 +141,20 @@ fn refuse_other_parts(line: &Line<'_>) -> Result<(), Refused> {
     }
 }
 
+/// Whether `name` may name an account and be shown: letters, digits, `-`,
+/// `_` and `.` only, so no secret can hide in it behind a `|`, `>`, `,`,
+/// `=` or a quote.
+#[must_use]
+pub fn is_plain(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Writes what may be shown of `text`, a line on a user: its first word,
-/// `user`, the name and a known word after it, and nothing else.
+/// its second, the name when [`is_plain`] and a known word after it, and
+/// nothing else.
 ///
 /// # Errors
 ///
@@ -149,19 +164,29 @@ pub fn write_shown(text: &str, out: &mut impl fmt::Write) -> fmt::Result {
     let first = words.next().unwrap_or_default();
     let kind = words.next().unwrap_or_default();
     write!(out, "{first} {kind}")?;
-    if let Some(name) = words.next().filter(|name| !name.contains('=')) {
-        write!(out, " {name}")?;
-    }
+    let Some(name) = words.next().filter(|name| is_plain(name)) else {
+        return Ok(());
+    };
+    write!(out, " {name}")?;
     match words.next().filter(|word| SHOWN.contains(word)) {
         Some(word) => write!(out, " {word}"),
         None => Ok(()),
     }
 }
 
-/// Whether `text` is a line on a user, whose echo [`write_shown`] writes.
+/// Whether `text` is, or may be a mistyped, line on a user, whose echo
+/// [`write_shown`] writes: a verb on users or `ls` before `user`, or
+/// before a word that starts as `user` does and names no file.
 #[must_use]
 pub fn is_on_a_user(text: &str) -> bool {
-    text.split_whitespace().nth(1) == Some(Kind::User.word())
+    let mut words = text.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    let Some(second) = words.next() else {
+        return false;
+    };
+    let verb = first == "ls" || FORMS.iter().any(|&(verb, _, _)| verb == first);
+    second == Kind::User.word()
+        || (verb && second.starts_with("us") && !second.contains(['.', '/']))
 }
 
 /// The line to type instead of `do /user/<name> <action>`, the first
