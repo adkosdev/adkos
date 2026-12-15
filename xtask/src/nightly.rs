@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::{Result, build, qemu};
 
+pub mod figures;
 mod history;
 
 use history::{Night, StageRun};
@@ -19,14 +20,21 @@ use history::{Night, StageRun};
 /// A stage is slow when it takes over this many percent of its usual time.
 const SLOW_PERCENT: u64 = 120;
 
-/// A stage of the night: its name and what runs it.
-pub type Stage = (&'static str, fn() -> Result);
+/// A stage of the night.
+pub struct Stage {
+    pub name: &'static str,
+    pub run: fn() -> Result,
+    /// A few words on what the stage covers or left on disk, asked once it
+    /// has run.
+    pub details: fn() -> String,
+}
 
 /// How a stage ended.
 struct Outcome {
     stage: &'static str,
     result: Result,
     took: Duration,
+    details: String,
 }
 
 /// Runs each of `stages` in turn, whatever the ones before it did, and
@@ -132,16 +140,18 @@ fn is_slow(seconds: u64, usual: u64) -> bool {
 }
 
 /// Runs one stage and says at once if it failed, beside its own output.
-fn timed((stage, run): &Stage) -> Outcome {
+fn timed(stage: &Stage) -> Outcome {
     let start = Instant::now();
-    let result = run();
+    let result = (stage.run)();
+    let took = start.elapsed();
     if let Err(error) = &result {
-        eprintln!("nightly: {stage} failed: {error}");
+        eprintln!("nightly: {} failed: {error}", stage.name);
     }
     Outcome {
-        stage,
+        stage: stage.name,
         result,
-        took: start.elapsed(),
+        took,
+        details: (stage.details)(),
     }
 }
 
@@ -234,7 +244,9 @@ fn render(machine: &[(&str, String)], outcomes: &[Outcome], earlier: &[Night]) -
     for (name, value) in machine {
         let _ = writeln!(report, "| {name} | {value} |");
     }
-    report.push_str("\n| Stage | Result | Time | Last pass | Usual |\n|---|---|---|---|---|\n");
+    report.push_str(
+        "\n| Stage | Result | Time | Last pass | Usual | Details |\n|---|---|---|---|---|---|\n",
+    );
     for outcome in outcomes {
         let result = if outcome.result.is_ok() {
             "ok"
@@ -243,11 +255,12 @@ fn render(machine: &[(&str, String)], outcomes: &[Outcome], earlier: &[Night]) -
         };
         let _ = writeln!(
             report,
-            "| {} | {result} | {} | {} | {} |",
+            "| {} | {result} | {} | {} | {} | {} |",
             outcome.stage,
             clock(outcome.took),
             earlier_time(history::last_seconds(earlier, &cpu, outcome.stage)),
-            earlier_time(history::usual_seconds(earlier, &cpu, outcome.stage))
+            earlier_time(history::usual_seconds(earlier, &cpu, outcome.stage)),
+            outcome.details
         );
     }
     for outcome in outcomes {
@@ -294,11 +307,13 @@ mod tests {
                 stage: "fuzz",
                 result: Ok(()),
                 took: Duration::from_secs(61),
+                details: "9 targets".to_owned(),
             },
             Outcome {
                 stage: "mutants",
                 result: Err("2 mutants missed".into()),
                 took: Duration::from_hours(2),
+                details: "5 caught, 2 missed".to_owned(),
             },
         ];
         let machine = [("cpu", "Some CPU".to_owned())];
@@ -307,9 +322,10 @@ mod tests {
         assert_eq!(
             report,
             "# Nightly report\n\n| Machine | |\n|---|---|\n| cpu | Some CPU |\n\n\
-             | Stage | Result | Time | Last pass | Usual |\n|---|---|---|---|---|\n\
-             | fuzz | ok | 0 h 01 min 01 s | 0 h 00 min 59 s | 0 h 00 min 59 s |\n\
-             | mutants | FAILED | 2 h 00 min 00 s | - | - |\n\n\
+             | Stage | Result | Time | Last pass | Usual | Details |\n\
+             |---|---|---|---|---|---|\n\
+             | fuzz | ok | 0 h 01 min 01 s | 0 h 00 min 59 s | 0 h 00 min 59 s | 9 targets |\n\
+             | mutants | FAILED | 2 h 00 min 00 s | - | - | 5 caught, 2 missed |\n\n\
              mutants failed:\n\n```\n2 mutants missed\n```\n"
         );
     }
@@ -372,10 +388,15 @@ mod tests {
 
     #[test]
     fn the_night_fails_with_the_names_of_the_stages_that_failed() {
-        let stages: [Stage; 3] = [
-            ("first", || Err("broken".into())),
-            ("second", || Ok(())),
-            ("third", || Err("broken too".into())),
+        let stage = |name, run| Stage {
+            name,
+            run,
+            details: String::new,
+        };
+        let stages = [
+            stage("first", || Err("broken".into())),
+            stage("second", || Ok(())),
+            stage("third", || Err("broken too".into())),
         ];
         let outcomes: Vec<Outcome> = stages.iter().map(timed).collect();
         let error = verdict(&outcomes).map_err(|error| error.to_string());

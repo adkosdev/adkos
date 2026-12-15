@@ -63,6 +63,8 @@ jobs:
             fuzz/artifacts/
             mutants.out/missed.txt
             mutants.out/caught.txt
+            mutants.out/timeout.txt
+            mutants.out/unviable.txt
             attack-map.txt
             target/nightly/report.md
             target/nightly/history.tsv
