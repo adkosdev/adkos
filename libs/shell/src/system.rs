@@ -15,9 +15,7 @@
 
 use core::fmt::{self, Display, Formatter, Write};
 
-use crate::grammar::{
-    self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Options, Own, Verb,
-};
+use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
 use crate::records::{self, View};
 use crate::{Error, MAX_RECORDS};
 
@@ -52,6 +50,7 @@ pub struct Query<'a> {
     name: Option<&'a str>,
     field: Option<&'a str>,
     filters: Few<Filter<'a>, MAX_FILTERS>,
+    save: Option<Save<'a>>,
 }
 
 /// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
@@ -154,18 +153,18 @@ fn checked<'a>(
         name,
         field,
         filters: line.filters,
+        save: line.save,
     })
 }
 
-/// Refuses what the kernel's records cannot take yet: fields, options,
-/// `with`, `> file`, a verb at the end of the pipeline, and filters after
+/// Refuses what the kernel's records cannot take yet: fields, options but
+/// `--append`, `with`, a verb at the end of the pipeline, and filters after
 /// `help`.
 fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>> {
     let parts = [
         (!line.fields.is_empty(), "field=value"),
-        (line.options != Options::default(), "an --option"),
+        (line.options.has_other_than("append"), "an --option"),
         (!line.lent.is_empty(), "with"),
-        (line.save.is_some(), "> file"),
         (
             line.filters
                 .iter()
@@ -214,6 +213,12 @@ impl<'a> Query<'a> {
     #[must_use]
     pub const fn field(&self) -> Option<&'a str> {
         self.field
+    }
+
+    /// The file `>` saves the answer to, if any.
+    #[must_use]
+    pub const fn save(&self) -> Option<Save<'a>> {
+        self.save
     }
 
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.

@@ -107,7 +107,6 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
         ("ls proc id=7", Refused::NotHere("field=value")),
         ("ls proc --json", Refused::NotHere("an --option")),
         ("ls proc --all", Refused::NotHere("an --option")),
-        ("ls proc > list.txt", Refused::NotHere("> file")),
         ("ls proc | stop", Refused::NotHere("a verb after |")),
         ("help proc | count", Refused::NotHere("| after help")),
     ] {
@@ -270,4 +269,25 @@ fn typed_words_in_a_refusal_are_written_escaped() {
             .to_string()
             .starts_with("\\u{7} is one word")
     );
+}
+
+#[test]
+fn an_answer_can_be_saved_to_a_file() {
+    for (line, path, append) in [
+        ("ls proc > procs.txt", "procs.txt", false),
+        ("get sys mem free --append > /free", "/free", true),
+        ("ls proc | where id > 7 > big.txt", "big.txt", false),
+    ] {
+        let Some(Ok(query)) = asked(line) else {
+            panic!("{line} is no query");
+        };
+        let save = query
+            .save()
+            .unwrap_or_else(|| panic!("{line} saves nothing"));
+        assert_eq!((save.path, save.append), (path, append), "{line}");
+    }
+    let Some(Ok(query)) = asked("ls proc") else {
+        panic!("no query");
+    };
+    assert_eq!(query.save(), None);
 }

@@ -19,6 +19,7 @@ use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::files::{self, Action, Place};
+use adkos_shell::grammar::Save;
 use adkos_shell::system::{self, Query};
 use adkos_shell::{
     Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
@@ -327,40 +328,136 @@ fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), 
     }
 }
 
-/// Whether `at` is a directory: the root, or an entry of its parent of
-/// that kind.
-fn is_directory(at: &Place) -> Result<bool, file::Fault> {
+/// The kind and size of the entry at `at`, from its parent's listing, or
+/// `None` when there is none; the root is a directory.
+fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
     if at.is_root() {
-        return Ok(true);
+        return Ok(Some((file::Kind::Directory, 0)));
     }
-    let (parent, name) = at.as_str().rsplit_once('/').unwrap_or_default();
-    let parent = if parent.is_empty() { "/" } else { parent };
-    let mut found = false;
-    each_entry(parent, |entry| {
-        found |= entry.name.0 == name && entry.kind == file::Kind::Directory;
+    let mut found = None;
+    each_entry(at.parent().as_str(), |entry| {
+        if entry.name.0 == at.name() {
+            found = Some((entry.kind, entry.size));
+        }
     })?;
     Ok(found)
 }
 
-/// Runs a line on a file in the grammar, through its filters for `ls`, from
-/// the current directory `here`, which `cd` changes.
+fn is_directory(at: &Place) -> Result<bool, file::Fault> {
+    Ok(matches!(entry_of(at)?, Some((file::Kind::Directory, _))))
+}
+
+/// Why a file step did not finish.
+#[derive(Clone, Copy)]
+enum Failed {
+    Fault(file::Fault),
+    /// The file to write exists, and replacing it needs a confirmation.
+    Exists,
+    IsDirectory,
+    NotDirectory,
+    NotText,
+    /// A path that grew past the service's limit.
+    TooLong,
+}
+
+impl From<file::Fault> for Failed {
+    fn from(fault: file::Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
+    match failure {
+        Failed::Fault(fault) => file_fault(fault, console),
+        Failed::Exists => writeln!(
+            console,
+            "error: the file exists; replacing a file is not built yet, so remove it first or add --append"
+        ),
+        Failed::IsDirectory => writeln!(console, "error: that is a directory"),
+        Failed::NotDirectory => writeln!(console, "error: that is no directory"),
+        Failed::NotText => writeln!(console, "error: the file is not text"),
+        Failed::TooLong => writeln!(
+            console,
+            "error: the path is longer than {} bytes",
+            files::MAX_PATH
+        ),
+    }
+}
+
+/// Writes `bytes` to the file `at`, after its end when `append`, creating
+/// it if needed; a file that exists is never replaced.
+fn store(at: &Place, bytes: &[u8], append: bool) -> Result<(), Failed> {
+    let path = at.as_str();
+    let start = match entry_of(at)? {
+        Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
+        Some(_) if !append => return Err(Failed::Exists),
+        Some((_, size)) => size,
+        None => {
+            file::new(FILES, path, false)?;
+            0
+        }
+    };
+    let mut offset = start;
+    for chunk in bytes.chunks(file::MAX_DATA) {
+        file::write(FILES, path, offset, chunk)?;
+        offset = offset.saturating_add(chunk.len() as u64);
+    }
+    Ok(())
+}
+
+/// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
+/// directory, else `asked.to` itself.
+fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
+    if !is_directory(&asked.to)? {
+        return Ok(asked.to);
+    }
+    asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
+}
+
+/// Shows `answer` on the console, or writes it to the file `>` names.
+fn deliver(
+    answer: &str,
+    save: Option<Save<'_>>,
+    here: &Place,
+    console: &mut Console,
+) -> fmt::Result {
+    let Some(save) = save else {
+        return console.write_str(answer);
+    };
+    let at = match files::resolve(here, save.path) {
+        Ok(at) => at,
+        Err(error) => return writeln!(console, "error: {error}"),
+    };
+    match store(&at, answer.as_bytes(), save.append) {
+        Ok(()) => writeln!(console, "ok"),
+        Err(failure) => failed(failure, console),
+    }
+}
+
+/// What `ls` or `get` on a file gives: its listing through the filters, or
+/// its text.
+fn answer_of(asked: &files::Request<'_>, out: &mut String) -> Result<(), Failed> {
+    let path = asked.at.as_str();
+    if asked.action == Action::List {
+        let records = listing(path)?;
+        return adkos_shell::show(&records, asked.filters.iter(), out)
+            .map_err(|_| Failed::Fault(file::Fault::Channel(Error::NoMemory)));
+    }
+    let text = String::from_utf8(read(path, b"")?).map_err(|_| Failed::NotText)?;
+    adkos_shell::write_text(&text, out)
+        .map_err(|_| Failed::Fault(file::Fault::Channel(Error::NoMemory)))
+}
+
+/// Runs a line on a file in the grammar from the current directory
+/// `here`, which `cd` changes.
 fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) -> fmt::Result {
     let path = asked.at.as_str();
     let done = match asked.action {
-        Action::List => {
-            return match listing(path) {
-                Ok(records) => shown(
-                    adkos_shell::show(&records, asked.filters.iter(), console),
-                    console,
-                ),
-                Err(fault) => file_fault(fault, console),
-            };
-        }
-        Action::Read => {
-            return match read(path, b"").map(String::from_utf8) {
-                Ok(Ok(text)) => adkos_shell::write_text(&text, console),
-                Ok(Err(_)) => writeln!(console, "error: {path} is not text"),
-                Err(fault) => file_fault(fault, console),
+        Action::List | Action::Read => {
+            let mut answer = String::new();
+            return match answer_of(asked, &mut answer) {
+                Ok(()) => deliver(&answer, asked.save, here, console),
+                Err(failure) => failed(failure, console),
             };
         }
         Action::Enter => {
@@ -369,23 +466,26 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
                     *here = asked.at;
                     Ok(())
                 }
-                Ok(false) => writeln!(console, "error: {path} is no directory"),
+                Ok(false) => failed(Failed::NotDirectory, console),
                 Err(fault) => file_fault(fault, console),
             };
         }
-        Action::Create { directory, text } => {
-            file::new(FILES, path, directory).and_then(|()| match text {
+        Action::Create { directory, text } => file::new(FILES, path, directory)
+            .and_then(|()| match text {
                 "" => Ok(()),
                 text => file::set(FILES, path, text.as_bytes()),
             })
-        }
-        Action::Write { text } => file::set(FILES, path, text.as_bytes()),
-        Action::Move => file::rename(FILES, path, asked.to.as_str()),
-        Action::Remove => file::remove(FILES, path),
+            .map_err(Failed::from),
+        Action::Write { text } => file::set(FILES, path, text.as_bytes()).map_err(Failed::from),
+        Action::Move => target(asked).and_then(|to| Ok(file::rename(FILES, path, to.as_str())?)),
+        Action::Copy => target(asked)
+            .and_then(|to| Ok((to, read(path, b"")?)))
+            .and_then(|(to, bytes)| store(&to, &bytes, false)),
+        Action::Remove => file::remove(FILES, path).map_err(Failed::from),
     };
     match done {
         Ok(()) => writeln!(console, "ok"),
-        Err(fault) => file_fault(fault, console),
+        Err(failure) => failed(failure, console),
     }
 }
 
@@ -1321,7 +1421,7 @@ fn execute(
     }
     if let Some(asked) = system::ask(line) {
         return match asked {
-            Ok(asked) => ask_kernel(&asked, reply, console),
+            Ok(asked) => ask_kernel(&asked, here, reply, console),
             Err(error) => writeln!(console, "error: {error}"),
         };
     }
@@ -1372,6 +1472,7 @@ fn execute(
 /// namespace handle.
 fn ask_kernel(
     asked: &Query<'_>,
+    here: &Place,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
@@ -1380,7 +1481,11 @@ fn ask_kernel(
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
-    shown(asked.answer(records, console), console)
+    let mut answer = String::new();
+    match asked.answer(records, &mut answer) {
+        Ok(()) => deliver(&answer, asked.save(), here, console),
+        Err(error) => shown(Err(error), console),
+    }
 }
 
 /// Passes on a failure to write to the console, and writes any other.
