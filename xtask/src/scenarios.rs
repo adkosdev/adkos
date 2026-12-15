@@ -986,17 +986,41 @@ fn started_once(session: &Session) -> Result {
 }
 
 /// The kernel's sleep of 100 ticks takes about a second of the host's time,
-/// from the line that announces it to the line that ends it.
+/// from the line that announces it to the line that ends it. The time some
+/// task of the host waited for a CPU meanwhile does not count against it:
+/// on a host that busy the machine may not have run at all. A timer that
+/// runs slow still fails, since an idle host waits for nothing.
 fn sleeps_on_time(session: &mut Session) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
+    let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
     session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
-    if SLEEP_RANGE.contains(&slept) {
+    let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if slept >= SLEEP_RANGE.start && slept < SLEEP_RANGE.end + waited {
         Ok(())
     } else {
-        Err(format!("a 1 s sleep took {slept:?}").into())
+        Err(format!(
+            "a 1 s sleep took {slept:?}, {waited:?} of it with a host task waiting for a CPU"
+        )
+        .into())
     }
+}
+
+/// How long, since the host started, some task of it has waited for a CPU;
+/// zero on a host that does not count it.
+fn host_cpu_wait() -> Duration {
+    let pressure = fs::read_to_string("/proc/pressure/cpu").unwrap_or_default();
+    cpu_wait(&pressure).unwrap_or_default()
+}
+
+/// The total of the `some` line of Linux's `/proc/pressure/cpu`, which is in
+/// microseconds.
+fn cpu_wait(pressure: &str) -> Option<Duration> {
+    let some = pressure.lines().find(|line| line.starts_with("some "))?;
+    let total = some
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("total="))?;
+    total.parse().ok().map(Duration::from_micros)
 }
 
 /// With the `stress` boot option, six processes make system calls in a loop
@@ -3152,6 +3176,15 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn reads_how_long_the_host_waited_for_a_cpu() {
+        let pressure = "some avg10=22.86 avg60=74.42 avg300=53.38 total=1500000\n\
+                        full avg10=0.00 avg60=0.00 avg300=0.00 total=7\n";
+        assert_eq!(cpu_wait(pressure), Some(Duration::from_millis(1500)));
+        assert_eq!(cpu_wait(""), None);
+        assert_eq!(cpu_wait("some avg10=0.00 total=soon\n"), None);
     }
 
     #[test]
