@@ -1,5 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 601 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -252,7 +254,7 @@ impl Platform for Machine {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
-        ranges.extend(pci::region());
+        ranges.extend(pci::regions());
         ranges
     }
 

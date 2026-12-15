@@ -1,26 +1,47 @@
-//! The size budget: the kernel's lines and the workspace's `unsafe` sites
-//! may not grow past the limits below. A pull request that needs more raises
-//! the limit here and says why.
+//! The size budget: each kernel source file may not grow past the code
+//! lines its own `//! Size:` line allows, and the workspace's `unsafe` sites
+//! may not grow past the limit below. A pull request that needs more raises
+//! the limit and says why. Keeping each file's limit in the file means that
+//! pull requests growing different files never edit the same line.
 
 use std::fs;
 use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_748;
 const UNSAFE_SITES: usize = 315;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
+/// How a kernel source file states its limit, in its leading comments:
+/// `//! Size: at most 120 code lines`.
+const SIZE: &str = "//! Size:";
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
 
 pub fn check(workspace: &Path) -> Result {
-    let mut kernel = 0;
+    let (mut kernel, mut allowed) = (0, 0_usize);
+    let mut problems = Vec::new();
     for crate_path in KERNEL_CRATES {
         for file in rust_files(&workspace.join(crate_path))? {
-            if !is_test_file(file.strip_prefix(workspace)?) {
-                kernel += code_lines(&fs::read_to_string(&file)?);
+            let relative = file.strip_prefix(workspace)?;
+            if is_test_file(relative) {
+                continue;
+            }
+            let source = fs::read_to_string(&file)?;
+            let lines = code_lines(&source);
+            kernel += lines;
+            match written_limit(&source) {
+                Ok(limit) => {
+                    allowed = allowed.saturating_add(limit);
+                    if lines > limit {
+                        problems.push(format!(
+                            "{}: {lines} code lines, over its `{SIZE} at most {limit} code lines`",
+                            relative.display()
+                        ));
+                    }
+                }
+                Err(why) => problems.push(format!("{}: {why}", relative.display())),
             }
         }
     }
@@ -30,11 +51,42 @@ pub fn check(workspace: &Path) -> Result {
             sites += unsafe_sites(&fs::read_to_string(&file)?);
         }
     }
-    println!("size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites");
-    if kernel > KERNEL_LINES || sites > UNSAFE_SITES {
-        return Err("size budget exceeded: shrink the change or raise the limit in xtask/src/size.rs and say why in the pull request".into());
+    println!("size: kernel {kernel}/{allowed} lines, unsafe {sites}/{UNSAFE_SITES} sites");
+    if sites > UNSAFE_SITES {
+        problems.push(format!(
+            "{sites} unsafe sites, over the {UNSAFE_SITES} in xtask/src/size.rs"
+        ));
     }
-    Ok(())
+    if problems.is_empty() {
+        return Ok(());
+    }
+    problems.push("size budget exceeded: shrink the change or raise the limit and say why in the pull request".to_owned());
+    Err(problems.join("\n").into())
+}
+
+/// The code lines a kernel source file allows itself in its leading
+/// comments, or why it states none.
+fn written_limit(source: &str) -> std::result::Result<usize, String> {
+    let limits: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+        .filter_map(|line| line.strip_prefix(SIZE))
+        .collect();
+    match limits.as_slice() {
+        [] => Err(format!(
+            "has no `{SIZE} at most <n> code lines` line in its leading comments"
+        )),
+        [limit] => limit
+            .trim()
+            .strip_prefix("at most ")
+            .and_then(|rest| rest.strip_suffix(" code lines"))
+            .and_then(|number| number.parse().ok())
+            .ok_or_else(|| {
+                format!("cannot read `{SIZE}{limit}`: write `{SIZE} at most <n> code lines`")
+            }),
+        _ => Err(format!("has more than one `{SIZE}` line")),
+    }
 }
 
 pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
@@ -127,6 +179,27 @@ pub(crate) fn unsafe_sites(source: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kernel_file_states_one_limit_in_its_leading_comments() {
+        assert_eq!(
+            written_limit("//! Docs.\n//!\n//! Size: at most 12 code lines\nfn a() {}\n"),
+            Ok(12)
+        );
+        assert_eq!(
+            written_limit("// Generated.\n//! Size: at most 3 code lines\n#![no_std]\n"),
+            Ok(3)
+        );
+        for source in [
+            "fn a() {}\n",
+            "fn a() {}\n//! Size: at most 3 code lines\n",
+            "//! Size: at most three code lines\n",
+            "//! Size: 3 code lines\n",
+            "//! Size: at most 3 code lines\n//! Size: at most 4 code lines\n",
+        ] {
+            assert!(written_limit(source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {

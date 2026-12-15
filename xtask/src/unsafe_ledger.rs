@@ -22,7 +22,7 @@ const UNSAFE_CRATES: [&str; 4] = ["boot", "core", "libs/heap", "user"];
 /// Each file with `unsafe` sites outside tests, its count, and a test (in
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
 /// scenario, or a host test (Miri runs both that are named).
-const LEDGER: [(&str, usize, &str); 34] = [
+const LEDGER: [(&str, usize, &str); 35] = [
     ("boot/src/arena.rs", 4, BOOTS),
     ("boot/src/handoff.rs", 1, BOOTS),
     (
@@ -31,6 +31,7 @@ const LEDGER: [(&str, usize, &str); 34] = [
         "scenario isolates_device_dma_with_an_iommu",
     ),
     ("boot/src/main.rs", 2, BOOTS),
+    ("boot/src/pci.rs", 2, BOOTS),
     (
         "boot/src/slots.rs",
         1,
@@ -38,7 +39,7 @@ const LEDGER: [(&str, usize, &str); 34] = [
     ),
     ("boot/src/uefi.rs", 53, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
-    ("boot/src/x86_64.rs", 8, BOOTS),
+    ("boot/src/x86_64.rs", 6, BOOTS),
     (
         "core/src/heap.rs",
         5,
