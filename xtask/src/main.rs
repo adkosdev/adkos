@@ -17,6 +17,7 @@ mod guarantees;
 mod hidden_chars;
 mod idl;
 mod jump_tables;
+mod kani;
 mod markers;
 mod nightly;
 mod outdated;
@@ -355,17 +356,27 @@ fn prove(crate_path: &str) -> Result {
         "-Z",
         "unstable-options",
         "--harness-timeout",
-        "600s",
+        &format!("{}s", kani::TIMEOUT_SECONDS),
         "--jobs",
         "--output-format",
         "terse",
     ]);
-    run(&mut kani).map_err(|error| {
+    let output = kani.output().map_err(|error| {
         format!(
-            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+            "{kani:?}: {error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
         )
-        .into()
-    })
+    })?;
+    let log = String::from_utf8_lossy(&output.stdout);
+    print!("{log}");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(format!("{kani:?} failed with {}", output.status).into());
+    }
+    let (warnings, error) = kani::verdict(&kani::harness_times(&log));
+    for warning in warnings {
+        println!("::warning::{crate_path}: {warning}");
+    }
+    error.map_or(Ok(()), |error| Err(format!("{crate_path}: {error}").into()))
 }
 
 /// A second architecture, so code that only `x86_64` can build stays in the
