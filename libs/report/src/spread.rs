@@ -221,6 +221,33 @@ mod tests {
     }
 
     #[test]
+    fn every_timed_value_converts_to_nanoseconds_and_the_counts_stay() {
+        let cycles = Spread {
+            min: 200,
+            mean: 400,
+            p90: 600,
+            max: 800,
+            near: 3,
+            repetitions: 10,
+            p99: 1000,
+            slow_per_mille: 7,
+        };
+        assert_eq!(
+            cycles.nanoseconds(2000),
+            Spread {
+                min: 100,
+                mean: 200,
+                p90: 300,
+                max: 400,
+                near: 3,
+                repetitions: 10,
+                p99: 500,
+                slow_per_mille: 7,
+            }
+        );
+    }
+
+    #[test]
     fn cycles_convert_to_nanoseconds_and_every_value_fits_a_report() {
         let mut samples = alloc::vec![300; 10];
         let cycles = Spread::of(&mut samples).unwrap();
