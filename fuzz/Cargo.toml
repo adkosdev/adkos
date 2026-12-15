@@ -33,6 +33,13 @@ adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 debug = 1
 
 [[bin]]
+name = "ahci_answers"
+path = "fuzz_targets/ahci_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dns_answer"
 path = "fuzz_targets/dns_answer.rs"
 test = false
@@ -49,6 +56,13 @@ bench = false
 [[bin]]
 name = "net_frames"
 path = "fuzz_targets/net_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvme_answers"
+path = "fuzz_targets/nvme_answers.rs"
 test = false
 doc = false
 bench = false
@@ -150,20 +164,6 @@ bench = false
 [[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "nvme_answers"
-path = "fuzz_targets/nvme_answers.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "ahci_answers"
-path = "fuzz_targets/ahci_answers.rs"
 test = false
 doc = false
 bench = false
