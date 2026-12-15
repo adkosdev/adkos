@@ -20,7 +20,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, short fuzzing and mutants of the changed lines only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -33,7 +33,8 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios and the short fuzz,
+On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
+the mutants of the changed lines (see below),
 and neither when the pull request changes only Markdown files (`*.md`); lint
 and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
 change that breaks one shows on its pull request; there it starts from an
@@ -52,7 +53,7 @@ the libraries, whose host tests cover them; not the boot loader, `core`, the
 user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
-code lives. On a pull request it takes one runner for one to three minutes,
+code lives. On a pull request it takes one runner for under three minutes,
 beside jobs that take longer. Kani proofs and the
 code only fuzz targets build are left out, since no `cargo test` compiles
 them. A change that touches none of those lines has no mutants and passes at

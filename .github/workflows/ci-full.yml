@@ -2,8 +2,8 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios and the short fuzz, which also shows that every fuzz
-# target still builds, and neither when they change only Markdown files, and
+# only the boot scenarios and the short fuzz (which also shows that every fuzz
+# target still builds; neither when they change only Markdown files) and
 # cargo mutants on the lines they change; the merge queue tests every pull
 # request in full on top of main before it merges, mutants included, so main
 # gets no run of its own. The nightly schedule saves the caches that the other
