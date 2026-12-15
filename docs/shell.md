@@ -594,8 +594,8 @@ restart sys
 ## Status
 
 The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/net`, `/user`),
-`/file` before file paths and `do <path> <action>` for actions. It moves to
+slash before the system kinds (`/net`, `/user`) and `do <path> <action>`
+for actions. It moves to
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
@@ -617,8 +617,20 @@ and every filter runs on its records. These kinds take no fields, options,
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
-The first shell runs `ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
-service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
+Files follow the grammar too, answered by the `files` service (see
+[boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
+`new <path>` (`kind=dir` for a directory, `text=<text>` for a file's
+text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
+starts at the root with `/` and at the current directory otherwise, `.` and
+`..` are resolved by the shell, and `..` at the root stays there; `cd`
+alone goes to the root. `ls` takes every filter. A file's text is shown
+with its control characters escaped. Not built yet: `cp`, `> file`,
+patterns (`rm *.log`), `~`, options, the levels of danger and the current
+directory in the prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
+`/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
+still runs, followed by a note with the line to type instead (`ls /notes`).
+
+`run <program> [number]` starts an
 allowed test program from the boot archive (`hello`, `fault`, and in the
 scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mode, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed

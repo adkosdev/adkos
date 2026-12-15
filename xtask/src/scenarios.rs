@@ -771,7 +771,7 @@ pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> R
         )
         .into());
     }
-    session.type_serial("set /file/after-the-cut written\rget /file/after-the-cut\r")?;
+    session.type_serial("set /after-the-cut text=written\rget /after-the-cut\r")?;
     session.expect(&format!("{SHELL_SAYS}written"))?;
     session.reject("panic")?;
     session.reject("exception")
@@ -785,17 +785,15 @@ fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Resul
     session.sees(MOUNTED)?;
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
-        session.type_serial(&format!("set /file/{name} {text}\r"))?;
+        session.type_serial(&format!("set /{name} text={text}\r"))?;
     }
-    session.expect(&format!("{SHELL_SAYS}> set /file/{} ", cut_file(file).0))?;
+    session.expect(&format!("{SHELL_SAYS}> set /{} ", cut_file(file).0))?;
     thread::sleep(after);
     session.monitor("stop")?;
     session.settle();
     session.reject("panic")?;
     session.reject("exception")?;
-    let started = session
-        .saw_all(&format!("{SHELL_SAYS}> set /file/cut-"))
-        .count();
+    let started = session.saw_all(&format!("{SHELL_SAYS}> set /cut-")).count();
     Ok(started.saturating_sub(1))
 }
 
@@ -840,11 +838,11 @@ fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
 
 /// What the volume holds of each file, as `ls` sizes it and `get` prints it.
 fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
-    session.type_serial("ls /file\r")?;
+    session.type_serial("ls /\r")?;
     for index in 0..CUT_FILES {
-        session.type_serial(&format!("get /file/{}\r", cut_file(index).0))?;
+        session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    session.type_serial("get /sys/release\r")?;
+    session.type_serial("get sys release\r")?;
     session.expect("says name=release keys=")?;
     let said: Vec<&str> = session
         .saw_all(SHELL_SAYS)
@@ -871,7 +869,7 @@ fn listed_size(said: &[&str], name: &str) -> Option<usize> {
 /// What `get` printed of the file `name`: the line after the command's echo,
 /// unless that is the next echo, as after an empty file, or an error.
 fn printed<'a>(said: &[&'a str], name: &str) -> Option<&'a str> {
-    let echo = format!("> get /file/{name}");
+    let echo = format!("> get /{name}");
     let asked = said.iter().position(|said| *said == echo)?;
     said.get(asked + 1)
         .copied()
@@ -1087,24 +1085,26 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> ls /net",
         "error: NotFound",
         "> rm /",
-        "error: ReadOnly",
-        "> new /file/notes dir",
+        "error: the root cannot be moved or removed",
+        "> new notes kind=dir",
         "ok",
-        "> set /file/notes/a.txt hola adkos",
+        "> set notes/a.txt text=\"hola adkos\"",
         "ok",
-        "> get /file/notes/a.txt",
+        "> cd notes",
+        "> get a.txt",
         "hola adkos",
-        "> ls /file/notes",
+        "> ls",
         "name=a.txt kind=file size=10",
-        "> rm /file/notes",
+        "> cd ..",
+        "> rm notes",
         "error: NotEmpty",
-        "> rm /file/notes/a.txt",
+        "> rm notes/a.txt",
         "ok",
-        "> new /file/more dir",
+        "> new more kind=dir",
         "ok",
-        "> rm /file/more",
+        "> rm more",
         "ok",
-        "> ls /file | pick name",
+        "> ls | pick name",
         "name=bin",
         "name=users",
         "name=notes",
@@ -1116,10 +1116,10 @@ fn uses_the_console(session: &mut Session) -> Result {
     }
     session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
     session.type_serial(
-        "new /file/notes dir\rset /file/notes/a.txt hola adkos\rget /file/notes/a.txt\r",
+        "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
     session.type_serial(
-        "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rnew /file/more dir\rrm /file/more\rls /file | pick name\r",
+        "ls\rcd ..\rrm notes\rrm notes/a.txt\rnew more kind=dir\rrm more\rls | pick name\r",
     )?;
     for line in &lines[7..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
@@ -1161,6 +1161,7 @@ fn runs_programs(session: &mut Session) -> Result {
     }
     session.type_serial("set /file/shout.txt hola\rrun shout with /file/shout.txt\rget /file/shout.txt\rrun shout\r")?;
     for line in [
+        "process 9 says note: type set /shout.txt text=\"hola\"; the form with /file goes away",
         "process 9 says > run shout with /file/shout.txt",
         "says shout cannot reach other files",
         "says shout mapped a copy of its file",
@@ -1172,9 +1173,9 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
-    let long = "/file/nombre-de-archivo-largo-de-mas-de-27-bytes.txt";
+    let long = "/nombre-de-archivo-largo-de-mas-de-27-bytes.txt";
     session.type_serial(&format!(
-        "mv /file/shout.txt {long}\rget {long}\rmv {long} /file/users/x\rget /file/shout.txt\r"
+        "mv /shout.txt {long}\rget {long}\rmv {long} /users/x\rget /shout.txt\r"
     ))?;
     for line in [
         "process 9 says ok",
@@ -2279,7 +2280,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.type_serial(&format!(
         "do /user/ana unlock\rwrong\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
     ))?;
-    session.type_serial("get /user/ana/notes\rget /file/users/ana/key\rls /file | pick name\r")?;
+    session.type_serial("get /user/ana/notes\rget /users/ana/key\rls / | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> set /user/ana/notes",
@@ -2297,9 +2298,9 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "unlocked ana",
         "> get /user/ana/notes",
         "top secret",
-        "> get /file/users/ana/key",
+        "> get /users/ana/key",
         "error: Denied",
-        "> ls /file | pick name",
+        "> ls / | pick name",
         "name=users",
     ] {
         session.expect(&says(line))?;
@@ -2752,7 +2753,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;
     for index in 0..200 {
-        session.type_serial(&format!("new /file/fill{index} dir\r"))?;
+        session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
     session.expect("adkos: process 9 says error: Full")?;
     session.type_serial("help dev\r")?;
@@ -3133,13 +3134,13 @@ mod tests {
     #[test]
     fn reads_what_the_shell_said_of_each_file() {
         let said = [
-            "> ls /file",
+            "> ls /",
             "name=cut-10 kind=file size=4",
             "name=cut-1 kind=file size=0",
-            "> get /file/cut-1",
-            "> get /file/cut-10",
+            "> get /cut-1",
+            "> get /cut-10",
             "text",
-            "> get /file/cut-2",
+            "> get /cut-2",
             "error: NotFound",
         ];
         assert_eq!(listed_size(&said, "cut-1"), Some(0));

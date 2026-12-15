@@ -2296,11 +2296,14 @@ prints the records that come back, following [shell.md](shell.md).
   `ls proc` asks for `/proc`, `get sys mem free` for `/sys/mem` and prints
   its field `free`, and `help dev` lists the fields of `/dev`'s records. The
   first spelling, `ls /proc` or `get /sys/mem free`, still runs and is
-  followed by a note with the line to type instead. Under `/file`
-  the shell asks the `files` service instead: `ls` lists a directory, `get`
-  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes,
-  `mv <from> <to>` moves or renames and `rm <path>` removes; writing anywhere
-  else answers `ReadOnly`. `run` starts a program
+  followed by a note with the line to type instead. On files the
+  shell asks the `files` service instead, with whole paths it resolves
+  from the current directory: `ls` lists a directory, `get` prints a file,
+  `cd` changes the current directory, `new <path>` creates a file
+  (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
+  writes, `mv <from> <to>` moves or renames and `rm <path>` removes
+  ([shell.md](shell.md#status)). The first spelling, `/file` before the
+  path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
@@ -2311,8 +2314,8 @@ prints the records that come back, following [shell.md](shell.md).
 
 The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through
 the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
-the serial line, then create, write, read, list and remove files under
-`/file`, and check every answer.
+the serial line, then create, write, read, list and remove files, moving
+into a directory with `cd`, and check every answer.
 
 `do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
 text and a newline, prints what comes back until the peer closes (at most

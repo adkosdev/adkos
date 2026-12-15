@@ -18,6 +18,7 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
+use adkos_shell::files::{self, Action, Place};
 use adkos_shell::system::{self, Query};
 use adkos_shell::{
     Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
@@ -268,27 +269,7 @@ fn ask_install(
 fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
     let mut records = String::new();
     match command.verb {
-        Verb::Help | Verb::Ls => {
-            let mut start = 0;
-            loop {
-                let more = file::list(FILES, path, start, |entry| {
-                    let kind = if entry.kind == file::Kind::Directory {
-                        "dir"
-                    } else {
-                        "file"
-                    };
-                    let _ = writeln!(
-                        records,
-                        "name={} kind={kind} size={}",
-                        entry.name.0, entry.size
-                    );
-                    start = start.saturating_add(1);
-                })?;
-                if !more {
-                    break;
-                }
-            }
-        }
+        Verb::Help | Verb::Ls => records = listing(path)?,
         Verb::Get => {
             let bytes = read(path, b"")?;
             records = String::from_utf8(bytes).unwrap_or_default();
@@ -299,6 +280,114 @@ fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
         Verb::Move => file::rename(FILES, path, command.text())?,
     }
     Ok(records)
+}
+
+/// The records of the entries of `path`, `name kind size`, or of the file
+/// itself.
+fn listing(path: &str) -> Result<String, file::Fault> {
+    let mut records = String::new();
+    each_entry(path, |entry| {
+        let kind = if entry.kind == file::Kind::Directory {
+            "dir"
+        } else {
+            "file"
+        };
+        let _ = writeln!(
+            records,
+            "name={} kind={kind} size={}",
+            entry.name.0, entry.size
+        );
+    })?;
+    Ok(records)
+}
+
+/// Calls `each` with every entry of `path`, page after page.
+fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), file::Fault> {
+    let mut start: u32 = 0;
+    loop {
+        let more = file::list(FILES, path, start, |entry| {
+            each(entry);
+            start = start.saturating_add(1);
+        })?;
+        if !more {
+            return Ok(());
+        }
+    }
+}
+
+/// Whether `at` is a directory: the root, or an entry of its parent of
+/// that kind.
+fn is_directory(at: &Place) -> Result<bool, file::Fault> {
+    let Some((parent, name)) = at.as_str().rsplit_once('/') else {
+        return Ok(false);
+    };
+    if at.is_root() {
+        return Ok(true);
+    }
+    let parent = if parent.is_empty() { "/" } else { parent };
+    let mut found = false;
+    each_entry(parent, |entry| {
+        found |= entry.name.0 == name && entry.kind == file::Kind::Directory;
+    })?;
+    Ok(found)
+}
+
+/// Runs a line on a file in the grammar, through its filters for `ls`, from
+/// the current directory `here`, which `cd` changes.
+fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) -> fmt::Result {
+    let path = asked.at.as_str();
+    let done = match asked.action {
+        Action::List => {
+            return match listing(path) {
+                Ok(records) => shown(
+                    adkos_shell::show(&records, asked.filters.iter(), console),
+                    console,
+                ),
+                Err(fault) => file_fault(fault, console),
+            };
+        }
+        Action::Read => {
+            return match read(path, b"").map(String::from_utf8) {
+                Ok(Ok(text)) => adkos_shell::write_text(&text, console),
+                Ok(Err(_)) => writeln!(console, "error: {path} is not text"),
+                Err(fault) => file_fault(fault, console),
+            };
+        }
+        Action::Enter => {
+            return match is_directory(&asked.at) {
+                Ok(true) => {
+                    *here = asked.at;
+                    Ok(())
+                }
+                Ok(false) => writeln!(console, "error: {path} is no directory"),
+                Err(fault) => file_fault(fault, console),
+            };
+        }
+        Action::Create { directory, text } => {
+            file::new(FILES, path, directory).and_then(|()| match text {
+                "" => Ok(()),
+                text => file::set(FILES, path, text.as_bytes()),
+            })
+        }
+        Action::Write { text } => file::set(FILES, path, text.as_bytes()),
+        Action::Move => {
+            let to = asked.to.unwrap_or(asked.at);
+            file::rename(FILES, path, to.as_str())
+        }
+        Action::Remove => file::remove(FILES, path),
+    };
+    match done {
+        Ok(()) => writeln!(console, "ok"),
+        Err(fault) => file_fault(fault, console),
+    }
+}
+
+fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
+    match fault {
+        file::Fault::Failed(failure) => writeln!(console, "error: {failure:?}"),
+        file::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
+        file::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+    }
 }
 
 /// The whole of a file, `suffix` added to its path, up to [`LARGEST`] bytes.
@@ -1175,6 +1264,7 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
 
 fn execute(
     line: &str,
+    here: &mut Place,
     session: &mut Unlocked,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
@@ -1228,8 +1318,20 @@ fn execute(
             Err(error) => writeln!(console, "error: {error}"),
         };
     }
+    if let Some(asked) = files::ask(line, here) {
+        return match asked {
+            Ok(asked) => on_file(&asked, here, console),
+            Err(error) => writeln!(console, "error: {error}"),
+        };
+    }
     if let Some(instead) = system::old_form(line) {
         writeln!(console, "note: type {instead}; the form with / goes away")?;
+    }
+    if let Some(instead) = files::old_form(line) {
+        writeln!(
+            console,
+            "note: type {instead}; the form with /file goes away"
+        )?;
     }
     let command = match Command::parse(line) {
         Ok(command) => command,
@@ -1238,9 +1340,7 @@ fn execute(
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
         Some(path) => match files(&command, path) {
             Ok(records) => records,
-            Err(file::Fault::Failed(failure)) => return writeln!(console, "error: {failure:?}"),
-            Err(file::Fault::Status(code)) => return writeln!(console, "error: status {code:#x}"),
-            Err(file::Fault::Channel(error)) => return writeln!(console, "error: {error:?}"),
+            Err(fault) => return file_fault(fault, console),
         },
         None if command.lists_disks() => match disks() {
             Ok(records) => records,
@@ -1308,6 +1408,7 @@ fn main(mode: u64) -> u64 {
     }
     let mut reply = [0; MAX_MESSAGE];
     let mut session = Unlocked::default();
+    let mut here = Place::root();
     let mut editor = Editor::new();
     let mut line = [0; LINE];
     loop {
@@ -1326,7 +1427,7 @@ fn main(mode: u64) -> u64 {
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
         let executed = text.trim().is_empty()
             || log(format_args!("> {echo}"))
-                .and_then(|()| execute(text, &mut session, &mut reply, &mut console))
+                .and_then(|()| execute(text, &mut here, &mut session, &mut reply, &mut console))
                 .is_ok();
         line.zeroize();
         reply.zeroize();
