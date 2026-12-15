@@ -1,5 +1,8 @@
 //! The PCI functions a boot log lists, the driver each got, and what the
 //! base offers for those it did not drive.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::format;
 use alloc::string::String;

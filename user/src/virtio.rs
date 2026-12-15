@@ -1,5 +1,8 @@
 //! The legacy virtio PCI transport over I/O ports: feature negotiation,
 //! device status and split virtqueues.
+//!
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
 
 use super::{Dma, Error, barrier, port_read, port_write};
 
