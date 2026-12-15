@@ -8,7 +8,8 @@ use adkos_bootinfo::{
 };
 use adkos_gpt::installed::Mode;
 
-use crate::iommu::Takeover;
+use crate::iommu::{Tables, Takeover};
+use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
 };
@@ -50,7 +51,27 @@ pub struct Handoff {
     install_image: bool,
     mode: Mode,
     takeover: Takeover,
+    pci: Config,
     kept: &'static [Kept],
+}
+
+/// The loader's way to PCI configuration space and the IOMMU tables that block DMA at the
+/// handover, both logged.
+fn prepare_dma_block(firmware: &Firmware, framebuffer: bool) -> (Config, Takeover) {
+    let rsdp = firmware.acpi_rsdp();
+    let pci = Config::find(&Tables, rsdp);
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: pci config={}",
+        if pci.found() { "ecam" } else { "none" }
+    );
+    let takeover = Takeover::prepare(firmware, rsdp, &pci, framebuffer);
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: iommu units={} ready to block",
+        takeover.units()
+    );
+    (pci, takeover)
 }
 
 pub fn prepare(
@@ -76,12 +97,7 @@ pub fn prepare(
         ),
     )?[0];
     let display = firmware.display();
-    let takeover = Takeover::prepare(firmware, firmware.acpi_rsdp(), display.is_usable());
-    let _ = writeln!(
-        Console(firmware),
-        "adkos-boot: iommu units={} ready to block",
-        takeover.units()
-    );
+    let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
@@ -156,6 +172,7 @@ pub fn prepare(
         install_image: verified.install_image,
         mode: verified.mode,
         takeover,
+        pci,
         kept,
     })
 }
@@ -273,13 +290,14 @@ impl Handoff {
             install_image,
             mode,
             takeover,
+            pci,
             kept,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,
         };
-        crate::usb::take_from_firmware(&map);
+        crate::usb::take_from_firmware(&map, &pci);
         takeover.block();
         let len = translate(&map, kept, regions);
         let memory_map = Span {

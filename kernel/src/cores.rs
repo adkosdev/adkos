@@ -3,6 +3,8 @@
 //! clear for the other thread.
 //!
 //! Attack: none, counts the processors the kernel started
+//!
+//! Size: at most 17 code lines
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
