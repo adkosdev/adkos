@@ -177,13 +177,14 @@ cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, th
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 cargo xtask scenarios boots_without_acpi   # one boot scenario alone, by its name
 cargo xtask chaos --seed 7                 # eight boots on machines drawn from the seed (CPUs, memory, CPU model, a reset or a power cut at some moment)
+cargo xtask bench net                      # measure the network against the system's echo: round trips, transactions, throughput
 ```
 
 A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
 so a loop of runs keeps every failure it met.
 
-Add `--release` to `build`, `run`, `test` or `chaos` for an optimised build. If OVMF is
+Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
 swtpm and its `swtpm_setup` the TPM scenarios are skipped, before QEMU 10.1 the AMD-Vi DMA
 scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
