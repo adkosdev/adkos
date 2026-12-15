@@ -17,6 +17,7 @@ mod guarantees;
 mod hidden_chars;
 mod idl;
 mod jump_tables;
+mod kani;
 mod markers;
 mod miri;
 mod nightly;
@@ -79,7 +80,7 @@ commands:
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
-             kernel logic and the libraries for aarch64
+             kernel logic and the libraries for aarch64 and riscv64
   size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
@@ -397,24 +398,48 @@ fn prove(crate_path: &str) -> Result {
         "-Z",
         "unstable-options",
         "--harness-timeout",
-        "600s",
+        &format!("{}s", kani::TIMEOUT_SECONDS),
         "--jobs",
         "--output-format",
         "terse",
     ]);
-    run(&mut kani).map_err(|error| {
-        format!(
-            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+    let hint = "if a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup";
+    let mut child = kani
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{kani:?}: {error}\n{hint}"))?;
+    let stdout = child.stdout.take().ok_or("Kani has no output")?;
+    let mut log = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+        let line = line?;
+        println!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("{kani:?} failed with {status}\n{hint}").into());
+    }
+    let times = kani::harness_times(&log);
+    if kani::verified(&log) != Some(times.len()) {
+        return Err(format!(
+            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
+            times.len(),
+            kani::verified(&log)
         )
-        .into()
-    })
+        .into());
+    }
+    for warning in kani::warnings(&times) {
+        println!("::warning::{crate_path}: {warning}");
+    }
+    Ok(())
 }
 
-/// A second architecture, so code that only `x86_64` can build stays in the
-/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
-const PORTABLE_TARGET: &str = "aarch64-unknown-none";
+/// The other architectures, so code that only `x86_64` can build stays in the
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
+const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
-/// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
+/// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
 const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
 
@@ -457,10 +482,12 @@ fn lint() -> Result {
         .args(&featured_host)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
-    run(build::cargo()
-        .args(["clippy", "--target", PORTABLE_TARGET])
-        .args(portable_packages())
-        .args(["--", "-D", "warnings"]))?;
+    for target in PORTABLE_TARGETS {
+        run(build::cargo()
+            .args(["clippy", "--target", target])
+            .args(portable_packages())
+            .args(["--", "-D", "warnings"]))?;
+    }
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()

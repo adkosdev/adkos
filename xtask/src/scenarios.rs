@@ -460,6 +460,9 @@ fn report(results: &[(&str, Result)]) -> Result {
 /// scenarios drive: the serial port shows the kernel's messages, with those
 /// of its own user-mode check, but nothing a service writes, not even the
 /// shell's disk prompt, and what is typed on it reaches no one.
+/// After the kernel's own user-mode check, which runs in test mode on every
+/// boot, its lines about a program's end and its audits carry no number the
+/// program chose.
 fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.expect("adkos: drivers started")?;
@@ -468,7 +471,40 @@ fn keeps_the_serial_port_quiet(esp: &Path) -> Result {
     for shell_files_and_users in [9, 14, 18] {
         session.reject(&format!("adkos: process {shell_files_and_users} says "))?;
     }
+    if session.saw("adkos: check user-mode ok").is_none() {
+        return Err("the kernel's user-mode check did not end".into());
+    }
+    let after_check = session
+        .saw_all("adkos: ")
+        .skip_while(|line| !line.contains("adkos: check user-mode ok"));
+    for line in after_check {
+        reject_chosen_number(line)?;
+        if audit_detail(line) {
+            return Err(format!("an audit carried a number: {line:?}").into());
+        }
+    }
     Ok(())
+}
+
+/// Whether an audit line goes on past its process number with another number.
+fn audit_detail(line: &str) -> bool {
+    line.split_once("adkos: audit process ")
+        .map(|(_, rest)| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|event| event.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Fails if `line`, a kernel line about a process, carries an exit code, a
+/// faulting address, a stack or a count of large pages.
+fn reject_chosen_number(line: &str) -> Result {
+    let Some((_, rest)) = line.split_once("adkos: process ") else {
+        return Ok(());
+    };
+    let event = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let chosen = ["code=", "address=", "stack=", "large-pages="];
+    if !chosen.iter().any(|number| event.contains(number)) {
+        return Ok(());
+    }
+    Err(format!("a number reached the serial port: {line:?}").into())
 }
 
 /// How many scenarios run at once: one per core with KVM. Without it QEMU
@@ -1253,6 +1289,32 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says HOLA",
         "process 9 says error: Denied",
         "process 9 says error: NotFound",
+    ] {
+        session.expect(line)?;
+    }
+    copies_and_saves_files(session)
+}
+
+/// `>` saves an answer to a new file or after the end of one, and `cp`
+/// copies a file, into a directory too, but never over a file that exists.
+fn copies_and_saves_files(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "ls proc | first 1 > procs.txt\rget procs.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "get sys mem free --append > again.txt\rls | where name = again.txt\r",
+        "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
+    ))?;
+    for line in [
+        "process 9 says > ls proc | first 1 > procs.txt",
+        "process 9 says ok",
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says error: the target exists",
+        "process 9 says ok",
+        "process 9 says name=again.txt kind=file",
+        "process 9 says ok",
+        "process 9 says ok",
+        "process 9 says name=procs.txt",
     ] {
         session.expect(line)?;
     }
@@ -3054,13 +3116,29 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
 /// User ASLR: the first program started at boot gets new code and stack
 /// addresses on each boot, and a program the kernel restarts gets a new
 /// stack on each run.
+///
+/// Under KASAN the loader slides the physical window in 1 GiB steps through
+/// about 15 TiB (16 TiB less QEMU's 1 TiB of physical addresses), so two
+/// honest boots share it once in about 15 000 runs. A repeat sends a third
+/// boot, and the test fails only on an address all of them shared: once in
+/// about 2^28 runs.
 fn moves_programs_on_every_boot(esp: &Path) -> Result {
-    let first = layouts(esp)?;
-    let second = layouts(esp)?;
-    if let Some(same) = first.iter().find(|address| second.contains(address)) {
-        return Err(format!("two boots placed process 1 at {same}").into());
+    let mut boots = vec![layouts(esp)?, layouts(esp)?];
+    if shared_by_all(&boots).is_some() {
+        boots.push(layouts(esp)?);
     }
-    Ok(())
+    match shared_by_all(&boots) {
+        Some(same) => Err(format!("{} boots placed process 1 at {same}", boots.len()).into()),
+        None => Ok(()),
+    }
+}
+
+/// An address that every boot in `boots` reported.
+fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
+    let (first, rest) = boots.split_first()?;
+    first
+        .iter()
+        .find(|address| rest.iter().all(|boot| boot.contains(address)))
 }
 
 /// The code and stack of process 1 as the kernel reports them, keeping
@@ -3196,6 +3274,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_quiet_check_finds_numbers_a_program_chose() {
+        for quiet in [
+            "adkos: process 9 exited",
+            "adkos: process 9 killed x87-floating-point",
+            "adkos: process 9 restarted 1 of 3",
+            "adkos: check user-mode ok processes=6 aslr=yes",
+        ] {
+            assert!(reject_chosen_number(quiet).is_ok(), "{quiet}");
+        }
+        for loud in [
+            "adkos: process 9 exited code=1094795585",
+            "adkos: process 9 killed page-fault address=0x41414141 stack=0x7000",
+            "adkos: process 1 large-pages=2",
+        ] {
+            assert!(reject_chosen_number(loud).is_err(), "{loud}");
+        }
+        assert!(!audit_detail("adkos: audit process 17 used a bad handle"));
+        assert!(audit_detail(
+            "adkos: audit process 17 used bad handle 65 to send"
+        ));
+    }
+
+    #[test]
     fn a_cut_file_is_whole_started_or_missing() {
         assert_eq!(kept(Some(5), Some("whole"), "whole"), Some(Kept::Whole));
         assert_eq!(kept(Some(3), Some("who"), "whole"), Some(Kept::Started));
@@ -3306,5 +3407,27 @@ mod tests {
             (qemu) ";
         assert_eq!(physical_window(tlb).unwrap(), "window=0xffffb63440000000");
         assert!(physical_window("0000000000400000: 0000000000000000 ----A--U-\r\n").is_err());
+    }
+
+    #[test]
+    fn only_an_address_every_boot_shared_fails_a_layout() {
+        let boot =
+            |code: &str, window: &str| [code.to_owned(), "stack=0x1".to_owned(), window.to_owned()];
+        let (one, two) = (
+            boot("code=0x1", "window=0xa"),
+            boot("code=0x2", "window=0xa"),
+        );
+        assert_eq!(shared_by_all(&[one.clone(), two.clone()]), Some(&one[1]));
+        let three = [
+            one[0].clone(),
+            "stack=0x3".to_owned(),
+            "window=0xb".to_owned(),
+        ];
+        assert_eq!(shared_by_all(&[one.clone(), two.clone(), three]), None);
+        assert_eq!(
+            shared_by_all(&[one.clone(), two, one.clone()]),
+            Some(&one[1])
+        );
+        assert_eq!(shared_by_all(&[]), None);
     }
 }
