@@ -148,11 +148,37 @@ jobs:
           tools: cargo-llvm-cov
       - run: cargo xtask coverage
 
+  # The packages with Miri tests that a pull request's changes reach, so
+  # that the Miri runners start only when there are some.
+  miri-packages:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      packages: ${{ steps.reach.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge into the base: HEAD^1 is
+          # the base.
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-checks
+          save-cache: "false"
+          tools: ""
+      - id: reach
+        run: echo "packages=$(cargo xtask miri-packages HEAD^1)" | tee -a "$GITHUB_OUTPUT"
+
   # On a pull request, only the packages its changes reach: Miri finds there
   # what would otherwise first fail in the merge queue.
   miri:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, miri-packages]
+    if: >-
+      always() && needs.changes.outputs.code == 'true'
+      && (github.event_name != 'pull_request' || needs.miri-packages.outputs.packages != '')
     name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -350,7 +376,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [changes, checks, scenarios, kasan, coverage, miri, loom, timing, fuzz, mutants, kani]
+    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, loom, timing, fuzz, mutants, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

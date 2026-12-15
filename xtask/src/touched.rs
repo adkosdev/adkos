@@ -1,7 +1,10 @@
 //! The workspace packages a change reaches: those holding a changed file,
 //! and every package that depends on one of them, directly or not. A
 //! change to a file every build reads (the lock file, the toolchain, the
-//! Cargo configuration) reaches every package.
+//! Cargo configuration) reaches every package. A file belongs to the
+//! package whose directory holds it: a package that reads a file outside
+//! its directory (`include_bytes!`, `#[path]`, a build script) would need
+//! that file listed in `EVERY_PACKAGE`.
 
 use std::collections::BTreeSet;
 
@@ -19,6 +22,7 @@ const EVERY_PACKAGE: &[&str] = &[
     ".config/",
     ".github/actions/",
     ".github/workflows/ci-full.yml",
+    "xtask/src/build.rs",
     "xtask/src/miri.rs",
     "xtask/src/touched.rs",
 ];
@@ -46,13 +50,20 @@ pub fn packages<'a>(since: &str, among: &[&'a str]) -> Result<Vec<&'a str>> {
 fn changed_files(since: &str) -> Result<Vec<String>> {
     let output = std::process::Command::new("git")
         .current_dir(build::workspace())
-        .args(["diff", "--name-only", "--no-renames", since, "HEAD", "--"])
+        .args([
+            "diff",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--end-of-options",
+        ])
+        .args([since, "HEAD", "--"])
         .output()?;
     if !output.status.success() {
         return Err(format!("git diff {since} HEAD failed with {}", output.status).into());
     }
     Ok(String::from_utf8(output.stdout)?
-        .lines()
+        .split_terminator('\0')
         .map(str::to_owned)
         .collect())
 }
@@ -205,6 +216,7 @@ mod tests {
             0
         );
         for shared in [
+            "Cargo.toml",
             "Cargo.lock",
             ".cargo/config.toml",
             ".config/nextest.toml",
@@ -212,5 +224,35 @@ mod tests {
         ] {
             assert_eq!(reached_by(&[shared]).len(), 5, "{shared}");
         }
+        assert_eq!(reached_by(&["libs/fs/Cargo.toml"]), ["fs"]);
+    }
+
+    #[test]
+    fn a_package_reads_from_cargo_metadata() -> Result {
+        let entry = serde_json::json!({
+            "name": "adkos-protocols",
+            "manifest_path": "/w/libs/protocols/Cargo.toml",
+            "dependencies": [
+                {"name": "adkos-wire", "path": "/w/libs/wire"},
+                {"name": "serde", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+            ],
+        });
+        let package = package_of(&entry, "/w")?;
+        assert_eq!(package.directory, "libs/protocols");
+        assert_eq!(package.dependencies, ["adkos-wire"]);
+        assert!(package_of(&entry, "/elsewhere").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspace_graph_reaches_through_dependents() -> Result {
+        let packages = workspace_packages()?;
+        let reached = |file: &str| reached(&[file.to_owned()], &packages);
+        let from_bytes = reached("libs/bytes/src/lib.rs");
+        for dependent in ["adkos-bytes", "adkos-abi", "adkos-kernel"] {
+            assert!(from_bytes.contains(dependent), "{dependent}");
+        }
+        assert!(!reached("boot/src/main.rs").contains("adkos-kernel"));
+        Ok(())
     }
 }

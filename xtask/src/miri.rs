@@ -115,7 +115,6 @@ pub fn miri(options: &Options) -> Result {
         return Ok(());
     }
     println!("miri: {}", selected.join(" "));
-    let shard = options.shard;
     let toolchain = nightly_toolchain();
     let packages: Vec<&str> = selected
         .iter()
@@ -125,19 +124,17 @@ pub fn miri(options: &Options) -> Result {
     tests
         .args(["miri", "nextest", "run", "--no-fail-fast"])
         .args(&packages);
-    if let Some(shard) = shard {
+    if let Some(shard) = options.shard {
         let times = read_times(&read(&build::workspace().join(TIMES))?)?;
         let parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
         let part = &parts[shard.index];
-        if part.is_empty() && options.since.is_some() {
-            println!(
-                "miri: shard {} of {} holds no test",
-                shard.index, shard.count
-            );
-            return Ok(());
-        }
         if part.is_empty() {
-            return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
+            let message = format!("shard {} of {} holds no test", shard.index, shard.count);
+            if options.since.is_none() || shard.index == 0 {
+                return Err(message.into());
+            }
+            println!("miri: {message}");
+            return Ok(());
         }
         tests.args(["--filterset", &filterset(part)]);
     }
@@ -150,12 +147,22 @@ pub fn miri(options: &Options) -> Result {
         )
         .into())
     };
-    if shard.is_some_and(|shard| shard.index > 0) {
+    if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
     let mut doc_tests = nightly_cargo(&toolchain);
     doc_tests.args(["miri", "test", "--doc"]).args(&packages);
     tested.and(run(&mut doc_tests))
+}
+
+/// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
+/// the changes since `rev` reach, on one line, empty if none.
+pub fn print_reached(args: &[String]) -> Result {
+    let [since] = args else {
+        return Err(format!("miri-packages takes one revision\n\n{USAGE}").into());
+    };
+    println!("{}", touched::packages(since, &PACKAGES)?.join(" "));
+    Ok(())
 }
 
 /// The tests cargo-nextest would run under Miri, without the ignored ones.

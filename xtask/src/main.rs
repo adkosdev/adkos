@@ -52,6 +52,7 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask semver [--since <rev>]
        cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>] [--since <rev>]
+       cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>...
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
@@ -110,6 +111,8 @@ commands:
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
              changes since rev reach, through their files or their dependencies
+  miri-packages
+             print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
@@ -218,7 +221,7 @@ fn execute(args: &[String]) -> Result {
         };
         let checks_its_own_options = matches!(
             command,
-            Some("semver" | "report" | "age" | "chaos" | "miri-times")
+            Some("semver" | "report" | "age" | "chaos" | "miri-times" | "miri-packages")
         );
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
@@ -253,6 +256,7 @@ fn execute(args: &[String]) -> Result {
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
         Some("miri-times") => miri::write_times(options),
+        Some("miri-packages") => miri::print_reached(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),

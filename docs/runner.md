@@ -40,7 +40,9 @@ fuzz target, so a change that breaks one shows on its pull request; there it
 starts from an empty corpus. Miri runs the packages whose files the pull
 request changes and every package that depends on them (`cargo xtask miri
 --since`), or all of them when it changes a file every build reads, such as
-`Cargo.lock`; the shards that end up with no test finish at once. Undefined
+`Cargo.lock`. A first job lists those packages (`cargo xtask
+miri-packages`), and the Miri runners start only when it finds some; a shard
+left with no test still lists the tests before it stops. Undefined
 behaviour or a test too slow for Miri then shows on the pull request instead
 of failing its queue entry and every entry behind it. The scenarios under
 KASAN, coverage, the full Miri, Loom, timing and Kani
