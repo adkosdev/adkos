@@ -15,7 +15,9 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb};
+use crate::grammar::{
+    self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
+};
 use crate::records;
 
 /// The branches of the first spelling, which its own parser still runs:
@@ -145,6 +147,34 @@ pub struct Request<'a> {
     pub filters: Few<Filter<'a>, MAX_FILTERS>,
     /// The file `>` saves the output of `ls` or `get` to, as typed.
     pub save: Option<Save<'a>>,
+    /// For `rm`, `cp` and `mv`, the `*` pattern of the names in the
+    /// directory `at` the verb acts on, one after the other.
+    pub pattern: Option<&'a str>,
+}
+
+impl Request<'_> {
+    /// Whether the verb acts on the entry `name` of `at`: the one entry
+    /// `at` names, or one its pattern matches.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        self.pattern
+            .is_some_and(|pattern| records::like(name, pattern))
+    }
+
+    /// The same request on the one entry `name` of the directory `at`, or
+    /// `None` when `name` is not one plain name or the path grows longer
+    /// than [`MAX_PATH`].
+    #[must_use]
+    pub fn on(&self, name: &str) -> Option<Self> {
+        if matches!(name, "" | "." | "..") || name.contains('/') {
+            return None;
+        }
+        Some(Self {
+            at: self.at.join(name).ok()?,
+            pattern: None,
+            ..*self
+        })
+    }
 }
 
 /// What is done at a request's place.
@@ -180,8 +210,13 @@ pub enum Refused<'a> {
     TooLong(&'a str),
     /// `rm` or `mv` of the root.
     Root,
-    /// A `*` pattern, which comes with the list it matches.
+    /// A `*` outside the last name of a path.
     Pattern(&'a str),
+    /// A `*` where one file is named: after `get`, `cd`, `new` and `set`,
+    /// in the target of `cp` and `mv`, and after `>`.
+    OneFile(&'a str),
+    /// A pattern after `ls` with every filter already taken.
+    TooManyFilters,
     /// `~`, which needs the session's own home.
     Home,
     /// A part of the grammar this verb does not take yet.
@@ -208,8 +243,16 @@ impl Display for Refused<'_> {
             Self::Root => f.write_str("the root cannot be moved or removed"),
             Self::Pattern(path) => {
                 records::write_escaped(path, f)?;
-                f.write_str(": patterns are not built yet; name each file")
+                f.write_str(": a * goes only in the last name of a path")
             }
+            Self::OneFile(path) => {
+                records::write_escaped(path, f)?;
+                f.write_str(": this names one file, so a * is not a pattern here")
+            }
+            Self::TooManyFilters => write!(
+                f,
+                "a pattern takes one of the {MAX_FILTERS} filters; write it as | where name like"
+            ),
             Self::Home => f.write_str("~ is not built yet; write the path from /"),
             Self::NotHere(part) => write!(f, "{part} does not go with this command yet"),
             Self::BadField(field) => {
@@ -291,11 +334,11 @@ fn checked<'a>(
     here: &Place,
 ) -> Result<Request<'a>, Refused<'a>> {
     refuse_other_parts(line, verb)?;
-    let at = match path {
-        Some((path, true)) => return Err(Refused::Pattern(path)),
-        Some((path, false)) => resolve(here, path)?,
-        None if verb == Verb::Cd => Place::root(),
-        None => *here,
+    let (at, pattern) = match path {
+        Some((path, true)) => patterned(here, verb, path)?,
+        Some((path, false)) => (resolve(here, path)?, None),
+        None if verb == Verb::Cd => (Place::root(), None),
+        None => (*here, None),
     };
     if !matches!(verb, Verb::Mv | Verb::Cp)
         && let Some(word) = line.word
@@ -314,7 +357,7 @@ fn checked<'a>(
         Verb::Cp => Action::Copy,
         _ => Action::Remove,
     };
-    if matches!(action, Action::Move | Action::Remove) && at.is_root() {
+    if matches!(action, Action::Move | Action::Remove) && at.is_root() && pattern.is_none() {
         return Err(Refused::Root);
     }
     let to = match action {
@@ -327,19 +370,65 @@ fn checked<'a>(
     if let Some(save) = line.save {
         without_pattern(save.path)?;
     }
-    Ok(Request {
+    let mut request = Request {
         action,
         at,
         to,
         filters: line.filters,
         save: line.save,
-    })
+        pattern,
+    };
+    if action == Action::List
+        && let Some(pattern) = request.pattern.take()
+    {
+        request.filters = with_name_like(pattern, &line.filters)?;
+    }
+    Ok(request)
+}
+
+/// The directory and the name pattern of `path`, which holds a `*` in its
+/// last name, for the verbs that act on many files.
+fn patterned<'a>(
+    here: &Place,
+    verb: Verb,
+    path: &'a str,
+) -> Result<(Place, Option<&'a str>), Refused<'a>> {
+    if !matches!(verb, Verb::Ls | Verb::Rm | Verb::Cp | Verb::Mv) {
+        return Err(Refused::OneFile(path));
+    }
+    let (directory, pattern) = match path.rsplit_once('/') {
+        Some(("", pattern)) => ("/", pattern),
+        Some((directory, pattern)) => (directory, pattern),
+        None => (".", path),
+    };
+    if pattern.is_empty() || directory.contains('*') {
+        return Err(Refused::Pattern(path));
+    }
+    Ok((resolve(here, directory)?, Some(pattern)))
+}
+
+/// `filters` after `where name like <pattern>`, which is what a pattern
+/// after `ls` means.
+fn with_name_like<'a>(
+    pattern: &'a str,
+    filters: &Few<Filter<'a>, MAX_FILTERS>,
+) -> Result<Few<Filter<'a>, MAX_FILTERS>, Refused<'a>> {
+    let mut all = Few::default();
+    let name_like = Filter::Where {
+        field: "name",
+        compare: Compare::Like,
+        value: pattern,
+    };
+    for filter in core::iter::once(name_like).chain(filters.iter()) {
+        all.push(filter).map_err(|_| Refused::TooManyFilters)?;
+    }
+    Ok(all)
 }
 
 /// `path` unless it holds a `*`: a target or a saved file names one file.
 fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
     if path.contains('*') {
-        return Err(Refused::Pattern(path));
+        return Err(Refused::OneFile(path));
     }
     Ok(path)
 }

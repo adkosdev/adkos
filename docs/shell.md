@@ -633,8 +633,15 @@ with its control characters escaped. `cp <from> <to>` copies a file, and
 command shows to a new file, or after the end of one with `--append`.
 Until the levels of danger are built, `cp`, `mv` and `>` never replace a
 file that exists: they say so, and the person removes it first. A `*` in
-the target of `cp` or `mv` or in the file after `>` is refused. Not built yet:
-patterns (`rm *.log`), `~`, `cp` of a directory, options other than
+the last name of a path is a pattern: `ls logs/*.log` lists the entries it
+matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
+each path it matches and their count, then act on each one; `rm` acts only
+once the person types `yes`, and `cp` and `mv` need a directory as their
+target, and say so when it matches nothing. A `*` before the last
+name is refused, and so is one where a single file is named: after `get`,
+`cd`, `new` and `set`, in the target of `cp` and `mv` and after `>`. A
+pattern acts on at most 4096 entries, the most a listing reads. Not built
+yet: `~`, `cp` of a directory, options other than
 `--append`, the levels of danger and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`

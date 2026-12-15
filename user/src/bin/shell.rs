@@ -507,6 +507,9 @@ fn answer_of(asked: &files::Request<'_>, mut out: &mut dyn Write) -> Result<(), 
 /// Runs a line on a file in the grammar from the current directory
 /// `here`, which `cd` changes.
 fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) -> fmt::Result {
+    if asked.pattern.is_some() {
+        return on_pattern(asked, console);
+    }
     let path = asked.at.as_str();
     let done = match asked.action {
         Action::List | Action::Read => {
@@ -536,6 +539,90 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
     match done {
         Ok(()) => writeln!(console, "ok"),
         Err(failure) => failed(failure, console),
+    }
+}
+
+/// `rm`, `cp` or `mv` on every entry a pattern matches. It shows how many
+/// match and which, and `rm` asks before it removes them.
+fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
+    let (names, skipped) = match matching(asked) {
+        Ok(found) => found,
+        Err(fault) => return file_fault(fault, console),
+    };
+    if skipped > 0 {
+        writeln!(
+            console,
+            "{skipped} skipped: not one name, or a path too long"
+        )?;
+    }
+    if names.is_empty() {
+        return writeln!(console, "error: nothing in {} matches", asked.at);
+    }
+    for name in &names {
+        let path = asked.on(name).map(|one| one.at).unwrap_or_default();
+        adkos_shell::write_line(path.as_str(), console)?;
+    }
+    writeln!(console, "{} match", names.len())?;
+    if !may_go_on(asked, console)? {
+        return Ok(());
+    }
+    let done = names
+        .iter()
+        .filter(|name| match each_of(asked, name) {
+            Ok(()) => true,
+            Err(failure) => {
+                let path = asked.on(name).map(|one| one.at).unwrap_or_default();
+                let _ = adkos_shell::write_line(path.as_str(), console);
+                let _ = failed(failure, console);
+                false
+            }
+        })
+        .count();
+    writeln!(console, "done for {done} of {}", names.len())
+}
+
+/// Whether a pattern's verb may go on: `rm` once the person types yes,
+/// `cp` and `mv` when their target is a directory. Says why when not.
+fn may_go_on(asked: &files::Request<'_>, console: &mut Console) -> Result<bool, fmt::Error> {
+    if asked.action == Action::Remove {
+        writeln!(console, "remove them? type yes")?;
+        let mut line = [0; LINE];
+        let yes = ask_line(&mut line, true)? == "yes";
+        if !yes {
+            writeln!(console, "nothing removed")?;
+        }
+        return Ok(yes);
+    }
+    match is_directory(&asked.to) {
+        Ok(true) => Ok(true),
+        Ok(false) => writeln!(console, "error: {} is no directory", asked.to).map(|()| false),
+        Err(fault) => file_fault(fault, console).map(|()| false),
+    }
+}
+
+/// The names of the entries of `asked.at` its pattern matches, in the
+/// order the files service lists them, and how many matched but cannot be
+/// acted on: not one plain name, or a path longer than the service takes.
+fn matching(asked: &files::Request<'_>) -> Result<(Vec<String>, usize), file::Fault> {
+    let (mut names, mut skipped) = (Vec::new(), 0_usize);
+    each_entry(asked.at.as_str(), |entry| {
+        let name = entry.name.0;
+        match (asked.matches(name), asked.on(name)) {
+            (false, _) => {}
+            (true, Some(_)) => names.push(String::from(name)),
+            (true, None) => skipped = skipped.saturating_add(1),
+        }
+    })?;
+    Ok((names, skipped))
+}
+
+/// The pattern's verb on the one entry `name`, which [`matching`] found.
+fn each_of(asked: &files::Request<'_>, name: &str) -> Result<(), Failed> {
+    let one = asked.on(name).ok_or(Failed::TooLong)?;
+    match one.action {
+        Action::Move => moved(&one),
+        Action::Copy => copied(&one),
+        _ => Ok(file::remove(FILES, one.at.as_str())?),
     }
 }
 

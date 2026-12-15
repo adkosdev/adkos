@@ -621,6 +621,18 @@ pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
+/// Writes `text` as one line, every control character escaped, newlines
+/// too, so a name from a listing can neither break the line nor drive the
+/// terminal.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_line(text: &str, out: &mut impl Write) -> fmt::Result {
+    records::write_escaped(text, out)?;
+    writeln!(out)
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"
