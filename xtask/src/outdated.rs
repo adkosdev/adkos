@@ -21,7 +21,7 @@ use crate::Result;
 const GRACE_DAYS: u64 = 30;
 /// crates.io asks automated clients for at most one request a second and a
 /// user agent that says who they are.
-const PAUSE: Duration = Duration::from_secs(1);
+pub(crate) const PAUSE: Duration = Duration::from_secs(1);
 const USER_AGENT: &str = "adkos-xtask (https://github.com/adkosdev/adkos)";
 /// A host tool, not a package of the system.
 const TOOLS: [&str; 1] = ["xtask"];
@@ -36,7 +36,7 @@ struct Release {
 /// A stable version, `major.minor.patch`.
 type Version = (u64, u64, u64);
 
-const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+pub(crate) const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 /// The crates kept below a version on purpose, one per line:
 /// `name below 1.2.3 until 2027-03-01: reason`.
 const HOLDS: &str = "supply-chain/held-back.txt";
@@ -233,7 +233,12 @@ fn list(value: &Value) -> &[Value] {
 
 /// The stable, unyanked releases of `name` on crates.io.
 fn releases(name: &str) -> Result<Vec<Release>> {
-    let url = format!("https://crates.io/api/v1/crates/{name}");
+    Ok(stable_releases(&crates_io(name)?))
+}
+
+/// The crates.io API's answer for `path`, such as `serde` or `serde/1.0.0`.
+pub(crate) fn crates_io(path: &str) -> Result<Value> {
+    let url = format!("https://crates.io/api/v1/crates/{path}");
     let output = Command::new("curl")
         .args([
             "--silent",
@@ -254,8 +259,7 @@ fn releases(name: &str) -> Result<Vec<Release>> {
         )
         .into());
     }
-    let answer: Value = serde_json::from_slice(&output.stdout)?;
-    Ok(stable_releases(&answer))
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 /// The stable, unyanked releases in a crates.io answer for one crate.
@@ -296,7 +300,7 @@ fn shown((major, minor, patch): Version) -> String {
 
 /// The day of an RFC 3339 time such as `2026-11-30T12:00:00Z`, or of a
 /// date such as `2026-11-30`, counted from 1970-01-01.
-fn day(time: &str) -> Option<u64> {
+pub(crate) fn day(time: &str) -> Option<u64> {
     let date = time.get(..10)?.as_bytes();
     let digits = |range: std::ops::Range<usize>| {
         date[range].iter().try_fold(0, |number, &byte| {
