@@ -1232,7 +1232,7 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
         "process 9 says ok",
         "process 9 says id=",
         "process 9 says ok",
-        "process 9 says error: the file exists",
+        "process 9 says error: the target exists",
         "process 9 says ok",
         "process 9 says name=again.txt kind=file",
         "process 9 says ok",
