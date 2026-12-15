@@ -341,6 +341,10 @@ const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
 /// wait is a second of the machine's clock, and this is twenty of the host's.
 const LOCKOUT_TRIES: u32 = 40;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
+/// The most a busy host adds to the upper limit of the sleep. The longest
+/// sleep seen on a host with fewer free cores than the machine had CPUs was
+/// 4.3 s.
+const SLEEP_HOST_WAIT: Duration = Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
@@ -1019,14 +1023,45 @@ fn started_once(session: &Session) -> Result {
 /// from the line that announces it to the line that ends it.
 fn sleeps_on_time(session: &mut Session) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
-    let asleep = Instant::now();
+    let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
     session.expect("adkos: woke after 100 ticks")?;
     let slept = asleep.elapsed();
-    if SLEEP_RANGE.contains(&slept) {
+    let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
-        Err(format!("a 1 s sleep took {slept:?}").into())
+        Err(format!(
+            "a 1 s sleep took {slept:?}, outside {:?} ({waited:?} of it with a host task waiting for a CPU)",
+            sleep_limits(waited)
+        )
+        .into())
     }
+}
+
+/// How long the sleep may take when some task of the host `waited` that long
+/// for a CPU meanwhile. A busy host may not let the machine run, so its wait
+/// is added to the upper limit, up to `SLEEP_HOST_WAIT`: an idle host waits
+/// a few milliseconds and keeps the limit of 3 s, and on any host a sleep of
+/// 6 s fails.
+fn sleep_limits(waited: Duration) -> Range<Duration> {
+    SLEEP_RANGE.start..SLEEP_RANGE.end + waited.min(SLEEP_HOST_WAIT)
+}
+
+/// How long, since the host started, some task of it has waited for a CPU;
+/// zero on a host that does not count it.
+fn host_cpu_wait() -> Duration {
+    let pressure = fs::read_to_string("/proc/pressure/cpu").unwrap_or_default();
+    cpu_wait(&pressure).unwrap_or_default()
+}
+
+/// The total of the `some` line of Linux's `/proc/pressure/cpu`, which is in
+/// microseconds.
+fn cpu_wait(pressure: &str) -> Option<Duration> {
+    let some = pressure.lines().find(|line| line.starts_with("some "))?;
+    let total = some
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("total="))?;
+    total.parse().ok().map(Duration::from_micros)
 }
 
 /// With the `stress` boot option, six processes make system calls in a loop
@@ -3200,6 +3235,26 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn a_busy_host_raises_the_limit_of_the_sleep_only_so_far() {
+        let seconds = Duration::from_secs;
+        let on_time = |slept, waited| sleep_limits(seconds(waited)).contains(&seconds(slept));
+        assert!(on_time(2, 0));
+        assert!(!on_time(4, 0));
+        assert!(on_time(4, 2));
+        assert!(!on_time(10, 10));
+        assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn reads_how_long_the_host_waited_for_a_cpu() {
+        let pressure = "some avg10=22.86 avg60=74.42 avg300=53.38 total=1500000\n\
+                        full avg10=0.00 avg60=0.00 avg300=0.00 total=7\n";
+        assert_eq!(cpu_wait(pressure), Some(Duration::from_millis(1500)));
+        assert_eq!(cpu_wait(""), None);
+        assert_eq!(cpu_wait("some avg10=0.00 total=soon\n"), None);
     }
 
     #[test]
