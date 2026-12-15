@@ -1,6 +1,7 @@
 //! Attack: `fuzz net_frames`,
 //! `libs/net/src/proofs.rs::hostile_ipv4_headers_stay_inside_the_frame`
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 

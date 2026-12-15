@@ -6,10 +6,11 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 27] = [
+pub const HOST_PACKAGES: [&str; 28] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
+    "adkos-bytes",
     "adkos-console",
     "adkos-crypto",
     "adkos-elf",
@@ -42,12 +43,13 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 20] = [
+const USER_PROGRAMS: [&str; 21] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo", "xhci", "users", "shout", "fetch", "stress", "selftest", "install",
+    "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
+    "install",
 ];
 /// Programs only the boot scenarios run, left out of an image that ships.
-const SCENARIO_PROGRAMS: [&str; 2] = ["shout", "fetch"];
+const SCENARIO_PROGRAMS: [&str; 3] = ["shout", "fetch", "crowd"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\"";
 
@@ -122,7 +124,7 @@ impl Profile {
 /// Outline checks, so the runtime can skip addresses without shadow; stack
 /// redzones are poisoned through calls for the same reason. The mapping
 /// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
-const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg kasan \
+const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel -C jump-tables=no --cfg kasan \
     --cfg chacha20_backend=\"soft\" --cfg no_io_statics \
     -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
     -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
@@ -324,7 +326,9 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
     }
     for artifact in [LOADER, KERNEL] {
         if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
-            install(&kasan_kernel(features)?, &esp.join(artifact.destination))?;
+            let kernel = kasan_kernel(features)?;
+            crate::jump_tables::check(&kernel)?;
+            install(&kernel, &esp.join(artifact.destination))?;
             continue;
         }
         let mut command = cargo();
@@ -353,6 +357,9 @@ pub fn system(profile: Profile, scenarios: bool) -> Result<PathBuf> {
         let output = target.join(artifact.target).join(profile.cargo_directory());
         portable_only(&output)?;
         let built = output.join(artifact.file);
+        if artifact.package == KERNEL.package {
+            crate::jump_tables::check(&built)?;
+        }
         install(&built, &esp.join(artifact.destination))?;
     }
     fs::write(esp.join(INITRD_PATH), initrd(profile, scenarios)?)?;
