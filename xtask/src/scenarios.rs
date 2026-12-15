@@ -334,6 +334,12 @@ const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
+/// How long the right password is left alone between two tries after too
+/// many wrong ones.
+const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
+/// How many tries the right password gets after too many wrong ones: the
+/// wait is a second of the machine's clock, and this is twenty of the host's.
+const LOCKOUT_TRIES: u32 = 40;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
@@ -2211,7 +2217,7 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
 }
 
 /// Three wrong passwords for ana are refused, the fourth must wait, and the
-/// wait is over a second and a half later.
+/// wait ends, which leaves ana unlocked.
 fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
     for line in [
@@ -2222,8 +2228,26 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
-    thread::sleep(Duration::from_millis(1500));
-    Ok(())
+    unlocks_once_the_wait_ends(session)
+}
+
+/// Asks with ana's right password until it is taken. The machine says when
+/// the wait is over; a pause of a fixed length on the host's clock does not,
+/// on a host too busy to let the machine run.
+fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
+    for _ in 0..LOCKOUT_TRIES {
+        thread::sleep(LOCKOUT_PAUSE);
+        session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+        session.expect("adkos: process 9 says password for ana:")?;
+        let answer = session.expect("adkos: process 9 says ")?;
+        if answer.ends_with("says unlocked ana") {
+            return Ok(());
+        }
+        if !answer.ends_with("says error: too many attempts, wait") {
+            return Err(format!("the right password after the wait got: {answer}").into());
+        }
+    }
+    Err("the wait after three wrong passwords did not end".into())
 }
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
@@ -2788,10 +2812,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     session.expect("adkos: process 9 says error: Full")?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
-    waits_after_three_wrong_passwords(&mut session)?;
-    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
-    session.expect("adkos: process 9 says unlocked ana")?;
-    Ok(())
+    waits_after_three_wrong_passwords(&mut session)
 }
 
 type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
