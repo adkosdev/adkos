@@ -1,3 +1,6 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
@@ -6,7 +9,7 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    clock, deadline,
+    blocked_dma, clock, deadline,
     driver::{self, Failure, Step},
     pause, write,
 };
@@ -30,6 +33,11 @@ const CAPABILITIES_2: usize = 0x24;
 const HANDOFF: usize = 0x28;
 const AHCI_ENABLE: u32 = 1 << 31;
 const WIDE_ADDRESSES: u32 = 1 << 31;
+/// `CAP.FBSS`: the controller supports FIS-based switching.
+const FIS_SWITCHING: u32 = 1 << 16;
+/// `PxFBS`, and its enable bit.
+const SWITCHING: usize = 0x40;
+const SWITCHING_ON: u32 = 1;
 const HANDOFF_SUPPORTED: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1;
 const SYSTEM_OWNED: u32 = 1 << 1;
@@ -54,6 +62,10 @@ const FAILED: u32 = 1;
 const TASK_FILE_ERROR: u32 = 1 << 30;
 const LINK_UP: u32 = 3;
 const ATA_DISK: u32 = 0x0000_0101;
+/// The signature of a port whose device has sent no register FIS since a
+/// reset: some controllers, QEMU's among them, take it only once FIS
+/// receive is on, which firmware that never touched the disk left off.
+const NO_SIGNATURE: u32 = u32::MAX;
 const LIST_AT: usize = 0;
 const RECEIVED_AT: usize = 1024;
 const TABLE_AT: usize = 2048;
@@ -69,6 +81,7 @@ const FIS_WORDS: u32 = 5;
 const WRITES: u32 = 1 << 6;
 const ONE_REGION: u32 = 1 << 16;
 const IDENTIFY: u8 = 0xec;
+const CHECK_POWER_MODE: u8 = 0xe5;
 /// Where the serial number (words 10 to 19) and the model number (words 27
 /// to 46) start in the `IDENTIFY` data.
 const SERIAL_AT: usize = DATA + 2 * 10;
@@ -96,41 +109,34 @@ struct Port {
 
 impl Port {
     fn open(interrupts: bool) -> Result<Option<Self>, Failure> {
-        let mut registers = Registers::map(REGISTERS).step("registers")?;
-        if registers.read(CAPABILITIES_2) & HANDOFF_SUPPORTED != 0 {
-            let owned = registers.read(HANDOFF);
-            registers.write(HANDOFF, owned | SYSTEM_OWNED);
-            wait(None, SETTLE, || {
-                registers.read(HANDOFF) & FIRMWARE_OWNED == 0
-            })
-            .step("firmware handoff")?;
-        }
-        let control = registers.read(CONTROL) | AHCI_ENABLE;
-        registers.write(CONTROL, control);
-        let implemented = registers.read(IMPLEMENTED);
-        let Some(index) = (0..32)
-            .filter(|port| implemented & 1 << port != 0)
-            .find(|&port| {
-                registers.read(port_register(port, STATUS)) & 0xf == LINK_UP
-                    && registers.read(port_register(port, SIGNATURE)) == ATA_DISK
-            })
-        else {
+        let (registers, control) = take_controller()?;
+        let linked = linked_ports(&registers);
+        if linked == 0 {
             return Ok(None);
-        };
-        let memory = Dma::allocate(MEMORY, PAGES).step("memory")?;
-        if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
-            return Err(Error::NoMemory).step("memory");
         }
+        let memory = allocate(&registers, PAGES).step("memory")?;
         let mut port = Self {
             registers,
             memory,
-            index,
+            index: 0,
             sectors: 0,
             identity: Identity::new(Bus::Sata, &[], &[]),
             line: None,
             stuck: false,
         };
-        port.start().step("port start")?;
+        let mut started = Err(Error::NotFound);
+        for index in (0..32).filter(|port| linked & 1 << port != 0) {
+            port.index = index;
+            started = port.start();
+            if !matches!(started, Err(Error::NotFound)) {
+                break;
+            }
+            port.stop();
+        }
+        match started {
+            Err(Error::NotFound) => return Ok(None),
+            started => started.step("port start")?,
+        }
         if interrupts {
             port.write(PORT_ENABLE, COMPLETIONS);
             port.registers.write(CONTROL, control | INTERRUPTS_ON);
@@ -149,16 +155,9 @@ impl Port {
     }
 
     fn start(&mut self) -> Result<(), Error> {
-        let command = self.read(COMMAND);
-        self.write(COMMAND, command & !START);
-        wait(None, SETTLE, || self.read(COMMAND) & RUNNING == 0)?;
-        self.write(COMMAND, command & !(START | RECEIVE));
-        wait(None, SETTLE, || self.read(COMMAND) & RECEIVING == 0)?;
-        for (offset, at) in [(LIST, LIST_AT), (RECEIVED, RECEIVED_AT)] {
-            let [low, high] = halves(self.address(at)?);
-            self.write(offset, low);
-            self.write(offset.saturating_add(4), high);
-        }
+        halt(&mut self.registers, self.index)?;
+        let (list, received) = (self.address(LIST_AT)?, self.address(RECEIVED_AT)?);
+        point(&mut self.registers, self.index, list, received);
         self.write(ERRORS, u32::MAX);
         self.write(PORT_INTERRUPTS, u32::MAX);
         let command = self.read(COMMAND);
@@ -166,6 +165,10 @@ impl Port {
         wait(None, SETTLE, || {
             self.read(TASK_FILE) & (BUSY | REQUEST) == 0
         })?;
+        let signed = wait(None, SETTLE, || self.read(SIGNATURE) != NO_SIGNATURE);
+        if signed.is_err() || self.read(SIGNATURE) != ATA_DISK {
+            return Err(Error::NotFound);
+        }
         self.write(COMMAND, command | RECEIVE | START);
         self.issue(IDENTIFY, 0, 1, false)?;
         #[expect(
@@ -216,24 +219,12 @@ impl Port {
         if self.stuck {
             return Err(Error::WouldBlock);
         }
-        let regions = if count == 0 { 0 } else { ONE_REGION };
-        let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
-        let mut header = [0; 32];
-        header[..4].copy_from_slice(&flags.to_le_bytes());
-        header[8..16].copy_from_slice(&self.address(TABLE_AT)?.to_le_bytes());
-        let lba = sector.to_le_bytes();
-        let mut fis = [0; 20];
-        fis[..4].copy_from_slice(&[HOST_TO_DEVICE, COMMAND_FIS, opcode, 0]);
-        fis[4..8].copy_from_slice(&[lba[0], lba[1], lba[2], LBA_MODE]);
-        fis[8..11].copy_from_slice(&lba[3..6]);
-        fis[12..14].copy_from_slice(&count.to_le_bytes());
         let mut region = [0; 16];
         region[..8].copy_from_slice(&self.address(DATA)?.to_le_bytes());
         if let Some(last) = (SECTOR_BYTES * u32::from(count)).checked_sub(1) {
             region[12..].copy_from_slice(&last.to_le_bytes());
         }
-        let ready = self.memory.write(LIST_AT, &header)
-            && self.memory.write(TABLE_AT, &fis)
+        let ready = put_command(&mut self.memory, opcode, sector, count, writes).is_ok()
             && (count == 0 || self.memory.write(REGION_AT, &region));
         if !ready {
             return Err(Error::BadAddress);
@@ -309,6 +300,190 @@ fn ata_string<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
     bytes
 }
 
+/// Takes the controller from the firmware and turns AHCI on; returns its
+/// registers and the global control it set.
+fn take_controller() -> Result<(Registers, u32), Failure> {
+    let mut registers = Registers::map(REGISTERS).step("registers")?;
+    if registers.read(CAPABILITIES_2) & HANDOFF_SUPPORTED != 0 {
+        let owned = registers.read(HANDOFF);
+        registers.write(HANDOFF, owned | SYSTEM_OWNED);
+        wait(None, SETTLE, || {
+            registers.read(HANDOFF) & FIRMWARE_OWNED == 0
+        })
+        .step("firmware handoff")?;
+    }
+    let control = registers.read(CONTROL) | AHCI_ENABLE;
+    registers.write(CONTROL, control);
+    Ok((registers, control))
+}
+
+/// The implemented ports on a live link, one bit each. Which holds an ATA
+/// disk shows only once a port's FIS receive is on ([`NO_SIGNATURE`]).
+fn linked_ports(registers: &Registers) -> u32 {
+    let implemented = registers.read(IMPLEMENTED);
+    (0..32)
+        .filter(|port| implemented & 1 << port != 0)
+        .filter(|&port| registers.read(port_register(port, STATUS)) & 0xf == LINK_UP)
+        .fold(0, |linked, port| linked | 1 << port)
+}
+
+/// Stops port `index`'s command list and then its FIS receive engine.
+fn halt(registers: &mut Registers, index: u32) -> Result<(), Error> {
+    let at = port_register(index, COMMAND);
+    let command = registers.read(at);
+    registers.write(at, command & !START);
+    wait(None, SETTLE, || registers.read(at) & RUNNING == 0)?;
+    registers.write(at, command & !(START | RECEIVE));
+    wait(None, SETTLE, || registers.read(at) & RECEIVING == 0)
+}
+
+/// Test mode's port: its command list on a page of its own, holding one
+/// `CHECK POWER MODE`, which moves no data, and its received FIS area at
+/// [`driver::STRAY`]. The stray DMA is the FIS the controller writes there,
+/// when its receive engine starts or when the disk answers, so even an
+/// IOMMU that let it through would get at most 256 bytes written in the
+/// first MiB (FIS-based switching, which would make it 4 KiB, is turned
+/// off), and the disk only ever gets that command.
+struct Stray {
+    registers: Registers,
+    memory: Dma,
+    index: u32,
+}
+
+impl Stray {
+    /// The first port on a live link, `None` when there is none; touches
+    /// the controller only when an IOMMU serves it.
+    fn open() -> Result<Option<Self>, Failure> {
+        if blocked_dma(MEMORY).is_err() {
+            return Ok(None);
+        }
+        let (registers, _) = take_controller()?;
+        let linked = linked_ports(&registers);
+        if linked == 0 {
+            return Ok(None);
+        }
+        let index = linked.trailing_zeros();
+        let memory = allocate(&registers, 1).step("memory")?;
+        Ok(Some(Self {
+            registers,
+            memory,
+            index,
+        }))
+    }
+
+    fn read(&self, offset: usize) -> u32 {
+        self.registers.read(port_register(self.index, offset))
+    }
+
+    fn write(&mut self, offset: usize, value: u32) {
+        self.registers
+            .write(port_register(self.index, offset), value);
+    }
+}
+
+impl driver::StrayDma for Stray {
+    fn reset(&mut self) -> Result<(), Error> {
+        halt(&mut self.registers, self.index)?;
+        if self.registers.read(CAPABILITIES) & FIS_SWITCHING != 0 {
+            let switching = self.read(SWITCHING);
+            self.write(SWITCHING, switching & !SWITCHING_ON);
+        }
+        put_command(&mut self.memory, CHECK_POWER_MODE, 0, 0, false)?;
+        let list = self.memory.bus(LIST_AT)?;
+        point(&mut self.registers, self.index, list, driver::STRAY);
+        self.write(ERRORS, u32::MAX);
+        self.write(PORT_INTERRUPTS, u32::MAX);
+        Ok(())
+    }
+
+    /// Starts the receive engine, which may write at once, then, once the
+    /// disk is idle, the port and the command, as the normal start does.
+    fn stray(&mut self) {
+        barrier();
+        let command = self.read(COMMAND);
+        self.write(COMMAND, command | RECEIVE);
+        let idle = wait(None, SETTLE, || {
+            self.read(TASK_FILE) & (BUSY | REQUEST) == 0
+        });
+        if idle.is_ok() {
+            self.write(COMMAND, command | RECEIVE | START);
+            self.write(ISSUED, 1);
+        }
+    }
+
+    fn stop(&mut self) {
+        let _ = halt(&mut self.registers, self.index);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
+/// Test mode: says whether the IOMMU blocked the controller's stray DMA,
+/// `untested` without an IOMMU or a disk, and leaves the port stopped; the
+/// disk gets no command that moves data.
+fn prove_blocked_dma() -> u64 {
+    let blocked = match Stray::open() {
+        Ok(Some(mut stray)) => driver::prove_blocked_dma(&mut stray),
+        Ok(None) => driver::Blocked::Untested,
+        Err(failure) => {
+            driver::report(CONSOLE, "ahci", failure);
+            return 1;
+        }
+    };
+    driver::say_blocked(CONSOLE, "ahci", blocked);
+    0
+}
+
+/// `pages` of DMA memory the controller can reach: refused above 4 GiB when
+/// it only takes 32-bit addresses, whose upper halves it would drop.
+fn allocate(registers: &Registers, pages: u64) -> Result<Dma, Error> {
+    let memory = Dma::allocate(MEMORY, pages)?;
+    if memory.physical >> 32 != 0 && registers.read(CAPABILITIES) & WIDE_ADDRESSES == 0 {
+        return Err(Error::NoMemory);
+    }
+    Ok(memory)
+}
+
+/// Points port `index`'s command list and received FIS area at `list` and
+/// `received`; the port must be stopped.
+fn point(registers: &mut Registers, index: u32, list: u64, received: u64) {
+    for (offset, address) in [(LIST, list), (RECEIVED, received)] {
+        let [low, high] = halves(address);
+        registers.write(port_register(index, offset), low);
+        registers.write(port_register(index, offset.saturating_add(4)), high);
+    }
+}
+
+/// Writes the command list's one header and its table's command FIS for
+/// `opcode` on `count` sectors from `sector`, with one data region when
+/// `count` is not 0.
+fn put_command(
+    memory: &mut Dma,
+    opcode: u8,
+    sector: u64,
+    count: u16,
+    writes: bool,
+) -> Result<(), Error> {
+    let regions = if count == 0 { 0 } else { ONE_REGION };
+    let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
+    let mut header = [0; 32];
+    header[..4].copy_from_slice(&flags.to_le_bytes());
+    header[8..16].copy_from_slice(&memory.bus(TABLE_AT)?.to_le_bytes());
+    let lba = sector.to_le_bytes();
+    let mut fis = [0; 20];
+    fis[..4].copy_from_slice(&[HOST_TO_DEVICE, COMMAND_FIS, opcode, 0]);
+    fis[4..8].copy_from_slice(&[lba[0], lba[1], lba[2], LBA_MODE]);
+    fis[8..11].copy_from_slice(&lba[3..6]);
+    fis[12..14].copy_from_slice(&count.to_le_bytes());
+    if memory.write(LIST_AT, &header) && memory.write(TABLE_AT, &fis) {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
+    }
+}
+
 fn halves(value: u64) -> [u32; 2] {
     let low = value & u64::from(u32::MAX);
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
@@ -335,6 +510,9 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
 }
 
 fn main(argument: u64) -> u64 {
+    if argument & driver::TEST_MODE != 0 {
+        return prove_blocked_dma();
+    }
     match Port::open(argument == 1) {
         Ok(Some(mut port)) => {
             let code = block::serve(&mut port, "ahci", CONSOLE, CLIENT);

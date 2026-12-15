@@ -65,6 +65,16 @@ fn a_field_at_its_largest_value_reads_whole() {
 }
 
 #[test]
+fn the_length_counts_every_byte_and_only_no_bytes_is_empty() {
+    assert_eq!(Fields::new(&BYTES).len(), 9);
+    assert!(!Fields::new(&BYTES).is_empty());
+    assert_eq!(Fields::new(&[]).len(), 0);
+    assert!(Fields::new(&[]).is_empty());
+    assert_eq!(Fields::new(&BYTES[..1]).len(), 1);
+    assert!(!Fields::new(&BYTES[..1]).is_empty());
+}
+
+#[test]
 fn arrays_cut_to_width_are_read_in_the_order_they_name() {
     assert_eq!(super::be::u16([1, 2]), 0x0102);
     assert_eq!(super::le::u16([1, 2]), 0x0201);

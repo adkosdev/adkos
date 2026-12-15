@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_615;
-const UNSAFE_SITES: usize = 305;
+const KERNEL_LINES: usize = 12_714;
+const UNSAFE_SITES: usize = 312;
 
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
@@ -37,7 +37,7 @@ pub fn check(workspace: &Path) -> Result {
     Ok(())
 }
 
-pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -57,21 +57,30 @@ pub fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
-fn is_test_file(path: &Path) -> bool {
+pub fn is_test_file(path: &Path) -> bool {
     let is_test = |name: &std::ffi::OsStr| TEST_MODULES.iter().any(|module| name == *module);
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
-fn code_lines(source: &str) -> usize {
+pub(crate) fn code_lines(source: &str) -> usize {
+    production_lines(source)
+        .into_iter()
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .count()
+}
+
+/// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
+/// modules.
+pub(crate) fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().map(str::trim).peekable();
-    let mut count = 0;
+    let mut kept = Vec::new();
     while let Some(line) = lines.next() {
         let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
-        let mut attributes = 0;
-        while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
-            attributes += 1;
+        let mut attributes = Vec::new();
+        while gated && let Some(attribute) = lines.next_if(|next| next.starts_with("#[")) {
+            attributes.push(attribute);
         }
         if gated
             && lines
@@ -81,12 +90,10 @@ fn code_lines(source: &str) -> usize {
             skip_block(&mut lines);
             continue;
         }
-        count += attributes;
-        if !line.is_empty() && !line.starts_with("//") {
-            count += 1;
-        }
+        kept.push(line);
+        kept.extend(attributes);
     }
-    count
+    kept
 }
 
 fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
@@ -101,7 +108,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites(source: &str) -> usize {
+pub(crate) fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)

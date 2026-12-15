@@ -5,6 +5,9 @@
 //! turns them on. Devices then stay blocked until the kernel swaps in
 //! its own tables. While the boot framebuffer is shown, a unit that serves only display
 //! controllers is left as the firmware set it, as the kernel leaves it.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 #![expect(
     clippy::cast_possible_truncation,

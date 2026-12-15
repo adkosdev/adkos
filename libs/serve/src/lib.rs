@@ -3,6 +3,8 @@
 //! a decoded request and the service's state and returns the answer, which
 //! the service then sends. Kept apart so that host tests and the IDL-guided
 //! fuzzers in `fuzz/` drive the same code the services run.
+//!
+//! Attack: none, declares modules and re-exports, with no logic
 #![no_std]
 #![forbid(unsafe_code)]
 
