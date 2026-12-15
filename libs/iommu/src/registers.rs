@@ -91,6 +91,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "67 million records outlast the Miri job; safe arithmetic only"
+    )]
     fn every_fault_record_lies_in_the_span() {
         for units in 0..=FRO >> 24 {
             for last in 0..=NFR >> 40 {
