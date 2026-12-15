@@ -131,6 +131,46 @@ commands:
              even after one fails, and target/nightly/report.md says how each
              ended and how long it took, beside the nights before it";
 
+/// The stages of `cargo xtask nightly`, in the order they run.
+const NIGHTLY_STAGES: [nightly::Stage; 5] = [
+    nightly::Stage {
+        name: "fuzz",
+        run: || fuzz(600),
+        figures: nightly::figures::fuzz,
+    },
+    nightly::Stage {
+        name: "properties",
+        run: long_properties,
+        figures: || {
+            format!("{PROPERTY_CASES} cases per property, {POWER_CUT_MASKS} power-cut masks")
+        },
+    },
+    nightly::Stage {
+        name: "sanitizers",
+        run: sanitize,
+        figures: || SANITIZERS.join(" and "),
+    },
+    nightly::Stage {
+        name: "kasan",
+        run: || scenarios::run_all(Profile::Kasan),
+        figures: || format!("{} scenarios", scenarios::count()),
+    },
+    nightly::Stage {
+        name: "mutants",
+        run: mutants,
+        figures: nightly::figures::mutants,
+    },
+];
+
+/// How many cases the night gives each long property test.
+const PROPERTY_CASES: &str = "200000";
+
+/// How many torn-write masks the night gives each power-cut test.
+const POWER_CUT_MASKS: &str = "256";
+
+/// The sanitizers the host tests run under.
+const SANITIZERS: [&str; 2] = ["thread", "address"];
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match execute(&args) {
@@ -232,13 +272,7 @@ fn execute(args: &[String]) -> Result {
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => nightly::run(&[
-            ("fuzz", || fuzz(600)),
-            ("properties", long_properties),
-            ("sanitizers", sanitize),
-            ("kasan", || scenarios::run_all(Profile::Kasan)),
-            ("mutants", mutants),
-        ]),
+        Some("nightly") => nightly::run(&NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
 }
@@ -572,7 +606,7 @@ fn timing() -> Result {
 /// that runs rustfmt and QEMU, not adkos code.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
-    for sanitizer in ["thread", "address"] {
+    for sanitizer in SANITIZERS {
         let flags = format!("-Zsanitizer={sanitizer}");
         let mut test = nightly_cargo(&toolchain);
         test.env("RUSTFLAGS", &flags)
@@ -927,7 +961,7 @@ fn long_properties() -> Result {
             "adkos-vault",
             "props::",
         ])
-        .env("PROPTEST_CASES", "200000"))?;
+        .env("PROPTEST_CASES", PROPERTY_CASES))?;
     run(build::cargo()
         .args([
             "test",
@@ -936,13 +970,17 @@ fn long_properties() -> Result {
             "adkos-gpt",
             "power_cuts::",
         ])
-        .env("POWER_CUT_MASKS", "256"))
+        .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!("{error}\nif a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        format!(
+            "{error}\nmutants no test caught:\n{}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants",
+            nightly::figures::missed_mutants()
+        )
+        .into()
     })
 }
 

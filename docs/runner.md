@@ -74,8 +74,11 @@ runner went down.
 `nightly` runs every stage even after one fails, and ends with a report on
 the page of the run and in its `nightly-report` artifact: the commit, the
 runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
-whether it passed and how long it took, with the error of each one that
-failed. The report is rewritten after each stage, so a night cut short still
+whether it passed, how long it took and what it did (the fuzz targets, the
+inputs their corpus holds and the crashes saved; the cases of each property
+test; the sanitizers; the scenarios under KASAN; the mutants caught, missed,
+timed out and unviable), with the error of each one that failed, which for
+`mutants` lists the mutants no test caught. The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 
 The report also compares the night with the ones before it. `cargo xtask
