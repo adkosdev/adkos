@@ -143,8 +143,11 @@ would otherwise have to do twice:
   archived outside git: two builds of the same commit
   give the same bytes, and the build takes a stored profile as an input, so
   profile-guided optimisation (PGO) stays reproducible.
-- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: timer
-  calibration from CPUID leaf 0x15 or the HPET instead of the PIT, and the
+- The TSC rate read from the hypervisor's leaf, CPUID leaves 0x15 and 0x16 on
+  Intel or the P0 state on AMD families 17h to 1Ah, checked against the HPET or
+  the ACPI PM timer, with the loader's measure across UEFI `Stall` kept as the
+  fallback; the test-mode report names the source and the difference.
+- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: the
   serial console found through the ACPI SPCR table, as an MMIO or port UART,
   instead of COM1 at a fixed port. The PS/2 keyboard stays until another path
   exists.
