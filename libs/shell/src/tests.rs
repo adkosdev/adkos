@@ -459,3 +459,35 @@ fn the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iomm
         assert!(machine_problem("", no_iommu).is_some());
     }
 }
+
+#[test]
+fn show_runs_the_filters_and_escapes_the_records() {
+    let shown = |records: &str, line: &str| {
+        let parsed = crate::grammar::Line::parse(line).unwrap();
+        let mut out = String::new();
+        super::show(records, parsed.filters.iter(), &mut out).map(|()| out)
+    };
+    let dir =
+        "name=a kind=file size=10\nname=b kind=dir size=0\nname=c\u{1b}[2J kind=file size=2\n";
+    assert_eq!(
+        shown(dir, "ls | where kind = file | pick name").unwrap(),
+        "name=a\nname=c\\u{1b}[2J\n"
+    );
+    assert_eq!(shown(dir, "ls | count").unwrap(), "count=3\n");
+    let many = "name=a\n".repeat(super::MAX_RECORDS + 1);
+    assert_eq!(shown(&many, "ls"), Err(Error::TooManyRecords));
+}
+
+#[test]
+fn a_files_text_keeps_its_lines_but_not_its_control_characters() {
+    let written = |text: &str| {
+        let mut out = String::new();
+        super::write_text(text, &mut out).unwrap();
+        out
+    };
+    assert_eq!(written("hola\nadkos"), "hola\nadkos\n");
+    assert_eq!(written("hola adkos"), "hola adkos\n");
+    assert_eq!(written("a\rb\n\n"), "a\\u{d}b\n\n");
+    assert_eq!(written("\u{1b}[2J\u{7}"), "\\u{1b}[2J\\u{7}\n");
+    assert_eq!(written(""), "");
+}
