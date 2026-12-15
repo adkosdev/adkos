@@ -3054,13 +3054,29 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
 /// User ASLR: the first program started at boot gets new code and stack
 /// addresses on each boot, and a program the kernel restarts gets a new
 /// stack on each run.
+///
+/// Under KASAN the loader slides the physical window in 1 GiB steps through
+/// about 15 TiB (16 TiB less QEMU's 1 TiB of physical addresses), so two
+/// honest boots share it once in about 15 000 runs. A repeat sends a third
+/// boot, and the test fails only on an address all of them shared: once in
+/// about 2^28 runs.
 fn moves_programs_on_every_boot(esp: &Path) -> Result {
-    let first = layouts(esp)?;
-    let second = layouts(esp)?;
-    if let Some(same) = first.iter().find(|address| second.contains(address)) {
-        return Err(format!("two boots placed process 1 at {same}").into());
+    let mut boots = vec![layouts(esp)?, layouts(esp)?];
+    if shared_by_all(&boots).is_some() {
+        boots.push(layouts(esp)?);
     }
-    Ok(())
+    match shared_by_all(&boots) {
+        Some(same) => Err(format!("{} boots placed process 1 at {same}", boots.len()).into()),
+        None => Ok(()),
+    }
+}
+
+/// An address that every boot in `boots` reported.
+fn shared_by_all(boots: &[[String; 3]]) -> Option<&String> {
+    let (first, rest) = boots.split_first()?;
+    first
+        .iter()
+        .find(|address| rest.iter().all(|boot| boot.contains(address)))
 }
 
 /// The code and stack of process 1 as the kernel reports them, keeping
@@ -3306,5 +3322,27 @@ mod tests {
             (qemu) ";
         assert_eq!(physical_window(tlb).unwrap(), "window=0xffffb63440000000");
         assert!(physical_window("0000000000400000: 0000000000000000 ----A--U-\r\n").is_err());
+    }
+
+    #[test]
+    fn only_an_address_every_boot_shared_fails_a_layout() {
+        let boot =
+            |code: &str, window: &str| [code.to_owned(), "stack=0x1".to_owned(), window.to_owned()];
+        let (one, two) = (
+            boot("code=0x1", "window=0xa"),
+            boot("code=0x2", "window=0xa"),
+        );
+        assert_eq!(shared_by_all(&[one.clone(), two.clone()]), Some(&one[1]));
+        let three = [
+            one[0].clone(),
+            "stack=0x3".to_owned(),
+            "window=0xb".to_owned(),
+        ];
+        assert_eq!(shared_by_all(&[one.clone(), two.clone(), three]), None);
+        assert_eq!(
+            shared_by_all(&[one.clone(), two, one.clone()]),
+            Some(&one[1])
+        );
+        assert_eq!(shared_by_all(&[]), None);
     }
 }
