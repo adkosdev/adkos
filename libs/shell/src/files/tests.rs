@@ -200,6 +200,13 @@ fn a_place_writes_itself_as_its_path() {
 }
 
 #[test]
+fn places_are_equal_when_their_paths_are() {
+    assert_ne!(place("/a"), place("/b"));
+    assert_ne!(place("/a"), place("/a/b"));
+    assert_eq!(place("/ab/cd").join("..").unwrap(), place("/ab"));
+}
+
+#[test]
 fn the_first_spelling_gets_the_line_to_type_instead() {
     for (line, instead) in [
         ("ls /file", "ls /"),

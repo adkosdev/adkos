@@ -232,7 +232,8 @@ fn names_a_file(text: &str) -> bool {
 
 /// What `line` asks of the files service from the current directory
 /// `here`, or `None` when it is not one of the seven verbs on a file. `ls`
-/// and `cd` without an object act on `here` and on the root.
+/// and `cd` without an object act on `here` and on the root; the grammar
+/// gives every other verb an object.
 #[must_use]
 pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, Refused<'a>>> {
     let Head::Verb(verb) = line.head else {
@@ -241,8 +242,8 @@ pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, 
     let path = match line.object {
         Some(Object::File { path, .. }) if first_spelling(path) => return None,
         Some(Object::File { path, pattern }) => Some((path, pattern)),
-        None if matches!(verb, Verb::Ls | Verb::Cd) => None,
-        _ => return None,
+        None => None,
+        Some(_) => return None,
     };
     if matches!(verb, Verb::Cp | Verb::Run | Verb::Watch) {
         return None;
