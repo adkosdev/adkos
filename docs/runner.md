@@ -20,7 +20,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -63,6 +63,13 @@ fails in the merge queue with a link to the issue, so the queue drops every
 pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
+
+Each Miri runner takes a sixth of the tests by time: `cargo xtask miri`
+gives the longest test to the runner with the least time so far, using the
+times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
+Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
+`cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
+runners drift apart.
 
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It
