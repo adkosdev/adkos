@@ -71,7 +71,13 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the PIT, rejects implausible results and starts it at 100 Hz. It then starts
+   the TSC at the rate the loader measured, when the CPU says its TSC is
+   invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
+   `clock=tsc`. The loader measures the TSC before ExitBootServices across
+   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
+   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
+   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
 
@@ -367,6 +373,7 @@ All addresses are virtual, inside the physical memory window.
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
 | `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one ([modes](installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
+| `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
 version from 6 on and reads only the fields that version has (the loader
@@ -374,7 +381,9 @@ reserves whole pages, so the later fields of an older loader are never
 read, and stay inside its page), so the loader on the ESP,
 which slots do not replace, boots every slot built since. A version 5 kernel is
 refused; slots with one existed only in tests, since no update client has
-installed a slot yet.
+installed a slot yet. A slot from version 13 on, on a machine without the ACPI
+PM timer, needs a loader of version 13 or later to time itself: an older one
+does not measure the TSC, and such a slot stops with `no timer`.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
@@ -768,8 +777,13 @@ stop the kernel.
 Outside test mode the serial port carries the kernel's own messages alone:
 how the boot went (with the lines of the programs of its own user-mode
 check, which run before any service), audits and faults, none of which holds a secret a
-program shows (a program can still choose some of their numbers, see
-[Known debt](debt.md#known-debt)). What
+program shows. Those lines name the process and the event alone, never a
+number a program chooses: a program's end reads `process N exited` or
+`process N killed page-fault`, without its exit code, faulting address or
+stack, and an audit reads `process N used a bad handle`, without the handle,
+at most one line for each process each second (`kernel/src/process/audit.rs`),
+and the end of a program another one launched is told to its parent alone;
+test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
 disk code or server secret it shows, the names of accounts and files, and
 every service's log) is dropped by the kernel, and `input` gets neither the
@@ -2106,7 +2120,9 @@ are read and written, by item name and with no user name, so who asks is the
 handle, not text anyone can type. The shell keeps one session at a time:
 unlocking another user, `lock` or removing the user closes it, and `users`
 then wipes that user's "only while unlocked" key. A file of any other user
-answers `locked`, whatever its class. Setting up the disk leaves the first
+answers `locked`, whatever its class. The keys held and the sealing of
+files live in `adkos_vault::keyring` and `adkos_vault::items`, apart from the
+service's system calls, so host tests check them. Setting up the disk leaves the first
 user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
@@ -2286,6 +2302,35 @@ sequence numbers come from `entropy`.
 Not done yet: interrupts instead of polling, the peer's receive window,
 round-trip estimates, lease renewal, and other network cards.
 
+`cargo xtask bench net` measures this path from the host, so that a change
+to `net` or to its driver can be set against what there was before. It boots
+the system in test mode with `echo` and runs five measures against port 7,
+five seconds each unless `--seconds` says otherwise, and prints one line for
+each:
+
+- `net-udp-rtt-ns`: datagrams of 64 bytes sent one at a time, each after the
+  answer to the one before: how many answers came (`count`), the median, the
+  99th and 99.9th percentiles and the longest round trip, and how many
+  answers did not come within half a second (`lost`), which the times leave
+  out.
+- `net-tcp-rr-per-second`: one-byte requests on one connection, each after
+  the answer to the one before.
+- `net-tcp-kbit-per-second`: one connection written as fast as it takes, by
+  what comes back.
+- `net-udp-rtt-loaded-ns`: the round trips again while such a connection
+  runs.
+- `net-udp-flood-per-second`: datagrams sent without waiting: how many come
+  back (`echoed`) of how many leave the host (`sent`).
+
+With `--peer <ip:port>` nothing is booted and the same measures run against
+any echo server that answers on UDP and TCP at that address. That is how
+another system is measured for comparison: start it in QEMU with the same
+network options and an echo service, forward one host port to it for both
+protocols and name that port. The figures compare systems and versions on
+one machine, one QEMU and one build profile (the default is the debug
+build; `--release` measures the optimised one); QEMU's user network is in
+every one of them, and without KVM the machine's speed is too.
+
 ## Shell
 
 The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
@@ -2305,11 +2350,15 @@ prints the records that come back, following [shell.md](shell.md).
   `ls proc` asks for `/proc`, `get sys mem free` for `/sys/mem` and prints
   its field `free`, and `help dev` lists the fields of `/dev`'s records. The
   first spelling, `ls /proc` or `get /sys/mem free`, still runs and is
-  followed by a note with the line to type instead. Under `/file`
-  the shell asks the `files` service instead: `ls` lists a directory, `get`
-  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes,
-  `mv <from> <to>` moves or renames and `rm <path>` removes; writing anywhere
-  else answers `ReadOnly`. `run` starts a program
+  followed by a note with the line to type instead. On files the
+  shell asks the `files` service instead, with whole paths it resolves
+  from the current directory: `ls` lists a directory, `get` prints a file,
+  `cd` changes the current directory, `new <path>` creates a file
+  (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
+  writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
+  `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
+  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
@@ -2320,8 +2369,8 @@ prints the records that come back, following [shell.md](shell.md).
 
 The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through
 the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
-the serial line, then create, write, read, list and remove files under
-`/file`, and check every answer.
+the serial line, then create, write, read, list and remove files, moving
+into a directory with `cd`, and check every answer.
 
 `do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
 text and a newline, prints what comes back until the peer closes (at most

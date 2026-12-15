@@ -15,9 +15,7 @@
 
 use core::fmt::{self, Display, Formatter, Write};
 
-use crate::grammar::{
-    self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Options, Own, Verb,
-};
+use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
 use crate::records::{self, View};
 use crate::{Error, MAX_RECORDS};
 
@@ -52,6 +50,7 @@ pub struct Query<'a> {
     name: Option<&'a str>,
     field: Option<&'a str>,
     filters: Few<Filter<'a>, MAX_FILTERS>,
+    save: Option<Save<'a>>,
 }
 
 /// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
@@ -154,18 +153,18 @@ fn checked<'a>(
         name,
         field,
         filters: line.filters,
+        save: line.save,
     })
 }
 
-/// Refuses what the kernel's records cannot take yet: fields, options,
-/// `with`, `> file`, a verb at the end of the pipeline, and filters after
+/// Refuses what the kernel's records cannot take yet: fields, options but
+/// `--append`, `with`, a verb at the end of the pipeline, and filters after
 /// `help`.
 fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>> {
     let parts = [
         (!line.fields.is_empty(), "field=value"),
-        (line.options != Options::default(), "an --option"),
+        (line.options.has_other_than("append"), "an --option"),
         (!line.lent.is_empty(), "with"),
-        (line.save.is_some(), "> file"),
         (
             line.filters
                 .iter()
@@ -176,6 +175,7 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
             ask == Ask::Fields && !line.filters.is_empty(),
             "| after help",
         ),
+        (ask == Ask::Fields && line.save.is_some(), "> after help"),
     ];
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),
@@ -216,6 +216,12 @@ impl<'a> Query<'a> {
         self.field
     }
 
+    /// The file `>` saves the answer to, if any.
+    #[must_use]
+    pub const fn save(&self) -> Option<Save<'a>> {
+        self.save
+    }
+
     /// The path the kernel's namespace answers: `/proc` or `/sys/mem`.
     #[must_use]
     pub fn path(&self) -> Path<'_> {
@@ -232,12 +238,7 @@ impl<'a> Query<'a> {
     /// shows, a filter after `count`, or when `out` does.
     pub fn answer(&self, records: &str, out: &mut impl Write) -> Result<(), Error> {
         let mut lines = [""; MAX_RECORDS];
-        let mut len = 0;
-        for line in records.lines().filter(|line| !line.is_empty()) {
-            *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
-            len = len.saturating_add(1);
-        }
-        let lines = lines.get_mut(..len).unwrap_or_default();
+        let lines = crate::gathered(records, &mut lines)?;
         if self.ask == Ask::Fields {
             return fields(lines.first().copied(), out);
         }
