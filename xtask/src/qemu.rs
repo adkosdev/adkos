@@ -26,6 +26,8 @@ const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait before trying again a socket that does not listen yet.
+const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the serial port stays quiet once the lines a machine wrote
@@ -336,8 +338,10 @@ impl Machine {
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
-        let resets = reset_log(&socket(&self.esp, "monitor")?);
+        let monitor = socket(&self.esp, "monitor")?;
+        let resets = reset_log(&monitor);
         let _ = fs::remove_file(&resets);
+        let _ = fs::remove_file(&monitor);
         let mut child = command
             .args(["-d", "cpu_reset", "-D"])
             .arg(resets)
@@ -345,6 +349,7 @@ impl Machine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        wait_for_monitor(&mut child, &monitor)?;
         let (sender, lines) = mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
             forward(stdout, "", sender.clone());
@@ -354,7 +359,7 @@ impl Machine {
         }
         Ok(Session {
             input: child.stdin.take(),
-            monitor: socket(&self.esp, "monitor")?,
+            monitor,
             child,
             lines,
             transcript: Vec::new(),
@@ -748,6 +753,27 @@ fn read_to_prompt(monitor: &mut UnixStream) -> Result<String> {
         reply.extend_from_slice(chunk.get(..read).unwrap_or_default());
     }
     Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// Waits until the QEMU `child` listens on its monitor's socket, so that a
+/// command sent the moment after it starts finds it. Fails with what QEMU
+/// wrote if it ends first.
+fn wait_for_monitor(child: &mut Child, monitor: &Path) -> Result {
+    let end = Instant::now() + MONITOR_TIMEOUT;
+    while UnixStream::connect(monitor).is_err() {
+        if let Some(status) = child.try_wait()? {
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            return Err(format!("QEMU ended before its monitor listened: {status}\n{said}").into());
+        }
+        if Instant::now() >= end {
+            return Err("QEMU did not listen on its monitor in time".into());
+        }
+        thread::sleep(SOCKET_POLL);
+    }
+    Ok(())
 }
 
 /// Quotes a path as one HMP monitor argument, spaces included.
@@ -1277,6 +1303,8 @@ fn fs_error(error: adkos_fs::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use super::*;
 
     #[test]
@@ -1349,6 +1377,47 @@ mod tests {
             describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
             "QEMU exited (exit status: 0, after a triple fault of the guest)"
         );
+    }
+
+    fn test_socket(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("adkos-{name}-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn waits_for_a_monitor_that_listens_a_moment_later() {
+        let path = test_socket("late-monitor");
+        let late = path.clone();
+        let listener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            UnixListener::bind(late)
+        });
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let waited = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let _ = child.kill();
+        let _ = child.wait();
+        let bound = listener.join().is_ok_and(|bound| bound.is_ok());
+        let _ = fs::remove_file(&path);
+        assert_eq!(waited, Ok(()));
+        assert!(bound);
+    }
+
+    #[test]
+    fn a_qemu_that_ends_before_its_monitor_listens_says_why() {
+        let path = test_socket("no-monitor");
+        let mut child = Command::new("sh")
+            .args(["-c", "echo no such machine >&2; exit 3"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let error = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let said = error.err().unwrap_or_default();
+        assert!(
+            said.starts_with("QEMU ended before its monitor listened: "),
+            "{said}"
+        );
+        assert!(said.ends_with("no such machine\n"), "{said}");
     }
 
     #[test]
