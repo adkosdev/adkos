@@ -52,7 +52,7 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    or `table=unreadable`; and how many groups ACS splits the PCI devices into
    (`adkos: pci groups=<n>`). When it starts the drivers it drops a TPM whose
    buffers reach its own registers or the framebuffer (`refused=registers`).
-   The shell shows the same TPM line as `/sys/tpm` (`name=tpm interface=...`),
+   The shell shows the same TPM line as `get sys tpm` (`name=tpm interface=...`),
    so it can be read on a machine whose boot lines go by too fast.
 4. It enables no-execute pages, which W^X needs, and stops with an error
    when CPUID does not report them (the CPU lacks them or the firmware turned
@@ -1197,7 +1197,16 @@ Not done yet: there is one keyboard layout.
 ## DMA at the handover
 
 Until ExitBootServices the firmware alone guards memory from DMA. The loader
-then keeps every IOMMU unit blocking until the kernel takes it over:
+then keeps every IOMMU unit blocking until the kernel takes it over, as the
+list below says. It reads PCI configuration space, to find display and USB
+controllers and the bridges in front of devices, only through the ECAM regions
+that the MCFG table lists for segment 0 below the CPU's physical limit, at their
+own address as the firmware maps them, and prints `pci config=ecam`. The legacy
+`0xcf8`/`0xcfc` ports are never used. Without such a region it prints
+`pci config=none` and sees no PCI function, so every step that needs one fails
+closed: no unit is left to the display, no reserved region is mapped for a
+device behind a bridge, and no USB controller is taken from the firmware.
+
 
 - **Before ExitBootServices**, with the kernel and initrd already read, it
   builds tables for each VT-d unit of segment 0 in pages it marks as the
@@ -1306,8 +1315,8 @@ AMD-Vi units too. What stays open is in
 At boot the kernel walks PCI configuration space (every bus, function 0 and
 the others of multi-function devices) and lists each function under `/dev`
 as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
-space only through the ECAM region that the ACPI MCFG table lists for segment
-0 inside the first 4 GiB, in the physical window, as it reaches the IOMMU
+space only through the ECAM regions that the ACPI MCFG table lists for segment
+0 inside the first 4 GiB (up to 8, which share no bus), in the physical window, as it reaches the IOMMU
 registers, and prints `pci config=ecam` before its first walk. The legacy
 `0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
 `pci config=none`, sees no PCI device and starts no driver (a machine without
@@ -1506,7 +1515,7 @@ being `address`, `packet size`, `descriptors`, `hub`, `keyboard`,
 transfer or command the controller failed (0 for none). The `types_on_a_usb_keyboard`
 scenario adds two `qemu-xhci` controllers and a `usb-kbd` on the second,
 expects both driven, waits for `xhci keyboard port=` from the second, types
-`get /sys/mem free` through the QEMU monitor, and expects `xhci first key`
+`get sys mem free` through the QEMU monitor, and expects `xhci first key`
 and the shell's echo of the line.
 
 Hubs are enumerated (five tiers, eight devices; the first keyboard found
@@ -2291,8 +2300,12 @@ prints the records that come back, following [shell.md](shell.md).
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".
-- **Verbs.** `help`, `ls` and `get` (`get /sys/mem free` prints one field).
-  `help <path>` lists the fields of the records under a path. Under `/file`
+- **Verbs.** `ls`, `get` and `help` on the kinds `proc`, `sys` and `dev`
+  ask the kernel for the kind's branch and at most one name below it:
+  `ls proc` asks for `/proc`, `get sys mem free` for `/sys/mem` and prints
+  its field `free`, and `help dev` lists the fields of `/dev`'s records. The
+  first spelling, `ls /proc` or `get /sys/mem free`, still runs and is
+  followed by a note with the line to type instead. Under `/file`
   the shell asks the `files` service instead: `ls` lists a directory, `get`
   prints a file, `new <path> [dir]` creates, `set <path> <text>` writes,
   `mv <from> <to>` moves or renames and `rm <path>` removes; writing anywhere
@@ -2300,9 +2313,12 @@ prints the records that come back, following [shell.md](shell.md).
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
-  `count`, chained with `|`.
+  `count`, chained with `|`; on `proc`, `sys` and `dev` also `last <n>` and
+  `where` with `like` and `has`, comparing values with units as what they
+  measure ([shell.md](shell.md#filters)). A control character in the kernel's
+  answer is written escaped.
 
-The boot scenarios type a filtered `ls /proc` on the PS/2 keyboard through
+The boot scenarios type a filtered `ls proc` on the PS/2 keyboard through
 the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
 the serial line, then create, write, read, list and remove files under
 `/file`, and check every answer.
