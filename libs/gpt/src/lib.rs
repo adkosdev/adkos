@@ -97,10 +97,6 @@ impl Header {
             && len <= MAX_ENTRIES
     }
 
-    /// Whether this header, read at `at`, is the copy a disk ending at
-    /// `last_block` keeps there: the primary, before `alternate`, with its
-    /// entries before the usable blocks, or the backup after it with them
-    /// after.
     /// Where the entries of the missing copy are written when this copy
     /// rebuilds it at `at`, pointing back to `alternate`.
     fn repaired_entries(&self, at: u64, alternate: u64) -> Option<u64> {
@@ -111,6 +107,10 @@ impl Header {
         }
     }
 
+    /// Whether this header, read at `at`, is the copy a disk ending at
+    /// `last_block` keeps there: the primary, before `alternate`, with its
+    /// entries before the usable blocks, or the backup after it with them
+    /// after.
     fn is_copy_at(&self, at: u64, alternate: u64, last_block: u64) -> bool {
         self.alternate == alternate
             && self.last_usable < last_block
