@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! The wire format of every system protocol, as `docs/wire.md` specifies it.
 //!
 //! A message is a [`Header`] followed by a body. The body is the fields of the
@@ -11,6 +12,9 @@
 //!
 //! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
+//!
+//! Attack: `fuzz protocols`, `fuzz wire_echo`, `mutants libs/wire/src/lib.rs`,
+//! `libs/wire/src/proofs.rs::hostile_bytes_never_break_the_decoder`
 #![no_std]
 #![forbid(unsafe_code)]
 

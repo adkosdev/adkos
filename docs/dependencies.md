@@ -41,6 +41,31 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Building offline
+
+A build script or a procedural macro runs on the machine that builds, so a
+hostile one could download a payload or send out what it finds. In CI,
+downloading and running are separate steps. `.github/scripts/fetch.sh`,
+with the network, downloads every crate the lock files of the workspace,
+`fuzz/` and `loom/` name, each checked against its SHA-256 there, and
+cargo-deny's advisory database and crates.io index; it runs no crate's code.
+Then `.github/scripts/offline.sh` runs `cargo xtask ci-fast` in new network
+and mount namespaces of the runner's kernel: only the loopback interface, an
+empty `/run` that hides the local sockets that could still reach out
+(systemd-resolved's DNS, D-Bus, Docker), the runner's own user with no
+supplementary group and no way to gain privileges (so no `sudo`), only a
+short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
+cargo-deny reads the database it was given. A step of `ci-fast` checks that
+connections made through `offline.sh` fail.
+
+What it does not cover: files the runner's user can write stay writable, so
+the workflows run nothing with the network after an offline step; and the
+public API check (`cargo xtask semver`) on pull requests and the jobs of
+`ci-full` other than its checks still compile with the network (see the
+Supply chain row of [Known debt](debt.md#known-debt)). On a Linux machine,
+`fetch.sh` and then `offline.sh cargo xtask …` build the same way; Cargo's
+`--offline` alone only stops Cargo's own downloads, not a build script's.
+
 ## Sources archive
 
 Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
@@ -86,6 +111,10 @@ that guards the most, or faces the most hostile input, first.
 | ChaCha20 (kernel random pool), switched | every key drawn | `chacha20` 0.10.2, its generator (`rng` feature) without `cipher` | [reviewed by NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/) in 2020 with RustCrypto's ChaCha20-Poly1305; 0.10.0 audited by ISRG and the changes to 0.10.2 by Mozilla, both `safe-to-deploy` and imported by `cargo vet`, as are `rand_core` 0.10.1 and `cpufeatures` 0.3.1; built on its portable backend through `--cfg chacha20_backend="soft"`, which the kernel refuses to build without, so it adds no `unsafe` site (its `unsafe` is all in the SSE2 and AVX2 backends); the `cipher` feature would bring `cipher`, `inout`, `block-buffer` and `hybrid-array`, which have no such audit |
 | SHA-256, SHA-384, SHA-512 (`libs/crypto`, `libs/sign`), switched | measured boot, TPM, tags | `libcrux-sha2` 0.0.11, `libcrux-hacl-rs` 0.0.8 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our modules call the generated streaming functions rather than the hand-written wrappers around them; portable code only, as these crates have no vector backend; adds no `unsafe` of its own, and wipes the hash state on drop through `libcrux-secrets` (counted with ML-DSA above); `sha2` stays inside `ed25519-dalek` only, so the images hold two SHA-512s, as a proof outranks wide use |
 | BLAKE2b (`libs/crypto`), switched | sealed `adkfs` tags, Argon2id | `libcrux-blake2` 0.0.11, on the same `libcrux-hacl-rs` 0.0.8 | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; the crate keeps the generated code private, so our module goes through its thin wrapper, whose errors (a digest length outside 1 to 64, an output shorter than the digest, a piece of 4 GiB or more, 2^64 bytes in all) our calls cannot reach, and stops rather than return a wrong tag if one ever came; portable code only, with no vector backend and no build script; adds no `unsafe` site; `blake2` has neither a proof nor an audit |
+| HMAC-SHA256, -384 and -512 (`libs/crypto`, and through it `libs/tpm`), switched | disk and volume keys, the volume and staging headers, TPM sessions | `libcrux-hmac` 0.0.11, its single-call functions over the generated code | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; our module joins the parts, calls the generated one-shot HMAC, not the crate's hand-written streaming wrapper, and wipes the joined copy with `libcrux-secrets`; no `unsafe` of its own; the TPM's own HMAC is gone |
+| P-256 ECDH (`libs/crypto`, for the TPM's salted sessions), switched | the TPM's public key, read from its bus | `libcrux-p256` 0.0.11, through its ECDH interface | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; it refuses secrets outside `1..n` and points off the curve or with a coordinate not below the prime, as RFC 5903 and our tests check; no `unsafe` of its own. RustCrypto's `p256` was set aside: its audit covers neither ECDH nor the 64-bit code |
+| Constant-time comparison of tags and TPM proofs (`libs/crypto`, `libs/tpm`, `libs/fs`), switched | the sealed blob, volume header, staging header and `adkfs` tags, and the TPM's HMAC proofs | `subtle` 2.6.1, `ConstantTimeEq`, without default features | audited `safe-to-deploy` through `cargo vet`'s imports, and already in the image through `curve25519-dalek`; 2 `unsafe` sites of its own; replaces our two hand-written comparisons, and the plain `==` on `adkfs` tags, with one |
+| Wiping secrets from memory (`kernel`, `libs/console`, `libs/crypto`, `libs/vault`, `user`), new | queued messages, typed lines, message buffers, Argon2id's work area and the keys it gives | `zeroize` 1.9.1, default features off, `alloc` on | the RustCrypto crate that most Rust cryptography uses to wipe secrets; 1.8.1 audited by Mozilla and the changes to 1.9.1 by Bytecode Alliance and Mozilla, all `safe-to-deploy` and imported by `cargo vet`; its writes are volatile, so the compiler cannot drop them as dead stores; adds about 15 `unsafe` sites, volatile writes and the pointer and view casts they need; it writes a byte at a time, so a wipe costs about a cycle per byte (a full 4 KiB message about 4,000 cycles, small messages almost nothing); 1.9.2 replaces them with a new bulk fill that no imported audit covers yet, so it waits for one |
 
 ### Kept as ours
 
@@ -93,14 +122,13 @@ that guards the most, or faces the most hostile input, first.
 |------|-----|
 | SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by one NIST vector and our tests; the NIST ACVP vectors are not in the tests yet |
 | Argon2id (`libs/crypto`) | RustCrypto's `argon2` has no public audit, and `cargo vet` imports no `safe-to-deploy` audit of it (only a review of the changes in `password-hash`, which it builds on); ours hashes with the proved `libcrux-blake2` and is checked against the reference implementation's outputs in our tests; it switches if an audit appears |
-| XTS mode, HMAC, sealing construction, key derivation (`libs/crypto`, `libs/tpm`) | a few dozen lines each over the primitives above; XTS is checked against OpenSSL |
+| XTS mode, sealing construction, HKDF and the TPM's KDFa and KDFe (`libs/crypto`, `libs/tpm`) | a few lines each over the primitives above, HMAC included; XTS is checked against OpenSSL, HMAC against RFC 4231 |
 | Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`) | `smoltcp` is widely used and fuzzed, but has no public audit and no `safe-to-deploy` audit imported by `cargo vet`, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection); it switches once an audit or an imported `safe-to-deploy` audit covers the version used and the numbers are keyed per connection |
-| P-256 ECDH (`libs/crypto`) | `p256` was [audited by zkSecurity](https://reports.zksecurity.xyz/reports/near-p256/) at 0.14.0-pre.2 for its 32-bit field arithmetic and ECDSA verification, not for ECDH or the 64-bit code we build, and no `safe-to-deploy` audit is imported by `cargo vet`; it switches once an audit of either kind covers the version used |
 | ELF (`libs/elf`) | `object` is widely used, but `cargo vet` imports only reviews of changes between its versions, never of a whole version, and the same holds for `memchr`, which it pulls in; it also needs `alloc`, which the loader does not have |
 | AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
 | VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
 | UEFI calls (`boot`) | `uefi` has only `safe-to-run` audits, by Google, not `safe-to-deploy` |
-| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`) | each is safe Rust under `#![forbid(unsafe_code)]` and reads with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`), moving to the one reader `libs/bytes` ([debt](debt.md)) | each is safe Rust under `#![forbid(unsafe_code)]` and reads field by field with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `libs/bytes` is under 100 lines, forbids `unsafe` and has Kani proofs of its range checks and byte orders; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
 | Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`, `libs/iommu`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
@@ -108,6 +136,7 @@ that guards the most, or faces the most hostile input, first.
 | FAT32 image writer (`xtask/src/fat.rs`) | a host tool that writes the ESP image from our own build tree and parses nothing; `fatfs`, the common crate, would need its own review under `cargo vet` for about 400 lines that only write |
 | TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
+| NVMe capabilities, completions and `IDENTIFY`, ATA `IDENTIFY DEVICE` (`libs/disk`) | no `no_std` crate reads them apart from a whole driver, and the base ships only its own drivers |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
 | Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
 | Shell and terminal | not a parser of hostile input beyond the VT sequences above |

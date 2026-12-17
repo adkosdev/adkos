@@ -6,6 +6,8 @@
 //! `time > 2026-12-01` against a date; a record whose value is of another
 //! kind matches only `!=`. A verb or action at the end of a pipeline acts
 //! on objects, so it is left to the caller.
+//!
+//! Attack: `fuzz shell_records`
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
@@ -123,7 +125,7 @@ fn write_record(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> 
     writeln!(out)
 }
 
-fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
+pub(crate) fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
     for character in text.chars() {
         if character.is_control() {
             write!(out, "{}", character.escape_unicode())?;
@@ -158,7 +160,11 @@ fn shows(pick: Option<Words<'_>>, name: &str) -> bool {
 }
 
 /// The value of the field `name`, if the record has it and `pick` keeps it.
-fn value_of<'r>(record: &'r str, name: &str, pick: Option<Words<'_>>) -> Option<&'r str> {
+pub(crate) fn value_of<'r>(
+    record: &'r str,
+    name: &str,
+    pick: Option<Words<'_>>,
+) -> Option<&'r str> {
     if !shows(pick, name) {
         return None;
     }
@@ -252,7 +258,7 @@ impl<'a> Value<'a> {
 /// characters. Each piece between stars is taken where it first occurs
 /// after the one before, which is enough when `*` is the only wildcard, so
 /// it never backtracks and takes time linear in `text` and `pattern`.
-fn like(text: &str, pattern: &str) -> bool {
+pub(crate) fn like(text: &str, pattern: &str) -> bool {
     let mut pieces = pattern.split('*');
     let Some(mut rest) = pieces.next().and_then(|first| text.strip_prefix(first)) else {
         return false;

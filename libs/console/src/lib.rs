@@ -19,6 +19,9 @@
 //!
 //! Other sequences, private ones such as `ESC [ ? 25 h` among them, are read
 //! and ignored.
+//!
+//! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
+//! mutants
 #![no_std]
 #![forbid(unsafe_code)]
 

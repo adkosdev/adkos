@@ -5,6 +5,9 @@
 //! starts, which then finds it already the system's. A controller's registers are only read or
 //! written where the firmware's memory map lists nothing, so a device that declares its registers
 //! on memory cannot make the loader write there.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -13,6 +16,7 @@
 
 use adkos_bootinfo::unlisted_register;
 
+use crate::pci::Config;
 use crate::uefi::{MemoryMap, MemoryType, PAGE};
 use crate::x86_64;
 
@@ -45,13 +49,13 @@ const EHCI_FIRST_CAPABILITY: u8 = 0x40;
 const EHCI_LAST_CAPABILITY: u8 = 0xf8;
 
 /// Takes every xHCI and EHCI controller on segment 0 whose registers the firmware left decoded.
-pub fn take_from_firmware(map: &MemoryMap) {
-    for source in (0..=u16::MAX).filter(|&source| present(source)) {
-        let class = x86_64::pci_config(source, CLASS) >> 8;
+pub fn take_from_firmware(map: &MemoryMap, pci: &Config) {
+    for source in (0..=u16::MAX).filter(|&source| present(pci, source)) {
+        let class = pci.read(source, CLASS) >> 8;
         if class != XHCI && class != EHCI {
             continue;
         }
-        let Some(base) = first_memory_bar(source) else {
+        let Some(base) = first_memory_bar(pci, source) else {
             continue;
         };
         let limit = x86_64::physical_limit();
@@ -59,7 +63,7 @@ pub fn take_from_firmware(map: &MemoryMap) {
         if class == XHCI {
             take_xhci(&registers);
         } else {
-            take_ehci(source, &registers);
+            take_ehci(pci, source, &registers);
         }
     }
 }
@@ -91,20 +95,20 @@ impl Registers<'_> {
     }
 }
 
-fn present(source: u16) -> bool {
+fn present(pci: &Config, source: u16) -> bool {
     let first = source & !0x7;
-    x86_64::pci_config(source, 0) & 0xffff != ABSENT
-        && (first == source || x86_64::pci_config(first, HEADER_TYPE) & MULTIFUNCTION != 0)
+    pci.read(source, 0) & 0xffff != ABSENT
+        && (first == source || pci.read(first, HEADER_TYPE) & MULTIFUNCTION != 0)
 }
 
 /// The address of a function's registers in its first memory BAR, if it decodes memory.
-fn first_memory_bar(source: u16) -> Option<u64> {
-    let low = x86_64::pci_config(source, BAR);
-    if x86_64::pci_config(source, COMMAND) & MEMORY_SPACE == 0 || low & IO_BAR != 0 {
+fn first_memory_bar(pci: &Config, source: u16) -> Option<u64> {
+    let low = pci.read(source, BAR);
+    if pci.read(source, COMMAND) & MEMORY_SPACE == 0 || low & IO_BAR != 0 {
         return None;
     }
     let high = if low & 0b110 == BAR_64 {
-        x86_64::pci_config(source, BAR.saturating_add(4))
+        pci.read(source, BAR.saturating_add(4))
     } else {
         0
     };
@@ -145,7 +149,7 @@ fn take_xhci(registers: &Registers<'_>) {
 
 /// The EHCI USB legacy support capability lies in configuration space, at an offset the
 /// controller's registers give.
-fn take_ehci(source: u16, registers: &Registers<'_>) {
+fn take_ehci(pci: &Config, source: u16, registers: &Registers<'_>) {
     let Some(parameters) = registers.read(EHCI_PARAMETERS) else {
         return;
     };
@@ -154,13 +158,13 @@ fn take_ehci(source: u16, registers: &Registers<'_>) {
         if !(EHCI_FIRST_CAPABILITY..=EHCI_LAST_CAPABILITY).contains(&at) {
             return;
         }
-        let header = x86_64::pci_config(source, at);
+        let header = pci.read(source, at);
         if header & 0xff == LEGACY_SUPPORT {
             take(
-                || x86_64::pci_config(source, at),
-                |value| x86_64::write_pci_config(source, at, value),
+                || pci.read(source, at),
+                |value| pci.write(source, at, value),
             );
-            x86_64::write_pci_config(source, at.saturating_add(4), 0);
+            pci.write(source, at.saturating_add(4), 0);
             return;
         }
         at = (header >> 8 & 0xfc) as u8;

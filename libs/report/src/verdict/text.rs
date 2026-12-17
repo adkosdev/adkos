@@ -1,6 +1,9 @@
 //! How a verdict reads in a report: `strict` and `no-iommu` as `yes` or
 //! `no`, then each minimum missed with how to fix it, then the devices
 //! `strict` leaves without DMA, each value within a report value's 96 bytes.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -20,8 +23,10 @@ pub const VERDICT_KEYS: [&str; 6] = [
     "dma-refused",
 ];
 
-/// Why the devices under `dma-refused` get no DMA outside test mode.
-const SHARED_GROUP: &str = ": DMA only in test mode, shared IOMMU group";
+/// Why the devices under `dma-refused` get no DMA outside test mode: the
+/// IOMMU cannot hold them apart, as in a group the hardware cannot split,
+/// or at all, as a legacy virtio device that bypasses it.
+const NOT_ISOLATED: &str = ": DMA only in test mode, not isolated";
 
 /// The most bytes of device addresses `dma-refused` names before it
 /// counts the rest, so that its value fits a report's 96 bytes.
@@ -30,7 +35,7 @@ const LISTED: usize = 23;
 /// The longest count of the devices `dma-refused` does not name.
 const MOST_UNLISTED: &str = " and 18446744073709551615 more";
 
-const _: () = assert!(LISTED + MOST_UNLISTED.len() + SHARED_GROUP.len() <= crate::MAX_VALUE);
+const _: () = assert!(LISTED + MOST_UNLISTED.len() + NOT_ISOLATED.len() <= crate::MAX_VALUE);
 
 /// The key a miss goes under, and how to fix it.
 const fn fix(miss: Miss) -> (&'static str, &'static str) {
@@ -96,7 +101,7 @@ fn dma_refused(devices: &[Function]) -> Option<String> {
         }
     }
     let mut value = with_unlisted(listed, unlisted)?;
-    value.push_str(SHARED_GROUP);
+    value.push_str(NOT_ISOLATED);
     Some(value)
 }
 

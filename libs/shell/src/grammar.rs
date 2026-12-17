@@ -10,6 +10,8 @@
 //! which words of a system object name children and which one a field is
 //! left to the object's description. [`Line`]'s `Display` writes the line
 //! back in its one canonical form, which parses to the same [`Line`].
+//!
+//! Attack: `fuzz shell_line`
 
 use core::fmt::{self, Display, Formatter};
 use core::iter::Peekable;
@@ -135,6 +137,20 @@ const KINDS: [(&str, &str, Kind); 10] = [
     ("log", "log", Kind::Log),
     ("sys", "system", Kind::Sys),
 ];
+
+impl Kind {
+    /// The kind's short word, as `help` and the canonical form write it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        kind_word(self)
+    }
+
+    /// The kind that `word`, short or long, names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        kind(word)
+    }
+}
 
 /// The shell's own commands, which keep fixed forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,6 +294,13 @@ impl Options {
     #[must_use]
     pub fn has(self, word: &str) -> bool {
         lookup(&OPTIONS, word).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    /// Whether any option but `--word` is set.
+    #[must_use]
+    pub fn has_other_than(self, word: &str) -> bool {
+        let bit = lookup(&OPTIONS, word).unwrap_or(0);
+        self.0 & !bit != 0
     }
 
     /// Sets the option written `--word`, unless no option has that word.

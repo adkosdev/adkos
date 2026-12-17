@@ -1,3 +1,7 @@
+//! Attack: none, locks used by kernel code only
+//!
+//! Size: at most 68 code lines
+
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};

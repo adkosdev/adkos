@@ -5,9 +5,16 @@ version = 4
 [[package]]
 name = "adkos-abi"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-bootinfo"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-bytes"
 version = "0.1.0"
 
 [[package]]
@@ -16,7 +23,19 @@ version = "0.1.0"
 dependencies = [
  "adkos-sign",
  "libcrux-blake2",
+ "libcrux-hmac",
+ "libcrux-p256",
+ "libcrux-secrets",
  "libcrux-sha2",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "adkos-disk"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
 ]
 
 [[package]]
@@ -31,18 +50,28 @@ name = "adkos-fuzz"
 version = "0.0.0"
 dependencies = [
  "adkos-abi",
+ "adkos-disk",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-hid",
  "adkos-kernel",
  "adkos-net",
  "adkos-protocols",
  "adkos-ring",
+ "adkos-secure-boot",
  "adkos-serve",
  "adkos-shell",
  "adkos-tpm",
  "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "adkos-gpt"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
 ]
 
 [[package]]
@@ -66,6 +95,7 @@ dependencies = [
  "adkos-sign",
  "adkos-wire",
  "chacha20",
+ "zeroize",
 ]
 
 [[package]]
@@ -78,6 +108,9 @@ dependencies = [
 [[package]]
 name = "adkos-net"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-protocols"
@@ -93,6 +126,14 @@ version = "0.1.0"
 [[package]]
 name = "adkos-ring"
 version = "0.1.0"
+
+[[package]]
+name = "adkos-secure-boot"
+version = "0.1.0"
+dependencies = [
+ "adkos-bootinfo",
+ "adkos-crypto",
+]
 
 [[package]]
 name = "adkos-serve"
@@ -132,6 +173,7 @@ name = "adkos-vault"
 version = "0.1.0"
 dependencies = [
  "adkos-crypto",
+ "zeroize",
 ]
 
 [[package]]
@@ -175,7 +217,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -547,6 +589,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcrux-hmac"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7f92240b4f18d5cc2ea24fd67c5fda319c02220bccb8ead294b39f1de263944"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "libcrux-sha3",
+ "libcrux-traits",
+]
+
+[[package]]
 name = "libcrux-intrinsics"
 version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -580,6 +636,19 @@ dependencies = [
  "libcrux-platform",
  "libcrux-secrets",
  "libcrux-sha3",
+]
+
+[[package]]
+name = "libcrux-p256"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cfd6a39a99ea9975cd0f5be62b8c7e602c73c9355cb35e74cf68f29ca305210"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "libcrux-traits",
 ]
 
 [[package]]
@@ -1036,6 +1105,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "zeroize"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zmij"
