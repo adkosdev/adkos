@@ -65,6 +65,10 @@ the shared check once instead of every scenario.
   page tables (the physical window still maps those frames writable, a row
   of [Known debt](debt.md#known-debt)):
   `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
+- A failed attempt to take a kernel lock without waiting leaves it with its
+  holder, so two CPUs never change what it guards at once:
+  `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`, and
+  `checks=7` in `scenario shows_every_check_in_selftest`.
 
 ## Process and device isolation
 
