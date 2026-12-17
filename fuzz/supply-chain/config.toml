@@ -43,6 +43,11 @@ dependency-criteria = { crabgrind = [], hax-lib = [] }
 [policy."libcrux-sha3:0.0.13"]
 dependency-criteria = { hax-lib = [] }
 
+[[exemptions.argon2]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -50,6 +55,16 @@ criteria = "safe-to-deploy"
 [[exemptions.base16ct]]
 version = "1.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
+
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for Argon2id; read before it shipped, no imported audit yet"
 
 [[exemptions.block-buffer]]
 version = "0.12.2"

@@ -4,11 +4,10 @@ Part of [boot](../boot.md). The encrypted user volumes, their TPM seal, sessions
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), Argon2id (one
-lane), a one-block HKDF and
+`libs/crypto` is our own AES-256 (and XTS), a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
-BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
+BLAKE2b from `libcrux-blake2`, Argon2id (one lane) from RustCrypto's `argon2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
 from `libcrux-hmac`, and P-256 ECDH from `libcrux-p256` ([audited code](../dependencies.md)). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
