@@ -185,7 +185,19 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("get a.txt extra", Refused::Extra("extra")),
         ("rm a.txt b.txt", Refused::Extra("b.txt")),
         ("ls a --deep", Refused::NotHere("an --option")),
-        ("rm a --force", Refused::NotHere("an --option")),
+        ("rm a --json", Refused::NotHere("an --option")),
+        (
+            "ls a --dry",
+            Refused::NotHere("--dry or --force after this verb"),
+        ),
+        (
+            "get a --force",
+            Refused::NotHere("--dry or --force after this verb"),
+        ),
+        (
+            "cd a --dry",
+            Refused::NotHere("--dry or --force after this verb"),
+        ),
         ("get a.txt | count", Refused::NotHere("| after this verb")),
         ("ls | rm", Refused::NotHere("a verb after |")),
         ("rm a size=1", Refused::NotHere("field=value")),
@@ -383,4 +395,22 @@ fn a_pattern_matches_in_linear_time_at_absurd_sizes() {
     let mut both = name.clone();
     both.push('b');
     assert!(asked.matches(&both));
+}
+
+#[test]
+fn a_step_that_changes_something_takes_dry_and_force() {
+    for (line, dry, force) in [
+        ("rm a --force", false, true),
+        ("rm *.log --dry", true, false),
+        ("mv a b --dry --force", true, true),
+        ("cp a b --force", false, true),
+        ("new a --dry", true, false),
+        ("set a text=x --dry", true, false),
+        ("ls --force > a", false, true),
+        ("get a --dry > b", true, false),
+        ("rm a", false, false),
+    ] {
+        let care = ran(line, "/").care;
+        assert_eq!((care.dry, care.force), (dry, force), "{line}");
+    }
 }

@@ -523,8 +523,7 @@ impl Writer<'_> {
         }
         let (first, first_ty) = variants
             .first()
-            .map(|variant| (camel(&variant.name), self.ty(&variant.ty)))
-            .unwrap_or_default();
+            .map_or_default(|variant| (camel(&variant.name), self.ty(&variant.ty)));
         let impl_params = if borrows { "<'a>" } else { "" };
         let (default_params, default_type) = if first_ty.contains("'a") {
             ("<'a>", params)
@@ -544,8 +543,7 @@ impl Writer<'_> {
         for variant in variants {
             let require = self
                 .later(variant.since)
-                .map(|level| format!("encoder.require({level})?; "))
-                .unwrap_or_default();
+                .map_or_default(|level| format!("encoder.require({level})?; "));
             let _ = writeln!(
                 self.out,
                 "            Self::{}(value) => {{ {require}encoder.u32({})?; wire::Wire::encode(value, encoder) }}",
@@ -560,8 +558,7 @@ impl Writer<'_> {
         for variant in variants {
             let guard = self
                 .later(variant.since)
-                .map(|level| format!(" if decoder.level() >= {level}"))
-                .unwrap_or_default();
+                .map_or_default(|level| format!(" if decoder.level() >= {level}"));
             let _ = writeln!(
                 self.out,
                 "            {}{guard} => wire::Wire::decode(decoder).map(Self::{}),",
@@ -648,8 +645,7 @@ impl Writer<'_> {
         for method in methods {
             let guard = self
                 .later(method.since)
-                .map(|level| format!(" if level >= {level}"))
-                .unwrap_or_default();
+                .map_or_default(|level| format!(" if level >= {level}"));
             let _ = writeln!(
                 self.out,
                 "            {}{guard} => wire::decode(body, handles, level).map(Self::{}),",
@@ -668,10 +664,9 @@ impl Writer<'_> {
             if name == "Event" { ": 0" } else { "" }
         );
         for method in methods {
-            let require = self
-                .later(method.since)
-                .map(|level| format!("if level < {level} {{ return Err(wire::Error::Level); }} "))
-                .unwrap_or_default();
+            let require = self.later(method.since).map_or_default(|level| {
+                format!("if level < {level} {{ return Err(wire::Error::Level); }} ")
+            });
             let _ = writeln!(
                 self.out,
                 "            Self::{}(body) => {{ {require}wire::message(header, body, level, bytes, handles) }}",

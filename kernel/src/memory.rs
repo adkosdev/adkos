@@ -158,9 +158,9 @@ impl<'a> FrameAllocator<'a> {
 
     /// Takes `LARGE_FRAMES` free frames aligned to their own size, so they can back one large page.
     pub fn allocate_large(&mut self) -> Option<u64> {
-        let (chunk, run) = self
-            .free_map
-            .chunks_exact_mut(LARGE_WORDS)
+        let (runs, _) = self.free_map.as_chunks_mut::<LARGE_WORDS>();
+        let (chunk, run) = runs
+            .iter_mut()
             .enumerate()
             .find(|(_, run)| run.iter().all(|&bits| bits == u64::MAX))?;
         run.fill(0);
@@ -229,11 +229,16 @@ fn words_for(regions: &[MemoryRegion]) -> u64 {
     (end / PAGE_SIZE).div_ceil(BITS)
 }
 
+/// The whole pages of each usable region, from 1 MiB: the loader already
+/// rounds them, and a part page never holds the free map or a frame.
 fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
     regions
         .iter()
         .filter(|region| region.kind == MemoryKind::Usable)
-        .map(|region| region.start.max(LOW_MEMORY)..region.end())
+        .map(|region| (region.start.max(LOW_MEMORY), region.end()))
+        .map(|(start, end)| {
+            start.checked_next_multiple_of(PAGE_SIZE).unwrap_or(end)..end & !(PAGE_SIZE - 1)
+        })
         .filter(|range| range.start < range.end)
 }
 
@@ -265,7 +270,9 @@ mod proofs {
             }
             None => assert!(
                 before
-                    .chunks_exact(LARGE_WORDS)
+                    .as_chunks::<LARGE_WORDS>()
+                    .0
+                    .iter()
                     .all(|run| run.iter().any(|&bits| bits != u64::MAX))
             ),
         }
@@ -317,6 +324,60 @@ mod tests {
             Some(MIB..MIB + PAGE_SIZE)
         );
         assert_eq!(FrameAllocator::words(&machine()), 32);
+    }
+
+    #[test]
+    fn only_whole_pages_of_an_unaligned_region_are_used() {
+        let regions = [MemoryRegion {
+            start: MIB + 0x800,
+            pages: 16,
+            kind: MemoryKind::Usable,
+        }];
+        let (first, end) = (MIB + PAGE_SIZE, MIB + 16 * PAGE_SIZE);
+        with_allocator(&regions, |allocator, storage| {
+            assert_eq!(storage.start, first);
+            let frames: Vec<u64> = core::iter::from_fn(|| allocator.allocate())
+                .map(|frame| frame.address())
+                .collect();
+            assert_eq!(frames.len() as u64, (end - storage.end) / PAGE_SIZE);
+            assert!(
+                frames
+                    .iter()
+                    .all(|&frame| storage.end <= frame && frame < end)
+            );
+        });
+    }
+
+    #[test]
+    fn an_unaligned_end_keeps_only_its_whole_pages() {
+        let regions = [MemoryRegion {
+            start: MIB + 0x800,
+            pages: 3,
+            kind: MemoryKind::Usable,
+        }];
+        with_allocator(&regions, |allocator, storage| {
+            assert_eq!(*storage, MIB + PAGE_SIZE..MIB + 2 * PAGE_SIZE);
+            assert_eq!(allocator.free_frames(), 1);
+            assert_eq!(allocator.allocate().unwrap().address(), MIB + 2 * PAGE_SIZE);
+        });
+    }
+
+    #[test]
+    fn memory_only_below_one_mebibyte_needs_no_free_map() {
+        assert_eq!(
+            FrameAllocator::words(&[region(0, MIB, MemoryKind::Usable)]),
+            0
+        );
+    }
+
+    #[test]
+    fn a_small_run_starts_at_the_first_free_frames_of_a_word() {
+        with_allocator(&machine(), |allocator, storage| {
+            let single = allocator.allocate().unwrap().address();
+            assert_eq!(single, storage.end);
+            let run = allocator.allocate_contiguous(2).unwrap();
+            assert_eq!(run, single + PAGE_SIZE);
+        });
     }
 
     #[test]

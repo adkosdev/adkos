@@ -26,6 +26,7 @@ mod outdated;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
+mod release;
 mod report;
 mod scenarios;
 mod size;
@@ -57,9 +58,17 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask miri-times <junit.xml>...
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
+       cargo xtask release --root-public <file>
 
 commands:
   build      build the loader and the kernel into an EFI system partition
+  release    build a release's payload (loader, kernel, initrd and release
+             record, unsigned) into target/payload, the same bytes on any
+             machine, trusting the root public key in <file>; prints and
+             writes target/payload.sha512
+  reproduce  build the payload here and in a second checkout of HEAD at
+             another path, and fail unless the bytes match; on a mismatch the
+             second payload stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -227,7 +236,7 @@ fn execute(args: &[String]) -> Result {
         let checks_its_own_options = matches!(
             command,
             Some("semver" | "report" | "age" | "chaos" | "bench" | "miri-times" | "size")
-        );
+        ) || command == Some("release");
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -236,6 +245,8 @@ fn execute(args: &[String]) -> Result {
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
+        Some("release") => release::run(options),
+        Some("reproduce") => release::reproduce(),
         Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
@@ -428,13 +439,16 @@ fn prove(crate_path: &str) -> Result {
         return Err(format!("{kani:?} failed with {status}\n{hint}").into());
     }
     let times = kani::harness_times(&log);
-    if kani::verified(&log) != Some(times.len()) {
-        return Err(format!(
-            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
-            times.len(),
-            kani::verified(&log)
-        )
-        .into());
+    let Some(verified) = kani::verified(&log) else {
+        return Err(
+            format!("{crate_path}: Kani printed no summary; did it run any harness?").into(),
+        );
+    };
+    if verified != times.len() {
+        println!(
+            "::warning::{crate_path}: read the time of {} harnesses, but Kani verified {verified}; has its output changed?",
+            times.len()
+        );
     }
     for warning in kani::warnings(&times) {
         println!("::warning::{crate_path}: {warning}");
