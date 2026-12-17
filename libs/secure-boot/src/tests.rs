@@ -1290,3 +1290,41 @@ fn only_pcrs_the_tpm_holds_otherwise_differ_and_pcr_5_allows_exit_boot_services(
     read[5] = [0xff; 32];
     assert_eq!(replayed.differing(&read), [2, 5]);
 }
+
+/// Whether `bytes` is a run of strict DER elements, as the `der` crate
+/// reads them, down through every constructed element.
+fn strict_der(bytes: &[u8]) -> bool {
+    use ::der::asn1::AnyRef;
+    use ::der::{Decode, Reader, SliceReader, Tagged};
+
+    let Ok(mut reader) = SliceReader::new(bytes) else {
+        return false;
+    };
+    while !reader.is_finished() {
+        let Ok(element) = AnyRef::decode(&mut reader) else {
+            return false;
+        };
+        if element.tag().is_constructed() && !strict_der(element.value()) {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn what_we_encode_is_strict_der() {
+    assert!(strict_der(&key().certificate(&[0x5a; RSA_SIZE])));
+    for element in [
+        der::unsigned(&[0, 0, 0x80]),
+        der::unsigned(&[]),
+        der::octets(&[7; 0x100]),
+        der::set_of(&[&der::small(2), &der::small(1)]),
+        der::flags(2, &[0x84]),
+        der::bmp(der::context_primitive(0), "adkos"),
+        der::boolean(true),
+        der::null(),
+    ] {
+        assert!(strict_der(&element), "{element:02x?}");
+    }
+    assert!(!strict_der(&[0x04, 0x81, 0x01, 0x00]));
+}

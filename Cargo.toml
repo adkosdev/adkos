@@ -42,6 +42,7 @@ ed25519-dalek = { version = "=2.2.0", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
 libcrux-sha3 = { version = "=0.0.13", default-features = false }
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
+der = { version = "=0.7.10", default-features = false, features = ["alloc"] }
 libcrux-sha2 = { version = "=0.0.11", default-features = false, features = ["expose-hacl"] }
 libcrux-blake2 = { version = "=0.0.11", default-features = false }
 libcrux-hmac = { version = "=0.0.11", default-features = false }

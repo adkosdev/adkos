@@ -1,10 +1,14 @@
 //! The few DER encodings (ITU-T X.690) a certificate and an Authenticode
 //! signature need. Each function returns one whole element, except
-//! [`rsa_modulus`], which reads one back out of a certificate.
+//! [`rsa_modulus`], which reads one back out of a certificate with the
+//! `der` crate's strict DER reader.
 //!
 //! Attack: pending LF-11, mutants over the crate, every survivor killed
 
 use alloc::vec::Vec;
+
+use der::asn1::{AnyRef, BitStringRef, UintRef};
+use der::{Decode, SliceReader, Tag, Tagged};
 
 const BOOLEAN: u8 = 0x01;
 const INTEGER: u8 = 0x02;
@@ -148,43 +152,25 @@ pub fn generalized_time(text: &str) -> Vec<u8> {
 /// The RSA-2048 modulus in `certificate`, read from its
 /// `subjectPublicKeyInfo`, the seventh field of its `TBSCertificate`; the
 /// rest of the certificate is not checked. `None` when the elements on the
-/// way do not parse or the modulus is not 256 bytes.
+/// way are not strict DER, as the `der` crate reads it, or the modulus is
+/// not 256 bytes.
 pub fn rsa_modulus(certificate: &[u8]) -> Option<[u8; 256]> {
-    let (certificate, _) = read(certificate, SEQUENCE)?;
-    let (mut fields, _) = read(certificate, SEQUENCE)?;
+    let mut certificate = sequence_in(AnyRef::from_der(certificate).ok()?)?;
+    let mut fields = sequence_in(AnyRef::decode(&mut certificate).ok()?)?;
     for _ in 0..FIELDS_BEFORE_PUBLIC_KEY {
-        fields = skip(fields)?;
+        AnyRef::decode(&mut fields).ok()?;
     }
-    let (public_key, _) = read(fields, SEQUENCE)?;
-    let (bits, _) = read(skip(public_key)?, BIT_STRING)?;
-    let (rsa_public_key, _) = read(bits.strip_prefix(&[0])?, SEQUENCE)?;
-    let (modulus, _) = read(rsa_public_key, INTEGER)?;
-    modulus.strip_prefix(&[0])?.try_into().ok()
+    let mut public_key = sequence_in(AnyRef::decode(&mut fields).ok()?)?;
+    AnyRef::decode(&mut public_key).ok()?;
+    let bits = BitStringRef::decode(&mut public_key).ok()?;
+    let mut rsa_public_key = sequence_in(AnyRef::from_der(bits.as_bytes()?).ok()?)?;
+    let modulus = UintRef::decode(&mut rsa_public_key).ok()?;
+    modulus.as_bytes().try_into().ok()
 }
 
-/// What follows the first element of `bytes`, whatever its tag.
-fn skip(bytes: &[u8]) -> Option<&[u8]> {
-    let tag = *bytes.first()?;
-    read(bytes, tag).map(|(_, rest)| rest)
-}
-
-/// The content of the first element of `bytes` when its tag is `tag`, and
-/// what follows the element. Lengths of up to two bytes are read, enough
-/// for a certificate.
-fn read(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-    let rest = bytes.strip_prefix(&[tag])?;
-    let (&first, rest) = rest.split_first()?;
-    let (len, rest) = match first {
-        0..=0x7f => (usize::from(first), rest),
-        0x81 => {
-            let (&len, rest) = rest.split_first()?;
-            (usize::from(len), rest)
-        }
-        0x82 => {
-            let (len, rest) = rest.split_first_chunk::<2>()?;
-            (usize::from(u16::from_be_bytes(*len)), rest)
-        }
-        _ => return None,
-    };
-    rest.split_at_checked(len)
+/// A reader over the content of `element` when it is a `SEQUENCE`.
+fn sequence_in(element: AnyRef<'_>) -> Option<SliceReader<'_>> {
+    (element.tag() == Tag::Sequence)
+        .then(|| SliceReader::new(element.value()).ok())
+        .flatten()
 }
