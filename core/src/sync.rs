@@ -78,7 +78,15 @@ impl Locks for SpinLocks {
         clippy::indexing_slicing,
         reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
     )]
-    fn held() -> &'static AtomicU8 {
-        &HELD[arch::cpu()]
+    fn held() -> u8 {
+        HELD[arch::cpu()].load(Ordering::Relaxed)
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+    )]
+    fn set_held(ranks: u8) {
+        HELD[arch::cpu()].store(ranks, Ordering::Relaxed);
     }
 }
