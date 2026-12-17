@@ -2565,15 +2565,16 @@ mod tests {
 
     #[test]
     fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
-        let serials = [None, Some(TEST_SERIAL)];
-        for (keyboard, serial) in [false, true].into_iter().flat_map(|k| serials.map(|s| (k, s))) {
-            let mut system = process::System::new();
-            assert!(system.create(INPUT, SERVICE));
-            assert!(system.create(SHELL, SERVICE));
-            let [keys, reader] = system.channel();
-            terminal::grant(&mut system, keys, reader, keyboard, serial);
-            let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
-            assert_eq!(next, Some(3));
+        for keyboard in [false, true] {
+            for serial in [None, Some(TEST_SERIAL)] {
+                let mut system = process::System::new();
+                assert!(system.create(INPUT, SERVICE));
+                assert!(system.create(SHELL, SERVICE));
+                let [keys, reader] = system.channel();
+                terminal::grant(&mut system, keys, reader, keyboard, serial);
+                let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
+                assert_eq!(next, Some(3));
+            }
         }
     }
 
