@@ -25,6 +25,8 @@
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
 //! let copy = key.clone();
 //! ```
+//!
+//! Attack: none, it holds values the code made and reads no input
 
 use zeroize::Zeroize;
 
