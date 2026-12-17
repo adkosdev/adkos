@@ -901,6 +901,30 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
+        AIM if level >= 2 => {
+            wire::arbitrary::reply_again::<AimResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1231,5 +1255,34 @@ mod tests {
             RenamedEvent::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
             RenamedEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn lend_request() {
+        wire::decodes_back!(LendRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn close_request() {
+        wire::decodes_back!(CloseRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn aim_response() {
+        wire::decodes_back!(AimResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn moved_event() {
+        wire::decodes_back!(MovedEvent, 32);
     }
 }

@@ -609,11 +609,18 @@ the shared check once instead of every scenario.
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
-- Any bytes a peer sends as a request or an event of any protocol never
-  panic the decoders the IDL generates, and whatever they accept encodes
-  back to the same bytes and handles:
+- Any bytes a peer sends as a request, an event or a reply of any protocol
+  never panic the decoders the IDL generates, and whatever they accept
+  encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
-  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
+  For every message without text or lists of more than 4 items, Kani
+  proves the same for any body of up to 32 bytes with up to two handles,
+  at any level; the others are left to the fuzzer, as UTF-8 validation and
+  long lists are too large for CBMC:
+  `libs/protocols/src/block.rs::read_request`,
+  `libs/protocols/src/socket.rs::listen_response`,
+  `xtask/src/idl/tests.rs::every_message_without_text_or_long_lists_gets_a_kani_proof`.
 - Whatever a hostile disk's partition table claims, a table copy the reader
   keeps has both copies of its entries and both headers outside the usable
   blocks, so writing a partition never overwrites a table and repairing a

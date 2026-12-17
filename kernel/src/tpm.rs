@@ -102,7 +102,7 @@ impl Tpm {
         })
     }
 
-    /// What `users` starts with: 1 for a FIFO, 2 for a CRB and 3 for a CRB
+    /// What `users` starts with (`adkos_user::tpm` reads it): 1 for a FIFO, 2 for a CRB and 3 for a CRB
     /// started through ACPI, with the control area's offset in its page from
     /// bit 16.
     #[must_use]

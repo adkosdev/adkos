@@ -14,6 +14,7 @@ extern crate alloc;
 
 mod arch;
 mod entropy;
+mod fadt;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -258,7 +259,11 @@ impl Platform for Machine {
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        CHIPSET_PORTS.lock().to_vec()
+        fadt::chipset_ports()
+    }
+
+    fn keyboard_controller(&mut self) -> bool {
+        fadt::keyboard_controller()
     }
 
     fn interrupt(
@@ -300,8 +305,6 @@ const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
-/// The chipset's power management, timer and event ports the FADT lists.
-static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -387,10 +390,7 @@ fn discover(
             }
         });
     arch::keep_routing(topology);
-    let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
-        *CHIPSET_PORTS.lock() = ports;
-    }
+    let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
             Some(found) => start_tpm(found, memory).map_err(tpm::Missing::Refused),
@@ -555,6 +555,15 @@ impl Machine {
     }
 }
 
+/// Logs the barrier costs and starts the lock, heap and scheduler timing that
+/// the self-test reports.
+fn start_measuring(machine: &mut Machine) {
+    log_barrier_costs(machine);
+    user::TIME_LOCK.store(true, Ordering::Relaxed);
+    heap::COUNTING.store(true, Ordering::Relaxed);
+    scheduler::TIMING.store(true, Ordering::Relaxed);
+}
+
 extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let mut serial = Serial::com1();
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
@@ -623,8 +632,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     }
     let _ = writeln!(machine);
     if adkos_kernel::selftest(command_line) {
-        log_barrier_costs(&mut machine);
-        user::TIME_LOCK.store(true, Ordering::Relaxed);
+        start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(

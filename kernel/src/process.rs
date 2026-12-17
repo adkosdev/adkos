@@ -893,6 +893,7 @@ impl System {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "a message may hold a secret")]
 fn read_message(
     call: &mut Call<'_, impl UserAccess>,
     address: u64,
