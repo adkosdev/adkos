@@ -28,6 +28,7 @@ mod blake2b;
 mod p256;
 mod secret;
 mod sha256;
+#[cfg(feature = "unproven")]
 pub mod unproven;
 pub mod verify;
 

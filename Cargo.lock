@@ -59,6 +59,7 @@ dependencies = [
 name = "adkos-crypto"
 version = "0.1.0"
 dependencies = [
+ "adkos-crypto",
  "adkos-sign",
  "libcrux-blake2",
  "libcrux-hacl-rs",
