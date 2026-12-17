@@ -3755,3 +3755,33 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
     assert_eq!(unserved, Error::NotFound.code());
 }
+
+/// A DMA or register map whose result address the caller cannot write is
+/// refused before anything is mapped or charged, however often it repeats.
+#[test]
+fn a_dma_map_refused_for_a_bad_result_address_charges_nothing() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    let registers = Object::Registers {
+        base: 0xfe00_0000,
+        size: 0x1000,
+    };
+    let registers = system.grant(A, registers, Rights::MAP).unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [registers, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    for _ in 0..10 {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, MAX_DMA_PAGES, 0, 0]
+            ),
+            Error::BadAddress.code()
+        );
+    }
+    assert_eq!(system.processes[&A].used, 0);
+}
