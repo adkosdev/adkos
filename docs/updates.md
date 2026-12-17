@@ -95,6 +95,20 @@ list that already exists.
   only when two independent builders produce identical bytes. Attestations
   made elsewhere are not trusted in their place. A closed source package is
   signed as its publisher built it and labelled so.
+  (started: `cargo xtask release --root-public <file>` builds the base
+  release's payload, the loader, the kernel, the initrd and the release
+  record before any signature, into `target/payload/` with its SHA-512 sums
+  in `target/payload.sha512`. Cargo runs with a clean environment and its own
+  target directory, the paths of the checkout and of Cargo's home are
+  rewritten to `/adkos` and `/cargo` and the toolchain's `rust-src` to
+  `/rustc/<commit>`, and the loader is linked with no time stamp and no debug
+  file. It refuses a checkout with changes and a Cargo configuration from
+  outside the checkout. Two checkouts of one commit at different paths
+  build the same bytes. `cargo xtask reproduce`, run every night, builds it
+  here and in a second checkout at another path and fails unless the bytes
+  match. Comparing with a second machine, checking the toolchain's commit
+  and signing outside CI are not done yet; see the Supply chain row of
+  [Known debt](debt.md#known-debt).)
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
   refuses an update without a proof of inclusion, so a malicious update aimed
