@@ -1,6 +1,4 @@
 //! Attack: pending COB-6, mutants over the crate, every survivor killed
-//!
-//! Size: at most 568 code lines
 
 #![no_std]
 #![forbid(unsafe_code)]

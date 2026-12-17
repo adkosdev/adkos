@@ -3,8 +3,6 @@
 //!
 //! Attack: pending LF-4, register fields in library functions tested over their
 //! whole range
-//!
-//! Size: at most 140 code lines
 
 use core::fmt;
 

@@ -6,8 +6,6 @@
 //! the serial console and so come back for the lock.
 //!
 //! Attack: none, writes kernel messages out, reads nothing
-//!
-//! Size: at most 32 code lines
 
 use alloc::vec::Vec;
 

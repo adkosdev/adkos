@@ -2,8 +2,6 @@
 //! which a `selftest` boot times for its report.
 //!
 //! Attack: none, measures the kernel's own lock hold times
-//!
-//! Size: at most 71 code lines
 
 use alloc::format;
 use alloc::string::String;
