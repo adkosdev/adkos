@@ -59,8 +59,15 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    off Execute Disable). It builds the kernel address space (below), reserves
    the boot information and builds blocking tables for each VT-d unit (see
    "DMA at the handover" below). It exits boot services, turns those units
-   on and translates the firmware memory map into adkos memory kinds, sorted
-   and merged.
+   on and translates the firmware memory map into adkos memory kinds, on
+   whole pages, sorted, merged and without overlaps: usable memory shrinks to
+   the pages it covers whole and any other kind grows to every page it
+   touches, and where two descriptors overlap, the shared pages take the kind
+   that is not free (reserved over loader memory over ACPI reclaimable over
+   usable), so a faulty map never frees memory the firmware reserves. A
+   group of more than 8 descriptors that overlap one another becomes one
+   region of the least free kind among them, which wastes memory but keeps
+   the work small.
 5. It enables write protection, loads the new page tables and jumps to the
    kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the
@@ -214,9 +221,9 @@ by the revoked key (refused), the version 1 list again (refused as a
 rollback), and a forged list (refused). Signing is deterministic and runs only
 on the build host; it is not hardened against timing attacks.
 
-Not covered yet: the loader itself is trusted as it is; each machine will
-sign it for UEFI Secure Boot with a key of its own ([Secure
-Boot](secure-boot.md)). The TPM seal already holds only for this loader, with
+Each machine with a TPM signs the loader for UEFI Secure Boot with a key of
+its own, kept in that TPM, and the loader enrols the key in setup mode
+([Secure Boot](secure-boot.md)); only the `x86_64` loader is built. The TPM seal already holds only for this loader, with
 no boot options: the firmware measures the loader into PCR 4 and the loader
 measures its root key and the boot options in `\adkos\cmdline`
 ([below](#encrypted-users-and-the-tpm)).
@@ -316,7 +323,8 @@ signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
 signature. The scenarios type the disk password at boot and run both: the
 first prints its greeting and exits, the second is refused and audited.
 
-Not covered yet: per-user keys, and a TPM counter for the list version.
+Not covered yet: per-user keys. On a machine with a TPM, the list version is
+also kept in the TPM's release index ([above](#signed-images)).
 
 ## Address space
 
@@ -440,9 +448,9 @@ physical ones, and behind an IOMMU without interrupt remapping; and every
 device of a group the hardware cannot split is isolated, each in a domain of
 its own, though they may reach each other without the IOMMU, unless a bridge
 alias of it already belongs to another device's domain. Each device that
-gets DMA only through this is logged as `adkos: dma only in test mode for
-<bus>:<device>.<function>`, so the report shows what a normal boot would
-refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
+gets DMA only through this is logged as the record `adkos: dma
+only-in-test-mode=<bus>:<device>.<function>`, so the report shows what a
+normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` scenario boots
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
@@ -489,10 +497,16 @@ them, never from a line a program wrote. `[checks]` gives each check as
 [minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
 (`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
-turning the IOMMU on in the firmware settings (`adkos_report::verdict`):
-the kernel's own `adkos: iommu`, `adkos: interrupt remapping` and
-`adkos: tpm` lines, and whether the TPM answered that the firmware started
-it. These are settings the kernel reports, not proof that they protect:
+turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
+from the kernel's records and whether the TPM answered that the firmware
+started it. A record (`adkos_report::records`) is a kernel line that the
+kernel writes and the report reads through the same type, so rewording it
+changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
+`adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
+holding `adkos: records version=1`, which the kernel writes as soon as it
+keeps the log and before any record. A log without that version has no
+records, and the verdict then counts the IOMMU as not started and the TPM
+as missing; so does a last TPM line that does not read as a record. These are settings the kernel reports, not proof that they protect:
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
@@ -1751,8 +1765,9 @@ own loader in PCR 4 before it can run a single instruction, and extending
 PCR 12 with the public root key no longer releases the secret. PCR 7 holds
 the Secure Boot state, its key databases and the keys that let each image
 run, so turning Secure Boot on or off, or changing its keys, also keeps the
-secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline`, so options never extend it as a mark below does, when it holds more
-than ASCII whitespace, and stops if the firmware refuses the measurement (`boot options measured into pcr 13`), so a boot with options,
+secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline` when it
+holds more than ASCII whitespace (`boot options measured into pcr 13`), and
+stops if the firmware refuses the measurement, so a boot with options,
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
@@ -1843,7 +1858,9 @@ certificate yet ([Secure Boot](secure-boot.md)), the key signs one
 written; the signature is taken only with the TPM's HMAC over its answer)
 and `users` keeps it there; a new key gets a new certificate. A kept
 certificate is checked to be byte for byte this key's, not its signature,
-since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
+since only `users` writes the authenticated volume. The key also signs the
+loader and the `PK`, `KEK` and `db` writes of
+[enrolment](secure-boot.md#enrolment), and nothing else. A TPM may take many seconds to make an
 RSA key; it happens at setup and when the disk is sealed to a new or
 cleared TPM.
 
@@ -2378,7 +2395,9 @@ prints the records that come back, following [shell.md](shell.md).
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
   writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
   `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
-  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  new file, or adds it with `--append` ([shell.md](shell.md#status)).
+  `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
+  first, unless `--force`; `--dry` shows it and changes nothing. The
   first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare

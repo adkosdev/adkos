@@ -29,7 +29,7 @@ const FORMS: [&str; 6] = [
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the line (for a `let ... else`, of the `let` line), and why.
-const ALLOWED: [(&str, &str, &str); 35] = [
+const ALLOWED: [(&str, &str, &str); 34] = [
     (
         "libs/acpi/src/lib.rs",
         "is_none_or(|(fadt, _)| has_keyboard_controller(fadt))",
@@ -129,11 +129,6 @@ const ALLOWED: [(&str, &str, &str); 35] = [
         "libs/secure-boot/src/measured.rs",
         "let Some((variable, value)) = noted_value(&parsed)",
         "a variable the check does not track makes no Secure Boot claim",
-    ),
-    (
-        "libs/report/src/verdict.rs",
-        "iommu.is_none_or(|line| !line.starts_with(\"0 \"))",
-        "no IOMMU line counts as listed, so strict then needs it started: fails closed",
     ),
     (
         "libs/shell/src/records.rs",

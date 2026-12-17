@@ -15,6 +15,7 @@
 
 use core::fmt::{self, Display, Formatter};
 
+use crate::danger::Care;
 use crate::grammar::{
     self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
 };
@@ -150,6 +151,8 @@ pub struct Request<'a> {
     /// For `rm`, `cp` and `mv`, the `*` pattern of the names in the
     /// directory `at` the verb acts on, one after the other.
     pub pattern: Option<&'a str>,
+    /// The line's `--dry` and `--force`.
+    pub care: Care,
 }
 
 impl Request<'_> {
@@ -376,6 +379,7 @@ fn checked<'a>(
         filters: line.filters,
         save: line.save,
         pattern,
+        care: Care::of(line.options),
     };
     if action == Action::List
         && let Some(pattern) = request.pattern.take()
@@ -471,13 +475,25 @@ fn only_field<'a>(line: &Line<'a>, name: &str) -> Result<Option<&'a str>, Refuse
     Ok(value)
 }
 
-/// Refuses what files do not take yet: options, `with`, `> file`, a verb
-/// at the end of a pipeline, fields outside `new` and `set`, and filters
-/// outside `ls`.
+/// Refuses what files do not take yet: options but `--append`, `--dry` and
+/// `--force`, those two on a step that changes nothing, `with`, `> file`
+/// outside `ls` and `get`, a verb at the end of a pipeline, fields outside
+/// `new` and `set`, and filters outside `ls`.
 fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static>> {
     let takes_fields = matches!(verb, Verb::New | Verb::Set);
+    let changes_nothing = match verb {
+        Verb::Ls | Verb::Get => line.save.is_none(),
+        verb => verb == Verb::Cd,
+    };
     let parts = [
-        (line.options.has_other_than("append"), "an --option"),
+        (
+            line.options.has_other_than(&["append", "dry", "force"]),
+            "an --option",
+        ),
+        (
+            changes_nothing && Care::of(line.options).any(),
+            "--dry or --force after this verb",
+        ),
         (!line.lent.is_empty(), "with"),
         (
             line.save.is_some() && !matches!(verb, Verb::Ls | Verb::Get),

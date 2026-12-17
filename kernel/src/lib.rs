@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1492 code lines
+//! Size: at most 1494 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -30,6 +30,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+use adkos_report::records;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 use terminal::{KEYBOARD_LINE, SERIAL_LINE};
@@ -1197,7 +1198,7 @@ fn claims(
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
+        let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
@@ -1411,7 +1412,8 @@ fn protect(
         let allowed = platform.allows_dma(pci);
         pci::allow_dma(platform, pci, allowed);
         if allowed && platform.only_relaxed(pci) {
-            let _ = writeln!(platform, "adkos: dma only in test mode for {address}");
+            let device = records::Function::new(pci.bus, pci.device, pci.function);
+            let _ = writeln!(platform, "{}", records::DmaOnlyInTestMode { device });
         }
         if !allowed {
             let _ = writeln!(platform, "adkos: dma refused for {address}");
@@ -3416,9 +3418,7 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
-                platform
-                    .console
-                    .contains("dma only in test mode for 00:04.0"),
+                platform.console.contains("dma only-in-test-mode=00:04.0"),
                 allowed
             );
             assert!(
@@ -3476,6 +3476,7 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
+            assert!(!platform.console.contains("only-in-test-mode"));
         }
     }
 
@@ -3672,7 +3673,7 @@ mod tests {
         for (dma, said) in [
             (DmaRules::Strict, "dma refused for 00:04.0"),
             (DmaRules::WithoutIommu, "dma refused for 00:04.0"),
-            (DmaRules::Relaxed, "dma only in test mode for 00:04.0"),
+            (DmaRules::Relaxed, "dma only-in-test-mode=00:04.0"),
         ] {
             let mut platform = FakePlatform {
                 iommu: Some(vec![4]),
