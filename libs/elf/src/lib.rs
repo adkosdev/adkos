@@ -221,6 +221,9 @@ impl<'a> Executable<'a> {
         let relocations = self
             .file_bytes(address, size)
             .ok_or(Error::SegmentOutsideFile)?;
+        let mut segments = self.segments().filter(|segment| segment.writable);
+        let writable: [Option<Segment<'a>>; MAX_PROGRAM_HEADERS] =
+            core::array::from_fn(|_| segments.next());
         let valid = relocations.len() % RELOCATION_SIZE == 0
             && relocations
                 .as_chunks::<RELOCATION_SIZE>()
@@ -229,9 +232,8 @@ impl<'a> Executable<'a> {
                 .all(|entry| {
                     u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
                         && u64_at(entry, 0).is_ok_and(|target| {
-                            self.segments().any(|segment| {
-                                segment.writable
-                                    && segment.contains(target)
+                            writable.iter().flatten().any(|segment| {
+                                segment.contains(target)
                                     && target
                                         .checked_add(8)
                                         .is_some_and(|end| end <= segment.end())

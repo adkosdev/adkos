@@ -10,8 +10,7 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
    segment may be writable and executable; at most 64 program headers) and
    copies it to physical pages the firmware picks. Kernel pages are ordinary
-   loader data, as some
-   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   loader data, as some firmware hangs in ExitBootServices on the memory types UEFI leaves to the
    OS; the loader notes them and marks them as the kernel's in the map it
    hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
