@@ -46,3 +46,6 @@ disallowed-methods = [
     { path = "f64::from_be_bytes", reason = "read through adkos_bytes::Fields" },
     { path = "f64::from_ne_bytes", reason = "read through adkos_bytes::Fields" },
 ]
+disallowed-types = [
+    { path = "zeroize::Zeroizing", reason = "hold a secret in adkos_crypto::Secret, which cannot be printed" },
+]
