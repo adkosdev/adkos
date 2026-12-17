@@ -197,6 +197,9 @@ adkos/
 ├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, protocols, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
+├── fuzz/     fuzz targets, their seeds and the regressions they found
+├── loom/     Loom models of the code shared between threads and CPUs
+├── supply-chain/ cargo vet audits and imports; build-time, cooldown and held-back lists
 └── docs/
 ```
 
