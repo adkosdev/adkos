@@ -206,8 +206,17 @@ closes in item 11 in two steps:
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index (the commands and the reading in pieces are built, in
    `adkos_tpm::certificate`, and so is the chain check, in
-   `adkos_tpm::genuine`; `users` does not call it yet, nor is there a store
-   of the manufacturers' CAs). The chain is checked as it stood when the EK
+   `adkos_tpm::genuine`, and so is the store of the manufacturers' CAs,
+   in `adkos_tpm::manufacturers`, built from one file per CA under
+   `libs/tpm/manufacturers/`, whose README says where each comes from;
+   `users` does not call the check yet). The store trusts only the roots,
+   and holds the CAs between them and the EKs too, since a TPM keeps only
+   its EK certificate and nothing is fetched at boot; the signatures of
+   P-384 roots on their P-256 CAs are checked by the tests, so `strict`
+   takes them as they are and checks the rest of such a chain with proved
+   code. The roots also sign their makers'
+   other products, so an EK certificate must name a TPM maker in its
+   `subjectAltName`, as the TCG profile requires. The chain is checked as it stood when the EK
    certificate was issued, since there is no trusted clock at boot (one
    dated before 1970 as of 1 January 1970), and no revocation is checked
    ([debt](debt.md)); ECDSA

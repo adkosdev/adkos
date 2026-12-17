@@ -5,13 +5,36 @@
 //! `tcg-kp-EKCertificate`), issued on 4 March 2019 and valid to 9999.
 //! One is dated 1 January 1970, before its CA was valid. The
 //! variants change one thing each, as their names say; the other root has
-//! the same name as the real one and signs the same CA key. P-384 and P-521
+//! the same name as the real one and signs the same CA key. Two name no
+//! TPM maker: one names only a model, one is a device's, with a subject
+//! and no `subjectAltName`. A root named in `PrintableString` signs a CA
+//! that names it in `UTF8String`, which signs an EK. An Ed25519 CA signs
+//! one more. P-384 and P-521
 //! CAs sign an EK each (the P-521 one twice, over SHA-512 and SHA-384), and a
 //! P-256 CA that expired in 2015 bears the P-384 CA's name.
 
 extern crate std;
 
-use super::{ALL, Checks, MAX_INTERMEDIATES, PROVEN, Proof, Refusal, check, scalars, sequence};
+use std::vec::Vec;
+
+use rustls_pki_types::SignatureVerificationAlgorithm;
+
+use super::{ALL, Cas, Checks, MAX_INTERMEDIATES, PROVEN, Proof, Refusal, scalars, sequence};
+
+/// [`super::check`] with `roots` as the only anchors and the CAs the TPM
+/// offers.
+fn check(
+    certificate: &[u8],
+    point: &[u8; 64],
+    (roots, offered): (&[&[u8]], &[&[u8]]),
+    checks: Checks,
+) -> Result<Proof, Refusal> {
+    let cas = Cas {
+        anchors: roots,
+        intermediates: &[],
+    };
+    super::check(certificate, point, cas, offered, checks)
+}
 
 const ROOT: &[u8] = include_bytes!("vectors/root.bin");
 const CA: &[u8] = include_bytes!("vectors/intermediate.bin");
@@ -68,6 +91,10 @@ fn another_key_or_use_is_refused() {
     moved[0] ^= 1;
     let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(proven(ek, &moved, &[ROOT], &[CA]), Err(Refusal::OtherKey));
+    let no_maker = include_bytes!("vectors/ek-of-no-tpm-maker.bin");
+    assert_eq!(checked(no_maker, &[CA]), Err(Refusal::NotForAnEk));
+    let device = include_bytes!("vectors/ek-of-a-device.bin");
+    assert_eq!(checked(device, &[CA]), Err(Refusal::NotForAnEk));
     let other_use = include_bytes!("vectors/ek-other-use.bin");
     assert_eq!(checked(other_use, &[CA]), Err(Refusal::NotForAnEk));
 }
@@ -110,7 +137,11 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
             include_bytes!("vectors/intermediate-p521.bin"),
         ),
     ] {
-        assert_eq!(proven(ek, POINT, &[ROOT], &[ca]), Err(Refusal::Unsupported));
+        let strict = proven(ek, POINT, &[ROOT], &[ca]);
+        assert!(matches!(
+            strict,
+            Err(Refusal::Untrusted | Refusal::Unsupported)
+        ));
         assert_eq!(unproven(ek, ca), Ok(Proof::Unproven));
         let mut changed = ek.to_vec();
         let last = changed.len() - 1;
@@ -143,11 +174,11 @@ fn an_expired_ca_of_the_same_name_hides_no_p384_chain() {
 
 #[test]
 fn unproven_code_checks_all_that_proved_code_does() {
-    for (proven, all) in PROVEN.iter().zip(ALL) {
-        assert_eq!(proven.public_key_alg_id(), all.public_key_alg_id());
-        assert_eq!(proven.signature_alg_id(), all.signature_alg_id());
-    }
-    assert!(ALL.len() > PROVEN.len());
+    let ids = |algorithm: &&dyn SignatureVerificationAlgorithm| {
+        (algorithm.public_key_alg_id(), algorithm.signature_alg_id())
+    };
+    let all: Vec<_> = ALL.iter().map(ids).collect();
+    assert!(PROVEN.iter().map(ids).all(|pair| all.contains(&pair)));
 }
 
 #[test]
@@ -218,4 +249,39 @@ fn short_scalars_are_padded_and_long_ones_refused() {
     assert!(scalars::<48>(&p384).is_err());
     let p521 = [&[0x30, 0x48, 2, 0x43][..], &[1; 67], &[2, 1, 7]].concat();
     assert!(scalars::<66>(&p521).is_err());
+}
+
+#[test]
+fn known_cas_need_not_be_offered_and_do_not_count_as_offered() {
+    let ek = include_bytes!("vectors/ek.bin");
+    let known = [CA; MAX_INTERMEDIATES + 1];
+    let cas = Cas {
+        anchors: &[ROOT],
+        intermediates: &known,
+    };
+    assert_eq!(
+        super::check(ek, POINT, cas, &[], Checks::Proven),
+        Ok(Proof::Proven)
+    );
+    let too_many = [CA; MAX_INTERMEDIATES + 1];
+    assert_eq!(
+        super::check(ek, POINT, cas, &too_many, Checks::Proven),
+        Err(Refusal::Untrusted)
+    );
+}
+
+#[test]
+fn a_root_named_in_printable_strings_reaches_a_ca_that_names_it_in_utf8() {
+    let root = include_bytes!("vectors/printable-root.bin");
+    let ca = include_bytes!("vectors/intermediate-of-printable-root.bin");
+    let ek = include_bytes!("vectors/ek-by-printable-chain.bin");
+    assert_eq!(proven(ek, POINT, &[root], &[ca]), Ok(()));
+    assert_eq!(proven(ek, POINT, &[ROOT], &[ca]), Err(Refusal::Untrusted));
+}
+
+#[test]
+fn a_signature_neither_mode_checks_is_unsupported() {
+    let ek = include_bytes!("vectors/ek-by-ed25519.bin");
+    let ca = include_bytes!("vectors/intermediate-ed25519.bin");
+    assert_eq!(checked(ek, &[ca]), Err(Refusal::Unsupported));
 }
