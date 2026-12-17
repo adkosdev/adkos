@@ -31,7 +31,7 @@ mod query;
 use audit::Quiet;
 use handles::Table;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::{Lock, Locks, Rank, Ranked};
 pub use processes::MAX_PROCESSES;
 use processes::Processes;
 
@@ -333,6 +333,15 @@ const fn peer(end: usize) -> usize {
 
 #[expect(clippy::indexing_slicing, reason = "a channel end is 0 or 1")]
 impl Channel {
+    /// The soonest expiry of a handle travelling in either inbox.
+    fn next_expiry(&self) -> Option<u64> {
+        self.inbox
+            .iter()
+            .flatten()
+            .filter_map(|message| message.handle.map(|(_, _, until)| until))
+            .min()
+    }
+
     /// The messages waiting to be received at `end`.
     fn inbox(&self, end: usize) -> &Inbox {
         &self.inbox[end]
@@ -373,7 +382,7 @@ struct Launched {
 /// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
 struct Process<L: Locks> {
-    handles: L::Of<Table<Object>>,
+    handles: Ranked<L, Table<Object>>,
     /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
     /// Pages charged that lie outside the address space: shared memory it
@@ -437,7 +446,7 @@ struct Exit {
 #[derive(Debug, Default)]
 pub struct System<L: Locks> {
     processes: Processes<Process<L>>,
-    channels: Vec<Option<Channel>>,
+    channels: Vec<Option<Ranked<L, Channel>>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Pool,
@@ -539,9 +548,10 @@ impl<L: Locks> System<L> {
         let created = self.processes.insert(
             id,
             Process {
-                handles: Lock::new(Table::new(
-                    usize::try_from(quota.handles).unwrap_or(usize::MAX),
-                )),
+                handles: Ranked::new(
+                    Rank::Process,
+                    Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                ),
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
@@ -582,17 +592,21 @@ impl<L: Locks> System<L> {
         !self.doomed.is_empty()
     }
 
-    /// The channel `id`, unless it was freed.
-    fn channel_at(&self, id: usize) -> Option<&Channel> {
+    /// The lock of channel `id`, unless the channel was freed.
+    fn channel_lock(&self, id: usize) -> Option<&Ranked<L, Channel>> {
         self.channels.get(id).and_then(Option::as_ref)
     }
 
-    fn channel_at_mut(&mut self, id: usize) -> Option<&mut Channel> {
-        self.channels.get_mut(id).and_then(Option::as_mut)
+    /// Runs `work` on channel `id` under its lock, unless it was freed.
+    fn with_channel<R>(&self, id: usize, work: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+        self.channel_lock(id).map(|channel| channel.with(work))
     }
 
     pub fn channel(&mut self) -> [Object; 2] {
-        let id = store(&mut self.channels, Channel::default());
+        let id = store(
+            &mut self.channels,
+            Ranked::new(Rank::Channel, Channel::default()),
+        );
         [
             Object::Channel { id, end: 0 },
             Object::Channel { id, end: 1 },
@@ -913,7 +927,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| &mut channel.inbox);
+            .flat_map(|channel| &mut channel.get_mut().inbox);
         for message in inboxes.flatten() {
             if let Some((object, ..)) = message
                 .handle
@@ -937,8 +951,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter().flatten())
-            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+            .filter_map(|channel| channel.with(|channel| channel.next_expiry()));
         held.chain(queued).fold(FOREVER, u64::min)
     }
 }

@@ -4,11 +4,11 @@
 //! Attack: none, locks used by kernel code only
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use adkos_kernel::lock::{Lock, Locks};
 
-use crate::arch::{disable_interrupts, restore_interrupts};
+use crate::arch::{self, MAX_CPUS, disable_interrupts, restore_interrupts};
 
 mod lock;
 
@@ -54,7 +54,18 @@ impl<T: Send> Lock<T> for SpinLock<T> {
     fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
         work(&mut self.lock())
     }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
+    fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
 }
+
+/// The lock ranks each CPU holds, for the kernel's lock order check.
+static HELD: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
 
 /// The family of spin locks the kernel is built with.
 #[derive(Debug, Default)]
@@ -62,4 +73,12 @@ pub struct SpinLocks;
 
 impl Locks for SpinLocks {
     type Of<T: Send> = SpinLock<T>;
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`arch::cpu` numbers CPUs below `MAX_CPUS`"
+    )]
+    fn held() -> &'static AtomicU8 {
+        &HELD[arch::cpu()]
+    }
 }
