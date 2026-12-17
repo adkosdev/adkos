@@ -6,7 +6,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{SignedHash, ecdsa_p256, rsa_pkcs1};
+use super::{SignedHash, ecdsa_p256, rsa_pkcs1, usable_key};
 
 const MESSAGE: &[u8] = include_bytes!("vectors/message.bin");
 const MODULUS: &[u8; 256] = include_bytes!("vectors/rsa-modulus.bin");
@@ -73,6 +73,8 @@ fn rsa_keys_outside_the_limits_fail() {
     let mut even = *MODULUS;
     even[255] &= 0xfe;
     assert!(!signed(&even, EXPONENT));
+    assert_eq!(usable_key(&even, EXPONENT), None);
+    assert_eq!(usable_key(MODULUS, EXPONENT), Some(2048));
     assert!(!signed(&MODULUS[1..], EXPONENT));
     assert!(!signed(&[0xff; 513], EXPONENT));
     assert!(!signed(&[], EXPONENT));

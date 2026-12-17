@@ -118,26 +118,24 @@ fn usable_key(modulus: &[u8], exponent: &[u8]) -> Option<u32> {
 fn raise(signature: &[u8], (modulus, exponent): (&[u8], &[u8]), bits: u32) -> Option<Vec<u8>> {
     let bytes = modulus.len();
     let limbs = bytes.div_ceil(8);
+    let byte_count = u32::try_from(bytes).ok()?;
+    let limb_count = u32::try_from(limbs).ok()?;
+    let exponent_bytes = u32::try_from(exponent.len()).ok()?;
     let mut n = vec![0; limbs];
-    bn_from_bytes_be_uint64(byte_len(modulus)?, modulus, &mut n);
+    bn_from_bytes_be_uint64(byte_count, modulus, &mut n);
     let mut s = vec![0; limbs];
-    bn_from_bytes_be_uint64(byte_len(signature)?, signature, &mut s);
+    bn_from_bytes_be_uint64(byte_count, signature, &mut s);
     let mut e = vec![0; EXPONENT_BYTES.div_ceil(8)];
-    bn_from_bytes_be_uint64(byte_len(exponent)?, exponent, &mut e);
-    let len = byte_len(&n)?;
+    bn_from_bytes_be_uint64(exponent_bytes, exponent, &mut e);
     let mut r2 = vec![0; limbs];
-    bn_precomp_r2_mod_n_u64(len, bits - 1, &n, &mut r2);
+    bn_precomp_r2_mod_n_u64(limb_count, bits - 1, &n, &mut r2);
     let mu = mod_inv_uint64(n[0]);
     let mut raised = vec![0; limbs];
-    let exponent_bits = byte_len(exponent)?.checked_mul(8)?;
-    bn_mod_exp_vartime_precomp_u64(len, &n, mu, &r2, &s, exponent_bits, &e, &mut raised);
+    let exponent_bits = exponent_bytes.checked_mul(8)?;
+    bn_mod_exp_vartime_precomp_u64(limb_count, &n, mu, &r2, &s, exponent_bits, &e, &mut raised);
     let mut out = vec![0; bytes];
-    bn_to_bytes_be_uint64(byte_len(modulus)?, &raised, &mut out);
+    bn_to_bytes_be_uint64(byte_count, &raised, &mut out);
     Some(out)
-}
-
-fn byte_len<T>(slice: &[T]) -> Option<u32> {
-    u32::try_from(slice.len()).ok()
 }
 
 /// `00 01 ff .. ff 00 || DigestInfo || hash`, `len` bytes long.

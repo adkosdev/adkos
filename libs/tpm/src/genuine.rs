@@ -251,7 +251,7 @@ fn tagged<'a>(reader: &mut Reader<'a>, tag: u8) -> Result<Input<'a>, InvalidSign
         0x82 => {
             let high = reader.read_byte().map_err(fail)?;
             let low = reader.read_byte().map_err(fail)?;
-            let len = usize::from(high) << 8 | usize::from(low);
+            let len = usize::from(u16::from_be_bytes([high, low]));
             if len < 0x100 {
                 return Err(InvalidSignature);
             }

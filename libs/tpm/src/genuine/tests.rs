@@ -109,6 +109,26 @@ fn signature_integers_must_be_positive_and_shortest() {
     ] {
         assert!(sequence(der).is_err(), "{der:x?}");
     }
+    let first = [&[2, 0x81, 0x80][..], &[1; 0x80]].concat();
+    let second = [&[2, 0x7b][..], &[3; 0x7b]].concat();
+    let longest = [&[0x30, 0x82, 1, 0][..], &first, &second].concat();
+    assert_eq!(sequence(&longest).unwrap(), [&[1; 0x80][..], &[3; 0x7b]]);
+    let short_in_long_form = [
+        &[0x30, 0x82, 0, 0x80, 2, 0x3f][..],
+        &[1; 0x3f],
+        &[2, 0x3d],
+        &[3; 0x3d],
+    ]
+    .concat();
+    assert!(sequence(&short_in_long_form).is_err());
+    let byte_in_long_form = [
+        &[0x30, 0x81, 0x7f, 2, 0x3e][..],
+        &[1; 0x3e],
+        &[2, 0x3d],
+        &[3; 0x3d],
+    ]
+    .concat();
+    assert!(sequence(&byte_in_long_form).is_err());
     let long = [&[0x30, 0x24, 2, 0x21][..], &[1; 33], &[2, 1, 7]].concat();
     assert!(scalars(&long).is_err());
 }
