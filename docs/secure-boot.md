@@ -185,14 +185,17 @@ with the password alone on the next boot.
 
 ## Updates
 
-An update that brings a new loader is checked against the project's keys
-as every image is ([updates](updates.md)). Before it replaces the loader,
-the running system signs the new one with the machine key, stages it, and
-seals the machine secret again to the PCR 4 the new loader will produce
-(the Authenticode hash of the new file, the digest the firmware measures).
-The loader swaps it in on the next boot, which opens without a code. PCR 7
-does not change, since the firmware records the same certificate as the
-authority for both loaders.
+Planned, with the updater (item 11 of the [roadmap](roadmap.md); a row of
+[Known debt](debt.md#known-debt) until then). An update that brings a new
+loader will be checked against the project's keys as every image is
+([updates](updates.md)). Before it replaces the loader, the running system
+will sign the new one with the machine key, stage it, and seal the machine
+secret again to the PCR 4 the new loader will produce (the Authenticode hash
+of the new file, the digest the firmware measures). The loader will swap it
+in on the next boot, which then opens without a code. PCR 7 does not change,
+since the firmware records the same certificate as the authority for both
+loaders. Until then, the first boot of a new loader needs the disk recovery
+code.
 
 ## Order of work
 
@@ -247,10 +250,9 @@ authority for both loaders.
    reseal with the recovery code keeps the key while the TPM holds the
    release index the header records.
 
-Two steps need parts of the [roadmap](roadmap.md) that do not exist yet: the
-staging partition (step 3) is laid out by the installer (item 10), which
-makes the disk's partitions, and the signature, staging and reseal before a
-loader update (step 5, [Updates](#updates)) are run by the updater (item
-11), which brings the new loader. Everything else can be built first; until
-the installer exists, `cargo xtask` will create the staging partition in the
-disk images it builds.
+The staging partition (step 3) is laid out by the
+[installer](installer.md#staging), and `cargo xtask` lays it out the same way
+in the installed disks the scenarios boot. One step needs a part of the
+[roadmap](roadmap.md) that does not exist yet: the signature, staging and
+reseal before a loader update (step 5, [Updates](#updates)) are run by the
+updater (item 11), which brings the new loader.
