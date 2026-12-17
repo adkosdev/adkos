@@ -50,9 +50,10 @@ one is not used, and the part stays in our code.
    wait for Dependabot), so a hijacked release is usually yanked before it
    reaches us. One version in `Cargo.lock`, accepted by
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
-   reason stated in the pull request that brings it. Each crate an
-   image gains, and each `cargo vet` exemption a step 2 crate needs, is named
-   in the supply chain row of [Known debt](debt.md#known-debt).
+   reason stated in the pull request that brings it. Each `cargo vet`
+   exemption a step 2 crate needs is its own `[[exemptions.<crate>]]` entry in
+   `supply-chain/config.toml`, which the supply chain row of
+   [Known debt](debt.md#known-debt) points to without naming the crates.
 
 Each crate sits behind the module of ours that used to hold the code, so the rest of the
 base does not change when a crate is switched, and one that later loses its
