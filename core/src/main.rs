@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 602 code lines
+//! Size: at most 595 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -16,6 +16,7 @@ extern crate alloc;
 
 mod arch;
 mod entropy;
+mod fadt;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -31,7 +32,7 @@ use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
@@ -259,11 +260,11 @@ impl Platform for Machine {
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        CHIPSET_PORTS.lock().to_vec()
+        fadt::chipset_ports()
     }
 
     fn keyboard_controller(&mut self) -> bool {
-        KEYBOARD_CONTROLLER.load(Ordering::Relaxed)
+        fadt::keyboard_controller()
     }
 
     fn interrupt(
@@ -305,9 +306,6 @@ const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
-/// The chipset's power management, timer and event ports the FADT lists.
-static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
-static KEYBOARD_CONTROLLER: AtomicBool = AtomicBool::new(true);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -393,13 +391,7 @@ fn discover(
             }
         });
     arch::keep_routing(topology);
-    let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
-        *CHIPSET_PORTS.lock() = ports;
-    }
-    if let Ok(found) = adkos_acpi::keyboard_controller(&firmware, rsdp) {
-        KEYBOARD_CONTROLLER.store(found, Ordering::Relaxed);
-    }
+    let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
             Some(found) => start_tpm(found, memory).map_err(tpm::Missing::Refused),

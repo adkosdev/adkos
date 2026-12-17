@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1507 code lines
+//! Size: at most 1492 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -15,6 +15,7 @@ pub mod pci;
 pub mod process;
 pub mod random;
 pub mod speculation;
+mod terminal;
 pub mod topology;
 pub mod tpm;
 
@@ -31,6 +32,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
+use terminal::{KEYBOARD_LINE, SERIAL_LINE};
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -716,11 +718,7 @@ const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
-const KEYBOARD_LINE: u8 = 1;
-const SERIAL_LINE: u8 = 4;
 const AHCI_BAR: u8 = 0x24;
-const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
-const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids` by
@@ -873,16 +871,6 @@ fn keep_boot(system: &mut process::System, boot: &Boot<'_>, machine: process::Ma
     system.keep_machine(machine);
 }
 
-/// Whether the firmware says there is a PS/2 keyboard controller, logged
-/// when it says there is none.
-fn keyboard_controller(platform: &mut impl Platform) -> bool {
-    let keyboard = platform.keyboard_controller();
-    if !keyboard {
-        let _ = writeln!(platform, "adkos: no ps/2 controller");
-    }
-    keyboard
-}
-
 fn start_drivers(
     platform: &mut impl Platform,
     boot: &Boot<'_>,
@@ -908,7 +896,7 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let keyboard = keyboard_controller(platform);
+    let keyboard = terminal::keyboard_controller(platform);
     let legacy = [keyboard, testing(mode)];
     let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
     let usb: Vec<u32> = hardware
@@ -926,7 +914,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         system.set_testing(testing(mode));
-        terminal(system, keys, reader, [keyboard, testing(mode)]);
+        terminal::grant(system, keys, reader, [keyboard, testing(mode)]);
         keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -1144,40 +1132,6 @@ fn grant_selftest(
 /// through it.
 fn testing(mode: Mode) -> bool {
     mode == Mode::SelfTest || cfg!(feature = "scenarios")
-}
-
-/// Grants `input` the PS/2 keyboard controller when the machine has one,
-/// and the serial port when it is a console, and the shell the keys and the
-/// console. In place of either one `input` does not get, it gets an empty
-/// range of ports, so its handles keep their numbers.
-fn terminal(
-    system: &mut process::System,
-    keys: process::Object,
-    reader: process::Object,
-    [keyboard, console]: [bool; 2],
-) {
-    use process::{Object, Rights};
-    let both = Rights::READ.with(Rights::WRITE);
-    let ports = |(base, count)| Object::Ports { base, count };
-    if keyboard {
-        let keyboard = ports(KEYBOARD_PORTS);
-        system.register("keyboard", keyboard);
-        system.grant(INPUT, keyboard, both);
-    } else {
-        system.grant(INPUT, ports((KEYBOARD_PORTS.0, 0)), both);
-    }
-    if console {
-        let serial = ports(SERIAL_PORTS);
-        system.register("serial", serial);
-        system.grant(INPUT, serial, Rights::READ);
-    } else {
-        system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
-    }
-    system.grant(INPUT, keys, Rights::WRITE);
-    system.grant(SHELL, reader, Rights::READ);
-    system.grant(SHELL, Object::Console, Rights::ALL);
-    system.grant(SHELL, Object::Namespace, Rights::READ);
-    system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
 
 /// Grants `users` its handles and the shell its channel to `users`, and
@@ -2568,7 +2522,7 @@ mod tests {
         assert_eq!(platform.legacy, [(4, INPUT)]);
         assert!(platform.console.contains("adkos: no ps/2 controller\n"));
         let keyboard = process::Object::Ports {
-            base: KEYBOARD_PORTS.0,
+            base: terminal::KEYBOARD_PORTS.0,
             count: 0,
         };
         assert!(platform.system.held(INPUT).contains(&keyboard));
@@ -2596,7 +2550,7 @@ mod tests {
             assert!(system.create(INPUT, SERVICE));
             assert!(system.create(SHELL, SERVICE));
             let [keys, reader] = system.channel();
-            terminal(&mut system, keys, reader, [keyboard, console]);
+            terminal::grant(&mut system, keys, reader, [keyboard, console]);
             let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
             assert_eq!(next, Some(3));
         }
