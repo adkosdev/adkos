@@ -62,15 +62,22 @@ only a short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
 cargo-deny reads the database it was given. A step of `ci-fast` checks that
 connections made through `offline.sh` fail.
 
-What it does not cover: files the runner's user can write stay writable, so
-the workflows run nothing with the network after an offline step; and the
-public API check (`cargo xtask semver`) on pull requests, which resolves the
-newest compatible crate versions, and the KASAN, Miri and Kani jobs of
-`ci-full`, which build the standard library or fetch their own tools, still
-compile with the network (see the Supply chain row of [Known
-debt](debt.md#known-debt)). On a Linux machine, `fetch.sh` and then
-`offline.sh cargo xtask …` build the same way; Cargo's `--offline` alone
-only stops Cargo's own downloads, not a build script's.
+What it does not cover: the build can still send out what it finds through
+its own output, which the job's log, artifacts and caches carry. The
+checkout's `.git`, the toolchains and the fetched crates are read-only
+inside `offline.sh`, as later steps run them with the network, but other
+files the runner's user can write, such as `target/`, stay writable, and the
+steps that follow, the public API check (`cargo xtask semver`, which
+resolves the newest compatible crate versions and compiles with the network)
+and the lock's age check (`cargo xtask age`, which reads the lock files),
+start from them. The KASAN, Miri and Kani jobs of `ci-full`, which build the
+standard library or fetch their own tools, and the `nightly` and
+`dependencies` workflows still compile with the network (see the Supply
+chain row of [Known debt](debt.md#known-debt)). On a Linux machine,
+`fetch.sh` (with `advisories` for `cargo xtask ci-fast`, whose cargo-deny
+reads the database) and then `offline.sh cargo xtask …` build the same way;
+Cargo's `--offline` alone only stops Cargo's own downloads, not a build
+script's.
 
 ## Sources archive
 

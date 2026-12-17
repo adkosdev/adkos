@@ -5,8 +5,8 @@
 # and crates.io index, which its check of yanked versions reads. See
 # offline.sh.
 set -eu
-case ${1-} in
-    '' | advisories) ;;
+case $#:${1-} in
+    0: | 1:advisories) ;;
     *)
         echo "usage: fetch.sh [advisories]" >&2
         exit 2
