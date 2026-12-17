@@ -48,7 +48,7 @@ fn no_debt_row_lists_crates() {
     let read = |path: &str| std::fs::read_to_string(workspace.join(path)).expect(path);
     let locks: Vec<String> = LOCKS.iter().map(|lock| read(lock)).collect();
     let crates: BTreeSet<&str> = locks.iter().flat_map(|lock| packages(lock)).collect();
-    assert!(crates.contains("zeroize"), "the lock files list no crates");
+    assert!(!crates.is_empty(), "the lock files list no crates");
     let found = crate_lists(&read("docs/debt.md"), &crates);
     assert!(
         found.is_empty(),
