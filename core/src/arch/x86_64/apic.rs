@@ -1,6 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 298 code lines
+//! Size: at most 304 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -8,7 +8,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
-use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
+use adkos_bootinfo::{MINIMUM_PHYSICAL_WINDOW, rate};
 use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
@@ -41,6 +41,7 @@ const DELIVERY_PENDING: u32 = 1 << 12;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
+const MASKED: u32 = 1 << 16;
 const PERIODIC: u32 = 1 << 17;
 const DIVIDE_BY_16: u32 = 0b11;
 const CALIBRATION_HZ: u32 = 100;
@@ -157,6 +158,7 @@ pub fn start_local_timer() {
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
     write(DIVIDE, DIVIDE_BY_16);
+    write(TIMER, MASKED);
 }
 
 fn start_periodic() {
@@ -270,9 +272,11 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
     (0..PM_STUCK_READS).find(|_| port.read_wide() != start)?;
-    let start = port.read_wide();
-    let target = PM_FREQUENCY / CALIBRATION_HZ;
-    measure(|| port.read_wide().wrapping_sub(start) & mask >= target)
+    measure(
+        || u64::from(port.read_wide()),
+        u64::from(PM_FREQUENCY),
+        u64::from(mask),
+    )
 }
 
 /// Counts the timer's input against the time stamp counter, whose rate the loader measured, when
@@ -281,21 +285,32 @@ fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
     if !super::clock::steady() {
         return None;
     }
-    let target = counter_hz / NonZeroU64::new(u64::from(CALIBRATION_HZ)).unwrap_or(NonZeroU64::MIN);
-    let start = super::timestamp();
-    measure(|| super::timestamp().wrapping_sub(start) >= target)
+    measure(super::timestamp, counter_hz, u64::MAX)
 }
 
-fn measure(mut done: impl FnMut() -> bool) -> Option<u32> {
+/// Counts the timer's input against `reference`, which ticks `reference_hz` times a second and
+/// wraps at `mask`, from readings taken in pairs, for at least a hundredth of a second and longer
+/// when the reference is slow to read ([`rate::span`]).
+fn measure(mut reference: impl FnMut() -> u64, reference_hz: u64, mask: u64) -> Option<u32> {
+    let least = reference_hz.checked_div(u64::from(CALIBRATION_HZ))?;
+    let counted = || u64::from(u32::MAX.saturating_sub(read(CURRENT_COUNT)));
     write(INITIAL_COUNT, u32::MAX);
-    while !done() && read(CURRENT_COUNT) != 0 {
+    let (start, width) = rate::read_pair(counted, &mut reference, mask);
+    let span = rate::span(least, width, reference_hz.min(mask / 2));
+    while reference().wrapping_sub(start.reference) & mask < span && read(CURRENT_COUNT) != 0 {
         core::hint::spin_loop();
     }
-    let elapsed = u32::MAX.saturating_sub(read(CURRENT_COUNT));
+    let (end, _) = rate::read_pair(counted, &mut reference, mask);
+    let ran_out = read(CURRENT_COUNT) == 0;
     write(INITIAL_COUNT, 0);
-    (MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX)
-        .contains(&elapsed)
-        .then_some(elapsed)
+    if ran_out {
+        return None;
+    }
+    let per_second = rate::per_second(start, end, reference_hz, mask)?;
+    let per_calibration = per_second.checked_div(u64::from(CALIBRATION_HZ))?;
+    u32::try_from(per_calibration)
+        .ok()
+        .filter(|count| (MINIMUM_INPUT_HZ / CALIBRATION_HZ..u32::MAX).contains(count))
 }
 
 fn mask_legacy_pic() {

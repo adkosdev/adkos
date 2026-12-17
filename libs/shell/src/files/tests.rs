@@ -3,6 +3,8 @@ extern crate std;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
+use crate::records::Form;
+
 use super::{Action, MAX_PATH, Place, Refused, Request, ask, old_form, request};
 use crate::grammar::{Compare, Filter, Line, Verb};
 
@@ -120,6 +122,14 @@ fn each_verb_on_a_file_names_whole_paths() {
         assert_eq!((save.path, save.append), (path, append), "{line}");
     }
     assert_eq!(ran("ls", "/srv").save, None);
+    assert_eq!(ran("ls", "/srv").form, Form::Fields);
+    for line in [
+        "ls --json",
+        "ls *.log --json > list.json",
+        "ls a --json | count",
+    ] {
+        assert_eq!(ran(line, "/srv").form, Form::Json, "{line}");
+    }
     let moved = ran("mv a.txt ../b.txt", "/srv");
     assert_eq!(moved.action, Action::Move);
     assert_eq!(moved.at, place("/srv/a.txt"));
@@ -185,7 +195,12 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("get a.txt extra", Refused::Extra("extra")),
         ("rm a.txt b.txt", Refused::Extra("b.txt")),
         ("ls a --deep", Refused::NotHere("an --option")),
-        ("rm a --json", Refused::NotHere("an --option")),
+        ("rm a --json", Refused::NotHere("--json")),
+        (
+            "ls --json --append > a.json",
+            Refused::NotHere("--append with --json, whose file holds one array"),
+        ),
+        ("ls --all", Refused::NotHere("an --option")),
         (
             "ls a --dry",
             Refused::NotHere("--dry or --force after this verb"),
