@@ -181,3 +181,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn text_request() {
+        wire::decodes_back!(TextRequest, 32);
+    }
+}
