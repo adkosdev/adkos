@@ -583,27 +583,6 @@ impl Device for Paged {
 }
 
 #[test]
-fn the_page_cache_never_allocates_after_mount() {
-    let blocks = scaled(4096, 512);
-    let mut disk = disk(blocks);
-    Fs::format(&mut disk, blocks as u64).unwrap();
-    let mut fs = Fs::mount(&mut disk).unwrap();
-    let (lines, at) = (fs.cache.capacity(), fs.cache.as_ptr());
-    let mut data = [0; BLOCK];
-    for block in 0..blocks as u64 {
-        fs.get(block, &mut data).unwrap();
-    }
-    let file = fs.create("/f", Kind::File).unwrap();
-    for round in 0..scaled(200, 10) {
-        fs.write(file, &[u8::try_from(round % 256).unwrap(); 3 * BLOCK])
-            .unwrap();
-    }
-    assert_eq!((fs.cache.capacity(), fs.cache.as_ptr()), (lines, at));
-    assert!(fs.cache.iter().all(|line| line.count <= line.blocks.len()));
-    assert!(core::mem::size_of::<super::Page>() >= super::cache::PAGE_BLOCKS * BLOCK);
-}
-
-#[test]
 fn the_cache_reads_whole_pages_and_follows_writes() {
     let mut disk = disk(8195);
     disk.blocks[8194] = [7; BLOCK];

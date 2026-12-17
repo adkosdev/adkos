@@ -100,13 +100,15 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
-- A program that ends gives back what it took: after 16 warm-up rounds and
-  112 more of a file written and mapped into a program and a directory made
-  and removed, every process left holds the handles it held before them, and
-  the kernel's free memory is within a quarter of a page per round of it:
-  `scenario gives_back_what_every_lifecycle_takes`; the file system's page
-  cache is one allocation made at mount, so it cannot grow:
-  `libs/fs/src/tests.rs::the_page_cache_never_allocates_after_mount`.
+- Two program lifecycles give back what they take: after 16 warm-up rounds
+  and 72 more of a file written by the shell and mapped into `shout`, and a
+  directory made and removed, every process left holds the handles it held
+  before them, and the kernel's free memory is within 1 KiB per round of it,
+  so a page kept per round fails (network programs are not covered: QEMU's
+  card reaches the network only in test mode, which opens no disk):
+  `scenario gives_back_what_every_lifecycle_takes`. The file system's page
+  cache is allocated once at mount and rewriting files allocates nothing
+  that stays: `libs/fs/tests/cache_memory.rs::the_page_cache_never_grows_after_mount`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:

@@ -357,8 +357,8 @@ const LOCKOUT_TRIES: u32 = 40;
 /// their size within them.
 const LIFECYCLE_WARM_ROUNDS: u32 = 16;
 /// Rounds it counts after that: more than the 64 mappings a process may hold
-/// at once, the largest fixed limit a round reaches.
-const LIFECYCLE_ROUNDS: u32 = 112;
+/// at once, so a mapping `files` kept would also run out.
+const LIFECYCLE_ROUNDS: u32 = 72;
 /// The time each round adds to the session.
 const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
 /// The free memory the counted rounds may still take: a quarter of a page
@@ -3567,7 +3567,7 @@ fn lives_once(session: &mut Session) -> Result {
     session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
     session.expect("process 9 says ok")?;
     session.expect("process 9 says ok")?;
-    Ok(())
+    session.reject("process 9 says error")
 }
 
 /// The `id= handles=` line of each process `ls /proc` lists, and the
