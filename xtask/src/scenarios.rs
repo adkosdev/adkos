@@ -1332,7 +1332,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "name=a.txt kind=file size=10",
         "> cd ..",
         "> rm notes",
-        "error: NotEmpty",
+        "error: the directory is not empty; rm what it holds first",
         "> rm notes/a.txt",
         "ok",
         "> new more kind=dir",
@@ -1415,8 +1415,8 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says HOLA",
-        "process 9 says error: Denied",
-        "process 9 says error: NotFound",
+        "process 9 says error: that place belongs to the system; the shell cannot change it",
+        "process 9 says error: no such file or directory; ls shows what is there",
     ] {
         session.expect(line)?;
     }
@@ -2725,7 +2725,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /user/ana/notes",
         "top secret",
         "> get /users/ana/key",
-        "error: Denied",
+        "error: that place belongs to the system; the shell cannot change it",
         "> ls / | pick name",
         "name=users",
     ] {
@@ -3194,7 +3194,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
-    session.expect("adkos: process 9 says error: Full")?;
+    session.expect("adkos: process 9 says error: the disk is full; rm what you no longer need")?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
@@ -3633,7 +3633,7 @@ mod tests {
             "> get /cut-10",
             "text",
             "> get /cut-2",
-            "error: NotFound",
+            "error: no such file or directory; ls shows what is there",
         ];
         assert_eq!(listed_size(&said, "cut-1"), Some(0));
         assert_eq!(listed_size(&said, "cut-10"), Some(4));

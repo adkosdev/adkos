@@ -219,3 +219,34 @@ fn an_average_count_shows_two_decimals() {
         "184467440737095516.15"
     );
 }
+
+#[test]
+fn every_file_failure_says_what_to_do() {
+    use crate::file::{Failure, explain};
+    let all = [
+        Failure::Device,
+        Failure::Corrupt,
+        Failure::NotFound,
+        Failure::Exists,
+        Failure::NotEmpty,
+        Failure::Full,
+        Failure::BadName,
+        Failure::NotDirectory,
+        Failure::IsDirectory,
+        Failure::TooLarge,
+        Failure::Denied,
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(
+        explain(Failure::NotFound),
+        "no such file or directory; ls shows what is there"
+    );
+    assert_eq!(
+        explain(Failure::NotEmpty),
+        "the directory is not empty; rm what it holds first"
+    );
+}
