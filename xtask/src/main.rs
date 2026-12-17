@@ -1150,7 +1150,7 @@ mod tests {
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
         for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
-            let kinds: [(&str, &[&str]); 3] = [
+            let kinds: &[(&str, &[&str])] = &[
                 ("pub enum Request", &[" ", "<"]),
                 ("pub enum Event", &[" ", "<"]),
                 ("pub fn reply_again", &["("]),
