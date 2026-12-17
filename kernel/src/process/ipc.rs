@@ -3,6 +3,8 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 259 code lines
 
 use alloc::vec::Vec;
 
@@ -126,10 +128,8 @@ impl System {
                 .ok_or(Error::BadAddress)?
         };
         let mut objects = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(8) {
-            let mut handle = [0; 8];
-            handle.copy_from_slice(chunk);
-            let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
+        for chunk in bytes.as_chunks::<8>().0 {
+            let (object, _) = self.check(call, u64::from_le_bytes(*chunk), Rights::READ, "wait")?;
             if !matches!(
                 object,
                 Object::Channel { .. }

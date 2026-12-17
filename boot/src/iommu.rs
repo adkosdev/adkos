@@ -22,6 +22,7 @@ use adkos_bootinfo::covers;
 use adkos_iommu::amd::AmdIommu;
 use adkos_iommu::{Hardware, Iommu};
 
+use crate::pci::Config;
 use crate::uefi::{Firmware, MemoryType, PAGE, PAGE_SIZE};
 use crate::x86_64;
 
@@ -46,7 +47,7 @@ enum Engine {
 
 impl Takeover {
     /// Builds the tables of every IOMMU unit on segment 0, in pages the kernel never reuses.
-    pub fn prepare(firmware: &Firmware, rsdp: u64, framebuffer: bool) -> Self {
+    pub fn prepare(firmware: &Firmware, rsdp: u64, pci: &Config, framebuffer: bool) -> Self {
         let Some(map) = firmware.memory_map_buffer().ok().and_then(|mut map| {
             firmware.read_memory_map(&mut map).ok()?;
             Some(map)
@@ -64,12 +65,13 @@ impl Takeover {
         let mut regions = Vec::new();
         let _ = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
             if region.segment == 0 {
-                regions.extend(reserved(&region, |range| covers(&kept, range)));
+                regions.extend(reserved(pci, &region, |range| covers(&kept, range)));
             }
         });
         let mut units = Vec::new();
         let _ = adkos_acpi::remapping(&tables, rsdp, |unit| {
-            let graphics = framebuffer && !unit.all && serves_only_display(unit.scopes.clone());
+            let graphics =
+                framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
             if unit.segment == 0 && !graphics {
                 units.extend(build(firmware, unit.base, &regions));
             }
@@ -132,10 +134,11 @@ fn build_amd(firmware: &Firmware, base: u64) -> Option<(u64, Engine)> {
 /// The device, first address and page count of each device a reserved region lists, when the
 /// region covers whole pages, all of them memory the firmware keeps (as the VT-d specification
 /// requires it to report them), so that no device reaches memory the loader or the kernel uses.
-fn reserved(
-    region: &ReservedRegion<'_>,
+fn reserved<'a>(
+    pci: &'a Config,
+    region: &ReservedRegion<'a>,
     kept: impl Fn(&Range<u64>) -> bool,
-) -> impl Iterator<Item = (u16, u64, u64)> {
+) -> impl Iterator<Item = (u16, u64, u64)> + 'a {
     let pages = region
         .limit
         .checked_add(1)
@@ -151,19 +154,19 @@ fn reserved(
     scopes
         .flatten()
         .filter(|scope| scope.kind == ScopeKind::Endpoint)
-        .filter_map(|scope| scope.source(secondary_bus))
+        .filter_map(move |scope| scope.source(|bridge| secondary_bus(pci, bridge)))
         .filter_map(move |source| Some((source, base, pages?)))
 }
 
-fn serves_only_display(scopes: Scopes<'_>) -> bool {
+fn serves_only_display(pci: &Config, scopes: Scopes<'_>) -> bool {
     let mut any = false;
     let display = scopes.into_iter().all(|scope| {
         any = true;
         scope.is_some_and(|scope| {
             scope.kind == ScopeKind::Endpoint
                 && scope
-                    .source(secondary_bus)
-                    .is_some_and(|source| x86_64::pci_config(source, CLASS) >> 24 == DISPLAY_CLASS)
+                    .source(|bridge| secondary_bus(pci, bridge))
+                    .is_some_and(|source| pci.read(source, CLASS) >> 24 == DISPLAY_CLASS)
         })
     });
     any && display
@@ -183,14 +186,14 @@ const fn reusable(kind: MemoryType) -> bool {
 }
 
 /// The bus behind `bridge`, when it is a PCI-to-PCI bridge whose bus lies below its own.
-fn secondary_bus(bridge: u16) -> Option<u8> {
-    let is_bridge = x86_64::pci_config(bridge, HEADER_TYPE) >> 16 & 0x7f == BRIDGE_HEADER;
-    let [_, secondary, ..] = x86_64::pci_config(bridge, BUSES).to_le_bytes();
+fn secondary_bus(pci: &Config, bridge: u16) -> Option<u8> {
+    let is_bridge = pci.read(bridge, HEADER_TYPE) >> 16 & 0x7f == BRIDGE_HEADER;
+    let [_, secondary, ..] = pci.read(bridge, BUSES).to_le_bytes();
     (is_bridge && u16::from(secondary) > bridge >> 8 && secondary != u8::MAX).then_some(secondary)
 }
 
 /// The ACPI tables, which the firmware maps at their own address while the loader runs.
-struct Tables;
+pub struct Tables;
 
 impl PhysicalMemory for Tables {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]> {

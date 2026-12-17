@@ -2,6 +2,7 @@
 //! `libs/fs/src/props.rs::a_power_cut_keeps_whole_operations`,
 //! `libs/fs/src/proofs.rs::a_hostile_descriptor_never_targets_the_journal`
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 

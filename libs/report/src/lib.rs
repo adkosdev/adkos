@@ -22,6 +22,7 @@ mod cpu;
 mod devices;
 mod display;
 mod proofs;
+pub mod records;
 mod spread;
 #[cfg(test)]
 mod tests;

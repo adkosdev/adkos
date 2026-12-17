@@ -410,3 +410,13 @@ fn a_missing_kind_is_shown_with_one_the_action_takes() {
         assert!(message.contains(example), "{message}");
     }
 }
+
+#[test]
+fn options_tell_whether_one_outside_a_list_is_set() {
+    let options = Line::parse("rm a --dry --force").unwrap().options;
+    assert!(!options.has_other_than(&["dry", "force"]));
+    assert!(!options.has_other_than(&["force", "dry", "dry"]));
+    assert!(options.has_other_than(&["dry"]));
+    assert!(options.has_other_than(&[]));
+    assert!(!Line::parse("rm a").unwrap().options.has_other_than(&[]));
+}

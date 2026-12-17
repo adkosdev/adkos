@@ -1,5 +1,8 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
+//!
+//! Size: at most 1494 code lines
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -26,6 +29,7 @@ use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+use adkos_report::records;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
@@ -86,6 +90,26 @@ pub struct UserRun {
     pub outcome: Option<UserOutcome>,
     pub frames: u64,
     pub released: u64,
+}
+
+impl UserRun {
+    /// Writes the line that tells how process `id` ended. Outside test mode
+    /// it names the event alone: not the exit code or the faulting address,
+    /// which the program chooses, nor the stack, which shows its layout.
+    pub fn report(&self, id: u32, testing: bool, out: &mut impl Write) -> fmt::Result {
+        write!(out, "adkos: process {id} ")?;
+        match self.outcome {
+            Some(UserOutcome::Exited(code)) if testing => writeln!(out, "exited code={code}"),
+            Some(UserOutcome::Exited(_)) => writeln!(out, "exited"),
+            Some(UserOutcome::Killed { fault, address, .. }) if testing => {
+                let address = address.unwrap_or(0);
+                let stack = self.stack;
+                writeln!(out, "killed {fault} address={address:#x} stack={stack:#x}")
+            }
+            Some(UserOutcome::Killed { fault, .. }) => writeln!(out, "killed {fault}"),
+            None => writeln!(out, "not started"),
+        }
+    }
 }
 
 const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
@@ -674,10 +698,11 @@ const REPORTS_COUNT: u32 = 16;
 const SELFTEST_TPM: u32 = 32;
 const TPM_SIZE: u64 = 0x1000;
 const XHCI_BAR: u8 = 0x10;
-/// Set in the argument of `xhci`, `net` and `display`, above their interrupt
-/// count, in test mode: `xhci` is then handed a channel to serve the reports
-/// zone of a USB stick on, `net` asks for an address at once, to check the
-/// network, and `display` times its drawing.
+/// Set in the argument of `xhci`, `net`, `display`, `nvme` and `ahci`, above
+/// their interrupt count, in test mode: `xhci` is then handed a channel to
+/// serve the reports zone of a USB stick on, `net` asks for an address at
+/// once, to check the network, `display` times its drawing, and `nvme` and
+/// `ahci` only show the IOMMU blocking their DMA.
 const TEST_MODE: u64 = 1 << 8;
 const MAX_BLOCKS: usize = 4;
 /// Spare pages are shared so that one in every `RECORDS_PER_PAGE + 1` holds
@@ -723,8 +748,10 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
 }
 
 /// The devices to drive, the number of disks and whether there is a network
-/// card. Test mode relaxes the DMA rules; it and a closed boot drive no
-/// disk, and turn the decoding and bus mastering of each one off.
+/// card. Test mode relaxes the DMA rules; it and a closed boot serve no
+/// disk, and turn the decoding and bus mastering of each one off, but for
+/// `NVMe` and AHCI disks, whose driver in test mode only shows the IOMMU
+/// blocking its DMA and never reads the disk.
 fn drivable(
     platform: &mut impl Platform,
     functions: &[process::Pci],
@@ -738,12 +765,16 @@ fn drivable(
     if !matches!(mode, Mode::SelfTest | Mode::Closed) {
         return (hardware, blocks, net);
     }
-    for (id, _, pci) in hardware.iter().filter(|entry| is_disk(entry.0)) {
+    let stays_off = |entry: &Driven| {
+        is_disk(entry.0)
+            && !(mode == Mode::SelfTest && [NVME_CLASS, AHCI_CLASS].contains(&entry.2.class))
+    };
+    for (id, _, pci) in hardware.iter().filter(|entry| stays_off(entry)) {
         pci::allow_dma(platform, pci, false);
         let (name, address) = (driver(*id, pci), Address(pci));
         let _ = writeln!(platform, "adkos: driver {name} for {address} off");
     }
-    hardware.retain(|&(id, _, _)| !is_disk(id));
+    hardware.retain(|entry| !stays_off(entry));
     (hardware, 0, net)
 }
 
@@ -765,7 +796,8 @@ fn is_usb(id: u32) -> bool {
     id == USB || MORE_USB.contains(&id)
 }
 
-/// Whether `id` is one of the disk drivers, which test mode does not start.
+/// Whether `id` is one of the disk drivers, none of which serves a disk in
+/// test mode.
 fn is_disk(id: u32) -> bool {
     (BLOCK..FILES).contains(&id)
 }
@@ -923,11 +955,10 @@ fn start_drivers(
     let mut arguments = Vec::from([
         (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |tpm| tpm.argument())),
-        (NET, driver(NET)),
         (DISPLAY, driver(DISPLAY)),
         (SHELL, mode as u64),
     ]);
-    arguments.extend(usb_arguments(&usb, &interrupts, mode));
+    arguments.extend(hardware.iter().map(|entry| (entry.0, driver(entry.0))));
     arguments.push((SELFTEST, selftest_argument(usb.len(), tpm.ok())));
     let free = platform.free_frames().saturating_mul(FRAME_SIZE / 1024);
     let _ = writeln!(platform, "adkos: memory free={free} KiB before drivers");
@@ -1193,7 +1224,7 @@ fn claims(
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
+        let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
@@ -1334,14 +1365,6 @@ fn usb_controllers(
     usable
 }
 
-/// Each `xhci` gets its [`driver_argument`].
-fn usb_arguments(usb: &[u32], interrupts: &[(u32, u32)], mode: Mode) -> Vec<(u32, u64)> {
-    let count = |id| interrupts.iter().filter(|entry| entry.0 == id).count();
-    usb.iter()
-        .map(|&id| (id, driver_argument(count(id), mode)))
-        .collect()
-}
-
 /// `selftest`'s argument: the shell's process id, from bit
 /// [`REPORTS_COUNT`] the number of its reports channels, one per `xhci`, and
 /// from bit [`SELFTEST_TPM`] the TPM's argument.
@@ -1350,7 +1373,7 @@ fn selftest_argument(reports: usize, tpm: Option<tpm::Tpm>) -> u64 {
     u64::from(SHELL) | (reports as u64) << REPORTS_COUNT | tpm << SELFTEST_TPM
 }
 
-/// The argument of `xhci`, `net` and `display`: their interrupt count, with
+/// The argument of each driver and of `display`: its interrupt count, with
 /// [`TEST_MODE`] in test mode.
 fn driver_argument(interrupts: usize, mode: Mode) -> u64 {
     let interrupts = interrupts as u64;
@@ -1415,7 +1438,8 @@ fn protect(
         let allowed = platform.allows_dma(pci);
         pci::allow_dma(platform, pci, allowed);
         if allowed && platform.only_relaxed(pci) {
-            let _ = writeln!(platform, "adkos: dma only in test mode for {address}");
+            let device = records::Function::new(pci.bus, pci.device, pci.function);
+            let _ = writeln!(platform, "{}", records::DmaOnlyInTestMode { device });
         }
         if !allowed {
             let _ = writeln!(platform, "adkos: dma refused for {address}");
@@ -1809,6 +1833,40 @@ mod tests {
     use adkos_bootinfo::MemoryKind;
 
     use super::*;
+
+    #[test]
+    fn outside_test_mode_a_run_reports_no_number_the_program_chose() {
+        let exited = UserRun {
+            stack: 0x7000_0000,
+            outcome: Some(UserOutcome::Exited(0x4141_4141)),
+            ..UserRun::default()
+        };
+        let killed = UserRun {
+            outcome: Some(UserOutcome::Killed {
+                fault: "page-fault",
+                code: 4,
+                address: Some(0x4242_4242),
+            }),
+            ..exited
+        };
+        let line = |run: &UserRun, testing| {
+            let mut out = String::new();
+            run.report(3, testing, &mut out).unwrap();
+            String::from(out.trim_end())
+        };
+        assert_eq!(line(&exited, false), "adkos: process 3 exited");
+        assert_eq!(line(&killed, false), "adkos: process 3 killed page-fault");
+        assert_eq!(
+            line(&exited, true),
+            "adkos: process 3 exited code=1094795585"
+        );
+        assert_eq!(
+            line(&killed, true),
+            "adkos: process 3 killed page-fault address=0x42424242 stack=0x70000000"
+        );
+        let unstarted = UserRun::default();
+        assert_eq!(line(&unstarted, false), "adkos: process 3 not started");
+    }
 
     #[derive(Default)]
     struct FakePlatform {
@@ -2238,7 +2296,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_leaves_every_disk_off() {
+    fn test_mode_leaves_every_virtio_disk_off() {
         let disk = process::Pci {
             bus: 0,
             device: 2,
@@ -2267,7 +2325,81 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_starts_no_disk_driver_files_or_users() {
+    fn test_mode_drives_nvme_and_ahci_disks_only_to_prove_their_dma_blocked() {
+        let at = |offset: u8| 0x8000_2000 | u32::from(offset);
+        for (class, bar, name) in [
+            (NVME_CLASS, NVME_BAR, "nvme"),
+            (AHCI_CLASS, AHCI_BAR, "ahci"),
+        ] {
+            let disk = process::Pci {
+                bus: 0,
+                device: 4,
+                function: 0,
+                vendor: 0x1b36,
+                id: 0x0010,
+                class,
+            };
+            for (mode, driven) in [
+                (Mode::Normal, true),
+                (Mode::SelfTest, true),
+                (Mode::Closed, false),
+            ] {
+                let mut platform = FakePlatform::new();
+                for (offset, value, mask) in [(0x04, 0, 0), (bar, 0xfebd_0000, 0xffff_c000)] {
+                    platform.config.insert(at(offset), value);
+                    platform.masks.insert(at(offset), mask);
+                }
+                let claims = &mut pci::Claims::new(&[], Vec::new());
+                let (hardware, blocks, _) = drivable(&mut platform, &[disk], claims, mode);
+                assert_eq!(hardware.len(), usize::from(driven), "{name} {mode:?}");
+                assert_eq!(blocks, usize::from(mode == Mode::Normal));
+                let off = format!("adkos: driver {name} for 00:04.0 off");
+                assert_eq!(platform.console.contains(&off), !driven);
+            }
+        }
+    }
+
+    #[test]
+    fn test_mode_starts_nvme_with_the_test_flag_and_no_files() {
+        let address = 4_u32 << 11;
+        let mut platform = FakePlatform::new();
+        for (offset, value) in [(0x00, 0x0010_1b36), (0x04, 0x0006), (0x08, 0x0108_0200)] {
+            platform
+                .config
+                .insert(0x8000_0000 | address | offset, value);
+        }
+        platform.config.insert(0x8000_0010 | address, 0xfebd_0000);
+        platform.masks.insert(0x8000_0010 | address, 0xffff_c000);
+        platform.iommu = Some(vec![4]);
+        platform.user_flaw = Some(UserFlaw::Running);
+        let names = ["input", "shell", "selftest", "nvme"];
+        let files: Vec<(&str, &[u8])> = names.map(|name| (name, name.as_bytes())).to_vec();
+        let boot = Boot {
+            memory: &MEMORY,
+            command_line: SELFTEST_OPTION,
+            initrd: keep(adkos_initrd::archive(&files)),
+            program_keys: &[],
+            base_slot: 0,
+            display: None,
+            hardware: None,
+            machine: &[],
+            clock: None,
+            release: None,
+            secure_boot: None,
+            event_log: &[],
+            loader: &[],
+            install_image: false,
+            install_mode: Some(adkos_bootinfo::STRICT),
+        };
+        let summary = start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
+        assert!(summary.contains("blocks=0"), "{summary}");
+        let nvme = platform.launched.iter().find(|entry| entry.0 == BLOCK);
+        assert_eq!(nvme.map(|entry| entry.1 & TEST_MODE), Some(TEST_MODE));
+        assert!(!platform.launched.iter().any(|entry| entry.0 == FILES));
+    }
+
+    #[test]
+    fn test_mode_starts_no_files_or_users() {
         let ids = |mode| {
             services(&[], false, false, mode)
                 .into_iter()
@@ -3284,9 +3416,7 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
-                platform
-                    .console
-                    .contains("dma only in test mode for 00:04.0"),
+                platform.console.contains("dma only-in-test-mode=00:04.0"),
                 allowed
             );
             assert!(
@@ -3344,6 +3474,7 @@ mod tests {
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
+            assert!(!platform.console.contains("only-in-test-mode"));
         }
     }
 
@@ -3540,7 +3671,7 @@ mod tests {
         for (dma, said) in [
             (DmaRules::Strict, "dma refused for 00:04.0"),
             (DmaRules::WithoutIommu, "dma refused for 00:04.0"),
-            (DmaRules::Relaxed, "dma only in test mode for 00:04.0"),
+            (DmaRules::Relaxed, "dma only-in-test-mode=00:04.0"),
         ] {
             let mut platform = FakePlatform {
                 iommu: Some(vec![4]),

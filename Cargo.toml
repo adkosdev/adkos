@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/bytes", "libs/console", "libs/crypto", "libs/disk", "libs/elf", "libs/fs", "libs/gpt", "libs/heap", "libs/hid", "libs/initrd", "libs/iommu", "libs/keys", "libs/net", "libs/ring", "libs/secure-boot", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/protocols", "libs/report", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,8 +13,10 @@ publish = false
 adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
+adkos-bytes = { path = "libs/bytes" }
 adkos-console = { path = "libs/console" }
 adkos-crypto = { path = "libs/crypto" }
+adkos-disk = { path = "libs/disk" }
 adkos-hid = { path = "libs/hid" }
 adkos-elf = { path = "libs/elf" }
 adkos-secure-boot = { path = "libs/secure-boot" }
@@ -61,6 +63,8 @@ expect_used = "deny"
 panic = "deny"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# `assert!(list.is_empty())` reads plainer than the `assert_eq!(list, [] as [T; 0])` it asks for.
+assert_is_empty = "allow"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 indexing_slicing = "deny"

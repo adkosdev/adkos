@@ -1,19 +1,15 @@
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
-use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use crate::{Result, run};
-
-const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
 const KEY_GAP_MS: u64 = 20;
@@ -30,12 +26,19 @@ const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait before trying again a socket that does not listen yet.
+const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the serial port stays quiet once the lines a machine wrote
-/// before a reset have all arrived; the firmware takes longer to start the
+/// before a reset or a stop have all arrived; the firmware takes longer to start the
 /// loader again.
 const RESET_SILENCE: Duration = Duration::from_millis(300);
+/// Between the two readings of where a machine that stopped printing is.
+const STATE_GAP: Duration = Duration::from_secs(1);
+/// How long a monitor read may take while describing that machine, so a hung
+/// QEMU delays the failure by seconds, not minutes.
+const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     (
@@ -130,7 +133,7 @@ impl Virtio {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Machine {
     esp: PathBuf,
     iommu: Option<&'static str>,
@@ -331,7 +334,7 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command("mon:stdio", window())?.0)
+        run(&mut self.command("mon:stdio", window())?)
     }
 
     pub fn boot(self) -> Result<Session> {
@@ -339,9 +342,11 @@ impl Machine {
             Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
             None => None,
         };
-        let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
-        let resets = reset_log(&socket(&self.esp, "monitor")?);
+        let mut command = self.command("stdio", "none")?;
+        let monitor = socket(&self.esp, "monitor")?;
+        let resets = reset_log(&monitor);
         let _ = fs::remove_file(&resets);
+        let _ = fs::remove_file(&monitor);
         let mut child = command
             .args(["-d", "cpu_reset", "-D"])
             .arg(resets)
@@ -349,6 +354,7 @@ impl Machine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        wait_for_monitor(&mut child, &monitor)?;
         let (sender, lines) = mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
             forward(stdout, "", sender.clone());
@@ -358,13 +364,11 @@ impl Machine {
         }
         Ok(Session {
             input: child.stdin.take(),
-            monitor: socket(&self.esp, "monitor")?,
+            monitor,
             child,
             lines,
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
-            echo_port,
-            stream_port,
             tpm,
         })
     }
@@ -379,7 +383,7 @@ impl Machine {
         }
         if accelerator() == "kvm" {
             let controls = host_has_branch_controls();
-            for pair in options.chunks_exact_mut(2) {
+            for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
                     pair[1] = cpu_for_kvm(&pair[1], controls);
                 }
@@ -441,9 +445,11 @@ impl Machine {
         ])
     }
 
-    fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
-        let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
-        let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
+    /// The QEMU command line of this machine. QEMU picks the host ports it
+    /// forwards to the guest's port 7 (`:0`), so that no two machines, and
+    /// nothing else on the host, can take the same one;
+    /// [`Session::echo_port`] and [`Session::stream_port`] ask it which.
+    fn command(&self, serial: &str, display: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
         let code = if self.secure_boot {
             firmware
@@ -484,13 +490,9 @@ impl Machine {
                     escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
-
             .args([
                 "-drive",
-                &format!(
-                    "if=pflash,format=raw,readonly=on,file={}",
-                    escape(&code)
-                ),
+                &format!("if=pflash,format=raw,readonly=on,file={}", escape(&code)),
             ])
             .args([
                 "-drive",
@@ -510,9 +512,7 @@ impl Machine {
             .args(self.other_drive())
             .args([
                 "-netdev",
-                &format!(
-                    "user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7,hostfwd=tcp:127.0.0.1:{stream_port}-:7"
-                ),
+                "user,id=net,hostfwd=udp:127.0.0.1:0-:7,hostfwd=tcp:127.0.0.1:0-:7",
                 "-device",
                 &format!(
                     "virtio-net-pci,netdev=net,disable-legacy={},romfile=",
@@ -526,7 +526,10 @@ impl Machine {
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
-                    format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
+                    format!(
+                        "socket,id=tpm,path={}",
+                        escape(&socket(&self.esp, "tpm.sock")?)
+                    ),
                     "-tpmdev".to_owned(),
                     "emulator,id=tpm0,chardev=tpm".to_owned(),
                     "-device".to_owned(),
@@ -537,11 +540,14 @@ impl Machine {
             })
             .args([
                 "-drive".to_owned(),
-                format!("if=none,id=scratch,format=raw,file={}", escape(&self.scratch_drive()?)),
+                format!(
+                    "if=none,id=scratch,format=raw,file={}",
+                    escape(&self.scratch_drive()?)
+                ),
                 "-device".to_owned(),
                 self.scratch_device(),
             ]);
-        Ok((command, [echo_port, stream_port]))
+        Ok(command)
     }
 }
 
@@ -627,14 +633,16 @@ fn exchange(stream: &mut UnixStream, command: &[u8]) -> Result<Vec<u8>> {
     Ok(answer)
 }
 
-fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = 20_000 + u16::try_from(std::process::id() % 400).unwrap_or(0) * 100;
-    let _ = NEXT.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
-    (0..PORT_ATTEMPTS)
-        .map(|_| NEXT.fetch_add(1, Ordering::Relaxed))
-        .find(|&port| free(port))
-        .ok_or_else(|| "no free host port".into())
+/// The host port QEMU forwards to the guest over `protocol` (`UDP` or
+/// `TCP`), from the monitor's answer to `info usernet`: the fourth word of
+/// the line of the forward to the guest's port 7.
+fn forwarded_port(usernet: &str, protocol: &str) -> Option<u16> {
+    let forward = format!("{protocol}[HOST_FORWARD]");
+    usernet
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|words| words.first() == Some(&forward.as_str()) && words.get(5) == Some(&"7"))
+        .and_then(|words| words.get(3)?.parse().ok())
 }
 
 /// A `qemu64` model gets IBRS and IBPB (`spec-ctrl`) and VERW that clears
@@ -750,6 +758,27 @@ fn read_to_prompt(monitor: &mut UnixStream) -> Result<String> {
         reply.extend_from_slice(chunk.get(..read).unwrap_or_default());
     }
     Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// Waits until the QEMU `child` listens on its monitor's socket, so that a
+/// command sent the moment after it starts finds it. Fails with what QEMU
+/// wrote if it ends first.
+fn wait_for_monitor(child: &mut Child, monitor: &Path) -> Result {
+    let end = Instant::now() + MONITOR_TIMEOUT;
+    while UnixStream::connect(monitor).is_err() {
+        if let Some(status) = child.try_wait()? {
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            return Err(format!("QEMU ended before its monitor listened: {status}\n{said}").into());
+        }
+        if Instant::now() >= end {
+            return Err("QEMU did not listen on its monitor in time".into());
+        }
+        thread::sleep(SOCKET_POLL);
+    }
+    Ok(())
 }
 
 /// Quotes a path as one HMP monitor argument, spaces included.
@@ -879,8 +908,6 @@ pub struct Session {
     lines: Receiver<String>,
     transcript: Vec<String>,
     deadline: Instant,
-    pub echo_port: u16,
-    pub stream_port: u16,
     tpm: Option<Child>,
 }
 
@@ -895,7 +922,10 @@ impl Session {
                         return Ok(line);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
+                Err(RecvTimeoutError::Timeout) => {
+                    let state = self.state();
+                    return Err(self.failure(pattern, &format!("timed out ({state})")));
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     let reason = self.exit_reason();
                     return Err(self.failure(pattern, &reason));
@@ -912,16 +942,21 @@ impl Session {
     pub fn reset(&mut self) -> Result {
         self.monitor("system_reset")
             .map_err(|error| self.failure("the reset", &error.to_string()))?;
-        while Instant::now() < self.deadline
-            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
-        {
-            self.transcript.push(line);
-        }
+        self.settle();
         self.reject("panic")?;
         self.reject("exception")?;
         self.transcript.clear();
         self.deadline = Instant::now() + BOOT_TIMEOUT;
         Ok(())
+    }
+
+    /// Reads what the machine has written, until it stays quiet.
+    pub fn settle(&mut self) {
+        while Instant::now() < self.deadline
+            && let Ok(line) = self.lines.recv_timeout(RESET_SILENCE)
+        {
+            self.transcript.push(line);
+        }
     }
 
     /// Gives the session `more` time, for a long run of steps.
@@ -972,11 +1007,32 @@ impl Session {
     /// The reply of the QEMU monitor to `command`, which never reaches the
     /// guest's console.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// As [`Self::monitor`], waiting at most `patience` for each read.
+    fn monitor_within(&self, command: &str, patience: Duration) -> Result<String> {
         let mut monitor = UnixStream::connect(&self.monitor)?;
-        monitor.set_read_timeout(Some(MONITOR_TIMEOUT))?;
+        monitor.set_read_timeout(Some(patience))?;
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
+    }
+
+    /// The host port whose datagrams reach the guest's UDP port 7.
+    pub fn echo_port(&self) -> Result<u16> {
+        self.forwarded_port("UDP")
+    }
+
+    /// The host port whose connections reach the guest's TCP port 7.
+    pub fn stream_port(&self) -> Result<u16> {
+        self.forwarded_port("TCP")
+    }
+
+    fn forwarded_port(&self, protocol: &str) -> Result<u16> {
+        let usernet = self.monitor("info usernet")?;
+        forwarded_port(&usernet, protocol)
+            .ok_or_else(|| format!("QEMU forwards no {protocol} port: {usernet}").into())
     }
 
     /// The guest's physical memory, as an ELF core that QEMU's
@@ -1023,6 +1079,39 @@ impl Session {
         }
     }
 
+    /// What the machine was doing when a wait for its output ran out: whether
+    /// QEMU runs it, where its first CPU was, twice one second apart (one
+    /// place twice is a hang, two a loop or slow progress), and how often that
+    /// CPU was reset, which QEMU does twice as it starts; a machine silent
+    /// after a reset that keeps resetting crashes before it prints.
+    fn state(&self) -> String {
+        let resets = self.first_cpu_resets();
+        let described = self.status().and_then(|status| {
+            let before = self.instruction_pointer()?;
+            thread::sleep(STATE_GAP);
+            let after = self.instruction_pointer()?;
+            Ok(format!("machine {status}, cpu 0 at {before} then {after}"))
+        });
+        match described {
+            Ok(described) => format!("{described}, cpu 0 resets={resets}"),
+            Err(error) => format!("monitor unreachable: {error}; cpu 0 resets={resets}"),
+        }
+    }
+
+    fn status(&self) -> Result<String> {
+        let reply = self.monitor_within("info status", STATE_PATIENCE)?;
+        vm_status(&reply).ok_or_else(|| format!("no status in {reply:?}").into())
+    }
+
+    fn instruction_pointer(&self) -> Result<String> {
+        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
+        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+    }
+
+    fn first_cpu_resets(&self) -> usize {
+        first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
+    }
+
     /// Why QEMU ended: its exit code or the signal that killed it, and
     /// whether the guest triple faulted first.
     fn exit_reason(&mut self) -> String {
@@ -1044,6 +1133,34 @@ impl Session {
             log
         })
     }
+}
+
+/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
+/// `info registers`.
+fn instruction_pointer(registers: &str) -> Option<String> {
+    registers
+        .split_whitespace()
+        .find_map(|field| {
+            field
+                .strip_prefix("RIP=")
+                .or_else(|| field.strip_prefix("EIP="))
+        })
+        .map(|value| format!("0x{value}"))
+}
+
+/// The state the monitor's `info status` names, such as `running`.
+fn vm_status(reply: &str) -> Option<String> {
+    reply
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("VM status: "))
+        .map(str::to_owned)
+}
+
+/// How many times QEMU's reset log shows the first CPU reset.
+fn first_cpu_resets(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.trim() == "CPU Reset (CPU 0)")
+        .count()
 }
 
 /// Where a session's QEMU logs its CPU resets, beside its monitor socket.
@@ -1260,7 +1377,17 @@ fn fs_error(error: adkos_fs::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use super::*;
+
+    #[test]
+    fn reads_the_ports_qemu_picked() {
+        let usernet = "info usernet\r\nHub -1 (net):\r\n  Protocol[State]    FD  Source Address  Port   Dest. Address  Port RecvQ SendQ\r\n  TCP[HOST_FORWARD]   8       127.0.0.1 41321       10.0.2.15     7     0     0\r\n  UDP[HOST_FORWARD]   9       127.0.0.1 40085       10.0.2.15     7     0     0\r\n  TCP[ESTABLISHED]   12       10.0.2.15 49152       10.0.2.2     80     0     0\r\n(qemu) ";
+        assert_eq!(forwarded_port(usernet, "TCP"), Some(41321));
+        assert_eq!(forwarded_port(usernet, "UDP"), Some(40085));
+        assert_eq!(forwarded_port("(qemu) ", "UDP"), None);
+    }
 
     #[test]
     fn reads_the_qemu_version() {
@@ -1324,6 +1451,70 @@ mod tests {
             describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
             "QEMU exited (exit status: 0, after a triple fault of the guest)"
         );
+    }
+
+    #[test]
+    fn reads_where_a_silent_machine_is() {
+        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
+            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
+        assert_eq!(
+            instruction_pointer(registers).as_deref(),
+            Some("0x000000007fe9a3c1")
+        );
+        assert_eq!(
+            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
+            Some("0x0000fff0")
+        );
+        assert_eq!(instruction_pointer("(qemu) "), None);
+        let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
+        assert_eq!(
+            vm_status(status).as_deref(),
+            Some("paused (internal-error)")
+        );
+        assert_eq!(vm_status(""), None);
+        let log = "CPU Reset (CPU 0)\nEAX=0\nCPU Reset (CPU 1)\nCPU Reset (CPU 0)\n";
+        assert_eq!(first_cpu_resets(log), 2);
+    }
+
+    fn test_socket(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("adkos-{name}-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn waits_for_a_monitor_that_listens_a_moment_later() {
+        let path = test_socket("late-monitor");
+        let late = path.clone();
+        let listener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            UnixListener::bind(late)
+        });
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let waited = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let _ = child.kill();
+        let _ = child.wait();
+        let bound = listener.join().is_ok_and(|bound| bound.is_ok());
+        let _ = fs::remove_file(&path);
+        assert_eq!(waited, Ok(()));
+        assert!(bound);
+    }
+
+    #[test]
+    fn a_qemu_that_ends_before_its_monitor_listens_says_why() {
+        let path = test_socket("no-monitor");
+        let mut child = Command::new("sh")
+            .args(["-c", "echo no such machine >&2; exit 3"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let error = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let said = error.err().unwrap_or_default();
+        assert!(
+            said.starts_with("QEMU ended before its monitor listened: "),
+            "{said}"
+        );
+        assert!(said.ends_with("no such machine\n"), "{said}");
     }
 
     #[test]

@@ -2,12 +2,12 @@
 # See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
-# only the boot scenarios and the short fuzz, which also shows that every fuzz
-# target still builds, and neither when they change only Markdown files; the
-# merge queue tests every pull request in full on top of main before it
-# merges, with cargo mutants on the lines it changes, so main gets no run of
-# its own. The nightly schedule saves the
-# caches that the other runs read. The `ci-full` job sums up and always
+# only the boot scenarios and the short fuzz (which also shows that every fuzz
+# target still builds; neither when they change only Markdown files) and
+# cargo mutants on the lines they change; the merge queue tests every pull
+# request in full on top of main before it merges, mutants included, so main
+# gets no run of its own. The nightly schedule saves the caches that the other
+# runs read. The `ci-full` job sums up and always
 # reports, so it can stay a required check.
 name: ci-full
 
@@ -76,7 +76,8 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-      - run: cargo xtask ci-fast
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask ci-fast
 
   scenarios:
     needs: changes
@@ -105,6 +106,7 @@ jobs:
       # The test mode report of the boot, to compare with `cargo xtask report`.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: selftest-report-${{ matrix.profile }}
           path: target/reports/
@@ -164,11 +166,20 @@ jobs:
           cache-key: ci-full-miri-${{ matrix.shard }}
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
-          tools: ""
+          tools: cargo-nextest
       - run: cargo xtask miri --shard "$SHARD/$SHARDS"
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
+      # Each test's time, for `cargo xtask miri-times`.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: miri-junit-${{ matrix.shard }}
+          path: target/nextest/default-miri/junit.xml
+          if-no-files-found: ignore
+          overwrite: true
 
   loom:
     if: github.event_name != 'pull_request'
@@ -249,31 +260,40 @@ jobs:
       - run: cargo xtask fuzz-short
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: fuzz-crashes
           path: fuzz/artifacts/
           if-no-files-found: ignore
 
-  # The nightly run mutates every file of `.cargo/mutants.toml`. The merge
-  # queue mutates only the lines the queued change touches, in those files
-  # and in every other one of the kernel and the libraries (not the boot
-  # loader, `core`, the user runtime and programs, or `xtask`),
-  # so a change whose tests miss a mutant, or let one hang, stops before it
-  # merges. A change without Rust sources skips the setup.
+  # The nightly run mutates every file of `.cargo/mutants.toml`. A pull
+  # request and the merge queue mutate only the lines the change touches, in
+  # those files and in every other one of the kernel and the libraries (not
+  # the boot loader, `core`, the user runtime and programs, or `xtask`), so a
+  # change whose tests miss a mutant, or let one hang, shows it on its own
+  # run and stops before it merges. A pull request diffs against the `main`
+  # its merge commit is built on (HEAD^1). A change without Rust sources
+  # skips the setup.
   mutants:
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - id: diff
         env:
-          BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          git fetch --quiet --depth=1 origin "$BASE"
-          git diff --no-renames "$BASE" HEAD > "$RUNNER_TEMP/changes.diff"
+          if [ -n "$QUEUE_BASE" ]; then
+            git fetch --quiet --depth=1 origin "$QUEUE_BASE"
+            base=$QUEUE_BASE
+          else
+            base=$(git rev-parse HEAD^1)
+          fi
+          git diff --no-renames "$base" HEAD > "$RUNNER_TEMP/changes.diff"
           # grep: 0 found a Rust source, 1 found none, 2 or more failed.
           rust=true
           status=0
@@ -293,6 +313,7 @@ jobs:
           --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: mutants-report
           path: |
@@ -300,29 +321,36 @@ jobs:
             mutants.out/timeout.txt
           if-no-files-found: ignore
 
+  # Three runners prove the crates of VERIFIED in xtask/src/main.rs, a unit
+  # test keeping the two in step. The crates are grouped by their past run
+  # times so that no runner waits long on the others, and the run asks for few of the 20 runners a
+  # free account has at once.
   kani:
     if: github.event_name != 'pull_request'
-    name: kani (${{ matrix.crate }})
+    name: kani (${{ matrix.crates }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # VERIFIED in xtask/src/main.rs; a unit test keeps the two in step.
       matrix:
-        crate: [libs/net, libs/acpi, libs/fs, libs/gpt, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo, libs/wire, libs/hid, libs/tpm, libs/sign]
+        crates:
+          - libs/ring libs/wire libs/initrd libs/bytes
+          - kernel libs/fs libs/hid libs/tpm libs/sign
+          - libs/acpi libs/net libs/bootinfo libs/keys libs/gpt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-kani-${{ matrix.crate }}
+          cache-key: ci-full-kani-${{ strategy.job-index }}
           save-cache: ${{ env.SAVE_CACHE }}
           kani: "true"
           tools: ""
-      - run: cargo xtask verify "$CRATE"
+      # Word splitting is wanted: each word is one crate.
+      - run: cargo xtask verify $CRATES
         env:
-          CRATE: ${{ matrix.crate }}
+          CRATES: ${{ matrix.crates }}
 
   ci-full:
     if: always()
