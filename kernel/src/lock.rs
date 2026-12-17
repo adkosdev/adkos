@@ -34,7 +34,8 @@ pub trait Locks {
     type Of<T: Send>: Lock<T>;
 
     /// The [`Rank`]s the running CPU holds, one bit each. Only that CPU
-    /// reads and writes it, while it holds a lock.
+    /// reads and writes it, under the global lock, so with interrupts off
+    /// and without moving to another CPU.
     fn held() -> &'static AtomicU8;
 }
 
@@ -65,20 +66,21 @@ impl<L: Locks, T: Send> Ranked<L, T> {
     }
 
     /// Runs `work` on the value while holding the lock. In debug builds,
-    /// panics when the running CPU already holds a lock of this rank or a
-    /// higher one.
+    /// panics, before waiting on the lock, when the running CPU already holds a
+    /// lock of this rank or a higher one.
     pub fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        if !cfg!(debug_assertions) {
+            return self.lock.with(work);
+        }
+        let bit = 1_u8 << self.rank as u8;
+        let held = L::held().load(Ordering::Relaxed);
+        assert!(
+            held < bit,
+            "lock order: {:?} taken while holding ranks {held:#b}",
+            self.rank
+        );
         self.lock.with(|value| {
-            if !cfg!(debug_assertions) {
-                return work(value);
-            }
-            let bit = 1_u8 << self.rank as u8;
-            let held = L::held().fetch_or(bit, Ordering::Relaxed);
-            assert!(
-                held < bit,
-                "lock order: {:?} taken while holding ranks {held:#b}",
-                self.rank
-            );
+            L::held().fetch_or(bit, Ordering::Relaxed);
             let result = work(value);
             L::held().fetch_and(!bit, Ordering::Relaxed);
             result
@@ -218,5 +220,20 @@ mod tests {
         let first = Ranked::<Host, u8>::new(Rank::Channel, 1);
         let second = Ranked::<Host, u8>::new(Rank::Channel, 2);
         first.with(|_| second.with(|_| ()));
+    }
+
+    /// Taking a lock again inside itself would wait forever, so the check
+    /// must stop it before waiting.
+    #[test]
+    fn a_lock_taken_inside_itself_is_caught_not_waited_on() {
+        let lock: &'static Ranked<Host, u8> =
+            std::boxed::Box::leak(std::boxed::Box::new(Ranked::new(Rank::Channel, 1)));
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let caught = std::panic::catch_unwind(|| lock.with(|_| lock.with(|_| ()))).is_err();
+            let _ = done.send(caught);
+        });
+        let caught = finished.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(caught, Ok(true), "the lock was waited on instead");
     }
 }
