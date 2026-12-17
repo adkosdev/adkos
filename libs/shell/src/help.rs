@@ -18,10 +18,28 @@ pub struct Step {
     pub does: &'static str,
     /// How much it can undo of what is there.
     pub level: Level,
+    /// When it has that level; else it is normal. Empty when always.
+    pub when: &'static str,
 }
 
 const fn step(form: &'static str, does: &'static str, level: Level) -> Step {
-    Step { form, does, level }
+    Step {
+        form,
+        does,
+        level,
+        when: "",
+    }
+}
+
+/// A step that is destructive only when it replaces a file, and else
+/// normal.
+const fn replacing(form: &'static str, does: &'static str) -> Step {
+    Step {
+        form,
+        does,
+        level: Level::Destructive,
+        when: " when it replaces a file",
+    }
 }
 
 /// The steps on files, the object a path names.
@@ -42,31 +60,21 @@ pub const FILES: [Step; 9] = [
         "creates a file or a directory",
         Level::Normal,
     ),
-    step(
-        "set <file> text=<text>",
-        "replaces a file's text",
-        Level::Destructive,
-    ),
-    step(
+    replacing("set <file> text=<text>", "writes a file's text"),
+    replacing(
         "cp <from> <to>",
-        "copies a file; asks if it replaces one",
-        Level::Destructive,
+        "copies a file, or what a * pattern matches",
     ),
-    step(
+    replacing(
         "mv <from> <to>",
-        "moves a file; asks if it replaces one",
-        Level::Destructive,
+        "moves a file, or what a * pattern matches",
     ),
     step(
         "rm <path>",
-        "removes a file or an empty directory",
+        "removes a file, an empty directory, or what a * pattern matches",
         Level::Destructive,
     ),
-    step(
-        "... > <file> [--append]",
-        "saves what ls or get shows; asks if it replaces a file",
-        Level::Destructive,
-    ),
+    replacing("... > <file> [--append]", "saves what ls or get shows"),
 ];
 
 /// The steps on `user`.
@@ -133,6 +141,52 @@ pub const QUERIES: [Step; 3] = [
     ),
 ];
 
+/// The lines that keep their first spelling until their kinds move onto
+/// the grammar.
+pub const OTHERS: [Step; 9] = [
+    step(
+        "run <program> [number] [memory <MiB>] [with <path>]",
+        "starts a program from the boot archive or a signed one",
+        Level::Normal,
+    ),
+    step(
+        "check sys",
+        "says whether adkos can be installed here",
+        Level::Normal,
+    ),
+    step(
+        "do /net/tcp/<host>:<port> send <text>",
+        "sends a line and shows the answer",
+        Level::Normal,
+    ),
+    step("get /net/dns/<name>", "resolves a name", Level::Normal),
+    step(
+        "set /net/dns <address>:<port>",
+        "replaces the DNS server",
+        Level::Normal,
+    ),
+    step(
+        "get /user/<name>/<item>",
+        "shows an item of the user unlocked",
+        Level::Normal,
+    ),
+    step(
+        "set [--keep] /user/<name>/<item> <text>",
+        "writes an item; does not ask yet",
+        Level::Destructive,
+    ),
+    step(
+        "rm /user/<name>/<item>",
+        "erases an item; does not ask yet",
+        Level::Destructive,
+    ),
+    step(
+        "do /user/<name> <action>",
+        "the first spelling of the lines on user",
+        Level::Normal,
+    ),
+];
+
 /// What a `help` line asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Help {
@@ -150,12 +204,15 @@ pub struct Refused;
 
 impl Display for Refused {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str("help takes a kind and nothing else: help, help user or help proc")
+        f.write_str(
+            "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user",
+        )
     }
 }
 
 /// The `help` that `line` asks for, or `None` when it is no `help`, or a
-/// `help` on `proc`, `sys`, `dev` or a path, which their records answer.
+/// `help` on `proc`, `sys`, `dev` or a path, which names the fields of
+/// their records instead.
 #[must_use]
 pub fn ask(line: &Line<'_>) -> Option<Result<Help, Refused>> {
     if line.head != Head::Own(Own::Help) {
@@ -198,14 +255,17 @@ impl Display for Help {
                 write_steps(&FILES, f)?;
                 f.write_str("proc, sys and dev, the kernel's records:\n")?;
                 write_steps(&QUERIES, f)?;
+                f.write_str("lines in their first spelling, for now:\n")?;
+                write_steps(&OTHERS, f)?;
                 f.write_str(
                     "kinds with steps of their own: help user, help disk\n\
                      filters, after |: where sort pick count first last\n\
                      options: --json on ls and get, --dry and --force on a step \
                      that is not normal, --append after >\n\
                      levels: normal runs at once; destructive asks for yes, \
-                     which --force skips; irreversible asks for the name typed \
-                     back, which --force does not skip; --dry shows and changes \
+                     which --force skips; irreversible asks for the name, or the \
+                     end of a disk's serial, typed back, which --force does not \
+                     skip; --dry shows and changes \
                      nothing\n",
                 )
             }
@@ -226,7 +286,11 @@ impl Display for Help {
 
 fn write_steps(steps: &[Step], f: &mut Formatter<'_>) -> fmt::Result {
     for step in steps {
-        writeln!(f, "  {}: {} ({})", step.form, step.does, step.level)?;
+        writeln!(
+            f,
+            "  {}: {} ({}{})",
+            step.form, step.does, step.level, step.when
+        )?;
     }
     Ok(())
 }

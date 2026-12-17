@@ -625,11 +625,13 @@ end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
-`help` lists every step built on files and on `proc`, `sys` and `dev`,
-each with its level of danger, then the filters, the options and what
-each level asks; `help user` and `help disk` list the steps on accounts
-and disks the same way. `help` takes nothing more, and the table it reads
-lives in `libs/shell/src/help.rs`.
+`help` lists every step built, each with its level of danger: on files,
+on `proc`, `sys` and `dev`, and the lines still in their first spelling,
+then the filters, the options and what each level asks; `help user` and
+`help disk` list the steps on accounts and disks the same way. `help` on
+`proc`, `sys`, `dev` or a path names the fields of their records, and
+`help` with anything else is refused. The table it reads lives in
+`libs/shell/src/help.rs`.
 
 Files follow the grammar too, answered by the `files` service (see
 [boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,

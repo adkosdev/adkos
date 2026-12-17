@@ -1836,6 +1836,15 @@ fn on_account(
     })
 }
 
+/// The `help` a line asks for. A `help` line that does not follow the
+/// grammar is refused here, so it never reaches the first spelling.
+fn help_of(line: &str) -> Option<Result<help::Help, help::Refused>> {
+    match grammar::Line::parse(line) {
+        Ok(parsed) => help::ask(&parsed),
+        Err(_) => (line.split_whitespace().next() == Some("help")).then_some(Err(help::Refused)),
+    }
+}
+
 fn execute(
     line: &str,
     here: &mut Place,
@@ -1884,7 +1893,7 @@ fn execute(
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
-    if let Some(asked) = grammar::Line::parse(line).ok().as_ref().and_then(help::ask) {
+    if let Some(asked) = help_of(line) {
         return match asked {
             Ok(help) => write!(console, "{help}"),
             Err(refused) => writeln!(console, "error: {refused}"),

@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{DISKS, FILES, Help, QUERIES, Refused, Step, USERS, ask};
+use super::{DISKS, FILES, Help, OTHERS, QUERIES, Refused, Step, USERS, ask};
 use crate::danger::Level;
 use crate::grammar::Line;
 
@@ -41,7 +41,10 @@ fn help_with_anything_more_is_refused() {
     ] {
         assert_eq!(asked(line), Some(Err(Refused)), "{line}");
     }
-    assert!(Refused.to_string().contains("help user"));
+    assert_eq!(
+        Refused.to_string(),
+        "help takes nothing more, or one of user, disk, proc, sys, dev or a path: help user"
+    );
 }
 
 #[test]
@@ -49,12 +52,19 @@ fn every_step_is_shown_with_its_level() {
     let shown = |help: Help, steps: &[Step]| {
         let text: String = help.to_string();
         for step in steps {
-            let line = std::format!("  {}: {} ({})\n", step.form, step.does, step.level);
+            let line = std::format!(
+                "  {}: {} ({}{})\n",
+                step.form,
+                step.does,
+                step.level,
+                step.when
+            );
             assert!(text.contains(&line), "{line}");
         }
     };
     shown(Help::All, &FILES);
     shown(Help::All, &QUERIES);
+    shown(Help::All, &OTHERS);
     shown(Help::Users, &USERS);
     shown(Help::Disks, &DISKS);
     assert!(Help::All.to_string().contains("--force does not skip"));
@@ -75,6 +85,11 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
         Some(Level::Irreversible)
     );
     assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
+    let all = Help::All.to_string();
+    assert!(all.contains("  cp <from> <to>: copies a file, or what a * pattern matches (destructive when it replaces a file)\n"));
+    assert!(
+        all.contains("  rm /user/<name>/<item>: erases an item; does not ask yet (destructive)\n")
+    );
 }
 
 #[test]
