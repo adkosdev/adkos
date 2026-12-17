@@ -4,7 +4,7 @@
 //! request raising the count here and naming what exercises it. A count
 //! that drops must be lowered too, so the ledger only ever matches the code.
 //! Every workspace crate other than those listed forbids `unsafe` outright.
-//! The size budget still caps the total.
+//! The size budget still refuses any growth of the total without a reason.
 
 use std::fs;
 use std::path::Path;
@@ -39,7 +39,7 @@ const LEDGER: [(&str, usize, &str); 35] = [
     ),
     ("boot/src/uefi.rs", 53, BOOTS),
     ("boot/src/usb.rs", 2, "scenario types_on_a_usb_keyboard"),
-    ("boot/src/x86_64.rs", 6, BOOTS),
+    ("boot/src/x86_64.rs", 7, BOOTS),
     (
         "core/src/heap.rs",
         5,
@@ -63,7 +63,7 @@ const LEDGER: [(&str, usize, &str); 35] = [
     ("core/src/user.rs", 5, PROGRAMS),
     (
         "core/src/arch/x86_64/apic.rs",
-        9,
+        6,
         "scenario uses_x2apic_when_the_cpu_has_it",
     ),
     ("core/src/arch/x86_64/context.rs", 5, PROGRAMS),

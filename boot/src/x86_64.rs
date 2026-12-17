@@ -164,6 +164,12 @@ pub fn huge_pages() -> bool {
     __cpuid(0x8000_0000).eax >= EXTENDED_FEATURES && __cpuid(EXTENDED_FEATURES).edx & PAGE_1GB != 0
 }
 
+/// The time stamp counter, which ticks at a fixed rate on the CPUs the loader supports.
+pub fn counter() -> u64 {
+    // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
 /// The first physical address past those the CPU reaches (CPUID leaf `0x8000_0008`), or past
 /// 36 bits when it does not say.
 pub fn physical_limit() -> u64 {

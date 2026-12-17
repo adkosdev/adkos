@@ -484,6 +484,14 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
   `scenario keeps_the_serial_port_quiet`.
+- Outside test mode the kernel's own lines about a program carry no number
+  the program chose (its exit code, faulting address, stack or the handles
+  it named), each process gets at most one audit line a second, and a
+  launched program's end is told to its parent alone:
+  `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
+  `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
+  `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
+  `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
@@ -552,12 +560,28 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a hostile NVMe controller or SATA disk reports never panics the
+  readers of `nvme` and `ahci`: queues get 2 to 16 entries whatever the
+  controller's maximum, including 0xffff, a command completes only in its
+  own phase with its own identifier and status 0, queue positions stay
+  inside their queue, and a disk is taken only with 512-byte sectors, over
+  NVMe without metadata and over AHCI with 48-bit addresses and fewer than 2^48 of them:
+  `libs/disk/src/nvme/tests.rs::every_reported_queue_maximum_fits`,
+  `libs/disk/src/nvme/tests.rs::a_completion_counts_only_in_its_phase_and_for_its_command`,
+  `libs/disk/src/ahci/tests.rs::every_sector_count_bit_below_48_is_taken_and_none_above`,
+  `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
+  `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
+  `fuzz nvme_answers`, `fuzz ahci_answers`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A hostile disk's or USB stick's partition table never panics its reader,
+  every partition it lists lies inside the disk and outside both tables, and
+  changing a partition's attributes writes only table blocks and reads back:
+  `fuzz gpt_table`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash
   is the one measured, and a key taken from it is refused under any PCR 7
@@ -568,6 +592,11 @@ the shared check once instead of every scenario.
   back to the same bytes and handles:
   `fuzz protocol_bytes`,
   `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
+- Whatever a hostile disk's partition table claims, a table copy the reader
+  keeps has both copies of its entries and both headers outside the usable
+  blocks, so writing a partition never overwrites a table and repairing a
+  table never overwrites a partition:
+  `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
@@ -623,6 +652,11 @@ the shared check once instead of every scenario.
 - Each class has its own key, and "only while unlocked" files close on lock
   while "after first unlock" files stay:
   `libs/vault/src/tests.rs::classes_have_their_own_keys_and_recovery_codes_are_grouped_hex`,
+  `libs/vault/src/keyring/tests.rs::a_locked_account_keeps_only_its_kept_key`,
+  `libs/vault/tests/keys_leave_wiped.rs::keys_that_leave_the_ring_leave_no_copy`,
+  `libs/vault/src/items/tests.rs::a_locked_account_opens_only_kept_items`,
+  `libs/vault/src/items/tests.rs::a_changed_class_byte_opens_nothing`,
+  `fuzz vault_items`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario keeps_users_sealed_with_a_crb_tpm`.
 

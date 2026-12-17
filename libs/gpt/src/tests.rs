@@ -146,6 +146,7 @@ fn a_new_slot_gets_its_tries_and_then_falls_back() {
     slots[1] = new;
     assert_eq!(start(&mut slots), Some(1));
     slots[1] = slots[1].confirmed();
+    assert!(slots[1].successful && !slots[1].trying);
     for _ in 0..3 {
         assert_eq!(start(&mut slots), Some(1));
         assert_eq!(slots[1], Slot { tries: 1, ..new }.confirmed());
@@ -474,4 +475,51 @@ fn the_whole_disk_is_the_longest_strict_prefix() {
     assert_eq!(whole_disk(partition, disks), Some(2));
     assert_eq!(whole_disk(partition, [(4, partition)]), None);
     assert_eq!(whole_disk::<u8>(partition, []), None);
+}
+
+fn backup(entries: u64, count: u32) -> Header {
+    Header {
+        current: DISK - 1,
+        alternate: 1,
+        first_usable: 34,
+        last_usable: DISK - 34,
+        entries,
+        count,
+        entry_size: 128,
+        size: 92,
+        entries_crc: 0,
+    }
+}
+
+#[test]
+fn a_backup_s_entries_may_touch_neither_the_usable_blocks_nor_its_header() {
+    let at = DISK - 1;
+    assert!(backup(DISK - 33, 128).laid_out_at(at));
+    assert!(!backup(DISK - 34, 128).laid_out_at(at));
+    assert!(!backup(34, 128).laid_out_at(at));
+    assert!(backup(DISK - 2, 0).laid_out_at(at));
+    assert!(!backup(at, 0).laid_out_at(at));
+}
+
+#[test]
+fn a_copy_is_told_apart_by_exact_bounds() {
+    let last = DISK - 1;
+    let after = backup(DISK - 33, 128);
+    let mut before = backup(2, 128);
+    before.alternate = last;
+    assert!(after.is_copy_at(last, 1, last));
+    assert!(!backup(DISK - 34, 128).is_copy_at(last, 1, last));
+    assert!(before.is_copy_at(1, last, last));
+    let mut touching = before;
+    touching.entries = touching.first_usable;
+    assert!(!touching.is_copy_at(1, last, last));
+    let mut overrunning = after;
+    overrunning.last_usable = last;
+    overrunning.entries = last + 1;
+    assert!(!overrunning.is_copy_at(last, 1, last));
+    let mut same = after;
+    same.alternate = last;
+    assert!(same.is_copy_at(last, last, last));
+    assert_eq!(after.repaired_entries(last, last), Some(DISK - 33));
+    assert_eq!(after.repaired_entries(1, last), Some(2));
 }

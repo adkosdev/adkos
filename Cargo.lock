@@ -70,6 +70,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-disk"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
+
+[[package]]
 name = "adkos-elf"
 version = "0.1.0"
 
@@ -84,6 +91,9 @@ dependencies = [
 [[package]]
 name = "adkos-gpt"
 version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
 
 [[package]]
 name = "adkos-heap"
@@ -190,12 +200,13 @@ dependencies = [
 
 [[package]]
 name = "adkos-user"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "adkos-abi",
  "adkos-bootinfo",
  "adkos-console",
  "adkos-crypto",
+ "adkos-disk",
  "adkos-fs",
  "adkos-gpt",
  "adkos-heap",
