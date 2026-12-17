@@ -23,7 +23,7 @@ fn disk(sectors: u64, more: &[(usize, u16)]) -> [u8; IDENTIFY] {
     };
     set(83, WIDE);
     let bytes = sectors.to_le_bytes();
-    for (part, pair) in bytes.chunks_exact(2).take(4).enumerate() {
+    for (part, pair) in bytes.as_chunks::<2>().0.iter().take(4).enumerate() {
         set(100 + part, adkos_bytes::le::u16([pair[0], pair[1]]));
     }
     data

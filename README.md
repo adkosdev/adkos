@@ -249,8 +249,8 @@ licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
 who make the project possible, and mark the files they change. The licence
 grants no rights to the name "adkos" (section 6).
 
-The crates for developers, `adkos-abi`, `adkos-wire` and `adkos-protocols`, are
-under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
+The crates for developers, `adkos-abi`, `adkos-bytes`, `adkos-wire` and
+`adkos-protocols`, are under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
 is usual for Rust crates, so programs built on them can take either licence.
 
 The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,
