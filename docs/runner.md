@@ -5,6 +5,16 @@ GitHub-hosted runners (`ubuntu-latest`). The shared setup (Rust, the cargo
 cache with `Swatinem/rust-cache`, cargo tools, QEMU/OVMF with KVM, Kani in a
 cache) lives in `.github/actions/setup`.
 
+Every download a workflow or its scripts start (rustup, apt, `cargo fetch`,
+`cargo install`, curl, `git fetch`) goes through `.github/scripts/retry.sh`,
+which tries four times over about two and a half minutes, so a reset
+connection to a package server fails no job; a test in `xtask/src/workflows.rs`
+requires it. Retrying hides no fault in the code: what is fetched is checked
+by a lock file's checksum, apt's signatures or a pinned SHA-256. Kani is pinned
+to one release, its bundle checked against its SHA-256 before setup unpacks it,
+and its cache is keyed by that release alone, so a new Rust toolchain does not
+send every merge queue run back to the download.
+
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
 those runners `xtask` makes the guest report QEMU's emulator signature, which

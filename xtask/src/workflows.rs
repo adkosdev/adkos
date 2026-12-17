@@ -1,6 +1,8 @@
 //! The workflows under `.github/workflows/` hold no secret and ask for no
 //! permission beyond reading the code, so a key cannot be slipped into CI
 //! unseen. The only extra permissions are those in `EXTRA_PERMISSIONS`.
+//! Every download they or their scripts start goes through
+//! `.github/scripts/retry.sh`, so a reset connection fails no job.
 
 use std::path::Path;
 
@@ -26,25 +28,147 @@ const EXTRA_PERMISSIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// Commands that download from a server outside the runner. A network
+/// fault there says nothing about the code, so each goes through
+/// `retry.sh`; what they fetch is checked by checksum or signature.
+const DOWNLOADS: &[&str] = &[
+    "apt-get install",
+    "apt-get update",
+    "cargo fetch",
+    "cargo install",
+    "cargo kani setup",
+    "curl",
+    "git clone",
+    "git fetch",
+    "npm ci",
+    "npm install",
+    "pip install",
+    "rustup component add",
+    "rustup target add",
+    "rustup toolchain install",
+    "wget",
+];
+
 /// Every workflow file's name and text.
 fn workflows() -> Vec<(String, String)> {
-    let directory = build::workspace().join(".github/workflows");
+    files_in(".github/workflows", &["yml", "yaml"])
+}
+
+/// The name and text of each file in `directory` of the workspace whose
+/// extension is one of `extensions`, sorted by name.
+fn files_in(directory: &str, extensions: &[&str]) -> Vec<(String, String)> {
+    let directory = build::workspace().join(directory);
     let mut found: Vec<(String, String)> = std::fs::read_dir(&directory)
-        .expect("the workflows directory")
+        .expect("a directory under .github")
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| extension == "yml" || extension == "yaml")
+                .is_some_and(|extension| extensions.iter().any(|each| extension == *each))
         })
         .map(|path| {
             (
                 file_name(&path),
-                std::fs::read_to_string(&path).expect("a workflow"),
+                std::fs::read_to_string(&path).expect("a file under .github"),
             )
         })
         .collect();
     found.sort();
     found
+}
+
+/// The workflows, the local actions and the scripts they run.
+fn ci_files() -> Vec<(String, String)> {
+    let mut found = workflows();
+    found.extend(files_in(".github/scripts", &["sh"]));
+    let actions = build::workspace().join(".github/actions");
+    for entry in std::fs::read_dir(&actions).expect("the actions directory") {
+        let path = entry.expect("a directory entry").path().join("action.yml");
+        let text = std::fs::read_to_string(&path).expect("an action.yml");
+        found.push((
+            format!("actions/{}", file_name(path.parent().expect("a parent"))),
+            text,
+        ));
+    }
+    found
+}
+
+/// The lines of `text` that start a download without `retry.sh`. A command
+/// is each part of a line between `&&`, `||` and `;`, after `run:`, `sudo`
+/// and variable assignments; a curl that retries every error itself passes.
+fn downloads_without_retry(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            continue;
+        }
+        let unretried = line.split(['&', '|', ';']).map(command).any(|command| {
+            DOWNLOADS
+                .iter()
+                .any(|download| starts_command(command, download))
+                && !(command.starts_with("curl") && command.contains("--retry-all-errors"))
+        });
+        if unretried {
+            found.push(at + 1);
+        }
+    }
+    found
+}
+
+/// The command in `part`, without a leading `- run:`, `sudo` or `NAME=value`.
+fn command(part: &str) -> &str {
+    let mut rest = part.trim();
+    for prefix in ["- run:", "run:"] {
+        rest = rest.strip_prefix(prefix).unwrap_or(rest).trim_start();
+    }
+    loop {
+        let first = rest.split_whitespace().next().unwrap_or_default();
+        let assignment = first.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if first != "sudo" && !assignment {
+            return rest;
+        }
+        rest = rest[first.len()..].trim_start();
+    }
+}
+
+/// Whether `command` is `download` followed by nothing or by an argument.
+fn starts_command(command: &str, download: &str) -> bool {
+    command
+        .strip_prefix(download)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+#[test]
+fn every_download_in_ci_retries() {
+    let files = ci_files();
+    assert!(files.iter().any(|(name, _)| name == "retry.sh"));
+    for (name, text) in files {
+        let lines = downloads_without_retry(&text);
+        assert!(
+            lines.is_empty(),
+            "{name}: lines {lines:?} download without .github/scripts/retry.sh"
+        );
+    }
+}
+
+#[test]
+fn downloads_without_retry_are_found() {
+    let text = "\
+- run: cargo fetch --locked
+  run: sudo apt-get update -q
+# curl in a comment
+  CARGO_HOME=x cargo install kani-verifier
+  .github/scripts/retry.sh curl -sSf -o a b
+  rustup show active-toolchain || rustup toolchain install
+  curl --retry 3 --retry-all-errors -o a b
+  curl --retry 3 -o a b
+  .github/scripts/offline.sh curl -sS https://crates.io
+  cargo fetcher; wget x
+  echo curling
+";
+    assert_eq!(downloads_without_retry(text), [1, 2, 4, 6, 8, 10]);
 }
 
 fn file_name(path: &Path) -> String {
