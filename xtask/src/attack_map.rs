@@ -277,7 +277,6 @@ const STARTING_PENDING: &[&str] = &[
     "user/src/install.rs",
     "user/src/lane.rs",
     "user/src/lib.rs",
-    "user/src/nvme.rs",
     "user/src/protocol.rs",
     "user/src/report.rs",
     "user/src/screen.rs",

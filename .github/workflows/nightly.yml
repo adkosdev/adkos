@@ -36,17 +36,39 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      # The nights before this one, which the report compares it with.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/nightly/history.tsv
+          key: nightly-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: nightly-history-
       - run: cargo xtask attack-map --report > attack-map.txt
       - run: cargo xtask nightly
       - if: always()
+        run: |
+          if [ -f target/nightly/report.md ]; then
+            cat target/nightly/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # A night that failed is kept too: the next one compares itself with it.
+      - if: always() && hashFiles('target/nightly/history.tsv') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/nightly/history.tsv
+          key: nightly-history-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: nightly-report
           path: |
             fuzz/artifacts/
             mutants.out/missed.txt
             mutants.out/caught.txt
+            mutants.out/timeout.txt
+            mutants.out/unviable.txt
             attack-map.txt
+            target/nightly/report.md
+            target/nightly/history.tsv
           if-no-files-found: ignore
 
   # Builds the release payload here and in a second checkout at another
@@ -73,6 +95,7 @@ jobs:
           diffoscope --html reproduce.html target/payload target/reproduce || true
       - if: failure() && hashFiles('target/reproduce/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: reproduce-diff
           path: reproduce.html

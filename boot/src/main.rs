@@ -1,15 +1,18 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
 mod arena;
+mod clock;
 mod enrol;
 mod handoff;
 mod iommu;
+mod pci;
 mod release;
 mod slots;
 mod uefi;
@@ -231,7 +234,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
                 Console(&firmware),
                 "adkos-boot: stopped; returning to the firmware in {ERROR_SECONDS} seconds"
             );
-            firmware.stall(ERROR_MICROSECONDS);
+            let _ = firmware.stall(ERROR_MICROSECONDS);
             error.status()
         }
     }

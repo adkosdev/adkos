@@ -118,8 +118,15 @@ fn check_tampering(data: &[u8]) {
     }
 }
 
+fn check_account_record(data: &[u8]) {
+    use adkos_vault::account::{RECORD_SIZE, RECORD_VERSION, wrapped};
+    let well_formed = data.len() == RECORD_SIZE && data.first() == Some(&RECORD_VERSION);
+    assert_eq!(wrapped(data).is_ok(), well_formed);
+}
+
 fuzz_target!(|data: &[u8]| {
     check_area(data);
     check_header(data);
     check_tampering(data);
+    check_account_record(data);
 });
