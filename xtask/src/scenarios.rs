@@ -180,6 +180,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         Ok(())
     }),
     (
+        "refuses_a_tpm_chip_without_its_certificate",
+        refuses_a_tpm_chip_without_its_certificate,
+    ),
+    (
         "refuses_dma_to_legacy_virtio_behind_an_iommu",
         refuses_dma_to_legacy_virtio_behind_an_iommu,
     ),
@@ -1798,7 +1802,8 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// loader booted, each serial number cut to the end that tells it from the
 /// other's. `install disk --no-iommu` writes the other once confirmed, and
 /// that disk then boots as an installed one, its mode measured into PCR 13
-/// and warned of by the kernel, and is set up and sealed in that mode; the
+/// and warned of by the kernel, and is set up and sealed in that mode, with
+/// a warning that its TPM, a chip with no EK certificate, is unproven; the
 /// firmware forgets its boot options first, which OVMF would otherwise try
 /// its own shell before.
 fn boots_the_install_image(esp: &Path) -> Result {
@@ -1806,6 +1811,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     fs::File::create(&target)?.set_len(1 << 30)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
+        .uncertified()
         .kept_disk()
         .other_disk(target.clone())
         .legacy_virtio()
@@ -1854,6 +1860,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.reject("install image")?;
     session.sees(NO_IOMMU_WARNING)?;
     let (_, code) = sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users tpm unverified chip=maybe reason=no certificate")?;
     session.sees("adkos: process 18 says users sealed bank=")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(session);
@@ -2536,6 +2543,23 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
     Ok(())
 }
 
+/// In `strict`, a TPM that may be a chip of its own and holds no
+/// certificate for its endorsement key is refused before the first seal:
+/// a device on its bus could be answering for it. The disk is not set up.
+fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).tpm().uncertified().boot()?;
+    session.expect("adkos: process 9 says new disk: type the first user's name")?;
+    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+    session.sees("adkos: process 18 says users tpm refused chip=maybe reason=no certificate")?;
+    session.sees("adkos: process 9 says error: ")?;
+    session.reject("users sealed")?;
+    session.reject("created ana")?;
+    Ok(())
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
@@ -2557,6 +2581,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.sees("adkos-boot: signing key measured into pcr 12")?;
     let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
+    session.reject("users tpm unverified")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     let key = signing_key(&mut session)?;
     session.sees("adkos: process 9 says shell ready")?;

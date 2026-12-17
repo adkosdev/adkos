@@ -194,23 +194,29 @@ closes in item 11 in two steps:
    value. Only a TPM that holds both the EK's private key and an object of
    that name can. When the credential comes back different or the TPM
    refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
-   A TPM that will not create the EK cannot be checked, so the seal goes
-   on with `users tpm unverified chip=maybe reason=no endorsement key`
-   (`chip=no` for a firmware TPM, see step 2); a device that
-   refuses the EK on purpose gains only what it has today.
+   A TPM that will not create the EK cannot be checked: a firmware TPM is
+   sealed with `users tpm unverified chip=no reason=no endorsement key`,
+   and one that may be a chip is judged as in step 2.
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
-2. **The EK is a real TPM's.** *Open:* the proof above means nothing until
-   the EK's certificate is checked against its manufacturer's CA, since a
-   device answering for the whole TPM can make an EK of its own and answer
-   the credential with it. The check goes where `users` parses the EK
-   (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
-   NV index (the commands and the reading in pieces are built, in
-   `adkos_tpm::certificate`, and so is the chain check, in
-   `adkos_tpm::genuine`, and so is the store of the manufacturers' CAs,
-   in `adkos_tpm::manufacturers`, built from one file per CA under
-   `libs/tpm/manufacturers/`, whose README says where each comes from;
-   `users` does not call the check yet). The store trusts only the roots,
+2. **The EK is a real TPM's.** *Done in `users`; the store is not yet
+   confirmed on real TPMs* ([debt](debt.md)). The proof above means nothing
+   unless the EK's certificate is checked against its manufacturer's CA,
+   since a device answering for the whole TPM can make an EK of its own and
+   answer the credential with it. Before the credential, `users`
+   (`Tpm::check_endorsement`) reads the certificate from the TPM's NV index
+   in pieces (`adkos_tpm::certificate`) and checks its chain
+   (`adkos_tpm::genuine`) against the store of the manufacturers' CAs
+   (`adkos_tpm::manufacturers`, built from one file per CA under
+   `libs/tpm/manufacturers/`, whose README says where each comes from).
+   In `strict`, a TPM that may be a chip of its own and makes no EK, holds
+   no certificate or fails the check is refused before anything is sealed:
+   `users tpm refused chip=maybe reason=<why>`, then
+   `users unavailable reason=tpm unproven`; in `no-iommu` it is sealed
+   with `users tpm unverified chip=maybe reason=<why>`
+   (`adkos_user::tpm::verdict`). The boot scenarios' TPMs carry a
+   certificate from a test CA that `cargo xtask` keeps; only their build
+   of `users` trusts it (the `scenarios` feature). The store trusts only the roots,
    and holds the CAs between them and the EKs too, since a TPM keeps only
    its EK certificate and nothing is fetched at boot; the signatures of
    P-384 roots on their P-256 CAs are checked by the tests, so `strict`
@@ -226,8 +232,8 @@ closes in item 11 in two steps:
    roots are, has no proved or audited check yet: `strict` refuses it, and
    `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
    (`Proof::Unproven`), until proved code covers these curves
-   ([dependencies](dependencies.md), [debt](debt.md)). It comes with remote
-   attestation, which also needs it. Only a TPM that may be a chip of its
+   ([dependencies](dependencies.md), [debt](debt.md)). Remote attestation
+   will need the same check. Only a TPM that may be a chip of its
    own needs the certificate (`adkos_user::tpm::may_be_a_chip`). The
    firmware's ACPI table names the interface, and a device on the TPM's bus
    cannot change it while the firmware itself is intact: a FIFO is always a
@@ -240,10 +246,8 @@ closes in item 11 in two steps:
    the `strict` mode until the chipset can show that the TPM is Intel's
    own ([debt](debt.md)); the `no-iommu` mode, which gives what security it
    can, seals with them and says the TPM is unproven
-   ([modes](installer.md#modes)). A device can
-   also refuse to make the EK, which today only gives a warning (step 1);
-   once the certificate is checked, a discrete TPM that makes no EK is
-   refused instead, so that refusing it cannot skip the check.
+   ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
+   make the EK is refused too, so that refusing it cannot skip the check.
 
 ## Order of work
 

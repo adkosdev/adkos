@@ -12,6 +12,7 @@ mod bench;
 mod build;
 mod build_time;
 mod chaos;
+mod ek;
 mod fail_open;
 mod fat;
 mod guarantees;
@@ -492,11 +493,13 @@ fn portable_packages() -> Vec<&'static str> {
 
 /// The packages with features. Clippy reads them with every feature on and
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
-const FEATURED_PACKAGES: [&str; 5] = [
+const FEATURED_PACKAGES: [&str; 7] = [
     "adkos-core",
     "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
+    "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
 ];
 

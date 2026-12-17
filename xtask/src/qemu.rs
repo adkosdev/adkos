@@ -143,8 +143,7 @@ pub struct Machine {
     scratch: &'static str,
     /// The transport of the ESP, the network card and the other disk.
     virtio: Virtio,
-    /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
-    tpm: Option<(&'static str, &'static str)>,
+    tpm: Option<Tpm>,
     installed: bool,
     kept: bool,
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
@@ -152,6 +151,28 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+}
+
+/// A machine's TPM.
+#[derive(Debug, Clone, Copy)]
+struct Tpm {
+    /// QEMU's device.
+    device: &'static str,
+    /// The PCR banks swtpm allocates in a new TPM.
+    banks: &'static str,
+    /// Whether a new TPM gets its endorsement key's certificate from the
+    /// test manufacturer ([`crate::ek`]).
+    certified: bool,
+}
+
+impl Tpm {
+    const fn new(device: &'static str, banks: &'static str) -> Self {
+        Self {
+            device,
+            banks,
+            certified: true,
+        }
+    }
 }
 
 impl Machine {
@@ -303,7 +324,7 @@ impl Machine {
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-tis", "sha256,sha384")),
+            tpm: Some(Tpm::new("tpm-tis", "sha256,sha384")),
             ..self
         }
         .installed()
@@ -322,10 +343,22 @@ impl Machine {
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-crb", "sha256")),
+            tpm: Some(Tpm::new("tpm-crb", "sha256")),
             ..self
         }
         .installed()
+    }
+
+    /// A new TPM without its endorsement key's certificate, as some
+    /// firmware TPMs and a device answering for a TPM are.
+    pub fn uncertified(self) -> Self {
+        Self {
+            tpm: self.tpm.map(|tpm| Tpm {
+                certified: false,
+                ..tpm
+            }),
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -339,7 +372,7 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
+            Some(tpm) => Some(start_tpm(&self.esp, tpm)?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -523,7 +556,7 @@ impl Machine {
                 vec!["-machine", "kernel-irqchip=split", "-device", device]
             }))
             .args(self.options_for_accelerator())
-            .args(if let Some((device, _)) = self.tpm {
+            .args(if let Some(Tpm { device, .. }) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!(
@@ -553,7 +586,12 @@ impl Machine {
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
 /// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
+fn start_tpm(
+    esp: &Path,
+    Tpm {
+        banks, certified, ..
+    }: Tpm,
+) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -562,6 +600,9 @@ fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
             .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
             .arg(&state)
             .stdout(Stdio::null()))?;
+        if certified {
+            crate::ek::certify_tpm(esp)?;
+        }
     }
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")

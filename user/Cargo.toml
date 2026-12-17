@@ -137,5 +137,10 @@ adkos-vault.workspace = true
 adkos-wire.workspace = true
 zeroize.workspace = true
 
+[features]
+# A build for the boot scenarios: `users` trusts the test CA that certifies
+# the scenarios' TPMs. Images that ship are built without it.
+scenarios = ["adkos-tpm/test-manufacturer"]
+
 [lints]
 workspace = true

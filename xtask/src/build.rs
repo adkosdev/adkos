@@ -240,6 +240,11 @@ pub fn signing_seed() -> Result<[u8; adkos_sign::SEED]> {
     seed("signing.seed", SEED_VARIABLE)
 }
 
+/// The key of the scenarios' test EK CA (see [`crate::ek`]).
+pub fn test_ek_ca_seed() -> Result<[u8; 32]> {
+    seed("ek-ca.seed", "ADKOS_EK_CA_SEED")
+}
+
 pub fn write_keys(
     esp: &Path,
     version: u32,
@@ -608,6 +613,11 @@ fn initrd(
     }
     if let Some((commit, tree)) = commit() {
         command.env("ADKOS_COMMIT", commit).env("ADKOS_TREE", tree);
+    }
+    if scenarios {
+        command
+            .args(["--features", "scenarios"])
+            .env("ADKOS_TEST_EK_CA", crate::ek::test_ca_file()?);
     }
     run(command)?;
     let built = target.join(KERNEL.target).join(profile.cargo_directory());
