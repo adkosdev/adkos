@@ -636,11 +636,15 @@ fn more_memory_used_by_the_base_is_worse() {
 
 #[test]
 fn names_the_tpm_interface_the_kernel_kept() {
-    let log = "adkos: tpm interface=crb control=0xfed40040\n\
+    let log = "adkos: records version=1\n\
+        adkos: tpm interface=crb control=0xfed40040\n\
         adkos: process 3 says adkos: tpm interface=fifo\n\
         adkos: tpm interface=none refused=registers\n";
     assert_eq!(tpm_interface(log).as_deref(), Some("none"));
     assert_eq!(tpm_interface("adkos: idle\n"), None);
+    let unversioned = log.replace("adkos: records version=1\n", "");
+    assert_eq!(tpm_interface(&unversioned), None);
+    assert_eq!(tpm_interface(&log.replace("=none", "=nfc")), None);
 }
 
 const FIT: &str = "adkos: records version=1\n\
@@ -750,8 +754,10 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
 #[test]
 fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
     let no_tpm = FIT.replace("interface=crb", "interface=none");
+    let unknown = FIT.replace("interface=crb", "interface=nfc");
     for (log, started, fix) in [
         (no_tpm.as_str(), Some(true), "turn on the TPM 2.0"),
+        (unknown.as_str(), Some(true), "turn on the TPM 2.0"),
         (FIT, Some(false), "did not start"),
         (FIT, None, "did not answer"),
     ] {
@@ -828,12 +834,15 @@ fn a_log_without_current_records_meets_no_minimum() {
         let fields = verdict_of(&log, Some(true));
         assert_eq!((fields[0].1.as_str(), fields[1].1.as_str()), ("no", "no"));
         assert_eq!(fields[2].0, "iommu");
+        assert!(keys(&fields).contains(&"tpm"));
     }
 }
 
 #[test]
 fn each_record_reads_back_what_it_wrote() {
-    use crate::records::{DmaOnlyInTestMode, Function, Iommu, Record, Remapping, Version};
+    use crate::records::{
+        DmaOnlyInTestMode, Function, Iommu, Record, Remapping, Tpm, TpmInterface, Version,
+    };
     let iommu = Iommu {
         units: 3,
         active: true,
@@ -856,6 +865,10 @@ fn each_record_reads_back_what_it_wrote() {
     let dma = DmaOnlyInTestMode { device };
     assert_eq!(DmaOnlyInTestMode::read(&dma.to_string()), Some(dma));
     assert_eq!(Version::read(&Version.to_string()), Some(Version));
+    for interface in TpmInterface::ALL {
+        let tpm = Tpm { interface };
+        assert_eq!(Tpm::read(&format!("{tpm} control=0x1")), Some(tpm));
+    }
     assert_eq!(Iommu::read(&Remapping { on: true }.to_string()), None);
 }
 
