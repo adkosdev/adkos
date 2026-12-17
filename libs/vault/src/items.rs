@@ -45,7 +45,11 @@ pub fn store(
         return Err(TOO_LARGE);
     }
     let key = keys.class_key(name, class)?;
-    let sealed = [&[class][..], &seal_file(&key, item, &random()?, text)].concat();
+    let sealed = [
+        &[class][..],
+        &seal_file(key.expose(), item, &random()?, text),
+    ]
+    .concat();
     files.write(&path, &sealed)?;
     Ok(sealed.len())
 }
@@ -61,7 +65,7 @@ pub fn load(
     let sealed = files.read(&path(name, item)?)?;
     let (&class, sealed) = sealed.split_first().ok_or(TAMPERED)?;
     let key = keys.class_key(name, class)?;
-    let text = open_file(&key, item, sealed).ok_or(TAMPERED)?;
+    let text = open_file(key.expose(), item, sealed).ok_or(TAMPERED)?;
     if text.len() > MAX_ITEM {
         return Err(TOO_LARGE);
     }
