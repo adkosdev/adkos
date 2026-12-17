@@ -94,12 +94,12 @@ Critical debt is closed before anything else is built.
    include-all unit when a scope lists a bridge the kernel cannot find; a
    device behind a bridge gets only ports and registers inside every upstream
    bridge's windows; no program runs on a CPU that would leave the kernel's
-   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt): the DMA window at the handover and peer-to-peer DMA without ACS, critical and closed below, then the timing checks and the devices on bus 0, minor.)
+   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt), all minor: the DMA window at the handover, peer-to-peer DMA without ACS, the timing checks and the devices on bus 0.)
 
 **Audited code**, also in this stage: the cryptography and the parsers of
-untrusted input moved to the audited or widely used crates of [audited
-code](dependencies.md), one part per pull request in the order listed there
-(the UEFI calls follow with item 11), with official vectors for the
+untrusted input, and every other part marked to switch there, moved to the
+crates of [audited code](dependencies.md), one part per pull request in the
+order listed there, with official vectors for the
 cryptography that stays ours; and every strong guarantee of the foundations
 (isolation, capabilities, secrets, encryption, signed boot) tied to the test
 or boot scenario that shows it, in a list that `ci-fast` keeps in step with
@@ -143,20 +143,25 @@ would otherwise have to do twice:
   archived outside git: two builds of the same commit
   give the same bytes, and the build takes a stored profile as an input, so
   profile-guided optimisation (PGO) stays reproducible.
-- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: timer
-  calibration from CPUID leaf 0x15 or the HPET instead of the PIT, and the
+- The TSC rate read from the hypervisor's leaf, CPUID leaves 0x15 and 0x16 on
+  Intel or the P0 state on AMD families 17h to 1Ah, checked against the HPET or
+  the ACPI PM timer; the test-mode report names the source and the difference.
+  The loader's measure across UEFI `Stall` already calibrates the local APIC
+  timer when there is no usable ACPI PM timer (`clock=tsc`), and stays as the
+  fallback.
+- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: the
   serial console found through the ACPI SPCR table, as an MMIO or port UART,
   instead of COM1 at a fixed port. The PS/2 keyboard stays until another path
   exists.
 - Every architecture prepared: the memory map constants and the DMA barriers
-  moved into each architecture's layer, `riscv64` added to the portable lint
-  beside `aarch64`, and [architecture](architecture.md) updated. The layer
+  moved into each architecture's layer, and [architecture](architecture.md)
+  updated (the portable lint already builds for `riscv64` beside `aarch64`). The layer
   becomes a trait set, written into
   [architecture](architecture.md#hardware-model-generic-parts) (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt
   routing and chipset registers behind the `x86_64` layer alone; the
   kernel's `Platform` names devices by bus (PCI by segment and address, a
-  firmware node for platform and virtio-mmio devices) and reads
+  firmware node for platform and virtio-mmio devices); it already reads
   configuration space only through ECAM. Part A closes only when `aarch64`
   builds and reaches the kernel log on QEMU `virt` with one virtio-mmio
   device, so the trait set is known to be neutral before the ABI freezes.

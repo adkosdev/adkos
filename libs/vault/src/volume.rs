@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use adkos_crypto::{Cost, TAG, derive, hmac, tags_match};
+use adkos_crypto::{Cost, Secret, TAG, derive, hmac, tags_match};
 
 use crate::{Key, RECORD, WRAP_RANDOM, unlock, wrap};
 
@@ -396,7 +396,7 @@ pub fn open(
     secret: &[u8],
     machine: &[u8],
     cost: Cost,
-) -> Option<Key> {
+) -> Option<Secret<Key>> {
     let (slots, body) = parse(header)?;
     let machine = if factor.uses_tpm() { machine } else { &[] };
     let key = slots
@@ -405,7 +405,7 @@ pub fn open(
         .filter(|(kind, _)| *kind == factor)
         .find_map(|(_, record)| unlock(factor.label(), secret, machine, record, cost))?;
     let (signed, stored) = header.split_at(body);
-    tags_match(&mac(&key, signed), stored.try_into().ok()?).then_some(key)
+    tags_match(&mac(key.expose(), signed), stored.try_into().ok()?).then_some(key)
 }
 
 /// Whether `typed` opens a slot only the machine's owner holds: the PIN slot
@@ -443,15 +443,17 @@ fn check_digit(digits: &[u8]) -> u8 {
 
 /// `code` as shown to the person: [`CODE_TEXT`] characters.
 #[must_use]
-pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
-    let mut text = [b'-'; CODE_TEXT];
-    let groups = text.chunks_mut(GROUP_DIGITS + 2);
-    for (places, bytes) in groups.zip(code.chunks_exact(CODE / GROUPS)) {
-        let digits: Vec<u8> = bytes
-            .iter()
-            .flat_map(|byte| [byte >> 4, byte & 0xf])
-            .collect();
-        let shown = digits.iter().copied().chain([check_digit(&digits)]);
+pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
+    let mut text = Secret::new([b'-'; CODE_TEXT]);
+    let groups = text.expose_mut().chunks_mut(GROUP_DIGITS + 2);
+    for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
+        let mut held = Secret::new([0; GROUP_DIGITS]);
+        let nibbles = bytes.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
+        for (digit, nibble) in held.expose_mut().iter_mut().zip(nibbles) {
+            *digit = nibble;
+        }
+        let digits = held.expose();
+        let shown = digits.iter().copied().chain([check_digit(digits)]);
         for (place, digit) in places.iter_mut().zip(shown) {
             *place = super::hex(digit);
         }
@@ -468,7 +470,7 @@ pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
     }
     let mut code = [0; CODE];
     let mut groups = text.split(|&byte| byte == b'-');
-    for bytes in code.chunks_exact_mut(CODE / GROUPS) {
+    for bytes in code.as_chunks_mut::<{ CODE / GROUPS }>().0 {
         let group = groups
             .next()
             .filter(|group| group.len() == GROUP_DIGITS + 1)?;
@@ -524,10 +526,11 @@ pub fn unpack(header: &[u8]) -> Option<(Sealer, &[u8], &[u8])> {
 /// The key that authenticates the blocks of a volume opened with `key`,
 /// kept apart from the key that encrypts them.
 #[must_use]
-pub fn block_seal_key(key: &Key) -> [u8; BLOCK_SEAL_KEY] {
-    let derived = derive(key, BLOCK_SEAL_LABEL, b"");
-    let mut seal = [0; BLOCK_SEAL_KEY];
-    seal.copy_from_slice(&derived[..BLOCK_SEAL_KEY]);
+pub fn block_seal_key(key: &Key) -> Secret<[u8; BLOCK_SEAL_KEY]> {
+    let derived = Secret::new(derive(key, BLOCK_SEAL_LABEL, b""));
+    let mut seal = Secret::new([0; BLOCK_SEAL_KEY]);
+    seal.expose_mut()
+        .copy_from_slice(&derived.expose()[..BLOCK_SEAL_KEY]);
     seal
 }
 

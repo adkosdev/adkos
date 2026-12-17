@@ -32,6 +32,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-disk"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
+]
+
+[[package]]
 name = "adkos-fs"
 version = "0.1.0"
 dependencies = [
@@ -43,7 +50,10 @@ name = "adkos-fuzz"
 version = "0.0.0"
 dependencies = [
  "adkos-abi",
+ "adkos-bootinfo",
+ "adkos-disk",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-hid",
  "adkos-kernel",
  "adkos-net",
@@ -56,6 +66,13 @@ dependencies = [
  "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "adkos-gpt"
+version = "0.1.0"
+dependencies = [
+ "adkos-bytes",
 ]
 
 [[package]]
@@ -117,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bootinfo",
  "adkos-crypto",
+ "der",
 ]
 
 [[package]]
@@ -157,7 +175,6 @@ name = "adkos-vault"
 version = "0.1.0"
 dependencies = [
  "adkos-crypto",
- "zeroize",
 ]
 
 [[package]]
@@ -350,6 +367,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "der"
+version = "0.7.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 
 [[package]]
 name = "digest"

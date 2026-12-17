@@ -33,6 +33,12 @@ pub fn camel(name: &str) -> String {
         .collect()
 }
 
+/// The longest hostile body a generated Kani proof decodes.
+pub(super) const PROOF_BODY: usize = 32;
+/// The loop bound of a generated Kani proof: a loop over the body runs at
+/// most once per byte, and Kani needs passes beyond the last to prove the
+/// loop ends; Kani fails the proof if a loop needs more.
+pub(super) const PROOF_UNWIND: usize = PROOF_BODY + 2;
 /// Setter checks per generated test, so that no test function grows past
 /// Clippy's limit.
 const SETTERS_PER_TEST: usize = 8;
@@ -171,11 +177,44 @@ impl Writer<'_> {
         let events: Vec<&Method> = methods(protocol).filter(|method| method.event).collect();
         if !calls.is_empty() {
             self.dispatch("Request", "Request", &calls);
+            self.reply_again(&calls);
         }
         if !events.is_empty() {
             self.dispatch("Event", "Event", &events);
         }
         self.tests();
+        self.proofs();
+    }
+
+    /// One Kani proof per message that is not too large for one (see
+    /// `Shape::heavy`): any hostile body either fails to decode or encodes
+    /// back to the same bytes. The others are left to the fuzzer. Like
+    /// `tests`, it writes one module for the file's one `protocol` block.
+    fn proofs(&mut self) {
+        let mut proofs = String::new();
+        for method in methods(self.protocol) {
+            let suffix = if method.event { "Event" } else { "Request" };
+            let mut messages = vec![(suffix, &method.params)];
+            messages.extend(method.reply.as_ref().map(|reply| ("Response", reply)));
+            for (suffix, fields) in messages {
+                if self.context.fields(fields).heavy {
+                    continue;
+                }
+                let _ = writeln!(
+                    proofs,
+                    "\n    #[kani::proof]\n    #[kani::unwind({PROOF_UNWIND})]\n    fn {}_{}() {{\n        wire::decodes_back!({}{suffix}, {PROOF_BODY});\n    }}",
+                    method.name,
+                    suffix.to_lowercase(),
+                    camel(&method.name)
+                );
+            }
+        }
+        if !proofs.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "\n#[cfg(kani)]\nmod proofs {{\n    use super::*;\n{proofs}}}"
+            );
+        }
     }
 
     fn lane(&mut self, d: &[String], methods: &[(String, Position)]) {
@@ -523,8 +562,7 @@ impl Writer<'_> {
         }
         let (first, first_ty) = variants
             .first()
-            .map(|variant| (camel(&variant.name), self.ty(&variant.ty)))
-            .unwrap_or_default();
+            .map_or_default(|variant| (camel(&variant.name), self.ty(&variant.ty)));
         let impl_params = if borrows { "<'a>" } else { "" };
         let (default_params, default_type) = if first_ty.contains("'a") {
             ("<'a>", params)
@@ -544,8 +582,7 @@ impl Writer<'_> {
         for variant in variants {
             let require = self
                 .later(variant.since)
-                .map(|level| format!("encoder.require({level})?; "))
-                .unwrap_or_default();
+                .map_or_default(|level| format!("encoder.require({level})?; "));
             let _ = writeln!(
                 self.out,
                 "            Self::{}(value) => {{ {require}encoder.u32({})?; wire::Wire::encode(value, encoder) }}",
@@ -560,8 +597,7 @@ impl Writer<'_> {
         for variant in variants {
             let guard = self
                 .later(variant.since)
-                .map(|level| format!(" if decoder.level() >= {level}"))
-                .unwrap_or_default();
+                .map_or_default(|level| format!(" if decoder.level() >= {level}"));
             let _ = writeln!(
                 self.out,
                 "            {}{guard} => wire::Wire::decode(decoder).map(Self::{}),",
@@ -606,6 +642,38 @@ impl Writer<'_> {
         }
     }
 
+    /// For fuzzing: decodes any bytes as the reply to the call the header
+    /// names and encodes what was decoded again, so the reply decoders meet
+    /// the same hostile bytes as the request decoders.
+    fn reply_again(&mut self, calls: &[&Method]) {
+        if !calls.iter().any(|method| method.reply.is_some()) {
+            return;
+        }
+        self.out.push_str(
+            "/// Decodes `body` as the reply to the call `header` names and encodes the\n\
+             /// value or error code again into `bytes` and `sent`; `None` when\n\
+             /// `body` is no such reply. Fuzz targets check that the second encoding\n\
+             /// is the first.\n\
+             #[cfg(feature = \"arbitrary\")]\n",
+        );
+        let _ = writeln!(
+            self.out,
+            "pub fn reply_again(header: &wire::Header, body: &[u8], handles: &[u64], level: u32, bytes: &mut [u8], sent: &mut [u64]) -> Option<Result<(usize, usize), wire::Error>> {{\n    match header.method {{"
+        );
+        for method in calls.iter().filter(|method| method.reply.is_some()) {
+            let guard = self
+                .later(method.since)
+                .map_or_default(|level| format!(" if level >= {level}"));
+            let _ = writeln!(
+                self.out,
+                "        {}{guard} => wire::arbitrary::reply_again::<{}Response>(header, body, handles, level, bytes, sent),",
+                method.name.to_uppercase(),
+                camel(&method.name)
+            );
+        }
+        self.out.push_str("        _ => None,\n    }\n}\n\n");
+    }
+
     /// `Request` or `Event`: one variant per method, decoded by ordinal.
     fn dispatch(&mut self, name: &str, suffix: &str, methods: &[&Method]) {
         let borrows = methods
@@ -648,8 +716,7 @@ impl Writer<'_> {
         for method in methods {
             let guard = self
                 .later(method.since)
-                .map(|level| format!(" if level >= {level}"))
-                .unwrap_or_default();
+                .map_or_default(|level| format!(" if level >= {level}"));
             let _ = writeln!(
                 self.out,
                 "            {}{guard} => wire::decode(body, handles, level).map(Self::{}),",
@@ -668,10 +735,9 @@ impl Writer<'_> {
             if name == "Event" { ": 0" } else { "" }
         );
         for method in methods {
-            let require = self
-                .later(method.since)
-                .map(|level| format!("if level < {level} {{ return Err(wire::Error::Level); }} "))
-                .unwrap_or_default();
+            let require = self.later(method.since).map_or_default(|level| {
+                format!("if level < {level} {{ return Err(wire::Error::Level); }} ")
+            });
             let _ = writeln!(
                 self.out,
                 "            Self::{}(body) => {{ {require}wire::message(header, body, level, bytes, handles) }}",

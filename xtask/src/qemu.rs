@@ -26,12 +26,26 @@ const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 /// How long the QEMU monitor may pause in a reply.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait before trying again a socket that does not listen yet.
+const SOCKET_POLL: Duration = Duration::from_millis(10);
 const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the serial port stays quiet once the lines a machine wrote
 /// before a reset or a stop have all arrived; the firmware takes longer to start the
 /// loader again.
 const RESET_SILENCE: Duration = Duration::from_millis(300);
+/// A firmware that wrote nothing to its variables for this long while it
+/// printed nothing is not rewriting them.
+const FIRMWARE_QUIET: Duration = Duration::from_secs(10);
+/// The longest the firmware may keep rewriting its variables, from the wait
+/// it first held up: a rewrite of OVMF's 528 KiB store, measured at 5 KiB/s
+/// with three busy programs on one emulated core, takes under two minutes.
+const FIRMWARE_LONGEST: Duration = Duration::from_mins(5);
+/// Between the two readings of where a machine that stopped printing is.
+const STATE_GAP: Duration = Duration::from_secs(1);
+/// How long a monitor read may take while describing that machine, so a hung
+/// QEMU delays the failure by seconds, not minutes.
+const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     (
@@ -60,9 +74,9 @@ const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     ),
 ];
 
-struct Firmware {
+pub struct Firmware {
     code: PathBuf,
-    variables: PathBuf,
+    pub variables: PathBuf,
 }
 
 impl Firmware {
@@ -81,7 +95,7 @@ impl Firmware {
         Some(self.code.with_file_name(secure)).filter(|path| path.is_file())
     }
 
-    fn locate() -> Result<Self> {
+    pub fn locate() -> Result<Self> {
         if let (Some(code), Some(variables)) = (
             env::var_os("ADKOS_OVMF_CODE"),
             env::var_os("ADKOS_OVMF_VARS"),
@@ -357,8 +371,10 @@ impl Machine {
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
-        let resets = reset_log(&socket(&self.esp, "monitor")?);
+        let monitor = socket(&self.esp, "monitor")?;
+        let resets = reset_log(&monitor);
         let _ = fs::remove_file(&resets);
+        let _ = fs::remove_file(&monitor);
         let mut child = command
             .args(["-d", "cpu_reset", "-D"])
             .arg(resets)
@@ -366,6 +382,7 @@ impl Machine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        wait_for_monitor(&mut child, &monitor)?;
         let (sender, lines) = mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
             forward(stdout, "", sender.clone());
@@ -375,12 +392,14 @@ impl Machine {
         }
         Ok(Session {
             input: child.stdin.take(),
-            monitor: socket(&self.esp, "monitor")?,
+            monitor,
             child,
             lines,
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
             tpm,
+            variables: self.variables(),
+            firmware: FirmwareStage::Running,
         })
     }
 
@@ -394,7 +413,7 @@ impl Machine {
         }
         if accelerator() == "kvm" {
             let controls = host_has_branch_controls();
-            for pair in options.chunks_exact_mut(2) {
+            for pair in options.as_chunks_mut::<2>().0 {
                 if pair[0] == "-cpu" {
                     pair[1] = cpu_for_kvm(&pair[1], controls);
                 }
@@ -774,6 +793,27 @@ fn read_to_prompt(monitor: &mut UnixStream) -> Result<String> {
     Ok(String::from_utf8_lossy(&reply).into_owned())
 }
 
+/// Waits until the QEMU `child` listens on its monitor's socket, so that a
+/// command sent the moment after it starts finds it. Fails with what QEMU
+/// wrote if it ends first.
+fn wait_for_monitor(child: &mut Child, monitor: &Path) -> Result {
+    let end = Instant::now() + MONITOR_TIMEOUT;
+    while UnixStream::connect(monitor).is_err() {
+        if let Some(status) = child.try_wait()? {
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            return Err(format!("QEMU ended before its monitor listened: {status}\n{said}").into());
+        }
+        if Instant::now() >= end {
+            return Err("QEMU did not listen on its monitor in time".into());
+        }
+        thread::sleep(SOCKET_POLL);
+    }
+    Ok(())
+}
+
 /// Quotes a path as one HMP monitor argument, spaces included.
 fn monitor_argument(path: &Path) -> String {
     let text = path.display().to_string();
@@ -902,6 +942,47 @@ pub struct Session {
     transcript: Vec<String>,
     deadline: Instant,
     tpm: Option<Child>,
+    variables: PathBuf,
+    firmware: FirmwareStage,
+}
+
+/// Where a boot is in the firmware, which has its own time, apart from the
+/// time adkos's loader and kernel get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirmwareStage {
+    /// The firmware runs and has held up no wait.
+    Running,
+    /// The firmware was found rewriting its variable store at this moment.
+    Rewriting(Instant),
+    /// It stopped rewriting and got the boot's time again, once.
+    Rewrote,
+    /// The firmware started adkos's loader: the rest is adkos's time.
+    Done,
+}
+
+/// What a wait that ran out before adkos's loader started does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Hold {
+    Fail,
+    Extend,
+    Restart,
+}
+
+/// The next stage and what to do, for a wait that ran out in `stage` when
+/// the firmware last wrote its variables `written` ago (`None`: unknown),
+/// `now`.
+fn hold(stage: FirmwareStage, written: Option<Duration>, now: Instant) -> (FirmwareStage, Hold) {
+    let writing = written.is_some_and(|ago| ago <= FIRMWARE_QUIET);
+    match stage {
+        FirmwareStage::Running if writing => (FirmwareStage::Rewriting(now), Hold::Extend),
+        FirmwareStage::Rewriting(since)
+            if writing && now.duration_since(since) < FIRMWARE_LONGEST =>
+        {
+            (stage, Hold::Extend)
+        }
+        FirmwareStage::Rewriting(_) if !writing => (FirmwareStage::Rewrote, Hold::Restart),
+        _ => (stage, Hold::Fail),
+    }
 }
 
 impl Session {
@@ -910,12 +991,20 @@ impl Session {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(remaining) {
                 Ok(line) => {
+                    if self.firmware != FirmwareStage::Done && starts_adkos(&line) {
+                        self.firmware = FirmwareStage::Done;
+                        self.deadline = self.deadline.max(Instant::now() + BOOT_TIMEOUT);
+                    }
                     self.transcript.push(line.clone());
                     if line.contains(pattern) {
                         return Ok(line);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
+                Err(RecvTimeoutError::Timeout) if self.hold_for_firmware() => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    let state = self.state();
+                    return Err(self.failure(pattern, &format!("timed out ({state})")));
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     let reason = self.exit_reason();
                     return Err(self.failure(pattern, &reason));
@@ -937,7 +1026,38 @@ impl Session {
         self.reject("exception")?;
         self.transcript.clear();
         self.deadline = Instant::now() + BOOT_TIMEOUT;
+        self.firmware = FirmwareStage::Running;
         Ok(())
+    }
+
+    /// Gives the firmware more time when a wait runs out while it is still
+    /// rewriting its variable store, which it has done for under
+    /// [`FIRMWARE_LONGEST`], and the boot's time once more when it stops;
+    /// says whether the wait goes on. After a reset in the middle of a
+    /// variable write, OVMF rewrites its whole store one byte at a time, and
+    /// each byte costs QEMU's emulated flash a switch of its memory map: on a
+    /// busy host that takes minutes, which is not adkos's time. A firmware
+    /// that writes nothing for [`FIRMWARE_QUIET`] and prints nothing still
+    /// fails the wait, and so does anything once adkos's loader started.
+    fn hold_for_firmware(&mut self) -> bool {
+        let written = fs::metadata(&self.variables)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        let now = Instant::now();
+        let (stage, hold) = hold(self.firmware, written, now);
+        self.firmware = stage;
+        match hold {
+            Hold::Fail => false,
+            Hold::Extend => {
+                self.deadline = now + FIRMWARE_QUIET;
+                true
+            }
+            Hold::Restart => {
+                self.deadline = now + BOOT_TIMEOUT;
+                true
+            }
+        }
     }
 
     /// Reads what the machine has written, until it stays quiet.
@@ -997,8 +1117,13 @@ impl Session {
     /// The reply of the QEMU monitor to `command`, which never reaches the
     /// guest's console.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// As [`Self::monitor`], waiting at most `patience` for each read.
+    fn monitor_within(&self, command: &str, patience: Duration) -> Result<String> {
         let mut monitor = UnixStream::connect(&self.monitor)?;
-        monitor.set_read_timeout(Some(MONITOR_TIMEOUT))?;
+        monitor.set_read_timeout(Some(patience))?;
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
@@ -1064,6 +1189,39 @@ impl Session {
         }
     }
 
+    /// What the machine was doing when a wait for its output ran out: whether
+    /// QEMU runs it, where its first CPU was, twice one second apart (one
+    /// place twice is a hang, two a loop or slow progress), and how often that
+    /// CPU was reset, which QEMU does twice as it starts; a machine silent
+    /// after a reset that keeps resetting crashes before it prints.
+    fn state(&self) -> String {
+        let resets = self.first_cpu_resets();
+        let described = self.status().and_then(|status| {
+            let before = self.instruction_pointer()?;
+            thread::sleep(STATE_GAP);
+            let after = self.instruction_pointer()?;
+            Ok(format!("machine {status}, cpu 0 at {before} then {after}"))
+        });
+        match described {
+            Ok(described) => format!("{described}, cpu 0 resets={resets}"),
+            Err(error) => format!("monitor unreachable: {error}; cpu 0 resets={resets}"),
+        }
+    }
+
+    fn status(&self) -> Result<String> {
+        let reply = self.monitor_within("info status", STATE_PATIENCE)?;
+        vm_status(&reply).ok_or_else(|| format!("no status in {reply:?}").into())
+    }
+
+    fn instruction_pointer(&self) -> Result<String> {
+        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
+        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+    }
+
+    fn first_cpu_resets(&self) -> usize {
+        first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
+    }
+
     /// Why QEMU ended: its exit code or the signal that killed it, and
     /// whether the guest triple faulted first.
     fn exit_reason(&mut self) -> String {
@@ -1085,6 +1243,43 @@ impl Session {
             log
         })
     }
+}
+
+/// Whether `line` says the firmware started adkos's loader: OVMF's boot
+/// manager names the boot option it starts, and the loader's own lines start
+/// with `adkos-boot:`. Before it, the loader may write UEFI variables itself
+/// (Secure Boot enrolment), and those writes must not count as the
+/// firmware's.
+fn starts_adkos(line: &str) -> bool {
+    line.contains("BdsDxe: starting") || line.contains("adkos-boot:")
+}
+
+/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
+/// `info registers`.
+fn instruction_pointer(registers: &str) -> Option<String> {
+    registers
+        .split_whitespace()
+        .find_map(|field| {
+            field
+                .strip_prefix("RIP=")
+                .or_else(|| field.strip_prefix("EIP="))
+        })
+        .map(|value| format!("0x{value}"))
+}
+
+/// The state the monitor's `info status` names, such as `running`.
+fn vm_status(reply: &str) -> Option<String> {
+    reply
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("VM status: "))
+        .map(str::to_owned)
+}
+
+/// How many times QEMU's reset log shows the first CPU reset.
+fn first_cpu_resets(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.trim() == "CPU Reset (CPU 0)")
+        .count()
 }
 
 /// Where a session's QEMU logs its CPU resets, beside its monitor socket.
@@ -1185,7 +1380,7 @@ fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
         device,
         blocks,
         directory_key,
-        adkos_vault::volume::block_seal_key(&key),
+        *adkos_vault::volume::block_seal_key(&key).expose(),
     )
     .map_err(fs_error)?;
     volume.set_epoch(0).map_err(fs_error)?;
@@ -1301,6 +1496,8 @@ fn fs_error(error: adkos_fs::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+
     use super::*;
 
     #[test]
@@ -1373,6 +1570,109 @@ mod tests {
             describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
             "QEMU exited (exit status: 0, after a triple fault of the guest)"
         );
+    }
+
+    #[test]
+    fn holds_a_wait_only_while_the_firmware_writes_its_variables() {
+        let start = Instant::now();
+        let ago = Duration::from_secs;
+        let later = |seconds| start + ago(seconds);
+        let running = FirmwareStage::Running;
+        assert_eq!(hold(running, None, start), (running, Hold::Fail));
+        assert_eq!(hold(running, Some(ago(11)), start), (running, Hold::Fail));
+        let rewriting = FirmwareStage::Rewriting(start);
+        assert_eq!(
+            hold(running, Some(ago(1)), start),
+            (rewriting, Hold::Extend)
+        );
+        assert_eq!(
+            hold(rewriting, Some(ago(2)), later(200)),
+            (rewriting, Hold::Extend)
+        );
+        assert_eq!(
+            hold(rewriting, Some(ago(2)), later(300)),
+            (rewriting, Hold::Fail)
+        );
+        let rewrote = FirmwareStage::Rewrote;
+        assert_eq!(
+            hold(rewriting, Some(ago(30)), later(60)),
+            (rewrote, Hold::Restart)
+        );
+        assert_eq!(
+            hold(rewrote, Some(ago(1)), later(90)),
+            (rewrote, Hold::Fail)
+        );
+        let done = FirmwareStage::Done;
+        assert_eq!(hold(done, Some(ago(0)), start), (done, Hold::Fail));
+        assert!(starts_adkos(
+            "BdsDxe: starting Boot0001 \"UEFI Non-Block Boot Device\""
+        ));
+        assert!(starts_adkos("adkos-boot: secure boot key enrolled"));
+        assert!(!starts_adkos("BdsDxe: loading Boot0001"));
+    }
+
+    #[test]
+    fn reads_where_a_silent_machine_is() {
+        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
+            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
+        assert_eq!(
+            instruction_pointer(registers).as_deref(),
+            Some("0x000000007fe9a3c1")
+        );
+        assert_eq!(
+            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
+            Some("0x0000fff0")
+        );
+        assert_eq!(instruction_pointer("(qemu) "), None);
+        let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
+        assert_eq!(
+            vm_status(status).as_deref(),
+            Some("paused (internal-error)")
+        );
+        assert_eq!(vm_status(""), None);
+        let log = "CPU Reset (CPU 0)\nEAX=0\nCPU Reset (CPU 1)\nCPU Reset (CPU 0)\n";
+        assert_eq!(first_cpu_resets(log), 2);
+    }
+
+    fn test_socket(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("adkos-{name}-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn waits_for_a_monitor_that_listens_a_moment_later() {
+        let path = test_socket("late-monitor");
+        let late = path.clone();
+        let listener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            UnixListener::bind(late)
+        });
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let waited = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let _ = child.kill();
+        let _ = child.wait();
+        let bound = listener.join().is_ok_and(|bound| bound.is_ok());
+        let _ = fs::remove_file(&path);
+        assert_eq!(waited, Ok(()));
+        assert!(bound);
+    }
+
+    #[test]
+    fn a_qemu_that_ends_before_its_monitor_listens_says_why() {
+        let path = test_socket("no-monitor");
+        let mut child = Command::new("sh")
+            .args(["-c", "echo no such machine >&2; exit 3"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let error = wait_for_monitor(&mut child, &path).map_err(|error| error.to_string());
+        let said = error.err().unwrap_or_default();
+        assert!(
+            said.starts_with("QEMU ended before its monitor listened: "),
+            "{said}"
+        );
+        assert!(said.ends_with("no such machine\n"), "{said}");
     }
 
     #[test]

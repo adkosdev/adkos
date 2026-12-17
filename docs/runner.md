@@ -5,6 +5,16 @@ GitHub-hosted runners (`ubuntu-latest`). The shared setup (Rust, the cargo
 cache with `Swatinem/rust-cache`, cargo tools, QEMU/OVMF with KVM, Kani in a
 cache) lives in `.github/actions/setup`.
 
+Every download a workflow or its scripts start (rustup, apt, `cargo fetch`,
+`cargo install`, curl, `git fetch`) goes through `.github/scripts/retry.sh`,
+which tries four times over about two and a half minutes, so a reset
+connection to a package server fails no job; a test in `xtask/src/workflows.rs`
+requires it. Retrying hides no fault in the code: what is fetched is checked
+by a lock file's checksum, apt's signatures or a pinned SHA-256. Kani is pinned
+to one release, its bundle checked against its SHA-256 before setup unpacks it,
+and its cache is keyed by that release alone, so a new Rust toolchain does not
+send every merge queue run back to the download.
+
 Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
 kept from reading its kernel and adkos stops before its first program. On
 those runners `xtask` makes the guest report QEMU's emulator signature, which
@@ -20,7 +30,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios and short fuzzing only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the tests | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -33,11 +43,19 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios and the short fuzz,
-and neither when the pull request changes only Markdown files (`*.md`); lint
-and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
-change that breaks one shows on its pull request; there it starts from an
-empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
+On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
+the mutants of the changed lines (see below) and Miri, and none of them when
+the pull request changes only Markdown files (`*.md`); lint and host tests
+are `ci-fast`'s. The short fuzz builds every fuzz target, so a change that
+breaks one shows on its pull request; there it starts from an empty corpus.
+Miri runs the packages whose files the pull request changes and every
+package that depends on them (`cargo xtask miri --since`), or all of them
+when it changes a file every build reads, such as `Cargo.lock`. A first job
+lists those packages (`cargo xtask miri-packages`), and the Miri runners
+start only when it finds some; a shard left with no test still lists the
+tests before it stops. Undefined behaviour or a test too slow for Miri then
+shows on the pull request instead of failing its queue entry and every entry
+behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
@@ -46,12 +64,14 @@ schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
-The queue also runs cargo mutants on the lines the queued change touches in
+Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
 user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
-So a change whose tests miss a mutant, or let one hang, stops before it
-merges and not the night after, wherever its code lives. Kani proofs and the
+So a change whose tests miss a mutant, or let one hang, shows it on its own
+pull request, stops before it merges and not the night after, wherever its
+code lives. On a pull request it takes one runner for under three minutes,
+beside jobs that take longer. Kani proofs and the
 code only fuzz targets build are left out, since no `cargo test` compiles
 them. A change that touches none of those lines has no mutants and passes at
 once; one that only deletes lines, weakens tests or edits
@@ -64,6 +84,17 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
+Each Miri runner takes a sixth of the tests by time: `cargo xtask miri`
+gives the longest test to the runner with the least time so far, using the
+times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
+Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
+`cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
+runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
+minutes, or three times its listed time for a test the file lists, never
+more than 30 minutes, so one test that hangs under Miri cannot use up its
+runner's 45-minute job. A new test that needs more than five minutes under
+Miri gets its line in `xtask/miri-times.txt` in the same pull request.
+
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It
 checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
@@ -74,8 +105,14 @@ runner went down.
 `nightly` runs every stage even after one fails, and ends with a report on
 the page of the run and in its `nightly-report` artifact: the commit, the
 runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
-whether it passed and how long it took, with the error of each one that
-failed. The report is rewritten after each stage, so a night cut short still
+whether it passed, how long it took and a few details, with the error of
+each one that failed. The details of `fuzz` and `mutants` are counted from
+what they leave: the targets, the inputs their corpus holds and the findings
+saved, and the mutants caught, missed, timed out and unviable. A failed
+`mutants` lists the mutants no test caught. The details of the other stages
+are what they are set to cover: the cases of each long property test, the
+sanitizers and the number of scenarios under KASAN.
+The report is rewritten after each stage, so a night cut short still
 shows what it finished.
 
 The report also compares the night with the ones before it. `cargo xtask
@@ -94,7 +131,7 @@ nights the history holds.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
-under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in
+under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run

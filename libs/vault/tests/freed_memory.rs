@@ -89,7 +89,7 @@ fn unlocking_frees_neither_the_stretched_password_nor_argon2s_memory_unwiped() {
     assert!(argon2id(b"a password", salt, COST, &mut stretched));
     let mut unlocked = None;
     let freed = freed_while(stretched, || {
-        unlocked = unlock("ana", b"a password", &MACHINE, &record, COST);
+        unlocked = unlock("ana", b"a password", &MACHINE, &record, COST).map(|key| *key.expose());
     });
     assert_eq!(unlocked, Some(key));
     assert_eq!(freed, (0, 0));

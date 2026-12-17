@@ -5,11 +5,12 @@
 //! Attack: none, formats values the system measured itself into the test-mode
 //! report
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use super::{Miss, Verdict};
+use crate::records::Function;
 
 /// The keys of the verdict section: whether each install mode would work,
 /// then each minimum the machine misses, with how to fix it.
@@ -64,7 +65,7 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
 }
 
 /// The `[verdict]` fields of `verdict`.
-pub(super) fn fields(verdict: &Verdict<'_>) -> Vec<(&'static str, String)> {
+pub(super) fn fields(verdict: &Verdict) -> Vec<(&'static str, String)> {
     let answer = |yes: bool| String::from(if yes { "yes" } else { "no" });
     let mut fields = Vec::from([
         ("strict", answer(verdict.strict)),
@@ -80,11 +81,11 @@ pub(super) fn fields(verdict: &Verdict<'_>) -> Vec<(&'static str, String)> {
 }
 
 /// `devices` as `00:14.0,03:00.3: why`, or `None` when there are none.
-/// Devices past `LISTED` bytes, or too long to fit, are only counted.
-fn dma_refused(devices: &[&str]) -> Option<String> {
+/// Devices past `LISTED` bytes are only counted.
+fn dma_refused(devices: &[Function]) -> Option<String> {
     let mut listed = String::new();
     let mut unlisted = 0_usize;
-    for device in devices {
+    for device in devices.iter().map(Function::to_string) {
         let comma = usize::from(!listed.is_empty());
         let length = listed
             .len()
@@ -94,7 +95,7 @@ fn dma_refused(devices: &[&str]) -> Option<String> {
             if comma == 1 {
                 listed.push(',');
             }
-            listed.push_str(device);
+            listed.push_str(&device);
         } else {
             unlisted = unlisted.saturating_add(1);
         }

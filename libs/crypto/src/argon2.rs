@@ -1,10 +1,10 @@
 //! Attack: pending AUD-1, replaced by audited libraries
 
-use alloc::vec;
 use alloc::vec::Vec;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use super::blake2b;
+use crate::Secret;
 
 const WORDS: usize = 128;
 const BLOCK: usize = 8 * WORDS;
@@ -163,11 +163,18 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
             &0u32.to_le_bytes(),
         ],
     );
-    let mut memory: Vec<Block> = vec![[0; WORDS]; blocks];
+    let mut memory: Vec<Block> = Vec::new();
+    if memory.try_reserve_exact(blocks).is_err() {
+        return false;
+    }
+    memory.resize(blocks, [0; WORDS]);
     for (index, first) in memory.iter_mut().take(2).enumerate() {
-        let mut bytes = Zeroizing::new([0; BLOCK]);
-        long_hash(&mut *bytes, &[&seed, &word(index), &0u32.to_le_bytes()]);
-        *first = block(&bytes);
+        let mut bytes = Secret::new([0; BLOCK]);
+        long_hash(
+            bytes.expose_mut(),
+            &[&seed, &word(index), &0u32.to_le_bytes()],
+        );
+        *first = block(bytes.expose());
     }
     seed.zeroize();
     for pass in 0..cost.passes as usize {
@@ -217,11 +224,17 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
             }
         }
     }
-    let mut last = Zeroizing::new([0; BLOCK]);
-    for (chunk, word) in last.chunks_exact_mut(8).zip(memory[blocks - 1]) {
+    let mut last = Secret::new([0; BLOCK]);
+    for (chunk, word) in last
+        .expose_mut()
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(memory[blocks - 1])
+    {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     memory.zeroize();
-    long_hash(out, &[&*last]);
+    long_hash(out, &[last.expose()]);
     true
 }

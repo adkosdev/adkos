@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod arena;
+mod clock;
 mod enrol;
 mod handoff;
 mod iommu;
@@ -233,7 +234,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
                 Console(&firmware),
                 "adkos-boot: stopped; returning to the firmware in {ERROR_SECONDS} seconds"
             );
-            firmware.stall(ERROR_MICROSECONDS);
+            let _ = firmware.stall(ERROR_MICROSECONDS);
             error.status()
         }
     }
@@ -431,7 +432,9 @@ fn check(
     record.copy_from_slice(image.release);
     for (hash, part) in
         hashes
-            .chunks_exact_mut(HASH)
+            .as_chunks_mut::<HASH>()
+            .0
+            .iter_mut()
             .zip([image.kernel, image.initrd, image.loader])
     {
         hash.copy_from_slice(&adkos_sign::sha512(part));

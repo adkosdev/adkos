@@ -4,10 +4,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod danger;
+pub mod files;
 pub mod grammar;
 pub mod records;
 pub mod system;
 pub mod units;
+pub mod users;
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
@@ -278,7 +281,8 @@ fn action(word: &str) -> Option<Account> {
         .map(|&(_, action)| action)
 }
 
-/// What the shell echoes of a typed line. A `do` on a user takes no
+/// What the shell echoes of a typed line. A line on a user, as `unlock
+/// user ana`, shows only what [`users::write_shown`] does. A `do` on a user takes no
 /// arguments, since its secrets are asked for afterwards, so only its verb,
 /// its path and a known action are shown: any other word may be a password
 /// typed by mistake. A `set` on a user shows its path but not the text it
@@ -289,6 +293,9 @@ pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if users::is_on_a_user(self.0) {
+            return users::write_shown(self.0, out);
+        }
         let mut words = self.0.split_whitespace();
         let verb = words.next();
         if !self.0.contains(USERS) {
@@ -566,6 +573,70 @@ impl<'a> Command<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// The records of `records`, one per line, empty lines left out, in
+/// `lines`.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records.
+pub(crate) fn gathered<'l, 'r>(
+    records: &'r str,
+    lines: &'l mut [&'r str; MAX_RECORDS],
+) -> Result<&'l mut [&'r str], Error> {
+    let mut len = 0;
+    for line in records.lines().filter(|line| !line.is_empty()) {
+        *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
+        len = len.saturating_add(1);
+    }
+    Ok(lines.get_mut(..len).unwrap_or_default())
+}
+
+/// Writes `records` through `filters` in `form`: one per line, each
+/// control character escaped, or as JSON.
+///
+/// # Errors
+///
+/// Fails with more than [`MAX_RECORDS`] records, a filter after `count`, or
+/// when `out` does.
+pub fn show<'a>(
+    records: &str,
+    filters: impl IntoIterator<Item = grammar::Filter<'a>>,
+    form: records::Form,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let mut lines = [""; MAX_RECORDS];
+    let lines = gathered(records, &mut lines)?;
+    let view = records::apply(lines, filters).map_err(|_| Error::BadFilter)?;
+    Ok(records::write_as(form, lines, view, out)?)
+}
+
+/// Writes `text` line by line, each line ended, with every other control
+/// character escaped, so a file's text can neither move the cursor nor
+/// drive the terminal. An empty text writes nothing.
+///
+/// # Errors
+///
+/// Fails when `out` does.
+pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
+    for line in text.lines() {
+        records::write_escaped(line, out)?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+/// Text shown with every control character escaped, newlines too, so a
+/// name from a listing or a typed path can neither break its line nor
+/// drive the terminal.
+#[derive(Debug, Clone, Copy)]
+pub struct Escaped<'a>(pub &'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        records::write_escaped(self.0, f)
     }
 }
 

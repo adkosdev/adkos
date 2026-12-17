@@ -690,6 +690,42 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        BUFFER => wire::arbitrary::reply_again::<BufferResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SIZE => {
+            wire::arbitrary::reply_again::<SizeResponse>(header, body, handles, level, bytes, sent)
+        }
+        READ => {
+            wire::arbitrary::reply_again::<ReadResponse>(header, body, handles, level, bytes, sent)
+        }
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        FLUSH => {
+            wire::arbitrary::reply_again::<FlushResponse>(header, body, handles, level, bytes, sent)
+        }
+        IDENTITY => wire::arbitrary::reply_again::<IdentityResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,5 +854,82 @@ mod tests {
                 .with_bus(<Bus>::default()),
             IdentityResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_request() {
+        wire::decodes_back!(BufferRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn buffer_response() {
+        wire::decodes_back!(BufferResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_request() {
+        wire::decodes_back!(SizeRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn size_response() {
+        wire::decodes_back!(SizeResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_request() {
+        wire::decodes_back!(WriteRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_request() {
+        wire::decodes_back!(FlushRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn flush_response() {
+        wire::decodes_back!(FlushResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_request() {
+        wire::decodes_back!(IdentityRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn identity_response() {
+        wire::decodes_back!(IdentityResponse, 32);
     }
 }

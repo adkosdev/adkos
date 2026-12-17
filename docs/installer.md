@@ -1,7 +1,8 @@
 # Installer
 
 How a machine gets adkos on its disk, and the disk layout every machine then
-shares. It was built in the steps of the order of work below, all done. It
+shares. It was built in the steps of the order of work below, all done but the
+last, which is planned. It
 is the first part of item 10 of the [roadmap](roadmap.md), done ahead of the
 rest because the
 rows of [Known debt](debt.md#known-debt) on the boot chain, the release
@@ -102,10 +103,11 @@ partition is never trusted for anything else.
 
 The installer is a program on the install image, which boots like any
 adkos system (from a USB stick, its loader the removable-media one). Until
-adkos drives USB storage (item 20 of the [roadmap](roadmap.md)), a physical
-machine is installed from another computer, where `cargo xtask` writes the
-same installed disk straight to the target disk; the installer itself runs
-in QEMU, from a virtual disk.
+adkos drives USB storage (item 20 of the [roadmap](roadmap.md)), the
+installer runs in QEMU, from a virtual disk, and `cargo xtask` builds the
+same installed disk only as an image file for the scenarios; no physical
+machine is installed yet (see the rows on physical machines in
+[Known debt](debt.md#known-debt)).
 
 - **The install image** is an installed disk without staging and data
   partitions: the ESP and base slot A with the release, laid out by
@@ -184,7 +186,12 @@ A machine is installed in one of two modes, kept for good: `strict`, the
 default, where every device sits behind an IOMMU as the base requires, and
 `no-iommu`, for machines that have none, which is not secure against a
 device or its driver and is always shown as such (the shell warns before
-the confirmation of `install disk <name> --no-iommu`). Test mode is the
+the confirmation of `install disk <name> --no-iommu`). `no-iommu` also
+takes a TPM that may be a chip of its own but cannot prove it is genuine,
+such as an Intel firmware TPM older than the 11th generation, which
+`strict` refuses ([TPM hardening](tpm.md)): it still seals the disk to
+the TPM and says what is unproven, giving what security the machine
+allows. Test mode is the
 third, a boot option for diagnosis rather than a way to install.
 
 The installer writes the mode in bits 48 to 55 of the data partition's

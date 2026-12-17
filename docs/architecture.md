@@ -90,7 +90,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, on QEMU `virt` from stage 2 of the roadmap and then, with roadmap item 26, on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64` after the four stages (item 26).
-- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)).
+- Architecture-specific code is meant to live only under `core/src/arch/<arch>` in the kernel and `user/src/arch/<arch>` in the user runtime (the system call instruction); today KASAN's memory layout and the PCI code in `core`, `libs/iommu`, `kernel/src/speculation.rs` and the loader are also `x86_64`-only, the layer is still a set of `x86_64` functions rather than the traits below, and two system calls read and write `x86_64` ports ([Known debt](debt.md#known-debt)). `cargo xtask lint` builds the kernel logic and the libraries for `aarch64` and `riscv64` too, so new code of that kind cannot assume `x86_64`.
 
 ## Real hardware first
 
@@ -98,8 +98,8 @@ QEMU is a test bench, not the target. Every stage is designed for real
 machines from the first boot, across as many of them as possible, checked on
 the [reference machines](roadmap.md#reference-machines) at the close of every stage and on several machines in stage 4:
 
-- **Assume nothing optional exists** (the aim: the PIT fallback, COM1 at its
-  fixed port and the PS/2 controller are still used, see
+- **Assume nothing optional exists** (the aim: COM1 at its fixed port and
+  the PS/2 controller are still used, see
   [Known debt](debt.md#known-debt)). No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback. The CMOS real-time clock is never read: the loader
@@ -109,9 +109,10 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   required: W^X rests on it, so the loader refuses a CPU without it.
 - **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
   checksums are verified, and a missing or broken table leaves a working system
-  with safe defaults (one CPU, PIT or ACPI PM timer) and a clear message.
-- **Prefer modern, keep a path for old.** x2APIC before xAPIC, ACPI PM timer
-  before PIT, UEFI GOP framebuffer as the console when there is no serial port.
+  with safe defaults (one CPU, the loader's measure of the TSC when there is no
+  ACPI PM timer) and a clear message; with no clock at all the kernel stops.
+- **Prefer modern, keep a path for old.** x2APIC before xAPIC, UEFI GOP
+  framebuffer as the console when there is no serial port.
 - **Map device memory as device memory.** MMIO is never cached and is only
   mapped where the firmware or a bus says a device lives.
 - **Test a matrix, not a machine.** Boot scenarios cover several CPU models

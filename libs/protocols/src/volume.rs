@@ -406,6 +406,33 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        NEW => {
+            wire::arbitrary::reply_again::<NewResponse>(header, body, handles, level, bytes, sent)
+        }
+        OPEN => {
+            wire::arbitrary::reply_again::<OpenResponse>(header, body, handles, level, bytes, sent)
+        }
+        ADVANCE => wire::arbitrary::reply_again::<AdvanceResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +533,46 @@ mod tests {
             AdvanceResponse::default().with_epoch(<u64>::default()),
             AdvanceResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_request() {
+        wire::decodes_back!(NewRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn new_response() {
+        wire::decodes_back!(NewResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_request() {
+        wire::decodes_back!(OpenRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_response() {
+        wire::decodes_back!(OpenResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn advance_request() {
+        wire::decodes_back!(AdvanceRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn advance_response() {
+        wire::decodes_back!(AdvanceResponse, 32);
     }
 }

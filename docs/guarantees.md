@@ -65,6 +65,12 @@ the shared check once instead of every scenario.
   page tables (the physical window still maps those frames writable, a row
   of [Known debt](debt.md#known-debt)):
   `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
+- A failed attempt to take a kernel lock without waiting leaves it with its
+  holder, so two CPUs never change what it guards at once:
+  `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`,
+  `checks=7` in `scenario shows_every_check_in_selftest`, and the Loom
+  models of `loom/src/lock_tests.rs`, which also check that the next holder
+  sees what the last one wrote and that interrupts come back as they were.
 
 ## Process and device isolation
 
@@ -493,6 +499,14 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_closed_console_takes_writes_but_shows_nothing`,
   `kernel/src/lib.rs::outside_test_mode_the_serial_port_takes_no_keys`,
   `scenario keeps_the_serial_port_quiet`.
+- Outside test mode the kernel's own lines about a program carry no number
+  the program chose (its exit code, faulting address, stack or the handles
+  it named), each process gets at most one audit line a second, and a
+  launched program's end is told to its parent alone:
+  `kernel/src/process/tests.rs::outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited`,
+  `kernel/src/lib.rs::outside_test_mode_a_run_reports_no_number_the_program_chose`,
+  `kernel/src/process/tests.rs::outside_test_mode_a_childs_end_is_told_only_to_its_parent`,
+  `scenario keeps_the_serial_port_quiet`.
 - Outside test mode the image that ships ignores the test boot options, so a written
   ESP cannot make it fault on purpose, run the stress check or open the
   `echo` port: `kernel/src/lib.rs::test_options_need_test_mode`.
@@ -561,22 +575,72 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a hostile xHCI controller or hub reports never moves the
+  driver's ring offsets out of their ring, never completes a wait with an
+  event of another endpoint, never routes a device past five hubs or out of
+  its four bits of the route string, and never loops through the
+  controller's capability list:
+  `libs/hid/src/xhci/tests.rs::only_the_wanted_endpoint_completes_a_transfer`,
+  `libs/hid/src/xhci/tests.rs::a_route_holds_each_hub_port_and_stops_at_five_hubs`,
+  `libs/hid/src/xhci/tests.rs::the_legacy_capability_is_found_and_a_loop_ends`,
+  `fuzz xhci_controller`.
+- Whatever a hostile NVMe controller or SATA disk reports never panics the
+  readers of `nvme` and `ahci`: queues get 2 to 16 entries whatever the
+  controller's maximum, including 0xffff, a command completes only in its
+  own phase with its own identifier and status 0, queue positions stay
+  inside their queue, and a disk is taken only with 512-byte sectors, over
+  NVMe without metadata and over AHCI with 48-bit addresses and fewer than 2^48 of them:
+  `libs/disk/src/nvme/tests.rs::every_reported_queue_maximum_fits`,
+  `libs/disk/src/nvme/tests.rs::a_completion_counts_only_in_its_phase_and_for_its_command`,
+  `libs/disk/src/ahci/tests.rs::every_sector_count_bit_below_48_is_taken_and_none_above`,
+  `libs/disk/src/ahci/tests.rs::a_disk_without_48_bit_addresses_is_refused`,
+  `libs/disk/src/nvme/tests.rs::a_format_with_metadata_is_refused`,
+  `fuzz nvme_answers`, `fuzz ahci_answers`.
 - Whatever a fake TPM or a device on its bus answers never panics the
   readers of TPM answers and sealed blobs, an answer's declared size is used
   only once checked, and no answer that should carry the TPM's HMAC is
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A firmware memory map with overlapping, repeated, touching or unaligned
+  descriptors, or ones that run past the end of the address space, never
+  makes reserved or loader memory free: the kernel's map has no overlaps and
+  leaves none of the kernel's own pages free or reclaimable, and its frame
+  allocator never hands out a frame twice, below 1 MiB, inside its own free
+  map or in memory any descriptor reserves:
+  `libs/bootinfo/src/lib.rs::overlapping_regions_give_the_shared_pages_to_the_one_that_is_not_free`,
+  `libs/bootinfo/src/lib.rs::the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages`,
+  `libs/bootinfo/src/lib.rs::kernel_pages_the_firmware_also_calls_acpi_reclaimable_stay_the_kernels`,
+  `libs/bootinfo/src/lib.rs::unaligned_regions_round_so_that_usable_memory_never_grows`,
+  `libs/bootinfo/src/lib.rs::regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page`,
+  `libs/bootinfo/src/lib.rs::a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind`,
+  `fuzz boot_handoff`.
+- A hostile disk's or USB stick's partition table never panics its reader,
+  every partition it lists lies inside the disk and outside both tables, and
+  changing a partition's attributes writes only table blocks and reads back:
+  `fuzz gpt_table`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
-- Any bytes a peer sends as a request or an event of any protocol never
-  panic the decoders the IDL generates, and whatever they accept encodes
-  back to the same bytes and handles:
+- Any bytes a peer sends as a request, an event or a reply of any protocol
+  never panic the decoders the IDL generates, and whatever they accept
+  encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
-  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
+  For every message without text or lists of more than 4 items, Kani
+  proves the same for any body of up to 32 bytes with up to two handles,
+  at any level; the others are left to the fuzzer, as UTF-8 validation and
+  long lists are too large for CBMC:
+  `libs/protocols/src/block.rs::read_request`,
+  `libs/protocols/src/socket.rs::listen_response`,
+  `xtask/src/idl/tests.rs::every_message_without_text_or_long_lists_gets_a_kani_proof`.
+- Whatever a hostile disk's partition table claims, a table copy the reader
+  keeps has both copies of its entries and both headers outside the usable
+  blocks, so writing a partition never overwrites a table and repairing a
+  table never overwrites a partition:
+  `libs/gpt/src/proofs.rs::a_kept_table_lies_outside_the_partitions`.
 - Parsers, rings and services are fuzzed:
   `fuzz ring_ops`, `fuzz wire_echo`, `fuzz protocols`, `fuzz serve_block`,
   `fuzz serve_file`, `fuzz serve_socket`, `fuzz fs_image`, `fuzz net_frames`,
@@ -632,6 +696,11 @@ the shared check once instead of every scenario.
 - Each class has its own key, and "only while unlocked" files close on lock
   while "after first unlock" files stay:
   `libs/vault/src/tests.rs::classes_have_their_own_keys_and_recovery_codes_are_grouped_hex`,
+  `libs/vault/src/keyring/tests.rs::a_locked_account_keeps_only_its_kept_key`,
+  `libs/vault/tests/keys_leave_wiped.rs::keys_that_leave_the_ring_leave_no_copy`,
+  `libs/vault/src/items/tests.rs::a_locked_account_opens_only_kept_items`,
+  `libs/vault/src/items/tests.rs::a_changed_class_byte_opens_nothing`,
+  `fuzz vault_items`,
   `scenario keeps_users_encrypted_with_a_tpm`,
   `scenario keeps_users_sealed_with_a_crb_tpm`.
 

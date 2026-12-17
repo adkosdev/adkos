@@ -229,8 +229,8 @@ fn queue_address(word: u64) -> u64 {
 fn words<const N: usize>(user: &User, address: u64) -> [u64; N] {
     let mut words = [0; N];
     if let Some(bytes) = user.memory.get(&address) {
-        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
-            *word = u64::from_le_bytes(chunk.try_into().unwrap());
+        for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            *word = u64::from_le_bytes(*chunk);
         }
     }
     words
@@ -386,6 +386,39 @@ fn writes_through_a_handle_with_the_write_right() {
         submit(&mut system, &mut user, A, call::YIELD, [0; 4]),
         Outcome::Yield
     );
+}
+
+/// Outside test mode an audit line names the process and the event, never
+/// the handle the process named, and each process gets at most one line a
+/// second, so the serial port cannot carry what a program chooses.
+#[test]
+fn outside_test_mode_audits_carry_no_chosen_number_and_are_rate_limited() {
+    let (mut system, mut user) = system();
+    assert!(system.create(B, QUOTA));
+    assert!(system.testing());
+    system.set_testing(false);
+    assert!(!system.testing());
+    let marked = 0x4141_4141;
+    let refused = |system: &mut System, user: &mut User, id| {
+        let answer = call(system, user, id, call::DUPLICATE, [marked, 1, FOREVER, 0]);
+        assert_eq!(answer, Error::BadHandle.code());
+    };
+    refused(&mut system, &mut user, A);
+    refused(&mut system, &mut user, A);
+    refused(&mut system, &mut user, B);
+    user.now += audit::QUIET_INTERVAL - 1;
+    refused(&mut system, &mut user, A);
+    user.now += 1;
+    refused(&mut system, &mut user, A);
+    assert_eq!(
+        user.audit,
+        [
+            "process 7 used a bad handle",
+            "process 8 used a bad handle",
+            "process 7 used a bad handle"
+        ]
+    );
+    assert!(user.audit.iter().all(|line| !line.contains("1094795585")));
 }
 
 #[test]
@@ -1729,6 +1762,26 @@ fn outside_test_mode_no_test_program_is_launched() {
         Error::NotFound.code()
     );
     assert_eq!(system.live(), (1, 0));
+}
+
+/// Outside test mode the end of a launched program is told to its parent
+/// alone, so a parent that launches and ends children cannot write a
+/// serial line for each.
+#[test]
+fn outside_test_mode_a_childs_end_is_told_only_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    let (process, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+    system.set_testing(false);
+    let run = crate::UserRun {
+        outcome: Some(crate::UserOutcome::Exited(0x4141_4141)),
+        ..crate::UserRun::default()
+    };
+    assert!(system.finish(user.started[0].0, run));
+    assert_eq!(
+        event(&outcome(&mut system, &mut user, process)),
+        Event::Exited(ExitedEvent::default().with_code(0x4141_4141))
+    );
+    assert!(!system.finish(A, crate::UserRun::default()));
 }
 
 #[test]

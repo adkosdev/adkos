@@ -748,6 +748,36 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        CAPABILITIES => wire::arbitrary::reply_again::<CapabilitiesResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ALLOCATE => wire::arbitrary::reply_again::<AllocateResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        OPEN_QUEUE => wire::arbitrary::reply_again::<OpenQueueResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SUBMIT => wire::arbitrary::reply_again::<SubmitResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -987,5 +1017,58 @@ mod tests {
                 .with_fence(<u64>::default()),
             SignaledEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn capabilities_request() {
+        wire::decodes_back!(CapabilitiesRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_request() {
+        wire::decodes_back!(AllocateRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn allocate_response() {
+        wire::decodes_back!(AllocateResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_request() {
+        wire::decodes_back!(OpenQueueRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn open_queue_response() {
+        wire::decodes_back!(OpenQueueResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_request() {
+        wire::decodes_back!(SubmitRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn submit_response() {
+        wire::decodes_back!(SubmitResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn signaled_event() {
+        wire::decodes_back!(SignaledEvent, 32);
     }
 }

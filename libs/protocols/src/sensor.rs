@@ -579,6 +579,33 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        LIST => {
+            wire::arbitrary::reply_again::<ListResponse>(header, body, handles, level, bytes, sent)
+        }
+        READ => {
+            wire::arbitrary::reply_again::<ReadResponse>(header, body, handles, level, bytes, sent)
+        }
+        WATCH => {
+            wire::arbitrary::reply_again::<WatchResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -793,5 +820,46 @@ mod tests {
                 .with_value(<f64>::default()),
             CrossedEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn list_request() {
+        wire::decodes_back!(ListRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_request() {
+        wire::decodes_back!(ReadRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn read_response() {
+        wire::decodes_back!(ReadResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn watch_request() {
+        wire::decodes_back!(WatchRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn watch_response() {
+        wire::decodes_back!(WatchResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn crossed_event() {
+        wire::decodes_back!(CrossedEvent, 32);
     }
 }

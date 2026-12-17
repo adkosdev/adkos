@@ -5,7 +5,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::{KEY, RECORD};
+use crate::KEY;
+
+/// [`super::check`], with the key shown so tests can compare it.
+fn check_shown(
+    store: &impl Store,
+    waits: &mut Attempts,
+    clock: impl Fn() -> u64,
+    attempt: Attempt<'_>,
+    cost: Cost,
+) -> Result<Key, Failure> {
+    super::check(store, waits, clock, attempt, cost).map(|key| *key.expose())
+}
 
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
@@ -80,7 +91,7 @@ fn the_right_password_opens_and_clears_the_count() {
     let store = account();
     let mut waits = Attempts::new(0);
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -91,7 +102,7 @@ fn the_right_password_opens_and_clears_the_count() {
     );
     assert_eq!(store.failures(), Some(1));
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -112,7 +123,7 @@ fn an_attempt_that_cannot_be_counted_is_not_tried() {
     store.refuse = true;
     let mut waits = Attempts::new(0);
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -130,7 +141,7 @@ fn a_wrong_attempt_stays_counted_whatever_happens_next() {
     let mut waits = Attempts::new(0);
     for expected in 1..=2 {
         assert_eq!(
-            check(
+            check_shown(
                 &store,
                 &mut waits,
                 at(0),
@@ -149,7 +160,7 @@ fn after_the_free_tries_every_attempt_waits_its_delay() {
     let mut waits = Attempts::new(0);
     for _ in 0..attempts::FREE {
         assert_eq!(
-            check(
+            check_shown(
                 &store,
                 &mut waits,
                 at(0),
@@ -160,7 +171,7 @@ fn after_the_free_tries_every_attempt_waits_its_delay() {
         );
     }
     let delay = attempts::delay(attempts::FREE);
-    let early = check(
+    let early = check_shown(
         &store,
         &mut waits,
         at(delay - 1),
@@ -169,7 +180,7 @@ fn after_the_free_tries_every_attempt_waits_its_delay() {
     );
     assert_eq!(early, Err(WAIT));
     assert_eq!(store.failures(), Some(attempts::FREE));
-    let on_time = check(
+    let on_time = check_shown(
         &store,
         &mut waits,
         at(delay),
@@ -186,7 +197,7 @@ fn a_restarted_service_still_makes_the_next_attempt_wait() {
     let store = account();
     let mut waits = Attempts::new(0);
     for _ in 0..attempts::FREE {
-        let _ = check(
+        let _ = check_shown(
             &store,
             &mut waits,
             at(0),
@@ -197,7 +208,7 @@ fn a_restarted_service_still_makes_the_next_attempt_wait() {
     let restart = 50_000;
     let mut restarted = Attempts::new(restart);
     let check_at = |waits: &mut Attempts, now| {
-        check(
+        check_shown(
             &store,
             waits,
             at(now),
@@ -216,7 +227,7 @@ fn a_counter_of_the_wrong_size_is_tampering() {
     store.write(&path("ana", "failures"), &[0; 5]).unwrap();
     let mut waits = Attempts::new(0);
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -236,7 +247,7 @@ fn another_machine_opens_only_the_recovery_record() {
         ..attempt(b"right", Record::Key)
     };
     assert_eq!(
-        check(&store, &mut waits, at(0), elsewhere, CHEAP),
+        check_shown(&store, &mut waits, at(0), elsewhere, CHEAP),
         Err(TPM_CHANGED)
     );
     assert_eq!(store.failures(), None);
@@ -245,7 +256,7 @@ fn another_machine_opens_only_the_recovery_record() {
         ..attempt(b"code", Record::Recovery)
     };
     assert_eq!(
-        check(&store, &mut waits, at(0), recovery, CHEAP),
+        check_shown(&store, &mut waits, at(0), recovery, CHEAP),
         Ok(KEY_BYTES)
     );
 }
@@ -256,11 +267,11 @@ fn a_record_moved_to_another_name_or_kind_opens_nothing() {
     let pending = attempt(b"one-use", Record::Pending);
     rewrap(&store, pending, &KEY_BYTES, &RANDOM, CHEAP).unwrap();
     let moved = store.read(&path("ana", "pending")).unwrap();
-    assert_eq!(moved.len(), RECORD);
+    assert_eq!(moved.len(), RECORD_SIZE);
     store.write(&path("ana", "key"), &moved).unwrap();
     let mut waits = Attempts::new(0);
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -275,7 +286,10 @@ fn a_record_moved_to_another_name_or_kind_opens_nothing() {
         name: "bob",
         ..attempt(b"code", Record::Recovery)
     };
-    assert_eq!(check(&store, &mut waits, at(0), as_bob, CHEAP), Err(WRONG));
+    assert_eq!(
+        check_shown(&store, &mut waits, at(0), as_bob, CHEAP),
+        Err(WRONG)
+    );
 }
 
 #[test]
@@ -283,7 +297,7 @@ fn a_missing_record_is_not_found_and_not_counted() {
     let store = account();
     let mut waits = Attempts::new(0);
     assert_eq!(
-        check(
+        check_shown(
             &store,
             &mut waits,
             at(0),
@@ -322,10 +336,127 @@ fn the_disk_prompt_waits_after_its_free_tries() {
 }
 
 #[test]
-fn only_a_pending_record_carries_its_kind() {
-    assert_eq!(wrap_context("ana", Record::Key), "ana");
-    assert_eq!(wrap_context("ana", Record::Recovery), "ana");
-    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending");
+fn every_record_carries_its_kind() {
+    assert_eq!(wrap_context("ana", Record::Key), "ana/key/1");
+    assert_eq!(wrap_context("ana", Record::Recovery), "ana/recovery/1");
+    assert_eq!(wrap_context("ana", Record::Pending), "ana/pending/1");
+}
+
+#[test]
+fn a_record_starts_with_its_version() {
+    let store = account();
+    let record = store.read(&path("ana", "key")).unwrap();
+    assert_eq!(record.len(), RECORD_SIZE);
+    assert_eq!(record[0], RECORD_VERSION);
+}
+
+/// An account without a machine tag wraps its recovery code with the
+/// machine secret too, the same secrets as its key record, so only the kind
+/// tells the two apart.
+#[test]
+fn a_recovery_record_put_as_the_key_opens_nothing() {
+    let store = Memory::default();
+    rewrap(
+        &store,
+        attempt(b"code", Record::Recovery),
+        &KEY_BYTES,
+        &RANDOM,
+        CHEAP,
+    )
+    .unwrap();
+    let recovery = store.read(&path("ana", "recovery")).unwrap();
+    store.write(&path("ana", "key"), &recovery).unwrap();
+    let mut waits = Attempts::new(0);
+    let as_key = attempt(b"code", Record::Key);
+    assert_eq!(
+        check_shown(&store, &mut waits, at(0), as_key, CHEAP),
+        Err(WRONG)
+    );
+    rewrap(
+        &store,
+        attempt(b"right", Record::Key),
+        &KEY_BYTES,
+        &RANDOM,
+        CHEAP,
+    )
+    .unwrap();
+    let key = store.read(&path("ana", "key")).unwrap();
+    store.write(&path("ana", "recovery"), &key).unwrap();
+    let as_recovery = attempt(b"right", Record::Recovery);
+    assert_eq!(
+        check_shown(&store, &mut waits, at(0), as_recovery, CHEAP),
+        Err(WRONG)
+    );
+}
+
+/// A record of another version, or cut short or grown, as a write cut by a
+/// power loss or an older format leaves it, is refused without trying the
+/// password and without counting an attempt.
+#[test]
+fn a_record_of_another_version_or_size_is_refused_uncounted() {
+    let store = account();
+    let good = store.read(&path("ana", "key")).unwrap();
+    let mut others = Vec::new();
+    for version in [0, 2, 0xff] {
+        let mut record = good.clone();
+        record[0] = version;
+        others.push(record);
+    }
+    others.push([good.as_slice(), &[0]].concat());
+    let older = crate::RECORD;
+    others.extend(
+        (0..good.len())
+            .filter(|&len| len != older)
+            .map(|len| good[..len].to_vec()),
+    );
+    let mut waits = Attempts::new(0);
+    for record in others {
+        store.write(&path("ana", "key"), &record).unwrap();
+        let attempt = attempt(b"right", Record::Key);
+        assert_eq!(
+            check_shown(&store, &mut waits, at(0), attempt, CHEAP),
+            Err(TAMPERED),
+            "{} bytes",
+            record.len()
+        );
+    }
+    assert_eq!(store.failures(), None);
+}
+
+/// A record made before records had a version, wrapped under the name
+/// alone, is told apart from a damaged one and opens nothing.
+#[test]
+fn a_record_without_a_version_is_an_older_format() {
+    let store = account();
+    let older = crate::wrap("ana", b"right", &MACHINE, &RANDOM, &KEY_BYTES, CHEAP).unwrap();
+    store.write(&path("ana", "key"), &older).unwrap();
+    let mut waits = Attempts::new(0);
+    let attempt = attempt(b"right", Record::Key);
+    assert_eq!(
+        check_shown(&store, &mut waits, at(0), attempt, CHEAP),
+        Err(OLDER)
+    );
+    assert_eq!(store.failures(), None);
+}
+
+#[cfg(not(miri))]
+proptest::proptest! {
+    /// Any bytes read as a record either hold a wrapped key of the right
+    /// size after version 1, or are refused.
+    #[test]
+    fn any_bytes_are_a_record_or_refused(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..RECORD_SIZE + 4)) {
+        match wrapped(&bytes) {
+            Ok(inner) => {
+                proptest::prop_assert_eq!(bytes.len(), RECORD_SIZE);
+                proptest::prop_assert_eq!(bytes[0], RECORD_VERSION);
+                proptest::prop_assert_eq!(inner, &bytes[1..]);
+            }
+            Err(failure) => proptest::prop_assert_eq!(
+                failure,
+                if bytes.len() == crate::RECORD { OLDER } else { TAMPERED }
+            ),
+        }
+    }
 }
 
 /// An account made before accounts recorded their machine has its recovery
@@ -338,7 +469,7 @@ fn an_older_account_ties_its_recovery_code_to_the_machine() {
     let mut waits = Attempts::new(0);
     let recovery = attempt(b"code", Record::Recovery);
     assert_eq!(
-        check(&store, &mut waits, at(0), recovery, CHEAP),
+        check_shown(&store, &mut waits, at(0), recovery, CHEAP),
         Ok(KEY_BYTES)
     );
     let elsewhere = Attempt {
@@ -346,7 +477,7 @@ fn an_older_account_ties_its_recovery_code_to_the_machine() {
         ..recovery
     };
     assert_eq!(
-        check(&store, &mut waits, at(0), elsewhere, CHEAP),
+        check_shown(&store, &mut waits, at(0), elsewhere, CHEAP),
         Err(WRONG)
     );
 }
@@ -370,7 +501,7 @@ fn a_wait_starts_once_the_hash_has_ended() {
         ticks.get()
     };
     for _ in 0..attempts::FREE {
-        let _ = check(
+        let _ = check_shown(
             &store,
             &mut waits,
             slow,
@@ -392,7 +523,7 @@ fn a_name_that_could_leave_the_directory_is_refused() {
         ..attempt(b"right", Record::Key)
     };
     assert_eq!(
-        check(&store, &mut waits, at(0), outside, CHEAP),
+        check_shown(&store, &mut waits, at(0), outside, CHEAP),
         Err(BAD_NAME)
     );
     let wrapped = rewrap(&store, outside, &KEY_BYTES, &RANDOM, CHEAP);

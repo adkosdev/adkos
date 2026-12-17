@@ -309,6 +309,27 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        STATUS => wire::arbitrary::reply_again::<StatusResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -486,5 +507,28 @@ mod tests {
             ChangedEvent::default().with_status(<Status>::default()),
             ChangedEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn status_request() {
+        wire::decodes_back!(StatusRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn status_response() {
+        wire::decodes_back!(StatusResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changed_event() {
+        wire::decodes_back!(ChangedEvent, 32);
     }
 }

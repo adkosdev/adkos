@@ -27,7 +27,13 @@ most useful contributions are the ones that test how well that works:
 ```sh
 cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, dependency checks and host unit tests
 cargo xtask test      # also boots the scenarios in QEMU
+cargo xtask size --since origin/main   # the kernel's lines and what the change adds to the unsafe sites
 ```
+
+A change that adds `unsafe` sites says why in a line `Unsafe: <why>` in the
+body of one of its commit messages (not the subject); nothing else has to
+change for it. `ci-fast` checks this only
+when `ADKOS_SIZE_SINCE` names the base, as CI does.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
 
@@ -108,7 +114,8 @@ reads them in full.
 - Within about 15 minutes, a pull request from outside the project is closed
   automatically, with a comment that says why, when its "What and why"
   section is missing or shorter than 40 characters, when it changes more than
-  500 lines or 50 files, when a commit is not signed off by its author, or
+  500 lines or 50 files, when it has more than 250 commits, when a commit is
+  not signed off by its author, or
   when it changes what decides how the code is checked, built or which crates
   it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
   directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,

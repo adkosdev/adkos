@@ -144,6 +144,12 @@ impl Kind {
     pub fn word(self) -> &'static str {
         kind_word(self)
     }
+
+    /// The kind that `word`, short or long, names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        kind(word)
+    }
 }
 
 /// The shell's own commands, which keep fixed forms.
@@ -288,6 +294,16 @@ impl Options {
     #[must_use]
     pub fn has(self, word: &str) -> bool {
         lookup(&OPTIONS, word).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    /// Whether any option outside `words` is set.
+    #[must_use]
+    pub fn has_other_than(self, words: &[&str]) -> bool {
+        let bits = words
+            .iter()
+            .filter_map(|word| lookup(&OPTIONS, word))
+            .fold(0, |bits, bit| bits | bit);
+        self.0 & !bits != 0
     }
 
     /// Sets the option written `--word`, unless no option has that word.

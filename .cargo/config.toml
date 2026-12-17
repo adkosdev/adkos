@@ -13,10 +13,13 @@ rustflags = [
     "--cfg", 'chacha20_backend="soft"',
 ]
 
-# No aarch64 image is built yet: `cargo xtask lint` checks the kernel logic
-# and the libraries for this target, so code that only x86_64 can build stays
-# in its own layer.
+# No aarch64 or riscv64 image is built yet: `cargo xtask lint` checks the
+# kernel logic and the libraries for these targets, so code that only x86_64
+# can build stays in its own layer.
 [target.aarch64-unknown-none]
+rustflags = ["--cfg", 'chacha20_backend="soft"']
+
+[target.riscv64gc-unknown-none-elf]
 rustflags = ["--cfg", 'chacha20_backend="soft"']
 
 # libcrux and curve25519-dalek turn on their AVX2 code on every x86_64
@@ -25,3 +28,8 @@ rustflags = ["--cfg", 'chacha20_backend="soft"']
 [env]
 LIBCRUX_DISABLE_SIMD256 = { value = "1", force = true }
 CARGO_CFG_CURVE25519_DALEK_BACKEND = { value = "serial", force = true }
+
+# A crate version is chosen only once it has been on crates.io for seven
+# days, so a hijacked release is usually yanked before it can reach us.
+[registry]
+global-min-publish-age = "7 days"
