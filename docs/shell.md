@@ -616,7 +616,10 @@ and every filter runs on its records. Their answer can be saved with
 `> file`, which takes `--append`, `--dry` and `--force`. `--json` after
 `ls` or `get` writes the records as a JSON array of objects, a field's
 values as an array, and `count` as `{"count":N}`; every value is a
-string, so a field never changes type from one record to the next. These
+string, so a field never changes type from one record to the next.
+`--json` does not take `--append`, so a saved file holds one array. Text
+the shell shows has its control characters, line separators and
+direction marks escaped. These
 kinds take no fields, other options or `with` yet, and a pipeline does not
 end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note

@@ -194,6 +194,10 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
             ask == Ask::Fields && line.options.has("json"),
             "--json after help",
         ),
+        (
+            line.options.has("json") && line.options.has("append"),
+            "--append with --json, whose file holds one array",
+        ),
     ];
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),
@@ -285,17 +289,20 @@ fn values(
     if view.count {
         return Ok(records::write_as(form, records, view, out)?);
     }
-    let shown = records.iter().take(view.len);
-    if form == Form::Json {
-        let mut values = [""; MAX_RECORDS];
-        for (slot, record) in values.iter_mut().zip(shown) {
-            *slot = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;
-        }
-        let values = values.get(..view.len).unwrap_or_default();
-        return Ok(records::write_json_values(values.iter().copied(), out)?);
+    let values = || {
+        records
+            .iter()
+            .take(view.len)
+            .map(|record| records::value_of(record, field, view.pick))
+    };
+    if values().any(|value| value.is_none()) {
+        return Err(Error::NoField);
     }
-    for record in records.iter().take(view.len) {
-        let value = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;
+    let values = values().flatten();
+    if form == Form::Json {
+        return Ok(records::write_json_values(values, out)?);
+    }
+    for value in values {
         records::write_escaped(value, out)?;
         writeln!(out)?;
     }

@@ -494,9 +494,10 @@ fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static
                 .has_other_than(&["append", "dry", "force", "json"]),
             "an --option",
         ),
+        (verb != Verb::Ls && line.options.has("json"), "--json"),
         (
-            verb != Verb::Ls && line.options.has("json"),
-            "--json after this verb",
+            line.options.has("json") && line.options.has("append"),
+            "--append with --json, whose file holds one array",
         ),
         (
             changes_nothing && Care::of(line.options).any(),

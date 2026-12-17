@@ -66,6 +66,7 @@ dependencies = [
  "adkos-vault",
  "adkos-wire",
  "libfuzzer-sys",
+ "serde",
  "serde_json",
 ]
 

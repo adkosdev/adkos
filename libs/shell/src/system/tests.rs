@@ -107,7 +107,10 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
         ("ls proc id=7", Refused::NotHere("field=value")),
         ("help proc --json", Refused::NotHere("--json after help")),
         ("ls proc --all", Refused::NotHere("an --option")),
-        ("ls proc --all", Refused::NotHere("an --option")),
+        (
+            "ls proc --json --append > a.json",
+            Refused::NotHere("--append with --json, whose file holds one array"),
+        ),
         (
             "ls proc --dry",
             Refused::NotHere("--dry and --force only with > here"),
@@ -185,6 +188,18 @@ fn json_gives_every_value_as_a_string() {
         run("get proc 7 none --json", "id=7 handles=2"),
         Err(Error::NoField)
     );
+    assert_eq!(
+        run("get proc 7 --json", "id=7 handles=2").unwrap(),
+        "[\n{\"id\":\"7\",\"handles\":\"2\"}\n]\n"
+    );
+    assert_eq!(run("get sys mem free --json", "").unwrap(), "[]\n");
+}
+
+#[test]
+fn a_missing_field_writes_nothing() {
+    let records = "name=mem free=1\nname=time ticks=9\n";
+    assert_eq!(run("get sys x free", records), Err(Error::NoField));
+    assert_eq!(run("get sys x free --json", records), Err(Error::NoField));
 }
 
 #[test]
@@ -198,8 +213,16 @@ fn json_escapes_what_would_break_it_and_keeps_each_name_once() {
         "[\n{\"kind\":\"x\",\"name\":\"a\"}\n]\n"
     );
     assert_eq!(
-        run("get dev a name --json", "name=\u{7f}\u{9f}").unwrap(),
+        run("get dev a name --json", "name=\u{7f}\u{9f}\n").unwrap(),
         "[\n\"\\u007f\\u009f\"\n]\n"
+    );
+    assert_eq!(
+        run("get dev a name --json", "name=a\u{2028}b\u{202e}c\u{2066}").unwrap(),
+        "[\n\"a\\u2028b\\u202ec\\u2066\"\n]\n"
+    );
+    assert_eq!(
+        run("get dev a name", "name=a\u{2029}b\u{200f}").unwrap(),
+        "a\\u{2029}b\\u{200f}\n"
     );
 }
 

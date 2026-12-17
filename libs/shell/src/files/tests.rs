@@ -195,7 +195,11 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("get a.txt extra", Refused::Extra("extra")),
         ("rm a.txt b.txt", Refused::Extra("b.txt")),
         ("ls a --deep", Refused::NotHere("an --option")),
-        ("rm a --json", Refused::NotHere("--json after this verb")),
+        ("rm a --json", Refused::NotHere("--json")),
+        (
+            "ls --json --append > a.json",
+            Refused::NotHere("--append with --json, whose file holds one array"),
+        ),
         ("ls --all", Refused::NotHere("an --option")),
         (
             "ls a --dry",

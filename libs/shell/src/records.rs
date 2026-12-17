@@ -139,28 +139,45 @@ pub fn write_as(form: Form, records: &[&str], view: View<'_>, out: &mut impl Wri
 
 fn write_record(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
     let mut separator = "";
-    let mut field = |name: &str, value: &str| {
+    each_field(record, pick, |name, value| {
         out.write_str(separator)?;
         write_escaped(name, out)?;
         out.write_char('=')?;
         separator = " ";
         write_escaped(value, out)
-    };
+    })?;
+    writeln!(out)
+}
+
+/// Calls `visit` on each field of `record` that is shown: those `pick`
+/// names, in its order, or else every field in the record's order, each
+/// name once with its first value.
+fn each_field(
+    record: &str,
+    pick: Option<Words<'_>>,
+    mut visit: impl FnMut(&str, &str) -> fmt::Result,
+) -> fmt::Result {
     match pick {
         Some(names) => {
-            for name in names.iter() {
-                if let Some(value) = value_of(record, name, None) {
-                    field(name, value)?;
+            for (index, name) in names.iter().enumerate() {
+                let first = names.iter().take(index).all(|earlier| earlier != name);
+                if let Some(value) = value_of(record, name, None).filter(|_| first) {
+                    visit(name, value)?;
                 }
             }
         }
         None => {
-            for (name, value) in fields(record) {
-                field(name, value)?;
+            for (index, (name, value)) in fields(record).enumerate() {
+                if fields(record)
+                    .take(index)
+                    .all(|(earlier, _)| earlier != name)
+                {
+                    visit(name, value)?;
+                }
             }
         }
     }
-    writeln!(out)
+    Ok(())
 }
 
 fn write_json(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
@@ -178,38 +195,17 @@ fn write_json(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Re
 fn write_object(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
     out.write_char('{')?;
     let mut separator = "";
-    let mut field = |name: &str, value: &str| {
+    each_field(record, pick, |name, value| {
         out.write_str(separator)?;
         write_json_text(name, out)?;
         out.write_char(':')?;
         separator = ",";
         write_json_text(value, out)
-    };
-    match pick {
-        Some(names) => {
-            for (index, name) in names.iter().enumerate() {
-                let first = names.iter().take(index).all(|earlier| earlier != name);
-                if let Some(value) = value_of(record, name, None).filter(|_| first) {
-                    field(name, value)?;
-                }
-            }
-        }
-        None => {
-            for (index, (name, value)) in fields(record).enumerate() {
-                if fields(record)
-                    .take(index)
-                    .all(|(earlier, _)| earlier != name)
-                {
-                    field(name, value)?;
-                }
-            }
-        }
-    }
+    })?;
     out.write_char('}')
 }
 
-/// Writes `values` as a JSON array of strings, or `{"count":N}` after
-/// `count`.
+/// Writes `values` as a JSON array of strings.
 ///
 /// # Errors
 ///
@@ -235,7 +231,7 @@ fn write_json_text(text: &str, out: &mut impl Write) -> fmt::Result {
         match character {
             '"' => out.write_str("\\\"")?,
             '\\' => out.write_str("\\\\")?,
-            control if control.is_control() => write!(out, "\\u{:04x}", u32::from(control))?,
+            hidden if is_hidden(hidden) => write!(out, "\\u{:04x}", u32::from(hidden))?,
             other => out.write_char(other)?,
         }
     }
@@ -244,13 +240,25 @@ fn write_json_text(text: &str, out: &mut impl Write) -> fmt::Result {
 
 pub(crate) fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
     for character in text.chars() {
-        if character.is_control() {
+        if is_hidden(character) {
             write!(out, "{}", character.escape_unicode())?;
         } else {
             out.write_char(character)?;
         }
     }
     Ok(())
+}
+
+/// Whether `character` is written escaped: a control character, which
+/// could drive the terminal, a line or paragraph separator, which could
+/// break a line, or a direction mark or override, which could reorder
+/// what the terminal shows.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn as_len(count: u32) -> usize {
