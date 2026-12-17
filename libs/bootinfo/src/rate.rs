@@ -26,7 +26,7 @@ pub const PAIR_TRIES: u32 = 16;
 pub const PAIR_SHARE: u64 = 1000;
 
 /// Reads `counter` between two readings of `reference`, whose width `mask` gives, several times,
-/// and returns the pair whose reference readings lay closest, with how far apart they lay.
+/// and returns the first pair whose reference readings lay closest, with how far apart they lay.
 pub fn read_pair(
     mut counter: impl FnMut() -> u64,
     mut reference: impl FnMut() -> u64,
@@ -143,6 +143,7 @@ mod tests {
         let (pair, width) = read_pair(counter, reference, u64::MAX);
         assert_eq!(width, 1);
         assert_eq!(pair.counter, pair.reference + 1);
+        assert_eq!(pair.reference, 2004, "the first of the narrowest pairs");
     }
 
     #[test]
