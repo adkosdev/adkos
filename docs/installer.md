@@ -186,7 +186,12 @@ A machine is installed in one of two modes, kept for good: `strict`, the
 default, where every device sits behind an IOMMU as the base requires, and
 `no-iommu`, for machines that have none, which is not secure against a
 device or its driver and is always shown as such (the shell warns before
-the confirmation of `install disk <name> --no-iommu`). Test mode is the
+the confirmation of `install disk <name> --no-iommu`). `no-iommu` also
+takes a TPM that may be a chip of its own but cannot prove it is genuine,
+such as an Intel firmware TPM older than the 11th generation, which
+`strict` refuses ([TPM hardening](tpm.md)): it still seals the disk to
+the TPM and says what is unproven, giving what security the machine
+allows. Test mode is the
 third, a boot option for diagnosis rather than a way to install.
 
 The installer writes the mode in bits 48 to 55 of the data partition's
