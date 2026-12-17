@@ -79,7 +79,11 @@ gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 `cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
-runners drift apart.
+runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
+minutes, or three times its listed time for a test the file lists, never
+more than 30 minutes, so one test that hangs under Miri cannot use up its
+runner's 45-minute job. A new test that needs more than five minutes under
+Miri gets its line in `xtask/miri-times.txt` in the same pull request.
 
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It
