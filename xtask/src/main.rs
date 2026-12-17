@@ -110,6 +110,7 @@ commands:
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
+             and the files and lines each queued row still owes
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -139,7 +140,7 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  loom       explore every interleaving of the shared-memory ring under Loom
+  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)

@@ -465,7 +465,13 @@ fn show_runs_the_filters_and_escapes_the_records() {
     let shown = |records: &str, line: &str| {
         let parsed = crate::grammar::Line::parse(line).unwrap();
         let mut out = String::new();
-        super::show(records, parsed.filters.iter(), &mut out).map(|()| out)
+        super::show(
+            records,
+            parsed.filters.iter(),
+            super::records::Form::of(parsed.options),
+            &mut out,
+        )
+        .map(|()| out)
     };
     let dir =
         "name=a kind=file size=10\nname=b kind=dir size=0\nname=c\u{1b}[2J kind=file size=2\n";
@@ -474,6 +480,10 @@ fn show_runs_the_filters_and_escapes_the_records() {
         "name=a\nname=c\\u{1b}[2J\n"
     );
     assert_eq!(shown(dir, "ls | count").unwrap(), "count=3\n");
+    assert_eq!(
+        shown(dir, "ls *.x --json | where kind = file | pick name").unwrap(),
+        "[\n{\"name\":\"a\"},\n{\"name\":\"c\\u001b[2J\"}\n]\n"
+    );
     let many = "name=a\n".repeat(super::MAX_RECORDS + 1);
     assert_eq!(shown(&many, "ls"), Err(Error::TooManyRecords));
 }

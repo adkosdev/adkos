@@ -613,9 +613,15 @@ by kind.
 grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
 width`, `help dev`. The kernel answers them through a namespace handle,
 and every filter runs on its records. Their answer can be saved with
-`> file`, which takes `--append`, `--dry` and `--force`; these kinds take
-no fields, other options or `with` yet, and a pipeline does not end in a
-verb. The first
+`> file`, which takes `--append`, `--dry` and `--force`. `--json` after
+`ls` or `get` writes the records as a JSON array of objects, a field's
+values as an array, and `count` as `{"count":N}`; every value is a
+string, so a field never changes type from one record to the next.
+`--json` does not take `--append`, so a saved file holds one array. Text
+the shell shows has its control characters, line separators and
+direction marks escaped. These
+kinds take no fields, other options or `with` yet, and a pipeline does not
+end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
@@ -649,8 +655,10 @@ must be a directory. They say so when the pattern matches nothing. A `*`
 before the last name is refused, and so is one where a single file is
 named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
 and after `>`. A directory of more than 4096 entries, the most a listing
-reads, is refused as a whole. Not built yet: `~`, `cp` of a directory,
-options other than `--append`, `--dry` and `--force`, the levels of other
+reads, is refused as a whole. `ls --json` writes the entries as JSON,
+as on `proc`. Not built yet: `~`, `cp` of a directory,
+options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
+the table view, the levels of other
 kinds and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
