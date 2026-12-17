@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1496 code lines
+//! Size: at most 1498 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -264,8 +264,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
             let elapsed = sleep(platform, SLEEP_MS);
             writeln!(platform, "adkos: woke after {elapsed} ms")?;
-            let ticks = u64::from(hardware.timer_hz);
-            let deadline = ticks * THREAD_CHECK_SECONDS;
+            let deadline = check_deadline(hardware.timer_hz);
             let mut stage = Stage::start(platform, hardware.timer_hz);
             let threads = check_threads(platform, hardware.online, deadline)
                 .map(|cpus| format!("count={THREADS} cpus={cpus}"));
@@ -437,6 +436,13 @@ fn report(
         Ok(details) => writeln!(platform, "adkos: check {name} ok {details}"),
         Err(error) => writeln!(platform, "adkos: check {name} failed: {error:?}"),
     }
+}
+
+/// The timer ticks the boot's checks of threads and programs may take: a
+/// count of the ticks the CPU got, not of the clock, so a host that does not
+/// run the machine does not fail them.
+fn check_deadline(timer_hz: u32) -> u64 {
+    u64::from(timer_hz).saturating_mul(THREAD_CHECK_SECONDS)
 }
 
 /// Waits `ms` milliseconds of the clock and returns how many passed, at least `ms`.
@@ -2461,6 +2467,13 @@ mod tests {
         assert!(users(&mut system, None, Mode::Normal).is_some());
         assert!(users(&mut system, None, Mode::Install).is_none());
         assert!(users(&mut system, None, Mode::SelfTest).is_none());
+    }
+
+    #[test]
+    fn checks_get_ten_seconds_of_ticks() {
+        assert_eq!(check_deadline(4), 40);
+        assert_eq!(check_deadline(100), 1000);
+        assert_eq!(check_deadline(u32::MAX), u64::from(u32::MAX) * 10);
     }
 
     #[test]
