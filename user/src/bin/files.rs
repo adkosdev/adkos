@@ -427,7 +427,7 @@ fn mount_encrypted(
         cipher: Xts::new(&answer.key),
         first: area::SECTORS as u64,
     };
-    let mounted = Fs::mount_sealed(volume, block_seal_key(&answer.key));
+    let mounted = Fs::mount_sealed(volume, *block_seal_key(&answer.key).expose());
     if matches!(mounted, Err(Error::Denied)) {
         let _ = write(
             CONSOLE,
@@ -486,7 +486,13 @@ fn format_encrypted(
     let mut directory_key = [0; 16];
     adkos_user::entropy(&mut directory_key).ok()?;
     let blocks = sectors.saturating_sub(first).min(MAX_BLOCKS);
-    let mut fs = Fs::format_sealed(volume, blocks, directory_key, block_seal_key(&key)).ok()?;
+    let mut fs = Fs::format_sealed(
+        volume,
+        blocks,
+        directory_key,
+        *block_seal_key(&key).expose(),
+    )
+    .ok()?;
     fs.set_epoch(epoch).ok()?;
     Some(fs)
 }

@@ -22,6 +22,7 @@ mod cpu;
 mod devices;
 mod display;
 mod proofs;
+pub mod records;
 mod spread;
 #[cfg(test)]
 mod tests;
@@ -34,7 +35,7 @@ pub use cpu::{CPU_KEYS, cpu};
 pub use devices::{Device, Support, devices, kind};
 pub use display::{DISPLAY_KEYS, display};
 pub use proofs::{PROOF_KEYS, proofs};
-pub use spread::{MOST_SHOWN, NEAR_PERCENT, REPETITIONS, SLOW_TIMES, Spread};
+pub use spread::{MOST_SHOWN, SLOW_TIMES, Spread};
 pub use timing::{MEMORY_KEYS, TIMING_KEYS, memory, round_trips, timing};
 pub use tpm::{TPM_KEYS, tpm_interface};
 pub use usb::usb;

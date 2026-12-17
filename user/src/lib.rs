@@ -1,6 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 
 extern crate alloc;
@@ -16,7 +17,6 @@ pub mod input;
 pub mod install;
 pub mod lane;
 pub mod measure;
-pub mod nvme;
 pub mod protocol;
 pub mod report;
 pub mod screen;
@@ -29,13 +29,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
-    pressure, process, queue, rights,
+    Error, FOREVER, MAX_MAPPINGS, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call,
+    display, pressure, process, queue, rights,
 };
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-pub use arch::{NAME as ARCH, privileged, read_kernel, write_code};
+use arch::enter;
+pub use arch::{NAME as ARCH, privileged, read_counter, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {
@@ -52,24 +53,6 @@ struct Queue([AtomicU64; queue::WORDS]);
 
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
-static ENTRIES: AtomicU64 = AtomicU64::new(0);
-
-/// How many times this process entered the kernel through a system call,
-/// which test mode's measurements read. A process has one thread, so the
-/// count is kept without a locked instruction.
-#[must_use]
-pub fn kernel_entries() -> u64 {
-    ENTRIES.load(Ordering::Relaxed)
-}
-
-/// Enters the kernel with system call `number`, counting the entry.
-fn enter(number: u64, arguments: [u64; 4]) -> u64 {
-    ENTRIES.store(
-        ENTRIES.load(Ordering::Relaxed).wrapping_add(1),
-        Ordering::Relaxed,
-    );
-    arch::enter(number, arguments)
-}
 
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {

@@ -1,5 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 297 code lines
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;

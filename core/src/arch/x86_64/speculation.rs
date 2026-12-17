@@ -1,4 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
+//!
+//! Size: at most 344 code lines
 
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::arch::{asm, global_asm};
@@ -379,7 +381,7 @@ pub fn report_line() -> [(&'static str, &'static str); 7] {
 }
 
 /// How many times [`barrier_costs`] times each barrier.
-const TIMED: usize = 1000;
+const TIMED: usize = 1001;
 
 /// How the time stamp counter cycles that each barrier the kernel may run
 /// on entry, exit or a switch takes spread over [`TIMED`] tries: IBPB

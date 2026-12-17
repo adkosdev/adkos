@@ -1,14 +1,18 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot runs the checks of an
-//! ordinary boot scenario with the `stress` option. The run ends with one
-//! line a script can count, and a failed boot prints the command that boots
-//! its machine again.
+//! that show up only once in many boots. One boot of three runs the checks
+//! of an ordinary boot scenario with the `stress` option. One of three is
+//! first reset at a moment the seed draws, and the boot after the reset gets
+//! those checks. One of three loses power while it writes files, and the
+//! boot after that is checked only for its volume and those files. The run
+//! ends with one line a script can count, and a failed boot prints the
+//! command that boots its machine again and keeps what it printed in
+//! `target/chaos/failed-seed-<seed>.txt`, which stays until it is removed.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 use crate::build::{self, Profile};
@@ -48,6 +52,39 @@ const MEMORY_MIB: [u32; 4] = [128, 256, 512, 1024];
 /// `qemu64` has no RDRAND, the others do: both sources of the address
 /// layout get their boots.
 const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
+/// A reset comes within this long of the start, in steps of a tenth of a
+/// second: from inside the firmware to, on a fast host, a kernel that waits
+/// for the disk's password.
+const LATEST_RESET_TENTHS: u64 = 300;
+/// A power cut comes within this many milliseconds of the start of a write.
+const LATEST_CUT_MS: u64 = 100;
+
+/// What happens to a first boot before the boot that is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interruption {
+    /// The machine is reset this long after it starts.
+    Reset(Duration),
+    /// The power goes this long into the write of the file of this number.
+    PowerCut(usize, Duration),
+}
+
+impl Interruption {
+    /// One boot of three has each kind, and one has none. The moment is
+    /// drawn first, so that the draws after it do not depend on the kind.
+    fn draw(state: &mut u64) -> Option<Self> {
+        let moment = next(state);
+        match next(state) % 3 {
+            0 => None,
+            1 => Some(Self::Reset(Duration::from_millis(
+                100 * (moment % LATEST_RESET_TENTHS),
+            ))),
+            _ => Some(Self::PowerCut(
+                usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES,
+                Duration::from_millis(moment % LATEST_CUT_MS),
+            )),
+        }
+    }
+}
 
 /// The machine one seed draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +92,7 @@ struct Draw {
     topology: Topology,
     memory_mib: u32,
     cpu: &'static str,
+    interruption: Option<Interruption>,
 }
 
 impl Draw {
@@ -64,6 +102,7 @@ impl Draw {
             topology: pick(&TOPOLOGIES, &mut state),
             memory_mib: pick(&MEMORY_MIB, &mut state),
             cpu: pick(&CPU_MODELS, &mut state),
+            interruption: Interruption::draw(&mut state),
         }
     }
 
@@ -91,7 +130,16 @@ impl fmt::Display for Draw {
             formatter,
             "cpus={cpus} online={online} memory={} cpu={}",
             self.memory_mib, self.cpu
-        )
+        )?;
+        match self.interruption {
+            Some(Interruption::Reset(after)) => {
+                write!(formatter, " reset-after={}ms", after.as_millis())
+            }
+            Some(Interruption::PowerCut(file, after)) => {
+                write!(formatter, " power-cut=file-{file}+{}ms", after.as_millis())
+            }
+            None => Ok(()),
+        }
     }
 }
 
@@ -215,8 +263,18 @@ enum End {
 /// Boots the machine `seed` draws and prints how it ended.
 fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
     let draw = Draw::from_seed(seed);
-    let result = scenarios::prepare(esp, &format!("chaos-{worker}"))
-        .and_then(|copy| scenarios::boots(draw.machine(copy), &draw.hardware()));
+    let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
+        let machine = draw.machine(copy);
+        match draw.interruption {
+            Some(Interruption::Reset(after)) => {
+                scenarios::boots_after_a_reset(machine, &draw.hardware(), after)
+            }
+            Some(Interruption::PowerCut(file, after)) => {
+                scenarios::survives_a_power_cut(machine, file, after)
+            }
+            None => scenarios::boots(machine, &draw.hardware()),
+        }
+    });
     match result {
         Ok(()) => {
             println!("chaos boot seed={seed} {draw} ... ok");
@@ -227,12 +285,34 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             End::Skipped
         }
         Err(error) => {
-            println!(
+            let failure = format!(
                 "chaos boot seed={seed} {draw} ... FAILED\n{error}\nrepeat it with: cargo xtask chaos --seed {seed} --boots 1{}",
                 flag(profile)
             );
+            println!(
+                "{failure}\n{}",
+                keep_failure(&build::target_directory(), seed, &failure)
+            );
             End::Failed
         }
+    }
+}
+
+/// Keeps what a failed boot printed in a file of its own under `target`, so
+/// that it outlives a terminal that scrolled or an output that was filtered,
+/// and says where. No run removes the file: a loop of runs keeps every
+/// failure it met.
+fn keep_failure(target: &Path, seed: u64, failure: &str) -> String {
+    let folder = target.join("chaos");
+    let file = folder.join(format!("failed-seed-{seed}.txt"));
+    let written = std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, format!("{failure}\n")));
+    match written {
+        Ok(()) => format!("its output is kept in {}", file.display()),
+        Err(error) => format!(
+            "its output could not be kept in {}: {error}",
+            file.display()
+        ),
     }
 }
 
@@ -241,11 +321,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_seed_keeps_drawing_the_machine_it_drew() {
+    fn a_failed_boot_keeps_its_output_in_a_file_named_after_its_seed() {
+        let target = build::target_directory().join("chaos-test");
+        let _ = std::fs::remove_dir_all(&target);
+        let said = keep_failure(&target, 7, "what the boot printed");
+        let file = target.join("chaos").join("failed-seed-7.txt");
+        assert_eq!(said, format!("its output is kept in {}", file.display()));
         assert_eq!(
-            Draw::from_seed(5).to_string(),
-            "cpus=3 online=3 memory=256 cpu=max"
+            std::fs::read_to_string(&file).ok().as_deref(),
+            Some("what the boot printed\n")
         );
+    }
+
+    #[test]
+    fn a_seed_keeps_drawing_the_machine_it_drew() {
+        for (seed, machine) in [
+            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
+            (5, "cpus=3 online=3 memory=256 cpu=max reset-after=20900ms"),
+            (
+                9,
+                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms",
+            ),
+        ] {
+            assert_eq!(Draw::from_seed(seed).to_string(), machine);
+        }
     }
 
     #[test]
@@ -273,6 +372,11 @@ mod tests {
                 .iter()
                 .all(|cpu| draws.iter().any(|draw| draw.cpu == *cpu))
         );
+        let count = |wanted: fn(&Draw) -> bool| draws.iter().filter(|draw| wanted(draw)).count();
+        let resets = count(|draw| matches!(draw.interruption, Some(Interruption::Reset(_))));
+        let cuts = count(|draw| matches!(draw.interruption, Some(Interruption::PowerCut(..))));
+        assert!((250..420).contains(&resets), "{resets}");
+        assert!((250..420).contains(&cuts), "{cuts}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
 # parsers and the kernel's process code, so a run takes minutes. Widen as
-# tests catch up. The merge queue also mutates the changed lines of every
+# tests catch up. Pull requests and the merge queue also mutate the changed lines of every
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 examine_globs = [
@@ -8,10 +8,13 @@ examine_globs = [
     "libs/acpi/src/lib.rs",
     "libs/elf/src/lib.rs",
     "libs/initrd/src/lib.rs",
+    "libs/keys/src/verdict.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "libs/net/src/tcp/*.rs",
     "libs/vault/src/account.rs",
+    "libs/vault/src/items.rs",
+    "libs/vault/src/keyring.rs",
     "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/*.rs",
@@ -32,6 +35,18 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
+    # and a route adds a port in the 4 bits past the deepest hub, which are
+    # still 0; disjoint bits join the same with | or ^.
+    "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
+    # disk: the low and high bits of FLBAS's format index share no bit, so
+    # joining them with | or ^ gives the same index.
+    "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
+    # Wiping a key as it is freed: safe code cannot read the freed memory.
+    "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
+    # keys: the second comparison of a verdict repeats the first on purpose,
+    # against a glitch that skips one; only a fault can tell them apart.
+    "^libs/keys/src/verdict\\.rs:\\d+:39: replace && with \\|\\| in Verdict::accepted$",
     # Wiping a message as it is freed: safe code cannot read the freed memory;
     # the boot scenario forgets_what_was_typed_as_a_secret checks it.
     "^kernel/src/process\\.rs:\\d+:9: replace <impl Drop for Message>::drop with \\(\\)$",
@@ -60,6 +75,20 @@ exclude_re = [
     "^libs/abi/src/lib\\.rs:\\d+:32: replace \\| with \\^ in process::Start::word$",
     "^kernel/src/process/ipc\\.rs:\\d+:16: replace \\| with \\^ in System::pair$",
     "^kernel/src/process/launch\\.rs:\\d+:29: replace \\| with \\^ in System::launch$",
+    # bootinfo: two kinds of equal rank are the same kind, so the shared
+    # pages keep it whichever way a tie goes.
+    "^libs/bootinfo/src/lib\\.rs:\\d+:39: replace > with >= in collapse$",
+    "^libs/bootinfo/src/lib\\.rs:\\d+:39: replace > with >= in split$",
+    # bootinfo: two regions that end together leave an empty piece after
+    # them, which normalizing drops whichever region it is cut from.
+    "^libs/bootinfo/src/lib\\.rs:\\d+:33: replace > with >= in split$",
+    # bootinfo: at `first == len` the group is the one free slot, too small
+    # to collapse.
+    "^libs/bootinfo/src/lib\\.rs:\\d+:65: replace < with <= in collapse$",
+    # bootinfo: the overlap walk then never advances, a hang that cargo
+    # mutants can only report as a timeout.
+    "^libs/bootinfo/src/lib\\.rs:\\d+:24: replace <= with > in separate$",
+    "^libs/bootinfo/src/lib\\.rs:\\d+:5: replace insert_sorted with \\(\\)$",
     # The completion ring fills after SLOTS entries, so done never passes SLOTS.
     "^kernel/src/process/calls\\.rs:\\d+:20: replace < with <= in System::submit$",
     # The free-id search then runs through four billion ids: a hang, not a

@@ -862,7 +862,12 @@ fn a_replayed_mount_takes_its_name_key_from_the_genuine_superblock() {
 fn a_journal_with_a_second_superblock_is_not_replayed() {
     let mut disk = uncleared_journal();
     let mut descriptor = [0; super::DESCRIPTOR];
-    for (part, block) in descriptor.chunks_exact_mut(BLOCK).zip(&disk.blocks[1..]) {
+    for (part, block) in descriptor
+        .as_chunks_mut::<BLOCK>()
+        .0
+        .iter_mut()
+        .zip(&disk.blocks[1..])
+    {
         part.copy_from_slice(block);
     }
     let count = super::word::<16, _>(&descriptor) as usize;
@@ -874,7 +879,12 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
     descriptor[20..24].fill(0);
     let sum = super::journal::checksum(&descriptor, disk.blocks[data..=data + count].iter());
     descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
-    for (part, block) in descriptor.chunks_exact(BLOCK).zip(&mut disk.blocks[1..]) {
+    for (part, block) in descriptor
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(&mut disk.blocks[1..])
+    {
         block.copy_from_slice(part);
     }
     let fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
@@ -1212,7 +1222,12 @@ fn an_older_journal_behind_a_damaged_superblock_brings_back_its_epoch() {
 fn an_older_journal_copied_home_by_hand_brings_back_its_epoch() {
     let (mut disk, journal) = rolled_forward();
     let mut descriptor = [0; super::DESCRIPTOR];
-    for (part, block) in descriptor.chunks_exact_mut(BLOCK).zip(&journal) {
+    for (part, block) in descriptor
+        .as_chunks_mut::<BLOCK>()
+        .0
+        .iter_mut()
+        .zip(&journal)
+    {
         part.copy_from_slice(block);
     }
     let copies = usize::try_from(super::DESCRIPTORS).unwrap();
