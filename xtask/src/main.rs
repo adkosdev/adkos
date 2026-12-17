@@ -30,6 +30,7 @@ mod raw_bytes;
 mod release;
 mod report;
 mod scenarios;
+mod secrets;
 mod size;
 mod slots;
 mod touched;
@@ -371,7 +372,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 14] = [
+const VERIFIED: [&str; 15] = [
     "libs/bootinfo",
     "libs/bytes",
     "libs/hid",
@@ -384,6 +385,7 @@ const VERIFIED: [&str; 14] = [
     "libs/acpi",
     "libs/net",
     "libs/wire",
+    "libs/protocols",
     "kernel",
     "libs/sign",
 ];
@@ -507,6 +509,7 @@ const FEATURED_PACKAGES: [&str; 4] = [
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])

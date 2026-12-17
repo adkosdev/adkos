@@ -12,6 +12,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use adkos_crypto::Secret;
+
 use crate::account::Failure;
 use crate::{AFTER_FIRST_UNLOCK, Key, UNLOCKED, class_key};
 
@@ -53,10 +55,12 @@ impl Keyring {
     }
 
     /// The key that seals the items of `name` in `class`.
-    pub fn class_key(&self, name: &str, class: u8) -> Result<Key, Failure> {
+    pub fn class_key(&self, name: &str, class: u8) -> Result<Secret<Key>, Failure> {
         match class {
             UNLOCKED => Ok(class_key(self.key(name)?, UNLOCKED)),
-            AFTER_FIRST_UNLOCK => find(&self.kept, name).copied().ok_or(LOCKED),
+            AFTER_FIRST_UNLOCK => find(&self.kept, name)
+                .map(|key| Secret::new(*key))
+                .ok_or(LOCKED),
             _ => Err(NO_CLASS),
         }
     }
@@ -72,16 +76,16 @@ impl Keyring {
     }
 
     /// Unlocks `name` with its account `key`, replacing what it held.
-    pub fn unlock(&mut self, name: &str, key: Key) -> Result<(), Failure> {
+    pub fn unlock(&mut self, name: &str, key: &Secret<Key>) -> Result<(), Failure> {
         self.room_for(name)?;
         self.forget(name);
         self.kept.push(Held {
             name: String::from(name),
-            key: Box::new(class_key(&key, AFTER_FIRST_UNLOCK)),
+            key: Box::new(*class_key(key.expose(), AFTER_FIRST_UNLOCK).expose()),
         });
         self.unlocked.push(Held {
             name: String::from(name),
-            key: Box::new(key),
+            key: Box::new(*key.expose()),
         });
         Ok(())
     }
