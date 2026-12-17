@@ -138,7 +138,7 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  loom       explore every interleaving of the shared-memory ring under Loom
+  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)

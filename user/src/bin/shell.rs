@@ -626,7 +626,8 @@ fn answer_of(asked: &files::Request<'_>, mut out: &mut dyn Write) -> Result<(), 
     let path = asked.at.as_str();
     if asked.action == Action::List {
         let records = listing(path)?;
-        return adkos_shell::show(&records, asked.filters.iter(), &mut out).map_err(Failed::Shown);
+        return adkos_shell::show(&records, asked.filters.iter(), asked.form, &mut out)
+            .map_err(Failed::Shown);
     }
     let text = String::from_utf8(read(path, b"")?).map_err(|_| Failed::NotText)?;
     adkos_shell::write_text(&text, &mut out).map_err(|_| Failed::Shown(adkos_shell::Error::Output))

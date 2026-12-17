@@ -594,8 +594,8 @@ pub(crate) fn gathered<'l, 'r>(
     Ok(lines.get_mut(..len).unwrap_or_default())
 }
 
-/// Writes `records`, one per line, through `filters`, each control
-/// character escaped.
+/// Writes `records` through `filters` in `form`: one per line, each
+/// control character escaped, or as JSON.
 ///
 /// # Errors
 ///
@@ -604,12 +604,13 @@ pub(crate) fn gathered<'l, 'r>(
 pub fn show<'a>(
     records: &str,
     filters: impl IntoIterator<Item = grammar::Filter<'a>>,
+    form: records::Form,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let mut lines = [""; MAX_RECORDS];
     let lines = gathered(records, &mut lines)?;
     let view = records::apply(lines, filters).map_err(|_| Error::BadFilter)?;
-    Ok(records::write(lines, view, out)?)
+    Ok(records::write_as(form, lines, view, out)?)
 }
 
 /// Writes `text` line by line, each line ended, with every other control
