@@ -366,7 +366,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 14] = [
+const VERIFIED: [&str; 15] = [
     "libs/bootinfo",
     "libs/bytes",
     "libs/hid",
@@ -379,6 +379,7 @@ const VERIFIED: [&str; 14] = [
     "libs/acpi",
     "libs/net",
     "libs/wire",
+    "libs/protocols",
     "kernel",
     "libs/sign",
 ];
