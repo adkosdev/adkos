@@ -208,15 +208,19 @@ closes in item 11 in two steps:
    NV index (the commands and the reading in pieces are built, in
    `adkos_tpm::certificate`; the check is not); it comes with remote
    attestation, which also needs it. Only a TPM that may be a chip of its
-   own needs the certificate (`adkos_user::tpm::may_be_a_chip`): the
-   firmware's ACPI table, which a device on the bus cannot change, names
-   the interface; a FIFO is always a chip, a CRB with a start register may
-   be one (Intel's firmware TPM uses it, and so may a chip on SPI), and only
-   a CRB the firmware starts through ACPI, as AMD's firmware TPMs are, is
-   inside the processor. Intel's firmware TPMs from the 11th generation on
-   carry their certificate, under Intel's on-die CA; older ones, with no
-   certificate in the TPM, are left to test mode until the chipset can show
-   that the TPM is Intel's own ([debt](debt.md)). A device can
+   own needs the certificate (`adkos_user::tpm::may_be_a_chip`). The
+   firmware's ACPI table names the interface, and a device on the TPM's bus
+   cannot change it while the firmware itself is intact: a FIFO is always a
+   chip, a CRB with a start register may be one (Intel's firmware TPM uses
+   it, and so may a chip on SPI), and a CRB the firmware starts through
+   ACPI is taken as inside the processor, as AMD's firmware TPMs are,
+   though no specification ties that start to them. Intel's firmware TPMs
+   from the 11th generation on carry their certificate, under Intel's
+   on-die CA. Older ones, with no certificate in the TPM, are left out of
+   the `strict` mode until the chipset can show that the TPM is Intel's
+   own ([debt](debt.md)); the `no-iommu` mode, which gives what security it
+   can, seals with them and says the TPM is unproven
+   ([modes](installer.md#modes)). A device can
    also refuse to make the EK, which today only gives a warning (step 1);
    once the certificate is checked, a discrete TPM that makes no EK is
    refused instead, so that refusing it cannot skip the check.

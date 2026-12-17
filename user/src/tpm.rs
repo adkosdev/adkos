@@ -44,8 +44,9 @@ const CRB_RESPONSE: usize = 0x28;
 /// past its control area.
 const CRB_BUFFERS: usize = 0x80;
 const CRB_PAGE_BYTES: u64 = 0x1000;
-/// The kernel's argument: the interface in the low bits, the control area's
-/// offset in its page from bit 16.
+/// The kernel's argument: the interface in the low bits, numbered as
+/// `adkos_kernel::tpm::Tpm::argument` numbers them (not the ACPI start
+/// methods), the control area's offset in its page from bit 16.
 const FIFO_TPM: u64 = 1;
 const CRB_TPM: u64 = 2;
 const ACPI_STARTED_TPM: u64 = 3;
@@ -355,11 +356,12 @@ pub const fn handle_count(argument: u64) -> u64 {
 /// Whether the TPM `argument` describes may be a chip of its own, on a bus
 /// a device can be clipped onto, so that only its manufacturer's
 /// certificate shows it is a real TPM. The kernel takes the interface from
-/// the firmware's ACPI table, which a device on that bus cannot change. A
-/// FIFO is always a chip of its own. A CRB with a start register may be one:
-/// Intel's firmware TPM uses it, but so may a chip on SPI. Only a CRB that
-/// the firmware starts through ACPI, as AMD's firmware TPMs are, is inside
-/// the processor; an unknown argument counts as a chip.
+/// the firmware's ACPI table, which such a device cannot change as long as
+/// the firmware itself is intact. A FIFO is always a chip. A CRB with a
+/// start register may be one: Intel's firmware TPM uses it, and so may a
+/// chip on SPI. A CRB the firmware starts through ACPI is taken as inside
+/// the processor, as AMD's firmware TPMs are, though no specification ties
+/// that start to them. An unknown argument counts as a chip.
 #[must_use]
 pub const fn may_be_a_chip(argument: u64) -> bool {
     argument & INTERFACE_BITS != ACPI_STARTED_TPM

@@ -379,6 +379,8 @@ fn finds_fifo_crb_and_acpi_started_tpms_and_ignores_other_interfaces() {
         found(0xfed4_0040, TpmInterface::AcpiStart)
     );
     assert_eq!(with(tpm2(15, 0x7fff_0040)), Ok(None));
+    assert_eq!(with(tpm2(0, 0xfed4_0040)), Ok(None));
+    assert_eq!(with(tpm2(11, 0xfed4_0040)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
