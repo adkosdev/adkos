@@ -3,7 +3,7 @@ use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
@@ -325,6 +325,10 @@ const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
 const SILENT_ATTEMPTS: usize = 4;
 const STREAM_BYTES: usize = 100_000;
+/// The slowest the release echo may stream, in kilobits per second: twice
+/// the 1.6 Mbit/s that an echo sleeping until the next 10 ms timer tick
+/// after each write of one segment reached on any machine.
+const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
 /// Programs that use the network one after another: twice the 64 mappings a
@@ -350,9 +354,19 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// 4.3 s.
 const SLEEP_HOST_WAIT: Duration = Duration::from_secs(3);
 
+/// Whether the scenarios boot the release build: only then is a rate a
+/// measure of how the programs wait rather than of unoptimized code or of a
+/// kernel slowed by KASAN.
+static RELEASE: AtomicBool = AtomicBool::new(false);
+
+fn note_profile(profile: Profile) {
+    RELEASE.store(matches!(profile, Profile::Release), Ordering::Relaxed);
+}
+
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
+    note_profile(profile);
     let shipped = build::system(profile, false)?;
     let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
@@ -422,6 +436,7 @@ pub fn count() -> usize {
 
 /// Runs the scenario called `name` alone.
 pub fn run_one(profile: Profile, name: &str) -> Result {
+    note_profile(profile);
     let named = |(known, _): &&(&str, Check)| *known == name;
     let shipped = SHIPPED_SCENARIOS.iter().find(named);
     let (_, check) = shipped
@@ -1507,8 +1522,27 @@ fn stays_idle(session: &mut Session) -> Result {
     Err(format!("cpus stayed busy: (busy, idle) ticks per window {windows:?}").into())
 }
 
+/// Streams `STREAM_BYTES` through the echo and back. In release, the echo
+/// must also beat `STREAM_FLOOR_KBIT` in the faster of two tries, so that a
+/// wait for the clock on its path, which caps every try whatever the
+/// machine's speed, fails here while one slow moment of the host does not.
 fn streams(session: &mut Session) -> Result {
+    let mut kbit = stream_once(session)?;
+    if RELEASE.load(Ordering::Relaxed) && kbit < STREAM_FLOOR_KBIT {
+        kbit = kbit.max(stream_once(session)?);
+        if kbit < STREAM_FLOOR_KBIT {
+            return Err(
+                format!("tcp echo streamed {kbit} kbit/s, under {STREAM_FLOOR_KBIT}").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Streams `STREAM_BYTES` through the echo once, and returns the rate.
+fn stream_once(session: &mut Session) -> Result<u64> {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
+    let started = Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&sent)?;
@@ -1518,9 +1552,18 @@ fn streams(session: &mut Session) -> Result {
     if echoed != sent {
         return Err(format!("tcp echo returned {} of {STREAM_BYTES} bytes", echoed.len()).into());
     }
+    let kbit = kilobits_per_second(STREAM_BYTES, started.elapsed());
+    println!("tcp echo streamed {kbit} kbit/s");
     session.sees("adkos: process 15 says net tcp 10.0.2.2:")?;
     session.sees(&format!(" closed received={STREAM_BYTES}"))?;
-    Ok(())
+    Ok(kbit)
+}
+
+/// `bytes` moved in `during`, in kilobits per second.
+fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
+    let bits = u128::try_from(bytes).unwrap_or(u128::MAX).saturating_mul(8);
+    let kbit = bits.saturating_mul(1000) / during.as_micros().max(1);
+    u64::try_from(kbit).unwrap_or(u64::MAX)
 }
 
 fn connects_out(session: &mut Session) -> Result {
@@ -3384,6 +3427,19 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_rate_is_in_kilobits_per_second() {
+        let second = Duration::from_secs(1);
+        assert_eq!(kilobits_per_second(200_000, second), 1600);
+        assert_eq!(
+            kilobits_per_second(100_000, Duration::from_millis(250)),
+            3200
+        );
+        assert_eq!(kilobits_per_second(0, second), 0);
+        assert_eq!(kilobits_per_second(1, Duration::ZERO), 8000);
+        assert_eq!(kilobits_per_second(usize::MAX, Duration::ZERO), u64::MAX);
+    }
 
     #[test]
     fn the_quiet_check_finds_numbers_a_program_chose() {

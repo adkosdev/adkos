@@ -2369,6 +2369,16 @@ each:
 - `net-udp-flood-per-second`: datagrams sent without waiting: how many come
   back (`echoed`) of how many leave the host (`sent`).
 
+`echo` writes until the connection takes nothing more, then waits for room
+with `writable` and its patience, so the stream is not tied to the timer;
+the release boot scenario that streams through it fails below 3.2 Mbit/s,
+twice the 1.6 Mbit/s an echo that slept until the next 10 ms tick after each
+segment reached on any machine. When a round of
+`echo` finds nothing to do it still sleeps 10 ms, since one call cannot yet
+wait for several sockets, and `net` keeps the CPU while frames keep coming,
+so a woken `echo` may wait for the next tick: both show in the 99th
+percentile of the round trips and in the flood, not in the stack.
+
 With `--peer <ip:port>` nothing is booted and the same measures run against
 any echo server that answers on UDP and TCP at that address. That is how
 another system is measured for comparison: start it in QEMU with the same
