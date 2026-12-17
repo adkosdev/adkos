@@ -1,8 +1,9 @@
-//! Any bytes as the body of a request or an event of any protocol, at levels
-//! 0 to 3, the way a hostile peer sends them: whatever the code the IDL
-//! generates decodes must encode back to exactly the same header, bytes and
-//! handles. The first bytes choose the protocol and message, the level, the
-//! method and how many handles come with it.
+//! Any bytes as the body of a request, an event or a reply (a response or an
+//! error) of any protocol, at levels 0 to 3, the way a hostile peer sends
+//! them: whatever the code the IDL generates decodes must encode back to
+//! exactly the same header, bytes and handles. The first bytes choose the
+//! protocol and message, the level and kind of reply, the method and how
+//! many handles come with it.
 #![no_main]
 
 use adkos_protocols::{
@@ -16,13 +17,14 @@ const HANDLES: [u64; MAX_HANDLES] = [
     11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176,
 ];
 const TRANSACTION: u32 = 7;
-/// The requests and events listed below.
-const MESSAGES: usize = 25;
+/// The requests, events and replies listed below.
+const MESSAGES: usize = 39;
 
 /// What the first four bytes of the input choose.
 struct Message<'a> {
     chosen: usize,
     level: u32,
+    answer: Kind,
     method: u32,
     handles: &'a [u64],
     body: &'a [u8],
@@ -34,6 +36,11 @@ impl<'a> Message<'a> {
         Some(Self {
             chosen: usize::from(*chosen) % MESSAGES,
             level: u32::from(level & 3),
+            answer: if level & 4 == 0 {
+                Kind::Response
+            } else {
+                Kind::Error
+            },
             method: u32::from(*method),
             handles: &HANDLES[..usize::from(*handles) % (MAX_HANDLES + 1)],
             body,
@@ -41,11 +48,7 @@ impl<'a> Message<'a> {
     }
 
     fn header(&self, kind: Kind, protocol: u32) -> Header {
-        let transaction = if kind == Kind::Request {
-            TRANSACTION
-        } else {
-            0
-        };
+        let transaction = if kind == Kind::Event { 0 } else { TRANSACTION };
         Header {
             kind,
             protocol,
@@ -70,8 +73,8 @@ impl<'a> Message<'a> {
     }
 }
 
-macro_rules! requests_then_events {
-    ($message:expr, [$($request:ident),*], [$($event:ident),*]) => {{
+macro_rules! every_message {
+    ($message:expr, [$($request:ident),*], [$($event:ident),*], [$($reply:ident),*]) => {{
         let message = $message;
         let mut index = 0;
         let mut bytes = [0; MAX_MESSAGE];
@@ -96,7 +99,16 @@ macro_rules! requests_then_events {
             }
             index += 1;
         )*
-        assert_eq!(index, MESSAGES, "MESSAGES counts every request and event");
+        $(
+            if index == message.chosen {
+                let header = message.header(message.answer, $reply::PROTOCOL);
+                if let Some(written) = $reply::reply_again(&header, message.body, message.handles, message.level, &mut bytes, &mut sent) {
+                    message.assert_written_back(header, written, &bytes, &sent);
+                }
+            }
+            index += 1;
+        )*
+        assert_eq!(index, MESSAGES, "MESSAGES counts every request, event and reply");
     }};
 }
 
@@ -107,7 +119,7 @@ fuzz_target!(|data: &[u8]| {
     if message.body.len() > MAX_BODY {
         return;
     }
-    requests_then_events!(
+    every_message!(
         &message,
         [
             account,
@@ -137,6 +149,22 @@ fuzz_target!(|data: &[u8]| {
             process,
             sensor,
             serial
+        ],
+        [
+            account,
+            audio,
+            block,
+            clock,
+            compute,
+            device,
+            echo,
+            file,
+            install,
+            power_source,
+            sensor,
+            serial,
+            socket,
+            volume
         ]
     );
 });

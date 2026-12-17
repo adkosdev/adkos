@@ -547,8 +547,8 @@ architectures have the same keys. `[timing]` gives the
 kernel's `clock`, its timer's rate (`timer-hz`) and how long each stage
 after the timer started took (`threads-ms`, `user-mode-ms`, `stress-ms`,
 `drivers-ms`), how many time stamp counter cycles each barrier against
-speculation takes, over 1,001 tries the kernel times at boot in a
-`selftest` boot alone, in the same `min:..,avg:..,p99:..,max:..,slow:..%`
+speculation takes, over 1,000 tries the kernel times at boot in a
+`selftest` boot alone, in the same `min:..,avg:..,p90:..,max:..,near:..,p99:..,slow:..%`
 form as `syscall-ns` below (`ibpb-cycles`, `none` on a CPU without IBPB;
 `verw-cycles`; `cr3-cycles`, reloading the current root, which empties
 the TLB but for global pages, without the misses that follow;
@@ -558,22 +558,44 @@ table in the user-mode check (`user-mode-calls`; a call that blocks takes
 it again when it wakes) and how the cycles each time waited for and held
 it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
-`stress-lock-hold`, `none` without calls; the kernel counts them only in a
-`selftest` boot, and keeps the times of the first 1,024 calls of each
-check), then what `selftest` measures with
+`stress-lock-hold`, `none` without calls), and how many kernel heap
+allocations each call made, from asking for the lock until its wakes and
+output are done, with interrupts off so that only the call allocates on
+its CPU (`user-mode-allocations`, `stress-allocations`), and how many
+cycles a thread waited in the ready queue from a wake that moved it there
+from blocked (not a wake that came before it blocked, nor its deadline)
+until a CPU ran it, apart for the CPU that woke it (`user-mode-wake-here`,
+`stress-wake-here`) and for another CPU (`user-mode-wake-elsewhere`,
+`stress-wake-elsewhere`), which shows whether a wake on another CPU waits
+for that CPU's timer tick. The kernel counts
+these only in a `selftest` boot, and keeps the figures of the first 1,024
+calls of each check; counting adds a counter read and an atomic increment
+to each kernel allocation in that boot, so these timings are only compared
+between versions that both count. It then gives what `selftest` measures with
 the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=min:<n>,avg:<n>,p99:<n>,max:<n>,slow:<x.y>%`: the fastest
-try, the mean, the 99th percentile and the slowest, then the share of tries
-that took more than twice the median, so the report shows whether the
-slowest is rare or common (each time at most 999999999999). It also gives
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`.
+Every timing splits its tries, in the order they were taken, into ten
+repetitions (`r`; one a try when there are fewer than ten), each worth the
+median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
+mean, the 90th percentile and the slowest repetition, and `near` counts the
+repetitions, the slowest included, within 10 % of the slowest, so the
+report shows whether the slowest recurs (at least 2 of 10) or is a lone
+case. `p99` and `slow` are over every try: the 99th percentile and the
+share of tries that took more than twice their median (each time at most
+999999999). It also gives
 `ipc-rtt-ns`, in the same form: in a `selftest` boot the kernel asks
 `ping`, after its three checked pings to `pong` in the user-mode check, to
 time 1,000 more round trips through their channel, each an encoded `echo`
-request and its decoded answer, and `ping` says them as `ping rtt-ns=...`,
-the one program line `[timing]` reads, by `ping`'s fixed process id. The
+request and its decoded answer, and `ping` says them as `ping rtt-ns=...`
+with how many times it entered the kernel for each round trip on average
+(`ipc-ping-entries`, such as `2.00`); `pong`, given the same count, says
+the same for each timed ping it answered as `pong entries=...`
+(`ipc-pong-entries`), so a round trip
+enters the kernel their sum of times. These are the only program lines
+`[timing]` reads, by `ping`'s and `pong`'s fixed process ids. The
 figures compare versions on one machine, and are rough on a CPU without
 `invariant-tsc`; test mode relaxes some rules, so they are never published. `[memory]` gives the
 `usable-kib`, `above-4g-kib`,
@@ -1161,12 +1183,19 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
-  access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) and, only where the serial port is a full console (see
-  [Serial console](#serial-console)), the serial port (read only, the
-  kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key to the shell as `key` events of
-  the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  access, so no process gets I/O privilege. `input` gets the PS/2
+  controller (read and write) and its interrupt line when the ACPI FADT
+  says the machine has one: its 8042 flag is set, or the FADT predates
+  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
+  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
+  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
+  its place. Only where the serial port is a full console (see
+  [Serial console](#serial-console)) does `input` also get the serial port
+  (read only, the kernel still writes logs there) and its line. `input`
+  sleeps until one of them interrupts, polling every 10 ms only for a port
+  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  with shift) and sends each key to the shell as `key` events of the
+  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 

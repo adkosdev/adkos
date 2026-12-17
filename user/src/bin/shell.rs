@@ -2,6 +2,10 @@
 //! mutants
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![allow(
+    clippy::disallowed_types,
+    reason = "moving its secrets to adkos_crypto::Secret"
+)]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

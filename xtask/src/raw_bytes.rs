@@ -120,15 +120,40 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
 }
 
 /// Whether an `allow` or `expect` attribute of `source` names a lint group
-/// that holds the rule. Spaces are dropped, so `clippy :: all` is caught too.
-fn allows_a_group(source: &str) -> bool {
-    let code: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+/// that holds the rule. Comments and spaces are dropped, so
+/// `clippy :: all` and `/* x */ clippy::all` are caught too.
+pub fn allows_a_group(source: &str) -> bool {
+    let code: String = without_comments(source)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     ["allow(", "expect("].iter().any(|level| {
         code.split(level).skip(1).any(|rest| {
             let lints = rest.split(')').next().unwrap_or_default();
             lints.split(',').any(|lint| GROUPS.contains(&lint))
         })
     })
+}
+
+/// `source` without its `//` and `/* */` comments, which an attribute may
+/// hold between its lints. A comment marker inside a string is taken as a
+/// comment too, which only makes the check stricter.
+fn without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
+        code.push_str(&rest[..start]);
+        let (close, skip) = if rest[start..].starts_with("//") {
+            ("\n", 0)
+        } else {
+            ("*/", 2)
+        };
+        rest = rest[start..]
+            .find(close)
+            .map_or("", |end| &rest[start + end + skip..]);
+    }
+    code.push_str(rest);
+    code
 }
 
 /// Whether the crate whose root is `root` still calls a raw conversion: in
@@ -171,6 +196,8 @@ mod tests {
             "#[allow(warnings)]",
             "#[allow(clippy :: style)]",
             "#[cfg_attr(test, expect(dead_code, clippy::all))]",
+            "#![allow(/* moving */ clippy::style)]",
+            "#![allow(// moving\n clippy::all)]",
         ] {
             assert!(allows_a_group(source), "{source}");
         }
