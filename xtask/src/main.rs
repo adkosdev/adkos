@@ -492,8 +492,9 @@ fn portable_packages() -> Vec<&'static str> {
 
 /// The packages with features. Clippy reads them with every feature on and
 /// again with none, so code behind `cfg(not(feature = ...))` is read too.
-const FEATURED_PACKAGES: [&str; 4] = [
+const FEATURED_PACKAGES: [&str; 5] = [
     "adkos-core",
+    "adkos-crypto",
     "adkos-kernel",
     "adkos-protocols",
     "adkos-wire",
