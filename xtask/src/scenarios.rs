@@ -2015,7 +2015,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -2079,7 +2079,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
-        && field("totals", "checks") == Some("6")
+        && field("checks", "locks") == Some("ok")
+        && field("totals", "checks") == Some("7")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")
@@ -2101,6 +2102,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
+        && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
         && field("timing", "ipc-pong-entries").is_some_and(entered)
@@ -3411,10 +3413,12 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 
 /// The kernel's own checks of its page tables: a process space adds and
 /// removes tables and gives every frame back, a system call refuses to copy
-/// through a device page, and KASLR left the relocated data read only.
+/// through a device page, KASLR left the relocated data read only, and a
+/// lock another attempt failed to take is still held.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
+    session.expect("adkos: check locks ok")?;
     Ok(())
 }
 
