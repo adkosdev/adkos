@@ -610,7 +610,8 @@ fn boots_without_acpi(esp: &Path) -> Result {
         &mut session,
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
     )?;
-    timer_input_matches_qemu(&session)?;
+    session.sees("against=stall")?;
+    timer_input_matches_qemu(&session, STALL_SHARE)?;
     sleeps_on_time(&mut session)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
@@ -620,9 +621,15 @@ fn boots_without_acpi(esp: &Path) -> Result {
     session.reject("panic")
 }
 
+/// Rates counted from paired readings of the ACPI PM timer stay within a hundredth.
+const PAIRED_SHARE: u64 = 100;
+/// The loader's `Stall` measure, the only one without ACPI, within a tenth.
+const STALL_SHARE: u64 = 10;
+
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16; a calibration
-/// within a tenth of that proves the loader's measure of the TSC.
-fn timer_input_matches_qemu(session: &Session) -> Result {
+/// within `1 / share` of that proves the loader's measure of the TSC and the kernel's of its
+/// timer.
+fn timer_input_matches_qemu(session: &Session, share: u64) -> Result {
     const EXPECTED_HZ: u64 = 1_000_000_000 / 16;
     let line = session.saw(" input=").ok_or("no timer input in the log")?;
     let input = line
@@ -631,7 +638,7 @@ fn timer_input_matches_qemu(session: &Session) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
         .ok_or_else(|| format!("unreadable timer input: {line:?}"))?;
-    if input.abs_diff(EXPECTED_HZ) <= EXPECTED_HZ / 10 {
+    if input.abs_diff(EXPECTED_HZ) <= EXPECTED_HZ / share {
         Ok(())
     } else {
         Err(format!("timer input {input} Hz, expected about {EXPECTED_HZ} Hz").into())
@@ -1087,6 +1094,10 @@ fn boots_from(
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
+    if hardware.contains("clock=acpi-pm") {
+        session.sees("against=pm-timer")?;
+        timer_input_matches_qemu(&session, PAIRED_SHARE)?;
+    }
     sleeps_on_time(&mut session)?;
     let online = hardware
         .split("online=")

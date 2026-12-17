@@ -170,6 +170,16 @@ pub fn counter() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
+/// A 32-bit read of the I/O port `port`, such as the ACPI PM timer's.
+pub fn read_port(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: callers only read ports the ACPI tables name, and a read of an absent port returns all ones.
+    unsafe {
+        core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
 /// The first physical address past those the CPU reaches (CPUID leaf `0x8000_0008`), or past
 /// 36 bits when it does not say.
 pub fn physical_limit() -> u64 {
