@@ -30,7 +30,8 @@ pub fn start(region: Ecam, memory: &[MemoryRegion]) -> bool {
         .add(region, adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW, memory)
 }
 
-/// The ECAM regions in use, as their base and length from bus 0, so that no driver claims them.
+/// The registers of the ECAM regions in use, as their start and length, so that no driver
+/// claims them.
 pub fn regions() -> impl Iterator<Item = (u64, u64)> {
     let regions = *REGIONS.lock();
     regions.ranges()

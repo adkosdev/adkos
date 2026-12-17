@@ -528,8 +528,8 @@ impl SegmentZero {
     };
 
     /// Keeps `region` if it is of segment 0, its buses are in order, its base is aligned to a bus,
-    /// the registers of its buses [may hold registers](registers::may_hold_registers) below
-    /// `limit` and outside every range of `memory`, it shares no bus and no address with a region
+    /// the addresses of its buses pass [`registers::may_hold_registers`] for `limit` and
+    /// `memory`, it shares no bus and no address with a region
     /// already kept, and there is room; returns whether it was kept.
     pub fn add(
         &mut self,
@@ -568,12 +568,13 @@ impl SegmentZero {
             .find_map(|region| region.config_address(source, offset))
     }
 
-    /// Each region's base and length counted from bus 0, which no driver may claim.
+    /// The start and length of the registers of each region's buses, which no driver may claim.
     pub fn ranges(self) -> impl Iterator<Item = (u64, u64)> {
         self.regions
             .into_iter()
             .flatten()
-            .map(|region| (region.base, span(&region)))
+            .filter_map(|region| occupied(&region))
+            .map(|(start, end)| (start, end.saturating_sub(start)))
     }
 
     fn kept(&self) -> impl Iterator<Item = &Ecam> {

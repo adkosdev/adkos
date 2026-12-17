@@ -878,7 +878,7 @@ fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
     assert!(!regions.add(region(1, 0, 0), limit, []), "another segment");
     assert_eq!(
         regions.ranges().collect::<Vec<_>>(),
-        [(0xb000_0000, 0x1000_0000), (0xb000_0000, 0x0800_0000)]
+        [(0xb800_0000, 0x0800_0000), (0xb000_0000, 0x0800_0000)]
     );
 }
 
@@ -962,15 +962,34 @@ fn a_region_in_low_memory_or_in_ram_is_refused() {
     );
     assert!(
         !zero.add(ecam(0x7000_0000, 0, 0xff), 1 << 32, ram),
-        "spans into RAM"
+        "inside RAM"
+    );
+    assert!(
+        !zero.add(ecam(0x7ff0_0000, 0, 1), 1 << 32, ram),
+        "crosses RAM's end"
     );
     assert!(
         zero.add(ecam(0x8000_0000, 0, 0xff), 1 << 32, ram),
         "right after RAM"
     );
+    let mut zero = SegmentZero::EMPTY;
     assert!(
-        !zero.add(ecam(0xf000_0000, 0, 0xff), u64::MAX, ram),
+        zero.add(ecam(0xf000_0000, 0, 0xff), u64::MAX, ram),
+        "ends where RAM starts"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        !zero.add(ecam(0xf800_0000, 0, 0xff), u64::MAX, ram),
         "runs into high RAM"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        zero.add(ecam(0x7000_0000, 0x80, 0xff), 1 << 32, [(0, 0x7800_0000)]),
+        "only the buses' own registers count, not the gap from bus 0"
+    );
+    assert_eq!(
+        zero.ranges().collect::<Vec<_>>(),
+        [(0x7800_0000, 0x0800_0000)]
     );
 }
 
