@@ -492,7 +492,9 @@ fn portable_packages() -> Vec<&'static str> {
 }
 
 /// The packages with features. Clippy reads them with every feature on and
-/// again with none, so code behind `cfg(not(feature = ...))` is read too.
+/// again with none, so code behind `cfg(not(feature = ...))` is read too: a
+/// package built for a target of its own without features there, as its
+/// programs need that target's panic handler.
 const FEATURED_PACKAGES: [&str; 7] = [
     "adkos-core",
     "adkos-crypto",
@@ -515,9 +517,14 @@ fn lint() -> Result {
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    let on_a_target = |package: &&&str| {
+        build::TARGET_PACKAGES
+            .iter()
+            .any(|(target_package, _)| target_package == *package)
+    };
     let featured_host: Vec<&str> = FEATURED_PACKAGES
         .iter()
-        .filter(|package| build::HOST_PACKAGES.contains(package))
+        .filter(|package| build::HOST_PACKAGES.contains(package) && !on_a_target(package))
         .flat_map(|package| ["--package", package])
         .collect();
     run(build::cargo()
