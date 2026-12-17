@@ -185,6 +185,7 @@ In [architecture.md](architecture.md).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
 - **Dependencies**: `no_std`; the kernel's trusted core written in-house, other parts on the crates of [audited code](dependencies.md); toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
+- **Register fields**: a field the kernel or a driver reads from a device register is decoded by a named `const fn` in a library, tested over every value the specification allows, maxima included (exhaustively when the field is narrow), so that a value no test machine reports is still handled; the values a driver keeps are the ones it checked. The model is `libs/iommu/src/registers.rs`. Fields still decoded inline or tested at a few points are listed in [Known debt](debt.md).
 
 ## Repository layout
 
@@ -197,6 +198,9 @@ adkos/
 ├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, protocols, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
+├── fuzz/     fuzz targets, their seeds and the regressions they found
+├── loom/     Loom models of the code shared between threads and CPUs
+├── supply-chain/ cargo vet audits and imports; build-time, cooldown and held-back lists
 └── docs/
 ```
 
@@ -307,7 +311,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
 | Miri | `ci-full` | undefined behaviour in the host tests of the kernel, the shared libraries and the user runtime | inline assembly, MMIO and live page tables; slow tests run shrunk (see [Known debt](debt.md)) |
 | Kani | `ci-full` | bounded proofs of rings, parsers, the kernel's PCI capability walk, USB descriptors, the size a TPM answer declares, the handle table, the `adkfs` journal (not the replay checks of sealed volumes) and shared memory release; each harness has 600 s, and `cargo xtask verify` warns about one that takes over a fifth of that, since runners differ in speed by twice or more | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
-| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, a hostile PCI configuration space against the kernel, what a hostile USB device answers, what a hostile NVMe controller or SATA disk reports, the encrypted disk's header area and volume header, TPM answers and the TPM event log, the wire decoder, any bytes as a request or an event of every protocol the IDL generates, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files; every run first replays the seeds in `fuzz/seeds/` and each saved crash in `fuzz/regressions/` | code reached only on hardware |
+| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, the firmware memory map the loader hands the kernel, a hostile PCI configuration space against the kernel, what a hostile USB device answers, what a hostile NVMe controller or SATA disk reports, the encrypted disk's header area and volume header, TPM answers and the TPM event log, the wire decoder, any bytes as a request or an event of every protocol the IDL generates, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files; every run first replays the seeds in `fuzz/seeds/` and each saved crash in `fuzz/regressions/` | code reached only on hardware |
 | Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations, on plain and sealed volumes, against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting; replacements of the encrypted disk's header area, any of their sectors landing before a power loss and one torn | a cache that lands a write the disk said was flushed |
 | Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
 | Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test; a result past the limit is measured again on other inputs and fails only if it repeats): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |

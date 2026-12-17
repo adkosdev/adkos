@@ -677,7 +677,7 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: driver net for ")?;
-    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: dma only-in-test-mode=")?;
     session.sees("shell ready, type help")?;
     uses_the_network(&mut session)?;
     session.reject("panic")
@@ -1250,7 +1250,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
     session.type_serial(
-        "ls\rcd ..\rrm notes\rrm notes/a.txt\rnew more kind=dir\rrm more\rls | pick name\r",
+        "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
     for line in &lines[7..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
@@ -1320,11 +1320,12 @@ fn runs_programs(session: &mut Session) -> Result {
 }
 
 /// `>` saves an answer to a new file or after the end of one, and `cp`
-/// copies a file, into a directory too, but never over a file that exists.
+/// copies a file, into a directory too; `--dry` shows the file it would
+/// replace.
 fn copies_and_saves_files(session: &mut Session) -> Result {
     session.type_serial(concat!(
         "ls proc | first 1 > procs.txt\rget procs.txt\r",
-        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt --dry\r",
         "get sys mem free --append > again.txt\rls | where name = again.txt\r",
         "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
     ))?;
@@ -1333,7 +1334,8 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
         "process 9 says ok",
         "process 9 says id=",
         "process 9 says ok",
-        "process 9 says error: the target exists",
+        "process 9 says /again.txt",
+        "process 9 says --dry: nothing changed",
         "process 9 says ok",
         "process 9 says name=again.txt kind=file",
         "process 9 says ok",
@@ -1342,30 +1344,80 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    asks_before_destroying(session)?;
     acts_on_patterns(session)
 }
 
+/// A destructive step shows what it touches and goes ahead only once the
+/// person types yes, or with `--force`.
+fn asks_before_destroying(session: &mut Session) -> Result {
+    answers(
+        session,
+        "ls proc | first 1 > again.txt",
+        "replace it",
+        "yes",
+    )?;
+    session.expect("process 9 says ok")?;
+    answers(session, "rm kept/procs.txt", "remove it", "no")?;
+    session.expect("process 9 says nothing changed")?;
+    session.type_serial(concat!(
+        "get kept/procs.txt\rrm kept/procs.txt --force\rls kept | count\r",
+        "mv procs.txt .\rset procs.txt text=x --dry\r",
+    ))?;
+    for line in [
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says count=0",
+        "process 9 says error: the target is the file itself",
+        "process 9 says /procs.txt",
+        "process 9 says --dry: nothing changed",
+    ] {
+        session.expect(line)?;
+    }
+    Ok(())
+}
+
+/// Types `line`, waits for the question it asks, and answers it.
+fn answers(session: &mut Session, line: &str, question: &str, answer: &str) -> Result {
+    session.type_serial(&format!("{line}\r"))?;
+    session.expect(&format!("process 9 says {question}? type yes"))?;
+    session.type_serial(&format!("{answer}\r"))
+}
+
 /// A `*` in the last name acts on every entry it matches: `ls` filters by
-/// name, `cp` copies each into a directory, and `rm` lists them and their
-/// count, then removes them only once the person types yes.
+/// name, `cp` copies each into a directory and asks before it replaces a
+/// file there, and `rm` lists them and their count, then removes them only
+/// once the person types yes.
 fn acts_on_patterns(session: &mut Session) -> Result {
     session.type_serial(concat!(
         "new logs kind=dir\rnew logs/a.log text=a\rnew logs/b.log text=b\r",
         "new logs/c.txt text=c\rls logs/*.log | count\r",
         "new old kind=dir\rcp logs/*.log old\r",
-        "rm logs/*.log\rno\rrm logs/*.log\ryes\r",
-        "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
-        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
     ))?;
     for line in [
         "process 9 says count=2",
         "process 9 says /logs/a.log",
         "process 9 says 2 match",
         "process 9 says done for 2 of 2",
-        "process 9 says remove them? type yes",
-        "process 9 says nothing removed",
-        "process 9 says remove them? type yes",
-        "process 9 says done for 2 of 2",
+    ] {
+        session.expect(line)?;
+    }
+    answers(session, "rm logs/*.log", "remove them", "no")?;
+    session.expect("process 9 says nothing changed")?;
+    session.type_serial("cp logs/*.log old\r")?;
+    session.expect("process 9 says 2 of them replace a file in /old")?;
+    session.expect("process 9 says replace them? type yes")?;
+    session.type_serial("yes\r")?;
+    session.expect("process 9 says done for 2 of 2")?;
+    session.type_serial("rm logs/*.log --dry\r")?;
+    session.expect("process 9 says --dry: nothing changed")?;
+    answers(session, "rm logs/*.log", "remove them", "yes")?;
+    session.expect("process 9 says done for 2 of 2")?;
+    session.type_serial(concat!(
+        "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
+        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
+    ))?;
+    for line in [
         "process 9 says name=c.txt",
         "process 9 says count=2",
         "process 9 says error: nothing in /logs matches",
@@ -2002,7 +2054,7 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     fs::write(machine.disk(), reports_stick()?)?;
     let mut session = machine.boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: dma only-in-test-mode=")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
