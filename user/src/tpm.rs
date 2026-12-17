@@ -408,7 +408,7 @@ pub fn read_certificate(
 
 /// What the test mode's report says of the EK certificate `der`: whether
 /// it chains to the manufacturers' CAs (`proven` when `strict` takes it,
-/// `unproven` when only `no-iommu` does, or why neither does), checked
+/// `unproven` when only `no-iommu` and `unproven-tpm` do, or why none does), checked
 /// against the key it names, since test mode makes no EK, so it shows the
 /// chain and not that the TPM holds the key; and when it is not proven,
 /// the name of the CA that issued it ([`issuer_text`]), which says which
@@ -470,6 +470,18 @@ pub const fn refusal_reason(refused: Refusal) -> Failure {
     }
 }
 
+/// The mode the TPM says the loader `measured` into PCR 13, once it is the
+/// mode the kernel says the loader `named`: the TPM's word alone is not
+/// enough, as a device answering for it on its bus could name a mode that
+/// takes an unproven TPM on a `strict` disk.
+pub fn installed_mode(measured: Mode, named: Option<Mode>) -> Result<Mode, Failure> {
+    match named {
+        Some(named) if named == measured => Ok(measured),
+        Some(_) => Err("mode not measured"),
+        None => Err("mode unknown"),
+    }
+}
+
 /// Whether a first seal may go to a TPM, in `mode`, once its EK
 /// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
 /// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
@@ -525,7 +537,7 @@ mod tests {
 
     use super::{
         ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, certificate_checks, crb_locality,
-        may_be_a_chip, refusal_reason, verdict,
+        installed_mode, may_be_a_chip, refusal_reason, verdict,
     };
     use super::{
         Failure, NO_CERTIFICATE, UNREADABLE_CERTIFICATE, chain_report, issuer_text,
@@ -567,6 +579,20 @@ mod tests {
             Err("no certificate")
         );
         assert_eq!(certificate_checks(Mode::Strict), Checks::Proven);
+    }
+
+    #[test]
+    fn a_tpm_cannot_name_another_mode_than_the_loader() {
+        for named in Mode::ALL {
+            assert_eq!(installed_mode(named, Some(named)), Ok(named));
+            assert_eq!(installed_mode(named, None), Err("mode unknown"));
+            for measured in Mode::ALL.into_iter().filter(|&mode| mode != named) {
+                assert_eq!(
+                    installed_mode(measured, Some(named)),
+                    Err("mode not measured")
+                );
+            }
+        }
     }
 
     #[test]

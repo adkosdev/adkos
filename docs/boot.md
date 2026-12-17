@@ -2426,7 +2426,9 @@ prints the records that come back, following [shell.md](shell.md).
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
   below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`;
   `/sys/machine` says whether the machine has the TPM and the IOMMU the
-  base requires: `name=machine tpm=yes iommu=yes remapping=yes`). The answer is text, one
+  base requires, and the install mode the loader named, as its value in
+  the boot information: `name=machine tpm=yes iommu=yes remapping=yes
+  mode=0`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".

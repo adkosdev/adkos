@@ -222,7 +222,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
             measure_mark(&firmware, b"adkos install image", "install image")?;
         }
         if let Some(mark) = verified.mode.mark() {
-            measure_mark(&firmware, mark, marked(verified.mode))?;
+            measure_mark(&firmware, mark, mark_label(verified.mode))?;
         }
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
@@ -349,8 +349,8 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
     Ok(())
 }
 
-/// How the boot messages name the mark of `mode`.
-const fn marked(mode: adkos_gpt::installed::Mode) -> &'static str {
+/// How the boot messages name the mark of `mode`; `strict` has none.
+const fn mark_label(mode: adkos_gpt::installed::Mode) -> &'static str {
     use adkos_gpt::installed::Mode;
     match mode {
         Mode::Strict => "mode strict",

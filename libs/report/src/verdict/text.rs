@@ -1,6 +1,7 @@
 //! How a verdict reads in a report: `strict`, `no-iommu` and
-//! `unproven-tpm` as `yes` or `no`, then each minimum missed with how to fix it, then the devices
-//! `strict` leaves without DMA, each value within a report value's 96 bytes.
+//! `unproven-tpm` as `yes` or `no`, then each minimum missed with how to
+//! fix it, then the devices `strict` leaves without DMA, each value within
+//! a report value's 96 bytes.
 //!
 //! Attack: none, formats values the system measured itself into the test-mode
 //! report
@@ -64,7 +65,7 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
         Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
         Miss::TpmUnproven => (
             "tpm",
-            "the TPM may be a chip and proves no maker (see ek-chain): install in unproven-tpm mode",
+            "TPM may be a chip and proves no maker (see ek-chain): only no-iommu and unproven-tpm take it",
         ),
     }
 }

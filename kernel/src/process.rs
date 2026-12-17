@@ -447,17 +447,22 @@ pub struct Machine {
     pub iommu: bool,
     /// Whether every IOMMU unit remaps interrupts, which DMA needs.
     pub remapping: bool,
+    /// The install mode the loader named (`adkos_bootinfo::BootInfo::mode`),
+    /// which `users` checks against the mode the TPM says the loader
+    /// measured, since a device answering for the TPM could say another.
+    pub mode: Option<u32>,
 }
 
 impl Machine {
-    /// A machine with a TPM if `tpm`, and an IOMMU and interrupt remapping
-    /// as [`crate::Platform::iommu`] reports them.
+    /// A machine with a TPM if `tpm`, an IOMMU and interrupt remapping
+    /// as [`crate::Platform::iommu`] reports them, installed in `mode`.
     #[must_use]
-    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool)) -> Self {
+    pub const fn new(tpm: bool, (iommu, remapping): (bool, bool), mode: Option<u32>) -> Self {
         Self {
             tpm,
             iommu,
             remapping,
+            mode,
         }
     }
 }

@@ -620,7 +620,7 @@ const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
 /// Shown at the start of every boot of a disk installed in `unproven-tpm`
 /// mode.
-const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM did not \
+const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
 prove it is genuine, so a device on its bus could have read the disk's secret at install";
 /// Shown at the start of a boot whose disk names an unknown install mode.
 const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
@@ -913,7 +913,7 @@ fn start_drivers(
         .map(|entry| entry.0)
         .filter(|&id| is_usb(id))
         .collect();
-    let machine = process::Machine::new(tpm.is_ok(), platform.iommu());
+    let machine = process::Machine::new(tpm.is_ok(), platform.iommu(), boot.install_mode);
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
@@ -3443,6 +3443,21 @@ mod tests {
     }
 
     #[test]
+    fn unproven_tpm_mode_warns_and_keeps_strict_dma() {
+        for iommu in [None, Some(vec![4])] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            let unproven = Some(adkos_bootinfo::UNPROVEN_TPM);
+            apply_mode(&mut platform, Mode::Normal, unproven).unwrap();
+            assert!(platform.dma == DmaRules::Strict);
+            assert!(platform.console.contains(UNPROVEN_TPM_WARNING));
+            assert!(!platform.console.contains(NO_IOMMU_WARNING));
+        }
+    }
+
+    #[test]
     fn an_install_image_warns_and_gives_dma_without_an_iommu_only_where_there_is_none() {
         for (iommu, warned) in [(None, true), (Some(vec![4]), false)] {
             let mut platform = FakePlatform {
@@ -3457,12 +3472,6 @@ mod tests {
         let mut platform = FakePlatform::new();
         apply_mode(&mut platform, Mode::Normal, Some(adkos_bootinfo::STRICT)).unwrap();
         assert!(platform.dma == DmaRules::Strict && platform.console.is_empty());
-        let mut platform = FakePlatform::new();
-        let unproven = Some(adkos_bootinfo::UNPROVEN_TPM);
-        apply_mode(&mut platform, Mode::Normal, unproven).unwrap();
-        assert!(platform.dma == DmaRules::Strict);
-        assert!(platform.console.contains(UNPROVEN_TPM_WARNING));
-        assert!(!platform.console.contains(NO_IOMMU_WARNING));
         apply_mode(&mut platform, Mode::Normal, None).unwrap();
         assert!(platform.console.contains(UNKNOWN_MODE_WARNING));
     }

@@ -192,7 +192,7 @@ chip but cannot prove it is genuine, such as an Intel firmware TPM older
 than the 11th generation, which `strict` refuses ([TPM hardening](tpm.md)).
 `unproven-tpm` keeps every rule of `strict` but that proof, so a device on
 the TPM's bus when the disk is first sealed could read its secret. Both
-are always shown as not secure: the shell warns before the confirmation
+are always shown as not fully secure: the shell warns before the confirmation
 of `install disk <name> --no-iommu` or `--unproven-tpm`, and the kernel
 on every boot. `no-iommu` also takes such a TPM. Both still seal the disk
 to the TPM and say what is unproven, giving what security the machine
@@ -217,7 +217,10 @@ to a boot that measured another mode.
 
 `users` reads the mode back from PCR 13, the reset value for `strict` and
 one extend with the mark for any other, and refuses anything else as a
-boot with options. It seals a disk to PCR 13 as that mode leaves it,
+boot with options. It also refuses a mode other than the one the kernel
+says the loader named (`mode=` in `sys/machine`), as a device answering
+for the TPM on its bus could otherwise name a mode that takes an
+unproven TPM on a `strict` disk. It seals a disk to PCR 13 as that mode leaves it,
 computed rather than read, and the volume header records the mode in a
 slot of its own that the header's MAC covers, as the boot and writer
 records are (a header without one is `strict`), since a byte outside the
@@ -237,7 +240,7 @@ or its driver can reach all memory`), and gives drivers DMA without an
 IOMMU only on a machine that has none: a machine with one keeps every
 rule of `strict`. In `unproven-tpm` mode it keeps every DMA rule of
 `strict` and warns on every boot (`unproven-tpm mode, not fully secure:
-the TPM did not prove it is genuine, so a device on its bus could have
+the TPM need not prove it is genuine, so a device on its bus could have
 read the disk's secret at install`). The install image does the same, warning too, so it can install on
 such a machine; it opens no secret, and the slot it copies is checked
 against its signature on every boot.

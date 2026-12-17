@@ -57,11 +57,10 @@ pub(crate) struct Verdict {
 /// The verdict for the boot `log`, with `tpm_started` the TPM's answer to
 /// whether the firmware started it (`None` when it gave none) and
 /// `tpm_proven` whether it proved it is genuine or needs not, being inside
-/// the processor, as a
-/// report's `[verdict]` fields: `strict`, `no-iommu` and `unproven-tpm` as
-/// `yes` or `no`,
-/// then each minimum missed with its fix, then, when the IOMMU misses none,
-/// under `dma-refused` the devices whose drivers cannot start in `strict`.
+/// the processor, as a report's `[verdict]` fields: `strict`, `no-iommu`
+/// and `unproven-tpm` as `yes` or `no`, then each minimum missed with its
+/// fix, then, when the IOMMU misses none, under `dma-refused` the devices
+/// whose drivers cannot start in `strict`.
 #[must_use]
 pub fn verdict(
     log: &str,
