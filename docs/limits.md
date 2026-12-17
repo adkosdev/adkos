@@ -82,7 +82,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | Not tested yet |
 | Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | Not tested yet |
 | ECAM regions of PCI segment 0 kept | `libs/acpi/src/lib.rs::MAX_SEGMENT_ZERO_REGIONS` | Not tested yet |
-| Bytes of an endorsement key certificate read from the TPM | `libs/tpm/src/certificate.rs::MAX_SIZE` | Not tested yet |
+| Bytes of an endorsement key certificate read from the TPM | `libs/tpm/src/certificate.rs::MAX_SIZE` | `libs/tpm/src/certificate/tests.rs::the_read_buffer_is_at_least_one_byte_and_at_most_the_largest_certificate`, `libs/tpm/src/certificate/tests.rs::the_stored_size_is_read_only_from_a_written_index_of_a_sane_size` |
 
 ## Secrets and users
 
