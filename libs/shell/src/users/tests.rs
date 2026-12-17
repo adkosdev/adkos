@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{Refused, ask, is_on_a_user, old_form, write_shown};
+use super::{MAX_NAME, Refused, ask, is_on_a_user, old_form, write_shown};
 use crate::Account;
 
 fn shown(text: &str) -> String {
@@ -165,12 +165,16 @@ fn the_first_spelling_gets_the_line_to_type_instead() {
 }
 
 #[test]
-fn absurd_lines_are_refused_cleanly() {
-    let long = "a".repeat(1_000_000);
-    let line = std::format!("unlock user {long}");
-    let asked = ask(&line).unwrap().unwrap();
-    assert_eq!(asked.request.name.len(), 1_000_000);
-    let many = std::format!("unlock user ana{}", " x".repeat(10_000));
+fn names_are_held_to_their_limit() {
+    let at_limit = "a".repeat(MAX_NAME);
+    let line = std::format!("unlock user {at_limit}");
+    assert_eq!(ask(&line).unwrap().unwrap().request.name, at_limit);
+    let absurd = if cfg!(miri) { 10_000 } else { 1_000_000 };
+    for len in [MAX_NAME + 1, 10 * MAX_NAME, absurd] {
+        let line = std::format!("unlock user {}", "a".repeat(len));
+        assert!(matches!(ask(&line), Some(Err(Refused::Name))), "{len}");
+    }
+    let many = std::format!("unlock user ana{}", " x".repeat(absurd / 100));
     assert!(matches!(ask(&many), Some(Err(_))));
 }
 
@@ -192,7 +196,7 @@ fn a_refusal_says_what_to_type() {
         ),
         (
             Refused::Name,
-            "a user's name has only letters, digits, -, _ and .",
+            "a user's name has 1 to 32 letters, digits, -, _ and .",
         ),
     ] {
         assert_eq!(refused.to_string(), text);

@@ -65,7 +65,10 @@ impl Display for Refused {
                 "a user takes new, unlock, lock, rm, set <name> password, and recovery after new and unlock",
             ),
             Self::NotBuilt => f.write_str("only new, unlock, lock, set and rm on a user are built"),
-            Self::Name => f.write_str("a user's name has only letters, digits, -, _ and ."),
+            Self::Name => write!(
+                f,
+                "a user's name has 1 to {MAX_NAME} letters, digits, -, _ and ."
+            ),
             Self::NotHere(part) => write!(f, "{part} does not go with a user"),
         }
     }
@@ -143,12 +146,16 @@ fn refuse_other_parts(line: &Line<'_>) -> Result<(), Refused> {
     }
 }
 
-/// Whether `name` may name an account and be shown: letters, digits, `-`,
-/// `_` and `.` only, so no secret can hide in it behind a `|`, `>`, `,`,
-/// `=` or a quote.
+/// The longest name of an account, in bytes, as the `users` service takes
+/// it.
+pub const MAX_NAME: usize = 32;
+
+/// Whether `name` may name an account and be shown: at most [`MAX_NAME`]
+/// bytes of letters, digits, `-`, `_` and `.` only, so no secret can hide
+/// in it behind a `|`, `>`, `,`, `=` or a quote.
 #[must_use]
 pub fn is_plain(name: &str) -> bool {
-    !name.is_empty()
+    (1..=MAX_NAME).contains(&name.len())
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))

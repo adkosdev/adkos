@@ -684,7 +684,7 @@ recovery` takes the user's password and shows a new recovery key, after
 which the old one no longer works, and `rm user <name>` removes it. `rm
 user` is irreversible: the shell asks the person to type the name back,
 `--force` does not skip that, and `--dry` only shows the account; the
-other lines on a user take neither. A name has only letters, digits, `-`,
+other lines on a user take neither. A name has 1 to 32 letters, digits, `-`,
 `_` and `.`, and a line on a user takes only its name and those words: the
 shell never shows, logs or repeats another word, which may be a password
 typed by mistake.

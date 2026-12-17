@@ -47,6 +47,7 @@ const USERS: u64 = 6;
 const SELFTEST: u64 = 7;
 const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
+const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
