@@ -653,18 +653,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         );
         halt()
     }
-    let checked = if user::check_page_tables() {
-        "ok"
-    } else {
-        "failed"
-    };
-    let _ = writeln!(machine, "adkos: check page-tables {checked}");
-    let checked = if relocations_read_only() {
-        "ok"
-    } else {
-        "failed"
-    };
-    let _ = writeln!(machine, "adkos: check relocations read-only {checked}");
+    log_self_checks(&mut machine);
     let hardware = discover(&mut machine, memory, info, framebuffer);
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
@@ -694,6 +683,20 @@ fn slice<T>(span: Span) -> &'static [T] {
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let _ = writeln!(Serial::console(), "adkos: panic: {info}");
     halt()
+}
+
+/// Logs the kernel's checks of its own page tables, of the data KASLR
+/// relocated and of its locks.
+fn log_self_checks(machine: &mut Machine) {
+    let checks = [
+        ("page-tables", user::check_page_tables as fn() -> bool),
+        ("relocations read-only", relocations_read_only),
+        ("locks", sync::exclusive),
+    ];
+    for (name, check) in checks {
+        let checked = if check() { "ok" } else { "failed" };
+        let _ = writeln!(machine, "adkos: check {name} {checked}");
+    }
 }
 
 /// Whether the data the loader relocated, from `__relro_start` to

@@ -357,7 +357,9 @@ The destructors (`.fini_array`), which never run, are discarded. At boot
 map it read only through the image, with CR0.WP on so the kernel cannot write
 it there either; the physical window still maps the same frames writable, a
 row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor.
+tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+stays with its holder: an attempt that fails to take it, such as the boot
+screen's, which never waits, leaves it held.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -454,7 +456,7 @@ normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` s
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
-<details>` or `adkos: check <name> failed: <error>`: `page-tables`,
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
 `stress`, `stress`. `adkos_user::checks::parse` reads them.
 
@@ -2176,9 +2178,11 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create`, `unlock`, `lock`, `password`, `recover`,
-`new-recovery` (a new recovery key, proved by the password, replacing the old one)
-and `remove`,
+`new user <name>`, `unlock user <name>`, `lock user <name>`, `set user
+<name> password`, `unlock user <name> recovery`, `new user <name> recovery`
+(a new recovery key, proved by the password, replacing the old one) and
+`rm user <name>`, which asks for the name typed back first (the first
+spelling, `do /user/<name> create` and so on, still runs with a note),
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
 unlock": its key stays in `users` until the user is removed or the system
@@ -2279,7 +2283,7 @@ server's disk secret, typed at every boot, is not enough. The shell asks
 for the proof without echoing it, reading it straight from the key channel, which only the keyboard
 and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
-accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
+accepted` or `refused reason=...`. `rm user <name>` deletes the user's files, key
 and counter and frees their blocks, which stay encrypted, and `rm /user/<name>/<file>` erases one
 file of the user unlocked.
 
