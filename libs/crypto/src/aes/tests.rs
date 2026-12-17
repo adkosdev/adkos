@@ -2,61 +2,15 @@ extern crate std;
 
 use std::format;
 
-use super::{Aes128, Aes256, Xts, double, multiply, substitute, substitute_back};
+use aes::cipher::{BlockEncrypt, KeyInit};
 
-/// The S-box and its inverse from their definition, as a reference for the circuit.
-fn tables() -> ([u8; 256], [u8; 256]) {
-    let mut forward = [0; 256];
-    let mut inverse = [0; 256];
-    for value in 0..=255u8 {
-        let reciprocal = (1..=255u8)
-            .find(|&candidate| multiply(value, candidate) == 1)
-            .unwrap_or(0);
-        let byte = reciprocal
-            ^ reciprocal.rotate_left(1)
-            ^ reciprocal.rotate_left(2)
-            ^ reciprocal.rotate_left(3)
-            ^ reciprocal.rotate_left(4)
-            ^ 0x63;
-        forward[usize::from(value)] = byte;
-        inverse[usize::from(byte)] = value;
-    }
-    (forward, inverse)
-}
-
-#[test]
-fn multiplies_in_the_aes_field() {
-    assert_eq!(multiply(0x57, 0x83), 0xc1);
-    assert_eq!(multiply(0x57, 0x13), 0xfe);
-    assert_eq!(multiply(0x80, 2), 0x1b);
-    assert_eq!(multiply(0, 0xff), 0);
-    assert_eq!(multiply(0xff, 1), 0xff);
-    assert!((0..=255u8).all(|byte| double(byte) == multiply(byte, 2)));
-}
-
-#[test]
-fn the_circuit_matches_the_standard_boxes_for_every_byte() {
-    let (forward, inverse) = tables();
-    assert_eq!(
-        [forward[0x00], forward[0x01], forward[0x53], forward[0xff]],
-        [0x63, 0x7c, 0xed, 0x16]
-    );
-    for start in (0..=255u8).step_by(32) {
-        let bytes: [u8; 32] = core::array::from_fn(|index| start + index as u8);
-        let expected = bytes.map(|byte| forward[usize::from(byte)]);
-        assert_eq!(substitute(bytes), expected);
-        let back = bytes.map(|byte| inverse[usize::from(byte)]);
-        assert_eq!(substitute_back(bytes), back);
-    }
-    assert_eq!(substitute([0x53]), [0xed]);
-}
+use super::{Aes256, Xts};
 
 #[test]
 fn debug_hides_the_keys() {
     let key = [0x42; 64];
     assert_eq!(format!("{:?}", Xts::new(&key)), "Xts { .. }");
     assert_eq!(format!("{:?}", Aes256::new(&[0x42; 32])), "Aes256 { .. }");
-    assert_eq!(format!("{:?}", Aes128::new(&[0x42; 16])), "Aes128 { .. }");
 }
 
 #[test]
@@ -71,4 +25,31 @@ fn xts_ignores_a_partial_tail_and_differs_per_unit() {
     assert_ne!(data[..16], data[16..32]);
     xts.decrypt(0, &mut data);
     assert_eq!(data, [1; 40]);
+}
+
+/// CFB as SP 800-38A defines it: each block is the data xored with the
+/// cipher of the previous ciphertext block, the first with a zero IV.
+fn cfb_by_definition(key: &[u8; 16], data: &[u8]) -> std::vec::Vec<u8> {
+    let cipher = aes::Aes128Enc::new(key.into());
+    let mut register = [0; 16];
+    let mut out = std::vec::Vec::new();
+    for block in data.chunks(16) {
+        let mut stream = register.into();
+        cipher.encrypt_block(&mut stream);
+        let encrypted: std::vec::Vec<u8> = block.iter().zip(stream).map(|(b, s)| b ^ s).collect();
+        register[..encrypted.len()].copy_from_slice(&encrypted);
+        out.extend_from_slice(&encrypted);
+    }
+    out
+}
+
+#[test]
+fn cfb_follows_its_definition_for_every_length() {
+    let key = [0x2b; 16];
+    for len in 0..=48u8 {
+        let plain: std::vec::Vec<u8> = (0..len).collect();
+        let mut data = plain.clone();
+        super::aes128_cfb_encrypt(&key, &mut data);
+        assert_eq!(data, cfb_by_definition(&key, &plain), "{len}");
+    }
 }
