@@ -70,3 +70,33 @@ jobs:
             target/nightly/report.md
             target/nightly/history.tsv
           if-no-files-found: ignore
+
+  # Builds the release payload here and in a second checkout at another
+  # path, and fails unless both give the same bytes. On a mismatch,
+  # diffoscope shows what differs. See docs/updates.md (Supply chain).
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: reproduce
+          tools: ""
+      - run: cargo xtask reproduce
+      - if: failure() && hashFiles('target/reproduce/**') != ''
+        run: |
+          # The image's Microsoft source is not used here and sometimes answers 403.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends diffoscope
+          diffoscope --html reproduce.html target/payload target/reproduce || true
+      - if: failure() && hashFiles('target/reproduce/**') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: reproduce-diff
+          path: reproduce.html
+          if-no-files-found: ignore
