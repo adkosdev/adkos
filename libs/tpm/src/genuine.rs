@@ -171,10 +171,7 @@ const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
     &Ecdsa(SignedHash::Sha384),
     &Rsa(SignedHash::Sha256),
     &Rsa(SignedHash::Sha384),
-    &EcdsaP384(Hash::Sha256),
     &EcdsaP384(Hash::Sha384),
-    &EcdsaP384(Hash::Sha512),
-    &EcdsaP521(Hash::Sha256),
     &EcdsaP521(Hash::Sha384),
     &EcdsaP521(Hash::Sha512),
 ];

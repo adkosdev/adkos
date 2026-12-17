@@ -214,7 +214,7 @@ closes in item 11 in two steps:
    on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked
    with proved code. A CA on P-384 or P-521, as most manufacturers' ECC
    roots are, has no proved or audited check yet: `strict` refuses it, and
-   `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-256, SHA-384 or SHA-512 as manufacturers pair them, and says so
+   `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
    (`Proof::Unproven`), until proved code covers these curves
    ([dependencies](dependencies.md), [debt](debt.md)). It comes with remote
    attestation, which also needs it, and firmware TPMs, which have no bus, can then be told apart. A device can
