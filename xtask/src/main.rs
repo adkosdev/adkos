@@ -65,6 +65,9 @@ commands:
              record, unsigned) into target/payload, the same bytes on any
              machine, trusting the root public key in <file>; prints and
              writes target/payload.sha512
+  reproduce  build the payload here and in a second checkout of HEAD at
+             another path, and fail unless the bytes match; on a mismatch the
+             second payload stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -243,6 +246,7 @@ fn execute(args: &[String]) -> Result {
     match command {
         Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
         Some("release") => release::run(options),
+        Some("reproduce") => release::reproduce(),
         Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
