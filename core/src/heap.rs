@@ -1,11 +1,12 @@
 //! Attack: none, the kernel's own allocator, fed only by kernel code
 //!
-//! Size: at most 118 code lines
+//! Size: at most 134 code lines
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch;
+use crate::arch::{self, MAX_CPUS};
 use crate::sync::SpinLock;
 
 const START: u64 = 0xffff_c000_0000_0000;
@@ -32,6 +33,26 @@ pub static HEAP: SpinLock<Heap> = SpinLock::new(Heap {
     mapped: 0,
 });
 
+/// Whether the heap counts its allocations on each CPU, which a `selftest`
+/// boot turns on for its report.
+pub static COUNTING: AtomicBool = AtomicBool::new(false);
+static ALLOCATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// How many allocations the heap made on `cpu` while [`COUNTING`] was on.
+pub fn allocations(cpu: usize) -> u64 {
+    ALLOCATIONS
+        .get(cpu)
+        .map_or(0, |count| count.load(Ordering::Relaxed))
+}
+
+fn count_allocation() {
+    if COUNTING.load(Ordering::Relaxed)
+        && let Some(count) = ALLOCATIONS.get(arch::cpu())
+    {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub struct KernelHeap;
 
 // SAFETY: blocks are only handed out once, each is at least as large and aligned as its layout, and the lists are guarded by a lock.
@@ -41,6 +62,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         let Some((class, size)) = class(layout) else {
             return null_mut();
         };
+        count_allocation();
         let mut heap = HEAP.lock();
         if *heap.first_free(class) == 0 && !heap.refill(class, size) {
             return null_mut();
