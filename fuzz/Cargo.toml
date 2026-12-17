@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-bootinfo = { path = "../libs/bootinfo" }
 adkos-disk = { path = "../libs/disk" }
 adkos-fs = { path = "../libs/fs" }
 adkos-gpt = { path = "../libs/gpt" }
@@ -36,6 +37,13 @@ debug = 1
 [[bin]]
 name = "ahci_answers"
 path = "fuzz_targets/ahci_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "boot_handoff"
+path = "fuzz_targets/boot_handoff.rs"
 test = false
 doc = false
 bench = false
