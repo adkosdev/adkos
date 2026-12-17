@@ -10,7 +10,8 @@
 //!
 //! There is no trusted clock at boot, and EK certificates outlive the
 //! machines they are in, so a chain is checked as it stood when the EK
-//! certificate was issued: each CA must have been valid on that day.
+//! certificate was issued: each CA must have been valid on that day. A
+//! certificate dated before 1970 is checked as of 1 January 1970.
 //!
 //! Attack: `fuzz ek_chain`
 
@@ -39,6 +40,10 @@ const P256_KEY_INFO: [u8; 27] = [
     0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
 ];
 
+/// The most CAs between an EK certificate and its root; real chains have
+/// one or two.
+pub const MAX_INTERMEDIATES: usize = 4;
+
 /// Why an EK certificate does not prove a real TPM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -56,14 +61,17 @@ pub enum Refusal {
 }
 
 /// Whether `certificate` certifies the P-256 EK `point` (`x || y`) through
-/// `intermediates` up to one of `roots`, the manufacturers' CAs, all in DER.
-/// A root that cannot be read is left out.
+/// `intermediates`, at most [`MAX_INTERMEDIATES`], up to one of `roots`, the
+/// manufacturers' CAs, all in DER. A root that cannot be read is left out.
 pub fn check(
     certificate: &[u8],
     point: &[u8; 64],
     roots: &[&[u8]],
     intermediates: &[&[u8]],
 ) -> Result<(), Refusal> {
+    if intermediates.len() > MAX_INTERMEDIATES {
+        return Err(Refusal::Untrusted);
+    }
     let roots: Vec<CertificateDer<'_>> = roots.iter().map(|&root| root.into()).collect();
     let anchors: Vec<TrustAnchor<'_>> = roots
         .iter()
@@ -77,22 +85,31 @@ pub fn check(
     if key.as_ref().strip_prefix(&P256_KEY_INFO[..]) != Some(&point[..]) {
         return Err(Refusal::OtherKey);
     }
-    let at = |time| {
-        leaf.verify_for_usage(
-            ALGORITHMS,
-            &anchors,
-            &intermediates,
-            time,
-            KeyUsage::required_if_present(EK_CERTIFICATE),
-            None,
-            None,
-        )
+    let issued = match verified(&leaf, &[], &[], UnixTime::since_unix_epoch(Duration::ZERO)) {
+        Err(Error::CertNotValidYet { not_before, .. }) => not_before,
+        _ => UnixTime::since_unix_epoch(Duration::ZERO),
     };
-    let checked = match at(UnixTime::since_unix_epoch(Duration::ZERO)) {
-        Err(Error::CertNotValidYet { not_before, .. }) => at(not_before),
-        first => first,
-    };
-    checked.map(|_| ()).map_err(|error| refusal(&error))
+    verified(&leaf, &anchors, &intermediates, issued).map_err(|error| refusal(&error))
+}
+
+/// Whether `leaf` chains to `anchors` as things stood at `time`. Alone, with
+/// no CA, the only date `rustls-webpki` can find wrong is the leaf's own.
+fn verified(
+    leaf: &EndEntityCert<'_>,
+    anchors: &[TrustAnchor<'_>],
+    intermediates: &[CertificateDer<'_>],
+    time: UnixTime,
+) -> Result<(), Error> {
+    leaf.verify_for_usage(
+        ALGORITHMS,
+        anchors,
+        intermediates,
+        time,
+        KeyUsage::required_if_present(EK_CERTIFICATE),
+        None,
+        None,
+    )
+    .map(|_| ())
 }
 
 fn refusal(error: &Error) -> Refusal {
@@ -133,7 +150,7 @@ impl SignatureVerificationAlgorithm for Ecdsa {
             .strip_prefix(&[0x04])
             .and_then(|point| point.try_into().ok())
             .ok_or(InvalidSignature)?;
-        let [r, s] = integers::<32>(signature)?;
+        let [r, s] = scalars(signature)?;
         ecdsa_p256(self.0, point, message, (&r, &s))
             .then_some(())
             .ok_or(InvalidSignature)
@@ -177,13 +194,13 @@ impl SignatureVerificationAlgorithm for Rsa {
     }
 }
 
-/// The two positive integers of a DER `SEQUENCE`, each as at most `N`
-/// bytes, right-aligned.
-fn integers<const N: usize>(der: &[u8]) -> Result<[[u8; N]; 2], InvalidSignature> {
+/// The two positive integers of a DER `SEQUENCE`, each as a P-256 scalar:
+/// at most 32 bytes, right-aligned.
+fn scalars(der: &[u8]) -> Result<[[u8; 32]; 2], InvalidSignature> {
     let [first, second] = sequence(der)?;
     let aligned = |value: &[u8]| {
-        let mut out = [0; N];
-        let start = N.checked_sub(value.len()).ok_or(InvalidSignature)?;
+        let mut out = [0; 32];
+        let start = 32_usize.checked_sub(value.len()).ok_or(InvalidSignature)?;
         out.get_mut(start..)
             .ok_or(InvalidSignature)?
             .copy_from_slice(value);

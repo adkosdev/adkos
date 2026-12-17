@@ -10,7 +10,7 @@
 //! equal, built here: the one part written for adkos, as no audited crate
 //! checks this padding (see docs/dependencies.md).
 //!
-//! Attack: `fuzz rsa_pkcs1`
+//! Attack: `fuzz ek_chain`
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -84,8 +84,8 @@ pub fn rsa_pkcs1(
     if signature.len() != modulus.len() || signature >= modulus {
         return false;
     }
-    let raised = raise(signature, (modulus, exponent), bits);
-    raised == padded(hash, message, modulus.len())
+    raise(signature, (modulus, exponent), bits)
+        .is_some_and(|raised| raised == padded(hash, message, modulus.len()))
 }
 
 fn without_leading_zeros(number: &[u8]) -> &[u8] {
@@ -99,7 +99,10 @@ fn without_leading_zeros(number: &[u8]) -> &[u8] {
 /// The modulus's length in bits, when the key may be checked.
 fn usable_key(modulus: &[u8], exponent: &[u8]) -> Option<u32> {
     let (&first, &last) = (modulus.first()?, modulus.last()?);
-    let bits = u32::try_from(modulus.len()).ok()? * 8 - first.leading_zeros();
+    let bits = u32::try_from(modulus.len())
+        .ok()?
+        .checked_mul(8)?
+        .checked_sub(first.leading_zeros())?;
     let odd_modulus = last & 1 == 1;
     let odd_exponent = exponent.last().is_some_and(|&byte| byte & 1 == 1);
     let exponent_fits = exponent.len() <= EXPONENT_BYTES && exponent != [1];
@@ -107,29 +110,34 @@ fn usable_key(modulus: &[u8], exponent: &[u8]) -> Option<u32> {
         .then_some(bits)
 }
 
-/// `signature ^ exponent mod modulus`, as many bytes as the modulus. The
+/// `signature ^ exponent mod modulus`, as many bytes as the modulus, or
+/// `None` for a length past `u32`, which never happens within [`RSA_BITS`]. The
 /// caller has checked what HACL\* asks: an odd modulus of `bits` bits, and a
-/// signature below it.
-fn raise(signature: &[u8], (modulus, exponent): (&[u8], &[u8]), bits: u32) -> Vec<u8> {
+/// signature below it, both at most [`RSA_BITS`] long, and an exponent of
+/// at most [`EXPONENT_BYTES`].
+fn raise(signature: &[u8], (modulus, exponent): (&[u8], &[u8]), bits: u32) -> Option<Vec<u8>> {
     let bytes = modulus.len();
     let limbs = bytes.div_ceil(8);
-    let len = u32::try_from(limbs).unwrap_or(0);
-    let byte_len = |number: &[u8]| u32::try_from(number.len()).unwrap_or(0);
     let mut n = vec![0; limbs];
-    bn_from_bytes_be_uint64(byte_len(modulus), modulus, &mut n);
+    bn_from_bytes_be_uint64(byte_len(modulus)?, modulus, &mut n);
     let mut s = vec![0; limbs];
-    bn_from_bytes_be_uint64(byte_len(signature), signature, &mut s);
+    bn_from_bytes_be_uint64(byte_len(signature)?, signature, &mut s);
     let mut e = vec![0; EXPONENT_BYTES.div_ceil(8)];
-    bn_from_bytes_be_uint64(byte_len(exponent), exponent, &mut e);
+    bn_from_bytes_be_uint64(byte_len(exponent)?, exponent, &mut e);
+    let len = byte_len(&n)?;
     let mut r2 = vec![0; limbs];
     bn_precomp_r2_mod_n_u64(len, bits - 1, &n, &mut r2);
     let mu = mod_inv_uint64(n[0]);
     let mut raised = vec![0; limbs];
-    let exponent_bits = byte_len(exponent) * 8;
+    let exponent_bits = byte_len(exponent)?.checked_mul(8)?;
     bn_mod_exp_vartime_precomp_u64(len, &n, mu, &r2, &s, exponent_bits, &e, &mut raised);
     let mut out = vec![0; bytes];
-    bn_to_bytes_be_uint64(byte_len(modulus), &raised, &mut out);
-    out
+    bn_to_bytes_be_uint64(byte_len(modulus)?, &raised, &mut out);
+    Some(out)
+}
+
+fn byte_len<T>(slice: &[T]) -> Option<u32> {
+    u32::try_from(slice.len()).ok()
 }
 
 /// `00 01 ff .. ff 00 || DigestInfo || hash`, `len` bytes long.

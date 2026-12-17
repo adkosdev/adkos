@@ -21,7 +21,8 @@ fuzz_target!(|data: &[u8]| {
     if data != CA {
         assert!(check(EK, POINT, &[ROOT], &[data]).is_err());
     }
-    let (key, signature) = data.split_at(data.len() / 2);
-    let (modulus, exponent) = key.split_at(key.len().saturating_sub(4));
+    let half = data.len().saturating_sub(4) / 2;
+    let (signature, key) = data.split_at(half);
+    let (modulus, exponent) = key.split_at(half);
     let _ = rsa_pkcs1(SignedHash::Sha256, (modulus, exponent), b"body", signature);
 });

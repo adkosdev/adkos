@@ -2,13 +2,14 @@
 //! P-256 CA it signs with SHA-384 and that expires on 1 June 2026, and EK
 //! certificates as the TCG profile lays them out (empty subject, critical
 //! `subjectAltName` of TPM attributes, `keyAgreement`, the TCG policy and
-//! `tcg-kp-EKCertificate`), issued on 4 March 2019 and valid to 9999. The
+//! `tcg-kp-EKCertificate`), issued on 4 March 2019 and valid to 9999.
+//! One is dated 1 January 1970, before its CA was valid. The
 //! variants change one thing each, as their names say; the other root has
 //! the same name as the real one and signs the same CA key.
 
 extern crate std;
 
-use super::{Refusal, check, integers, sequence};
+use super::{MAX_INTERMEDIATES, Refusal, check, scalars, sequence};
 
 const ROOT: &[u8] = include_bytes!("vectors/root.der");
 const CA: &[u8] = include_bytes!("vectors/intermediate.der");
@@ -31,6 +32,8 @@ fn a_manufacturers_ek_certificate_proves_its_key() {
 fn the_chain_is_checked_as_it_stood_when_the_ek_was_certified() {
     let later = include_bytes!("vectors/ek-after-its-ca.der");
     assert_eq!(checked(later, &[CA]), Err(Refusal::Untrusted));
+    let before_its_ca = include_bytes!("vectors/ek-from-1970.der");
+    assert_eq!(checked(before_its_ca, &[CA]), Err(Refusal::Untrusted));
 }
 
 #[test]
@@ -57,6 +60,9 @@ fn a_chain_to_another_root_or_none_is_refused() {
         Err(Refusal::Untrusted)
     );
     assert_eq!(check(ek, POINT, &[], &[CA]), Err(Refusal::Untrusted));
+    let too_many = [CA; MAX_INTERMEDIATES + 1];
+    assert_eq!(checked(ek, &too_many), Err(Refusal::Untrusted));
+    assert_eq!(checked(ek, &too_many[1..]), Ok(()));
     assert_eq!(
         check(ek, POINT, &[&ROOT[1..]], &[CA]),
         Err(Refusal::Untrusted)
@@ -104,5 +110,5 @@ fn signature_integers_must_be_positive_and_shortest() {
         assert!(sequence(der).is_err(), "{der:x?}");
     }
     let long = [&[0x30, 0x24, 2, 0x21][..], &[1; 33], &[2, 1, 7]].concat();
-    assert!(integers::<32>(&long).is_err());
+    assert!(scalars(&long).is_err());
 }
