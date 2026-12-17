@@ -23,11 +23,12 @@ const THIS_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Crate roots still reading the old way, each allowing the lint for its
 /// whole crate.
-const NOT_YET_MOVED: [&str; 23] = [
+const NOT_YET_MOVED: [&str; 24] = [
     "boot/src/main.rs",
     "core/src/main.rs",
     "kernel/src/lib.rs",
     "libs/acpi/src/lib.rs",
+    "libs/adkos/src/lib.rs",
     "libs/bootinfo/src/lib.rs",
     "libs/crypto/src/lib.rs",
     "libs/elf/src/lib.rs",

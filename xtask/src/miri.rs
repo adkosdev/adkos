@@ -15,7 +15,8 @@ use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const PACKAGES: [&str; 26] = [
+const PACKAGES: [&str; 27] = [
+    "adkos",
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",

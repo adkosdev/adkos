@@ -20,8 +20,10 @@ examine_globs = [
     "kernel/src/process/*.rs",
 ]
 
-# Test, fuzz and proof modules beside the examined code.
+# Test, fuzz and proof modules beside the examined code, and the library for
+# programs, whose system calls only the boot scenarios run.
 exclude_globs = [
+    "libs/adkos/**",
     "**/tests.rs",
     "**/fuzz.rs",
     "**/proofs.rs",
