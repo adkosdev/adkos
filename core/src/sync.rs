@@ -1,6 +1,6 @@
 //! Attack: none, locks used by kernel code only
 //!
-//! Size: at most 76 code lines
+//! Size: at most 77 code lines
 
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -65,6 +65,7 @@ impl<T> SpinLock<T> {
 /// attempt that let it go would let two CPUs change what it guards at once.
 pub fn exclusive() -> bool {
     let lock = SpinLock::new(());
+    let lock = core::hint::black_box(&lock);
     let held = lock.lock();
     let refused_twice = lock.try_lock().is_none() && lock.try_lock().is_none();
     drop(held);

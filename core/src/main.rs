@@ -668,22 +668,22 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     halt()
 }
 
-/// Whether the data the loader relocated, from `__relro_start` to
-/// `__relro_end`, is now mapped read only, as KASLR promises.
 /// Logs the kernel's checks of its own page tables, of the data KASLR
 /// relocated and of its locks.
 fn log_self_checks(machine: &mut Machine) {
     let checks = [
-        ("page-tables", user::check_page_tables()),
-        ("relocations read-only", relocations_read_only()),
-        ("locks", sync::exclusive()),
+        ("page-tables", user::check_page_tables as fn() -> bool),
+        ("relocations read-only", relocations_read_only),
+        ("locks", sync::exclusive),
     ];
-    for (name, passed) in checks {
-        let checked = if passed { "ok" } else { "failed" };
+    for (name, check) in checks {
+        let checked = if check() { "ok" } else { "failed" };
         let _ = writeln!(machine, "adkos: check {name} {checked}");
     }
 }
 
+/// Whether the data the loader relocated, from `__relro_start` to
+/// `__relro_end`, is now mapped read only, as KASLR promises.
 fn relocations_read_only() -> bool {
     unsafe extern "C" {
         static __relro_start: u8;
