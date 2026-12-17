@@ -59,7 +59,7 @@ fn sector_bytes(identify: &[u8]) -> u64 {
 /// little-endian word, the first in the high byte.
 #[must_use]
 pub fn ata_string<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
-    for pair in bytes.chunks_exact_mut(2) {
+    for pair in bytes.as_chunks_mut::<2>().0 {
         pair.swap(0, 1);
     }
     bytes
