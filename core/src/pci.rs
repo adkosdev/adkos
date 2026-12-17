@@ -8,6 +8,7 @@
 //! Size: at most 48 code lines
 
 use adkos_acpi::{Ecam, SegmentZero};
+use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 use crate::arch;
 use crate::sync::SpinLock;
@@ -16,12 +17,17 @@ const ABSENT: u32 = u32::MAX;
 
 static REGIONS: SpinLock<SegmentZero> = SpinLock::new(SegmentZero::EMPTY);
 
-/// Uses an ECAM region of segment 0 from now on, if it lies in the physical window and shares
-/// no bus with one already in use; returns whether it does.
-pub fn start(region: Ecam) -> bool {
+/// Uses an ECAM region of segment 0 from now on, if it lies in the physical window, outside
+/// every range of `memory` that is not reserved, and shares no bus or address with one already
+/// in use; returns whether it does.
+pub fn start(region: Ecam, memory: &[MemoryRegion]) -> bool {
+    let memory = memory
+        .iter()
+        .filter(|range| range.kind != MemoryKind::Reserved)
+        .map(|range| (range.start, range.end()));
     REGIONS
         .lock()
-        .add(region, adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW)
+        .add(region, adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW, memory)
 }
 
 /// The ECAM regions in use, as their base and length from bus 0, so that no driver claims them.
