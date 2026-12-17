@@ -27,6 +27,7 @@ use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Action, Place};
 use adkos_shell::grammar::Save;
 use adkos_shell::system::{self, Query};
+use adkos_shell::users;
 use adkos_shell::{
     Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
     account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
@@ -50,6 +51,7 @@ const USERS: u64 = 6;
 const SELFTEST: u64 = 7;
 const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
+const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
@@ -218,6 +220,9 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     let size = disk.sectors.saturating_mul(SECTOR);
     if let Some(warning) = mode_warning(request.mode) {
         writeln!(console, "{warning}")?;
+    }
+    if input::drop_pending(INPUT).is_err() {
+        return writeln!(console, "error: the keys typed before could not be dropped");
     }
     writeln!(
         console,
@@ -1452,13 +1457,46 @@ impl Unlocked {
     }
 }
 
+/// Whether the person confirms removing the account `name` for good, by
+/// typing its name back; `--dry` only shows it, and `--force` does not
+/// skip the question.
+fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bool, fmt::Error> {
+    if danger::decide(Level::Irreversible, care) == Go::Dry {
+        writeln!(console, "user {}", Escaped(name))?;
+        writeln!(console, "--dry: nothing changed")?;
+        return Ok(false);
+    }
+    if input::drop_pending(INPUT).is_err() {
+        writeln!(
+            console,
+            "error: the keys typed before could not be dropped; nothing changed"
+        )?;
+        return Ok(false);
+    }
+    writeln!(
+        console,
+        "removing {} cannot be undone; type its name to go on:",
+        Escaped(name)
+    )?;
+    let mut line = [0; LINE];
+    let typed = ask_line(&mut line, true)? == name;
+    if !typed {
+        writeln!(console, "nothing changed")?;
+    }
+    Ok(typed)
+}
+
 fn user(
     request: &Request<'_>,
+    care: Care,
     session: &mut Unlocked,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
     let name = request.name;
+    if request.action == Account::Remove && !removal_confirmed(name, care, console)? {
+        return Ok(());
+    }
     let channel = if is_item(request.action) {
         match session.of(name) {
             Some(handle) => handle,
@@ -1784,6 +1822,30 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
     }
 }
 
+/// Runs `line` when it is on an account, in the grammar or the first
+/// spelling, which ends with a note of the line to type instead.
+fn on_account(
+    line: &str,
+    session: &mut Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> Option<fmt::Result> {
+    match users::ask(line) {
+        Some(Ok(asked)) => return Some(user(&asked.request, asked.care, session, reply, console)),
+        Some(Err(refused)) => return Some(writeln!(console, "error: {refused}")),
+        None => {}
+    }
+    Some(match account(line)? {
+        Ok(request) => user(&request, Care::default(), session, reply, console).and_then(|()| {
+            match users::old_form(line) {
+                Some(instead) => writeln!(console, "{instead}"),
+                None => Ok(()),
+            }
+        }),
+        Err(error) => writeln!(console, "error: {error:?}"),
+    })
+}
+
 fn execute(
     line: &str,
     here: &mut Place,
@@ -1791,10 +1853,8 @@ fn execute(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    match account(line) {
-        Some(Ok(request)) => return user(&request, session, reply, console),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
-        None => {}
+    if let Some(done) = on_account(line, session, reply, console) {
+        return done;
     }
     match connection(line) {
         Some(Ok((peer, text))) => {

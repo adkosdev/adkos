@@ -10,6 +10,7 @@ pub mod grammar;
 pub mod records;
 pub mod system;
 pub mod units;
+pub mod users;
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
@@ -300,7 +301,8 @@ fn action(word: &str) -> Option<Account> {
         .map(|&(_, action)| action)
 }
 
-/// What the shell echoes of a typed line. A `do` on a user takes no
+/// What the shell echoes of a typed line. A line on a user, as `unlock
+/// user ana`, shows only what [`users::write_shown`] does. A `do` on a user takes no
 /// arguments, since its secrets are asked for afterwards, so only its verb,
 /// its path and a known action are shown: any other word may be a password
 /// typed by mistake. A `set` on a user shows its path but not the text it
@@ -311,6 +313,9 @@ pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if users::is_on_a_user(self.0) {
+            return users::write_shown(self.0, out);
+        }
         let mut words = self.0.split_whitespace();
         let verb = words.next();
         if !self.0.contains(USERS) {
