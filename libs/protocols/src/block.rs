@@ -6,6 +6,9 @@
 //! call. The calls that move sectors also travel on a lane. A client has
 //! one call in flight. `identity` names the disk, so that the installer can
 //! show which disk it is and have the person confirm it.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

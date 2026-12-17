@@ -6,6 +6,9 @@
 //! `get`, `set`, `keep`, `write` and `erase` are served, for that account
 //! alone. Closing it locks the account; those methods are refused on the
 //! shell's channel, and the others on a session.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 
@@ -1579,6 +1582,101 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ClaimResponse<'a> {
     }
 }
 
+/// Replaces the recovery code of account `name`, proved by its
+/// `password`, and answers the new one, shown once: the old code no
+/// longer recovers the account. A wrong password counts as a failed
+/// unlock.
+///
+/// Fails with [`Failure`].
+pub const RENEW_RECOVERY: u32 = 18;
+
+/// The request of [`RENEW_RECOVERY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RenewRecoveryRequest<'a> {
+    pub name: wire::Text<'a, MAX_NAME>,
+    pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> RenewRecoveryRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for RenewRecoveryRequest<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.password, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            name: wire::Wire::decode(decoder)?,
+            password: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RenewRecoveryRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
+/// The response to [`RENEW_RECOVERY`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct RenewRecoveryResponse<'a> {
+    pub recovery: wire::Text<'a, MAX_CODE>,
+}
+
+impl<'a> RenewRecoveryResponse<'a> {
+    /// Sets `recovery`.
+    #[must_use]
+    pub const fn with_recovery(mut self, recovery: wire::Text<'a, MAX_CODE>) -> Self {
+        self.recovery = recovery;
+        self
+    }
+}
+
+impl<'a> wire::Wire<'a> for RenewRecoveryResponse<'a> {
+    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        wire::Wire::encode(&self.recovery, encoder)?;
+        Ok(())
+    }
+
+    fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
+        Ok(Self {
+            recovery: wire::Wire::decode(decoder)?,
+        })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RenewRecoveryResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            recovery: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -1598,6 +1696,7 @@ pub enum Request<'a> {
     Start(StartRequest<'a>),
     Reseal(ResealRequest<'a>),
     Claim(ClaimRequest<'a>),
+    RenewRecovery(RenewRecoveryRequest<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -1620,6 +1719,7 @@ impl<'a> Request<'a> {
             Self::Start(_) => START,
             Self::Reseal(_) => RESEAL,
             Self::Claim(_) => CLAIM,
+            Self::RenewRecovery(_) => RENEW_RECOVERY,
         }
     }
 
@@ -1649,6 +1749,7 @@ impl<'a> Request<'a> {
             START => wire::decode(body, handles, level).map(Self::Start),
             RESEAL => wire::decode(body, handles, level).map(Self::Reseal),
             CLAIM => wire::decode(body, handles, level).map(Self::Claim),
+            RENEW_RECOVERY => wire::decode(body, handles, level).map(Self::RenewRecovery),
             _ => Err(wire::Error::Method),
         }
     }
@@ -1683,6 +1784,7 @@ impl<'a> Request<'a> {
             Self::Start(body) => wire::message(header, body, level, bytes, handles),
             Self::Reseal(body) => wire::message(header, body, level, bytes, handles),
             Self::Claim(body) => wire::message(header, body, level, bytes, handles),
+            Self::RenewRecovery(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -1692,7 +1794,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true,
+            true, true,
         ]) {
             1 => Self::Unlock(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
@@ -1708,6 +1810,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
             12 => Self::Start(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             13 => Self::Reseal(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             14 => Self::Claim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            15 => Self::RenewRecovery(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Create(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -1772,6 +1875,9 @@ pub fn reply_again(
         CLAIM => {
             wire::arbitrary::reply_again::<ClaimResponse>(header, body, handles, level, bytes, sent)
         }
+        RENEW_RECOVERY => wire::arbitrary::reply_again::<RenewRecoveryResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
         _ => None,
     }
 }
@@ -1854,6 +1960,8 @@ mod tests {
             round_trip!(ResealResponse::default(), level);
             round_trip!(ClaimRequest::default(), level);
             round_trip!(ClaimResponse::default(), level);
+            round_trip!(RenewRecoveryRequest::default(), level);
+            round_trip!(RenewRecoveryResponse::default(), level);
         }
     }
 
@@ -1889,6 +1997,7 @@ mod tests {
             Request::Start(StartRequest::default()),
             Request::Reseal(ResealRequest::default()),
             Request::Claim(ClaimRequest::default()),
+            Request::RenewRecovery(RenewRecoveryRequest::default()),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
@@ -2061,6 +2170,16 @@ mod tests {
                 .with_recovery(<wire::Text<'_, MAX_CODE>>::default())
                 .with_session(<wire::Handle>::default()),
             ClaimResponse::default()
+        );
+        assert_eq!(
+            RenewRecoveryRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            RenewRecoveryRequest::default()
+        );
+        assert_eq!(
+            RenewRecoveryResponse::default().with_recovery(<wire::Text<'_, MAX_CODE>>::default()),
+            RenewRecoveryResponse::default()
         );
     }
 }

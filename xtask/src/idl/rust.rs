@@ -39,7 +39,8 @@ const SETTERS_PER_TEST: usize = 8;
 
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
-        let _ = writeln!(out, "{prefix}{doc}");
+        let line = format!("{prefix}{doc}");
+        let _ = writeln!(out, "{}", line.trim_end());
     }
 }
 

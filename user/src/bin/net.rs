@@ -1,3 +1,7 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,7 +18,7 @@ use adkos_net::{
 use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, MAX_MESSAGE, Text, clock, close, deadline,
+    Dma, Error, MAX_MAPPINGS, MAX_MESSAGE, Text, clock, close, deadline,
     driver::{self, Step},
     entropy,
     lane::{self, Bell, Lane},
@@ -30,6 +34,11 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const FIXED: [u64; 2] = [3, 4];
+/// Programs served at once besides the fixed clients; past it, a new one is
+/// refused. Each maps its lane, so it stays below the mappings a process may
+/// hold.
+const LENT_CLIENTS: usize = 16;
+const _: () = assert!(LENT_CLIENTS < MAX_MAPPINGS);
 const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
@@ -49,8 +58,6 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
-/// Set in the argument, above the interrupt count, in test mode.
-const TEST_MODE: u64 = 1 << 8;
 const INTERRUPT: u64 = 5;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
@@ -282,14 +289,10 @@ fn run(interrupts: bool, mut wanted: bool) -> Result<(), Error> {
             issued: &mut issued,
             wanted: &mut wanted,
         };
-        let mut index = 0;
-        while index < clients.len() {
+        for index in (0..clients.len()).rev() {
             match serve(&mut clients, index, &mut net) {
-                Served::Idle => index = index.saturating_add(1),
-                Served::Busy => {
-                    served = true;
-                    index = index.saturating_add(1);
-                }
+                Served::Idle => {}
+                Served::Busy => served = true,
                 Served::Ended => {
                     served = true;
                     end(&mut clients, index, &mut net);
@@ -424,8 +427,24 @@ fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
     net.stack.release(gone.owner);
 }
 
-/// Adds a client on `channel` that `owner` lends `limit` to.
-fn open(clients: &mut Vec<Client>, net: &mut Net<'_>, owner: Owner, channel: u64, limit: Limit) {
+/// Adds a client on `channel` that `owner` lends `limit` to, or closes the
+/// channel and refuses when [`LENT_CLIENTS`] are served already. The main
+/// loop serves the newest clients first, so lent clients whose channel closed
+/// are gone before an `open` from the shell, served after them, counts them.
+fn open(
+    clients: &mut Vec<Client>,
+    net: &mut Net<'_>,
+    owner: Owner,
+    channel: u64,
+    limit: Limit,
+) -> Result<Outcome<'static>, Failure> {
+    let lent = clients
+        .iter()
+        .filter(|client| usize::from(client.owner) >= FIXED.len());
+    if lent.count() >= LENT_CLIENTS {
+        let _ = close(channel);
+        return Err(Failure::Refused);
+    }
     let child = fresh(clients, net.issued);
     net.stack.lend(owner, child, limit);
     clients.push(Client {
@@ -435,6 +454,7 @@ fn open(clients: &mut Vec<Client>, net: &mut Net<'_>, owner: Owner, channel: u64
         lane: None,
         session: protocol::Session::default(),
     });
+    Ok(Outcome::Done)
 }
 
 fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
@@ -471,8 +491,14 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     };
     let (bytes, carried) = match Bell::read(message, moved) {
         Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
-            clients[index].lane = Lane::accept(memory).ok();
-            return Served::Busy;
+            return match Lane::accept(memory) {
+                Ok(lane) => {
+                    clients[index].lane = Some(lane);
+                    Served::Busy
+                }
+                Err(_) if usize::from(clients[index].owner) >= FIXED.len() => Served::Ended,
+                Err(_) => Served::Busy,
+            };
         }
         Some(Bell::Kick) => match clients[index].lane.as_ref() {
             Some(lane) => (lane.take(&mut taken), true),
@@ -527,10 +553,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             ports,
             channel: adkos_wire::Handle(moved),
             ..
-        }) => {
-            open(clients, net, owner, moved, Limit::new(connections, ports));
-            Ok(Outcome::Done)
-        }
+        }) => open(clients, net, owner, moved, Limit::new(connections, ports)),
         Request::Network(_) => Err(Failure::Refused),
         request if patience(&request) > 0 => {
             match Deferred::new(header, body, carried, patience(&request)) {
@@ -810,7 +833,11 @@ fn filled(buffer: &[u8], len: usize) -> &[u8] {
 }
 
 fn main(argument: u64) -> u64 {
-    let failed = run(argument & !TEST_MODE == 1, argument & TEST_MODE != 0).is_err();
+    let failed = run(
+        argument & !driver::TEST_MODE == 1,
+        argument & driver::TEST_MODE != 0,
+    )
+    .is_err();
     if virtio::reset(DEVICE).is_err() || failed {
         return 1;
     }

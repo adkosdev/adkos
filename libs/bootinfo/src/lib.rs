@@ -1,3 +1,6 @@
+//! Attack: `libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -5,7 +8,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -23,6 +26,8 @@ const LOADER_VERSION: u32 = 10;
 const INSTALL_VERSION: u32 = 11;
 /// The first version with [`BootInfo::mode`].
 const MODE_VERSION: u32 = 12;
+/// The first version with [`BootInfo::counter_hz`].
+const COUNTER_VERSION: u32 = 13;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -77,6 +82,10 @@ pub struct BootInfo {
     /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
     /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
     pub mode: u32,
+    /// Ticks per second of the CPU's free-running counter (the TSC on
+    /// `x86_64`), as the loader measured it across the firmware's `Stall`
+    /// service, or 0. See [`Self::counter_hz`].
+    pub counter_hz: u64,
 }
 
 impl BootInfo {
@@ -109,6 +118,7 @@ impl BootInfo {
             loader: Span { address: 0, len: 0 },
             install_image: 0,
             mode: STRICT,
+            counter_hz: 0,
         }
     }
 
@@ -178,6 +188,17 @@ impl BootInfo {
         match self.mode {
             STRICT | NO_IOMMU => Some(self.mode),
             _ => None,
+        }
+    }
+
+    /// The counter frequency the loader measured, or `None` from a loader
+    /// that predates the field or could not measure it.
+    #[must_use]
+    pub const fn counter_hz(&self) -> Option<u64> {
+        if self.version < COUNTER_VERSION || self.counter_hz == 0 {
+            None
+        } else {
+            Some(self.counter_hz)
         }
     }
 
@@ -526,6 +547,20 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
         }
     }
     true
+}
+
+/// The address of the 4-byte device register at `offset` from `base`,
+/// unless it reaches `limit` or shares a byte with any of `listed`.
+pub fn unlisted_register(
+    base: u64,
+    offset: u64,
+    mut listed: impl Iterator<Item = Range<u64>>,
+    limit: u64,
+) -> Option<u64> {
+    let address = base.checked_add(offset)?;
+    let end = address.checked_add(4).filter(|&end| end <= limit)?;
+    let shared = |range: Range<u64>| range.start.max(address) < range.end.min(end);
+    (!listed.any(shared)).then_some(address)
 }
 
 #[must_use]
@@ -879,6 +914,24 @@ mod tests {
     }
 
     #[test]
+    fn the_counter_frequency_is_unknown_from_an_older_loader_or_when_zero() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.counter_hz(), None);
+        info.counter_hz = 2_400_000_000;
+        assert_eq!(info.counter_hz(), Some(2_400_000_000));
+        info.version = COUNTER_VERSION - 1;
+        assert_eq!(info.counter_hz(), None);
+    }
+
+    #[test]
     fn event_log_entries_are_sized_by_their_digests_and_data() {
         let read =
             |entry: &'static [u8]| move |at: usize, len: usize| entry.get(at..at.checked_add(len)?);
@@ -1025,6 +1078,25 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn an_unlisted_register_shares_no_byte_with_the_list_and_stays_below_the_limit() {
+        let listed = [0x1000..0x2000, 0x4000..0x5000];
+        let limit = 1 << 46;
+        let register =
+            |base: u64, offset| unlisted_register(base, offset, listed.iter().cloned(), limit);
+        assert_eq!(register(0xffc, 0), Some(0xffc));
+        assert_eq!(register(0x2000, 0x10), Some(0x2010));
+        assert_eq!(register(0x3ffc, 0), Some(0x3ffc));
+        assert_eq!(register(0xffe, 0), None, "straddles the start of a region");
+        assert_eq!(register(0x1ffc, 0), None, "the last register of a region");
+        assert_eq!(register(0x3000, 0x1000), None, "an offset into a region");
+        assert_eq!(register(limit - 4, 0), Some(limit - 4));
+        assert_eq!(register(limit - 2, 0), None, "reaches the limit");
+        assert_eq!(register(0xffff_0000_0000_0000, 0x10), None, "non-canonical");
+        assert_eq!(register(u64::MAX - 3, 0), None);
+        assert_eq!(register(u64::MAX - 0xf, 0x10), None);
     }
 
     #[test]

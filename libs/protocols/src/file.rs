@@ -2,6 +2,9 @@
 //! Files and directories, served by `files` and lent to programs by the
 //! shell. A program the shell launched sends an empty path: it means the one
 //! file it was lent.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

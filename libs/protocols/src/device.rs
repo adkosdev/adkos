@@ -2,6 +2,9 @@
 //! What every driver serves next to its class protocols: what the device is,
 //! which protocols it speaks, and a channel to each. A driver built later
 //! adds protocols here without changing the ones already defined.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 

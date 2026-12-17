@@ -1,5 +1,10 @@
 //! Channels and waiting: channel pairs, sending, and receiving and waiting
 //! on channels, interrupts, process exits and memory pressure.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 259 code lines
 
 use alloc::vec::Vec;
 

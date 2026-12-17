@@ -14,6 +14,8 @@
 //! first controller that has one, and says whether it did. It writes the
 //! summary to the console between `adkos_report::BEGIN` and `END`, then
 //! tells the shell, which waits for it in test mode.
+//!
+//! Attack: pending LF-9, test programs leave the release image
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
