@@ -159,13 +159,18 @@ pub fn check(
     }
 }
 
-/// The P-256 point (`x || y`) `certificate` certifies, if it is one with
-/// such a key, for a [`check`] with no EK at hand to compare it with, as
-/// the test mode's report makes: it shows only whether the chain holds.
-#[must_use]
-pub fn certified_point(certificate: &[u8]) -> Option<[u8; 64]> {
-    let parts = der::certificate(certificate)?;
-    parts.key.strip_prefix(&[4])?.try_into().ok()
+/// The P-256 point (`x || y`) `certificate` certifies, for a [`check`]
+/// with no EK at hand to compare it with, as the test mode's report makes:
+/// it shows only whether the chain holds, not that a TPM holds the key.
+/// [`Refusal::Malformed`] when it is no certificate, and
+/// [`Refusal::OtherKey`] when its key is not such a point.
+pub fn certified_point(certificate: &[u8]) -> Result<[u8; 64], Refusal> {
+    let parts = der::certificate(certificate).ok_or(Refusal::Malformed)?;
+    parts
+        .key
+        .strip_prefix(&[4])
+        .and_then(|point| point.try_into().ok())
+        .ok_or(Refusal::OtherKey)
 }
 
 /// The common name of the CA that issued `certificate`, which tells which

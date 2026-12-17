@@ -289,11 +289,11 @@ fn a_signature_neither_mode_checks_is_unsupported() {
 #[test]
 fn a_certificate_tells_its_point_and_its_issuer() {
     let ek = include_bytes!("vectors/ek.bin");
-    assert_eq!(super::certified_point(ek).as_ref(), Some(POINT));
+    assert_eq!(super::certified_point(ek).as_ref(), Ok(POINT));
     assert_eq!(super::issuer_name(ek), Some("Test Maker TPM ECC CA 01"));
     let p384 = include_bytes!("vectors/ek-by-p384.bin");
     assert_eq!(super::issuer_name(p384), Some("Test Maker TPM ECC384 CA"));
-    assert_eq!(super::certified_point(ROOT), None);
-    assert_eq!(super::certified_point(&ek[1..]), None);
+    assert_eq!(super::certified_point(ROOT), Err(Refusal::OtherKey));
+    assert_eq!(super::certified_point(&ek[1..]), Err(Refusal::Malformed));
     assert_eq!(super::issuer_name(&[]), None);
 }

@@ -29,8 +29,7 @@ use alloc::vec::Vec;
 use adkos_report::{Section, Summary};
 
 use adkos_secure_boot::replay;
-use adkos_tpm::genuine::{self, Checks, Proof, Refusal};
-use adkos_tpm::{manufacturers, probe};
+use adkos_tpm::probe;
 use adkos_user::block::{Client, Disk};
 use adkos_user::checks::{self, EXPECTED};
 use adkos_user::report::{self, Fault, Marks};
@@ -268,40 +267,17 @@ fn read_tpm(argument: u64, first: u64, event_log: u64) -> (Fields, Option<BootPc
 }
 
 /// Whether the ECC P-256 EK certificate chains to the manufacturers' CAs
-/// (`ek-chain`): `proven` when `strict` takes it, `unproven` when only
-/// `no-iommu` does, or why neither does, `unread` when the TPM did not
-/// answer. When it is not proven, the name of the CA that issued it
-/// (`ek-issuer`) says which CA the store may lack. The EK itself is not
-/// made, so the check takes the key the certificate names.
+/// (`ek-chain`, see [`tpm::chain_report`]), `unread` when the TPM did not
+/// answer, and the CA that issued one that does not (`ek-issuer`).
 fn endorsement_chain(tpm: &mut tpm::ReadOnly) -> Fields {
-    let der = match tpm::read_certificate(|command| tpm.read(command)) {
-        Ok(Ok(der)) => der,
-        Ok(Err(reason)) => return Vec::from([("ek-chain", String::from(reason))]),
-        Err(_) => return Vec::from([("ek-chain", String::from("unread"))]),
-    };
-    let shown = genuine::certified_point(&der)
-        .ok_or(Refusal::OtherKey)
-        .and_then(|point| {
-            genuine::check(&der, &point, manufacturers::CAS, &[], Checks::AlsoUnproven)
-        });
-    let chain = match shown {
-        Ok(Proof::Proven) => return Vec::from([("ek-chain", String::from("proven"))]),
-        Ok(Proof::Unproven) => "unproven",
-        Err(refused) => tpm::refusal_reason(refused),
+    let (chain, issuer) = match tpm::read_certificate(|command| tpm.read(command)) {
+        Ok(Ok(der)) => tpm::chain_report(&der),
+        Ok(Err(reason)) => (reason, None),
+        Err(_) => ("unread", None),
     };
     let mut fields = Vec::from([("ek-chain", String::from(chain))]);
-    if let Some(issuer) = genuine::issuer_name(&der) {
-        fields.push(("ek-issuer", report_text(issuer)));
-    }
+    fields.extend(issuer.map(|issuer| ("ek-issuer", issuer)));
     fields
-}
-
-/// `text` as a report value: printable ASCII only, at most 64 characters.
-fn report_text(text: &str) -> String {
-    text.chars()
-        .filter(|character| character.is_ascii_graphic() || *character == ' ')
-        .take(64)
-        .collect()
 }
 
 /// The fields of a TPM that failed at `step`, with what the event `log`
