@@ -29,7 +29,7 @@ const FORMS: [&str; 6] = [
 
 /// The sites allowed to turn an absent value into `true`: the file, a part
 /// of the line (for a `let ... else`, of the `let` line), and why.
-const ALLOWED: [(&str, &str, &str); 34] = [
+const ALLOWED: [(&str, &str, &str); 35] = [
     (
         "libs/acpi/src/lib.rs",
         "is_none_or(|(fadt, _)| has_keyboard_controller(fadt))",
@@ -192,7 +192,12 @@ const ALLOWED: [(&str, &str, &str); 34] = [
     ),
     (
         "user/src/bin/ping.rs",
-        "let (Some(timed), Some(busy)) = (timed, busy)",
+        "let Some(timed) = timed",
+        "without a cycle counter there is nothing to time; the round trips already passed",
+    ),
+    (
+        "user/src/bin/ping.rs",
+        "let Some(busy) = busy",
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (

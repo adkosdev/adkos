@@ -177,7 +177,10 @@ fn time_round_trips(tries: u64, level: u32, buffer: &mut [u8; MAX_MESSAGE]) -> b
     if !answered {
         return false;
     }
-    let (Some(timed), Some(busy)) = (timed, busy) else {
+    let Some(timed) = timed else {
+        return true;
+    };
+    let Some(busy) = busy else {
         return true;
     };
     let line = format!(
