@@ -3,12 +3,11 @@
 Part of the [foundations](FOUNDATIONS.md).
 
 The base uses proven code wherever it exists, in every part, not only in
-cryptography: a part that a `no_std` crate meeting the rules below already
-does is not written by us, and one we already wrote switches to the crate.
+cryptography. We do not write a part that a `no_std` crate meeting the rules
+below already does, and a part we already wrote switches to such a crate.
 Our code stays only where no such crate exists, where the part defines one of
-our own formats, where it is the trusted core that the kernel's proofs will
-cover, or where the crate would make the part worse (it would change a
-format, drop input it should keep, or add `unsafe` to safe code). Code
+our own formats, where it is the small trusted core that the kernel's proofs
+will cover, or where the crate fails rules 2 to 4 below. Code
 written and checked by one author is the riskiest code in a system, and the
 costliest to keep working for decades. Code of ours that stays is the first
 the paid human audit reads.
@@ -33,8 +32,8 @@ one is not used, and the part stays in our code.
       with input), and it passes the same official vectors, fuzz targets
       and timing tests our code did. It moves to step 1 when an audit
       appears.
-   3. Our own code, only when no crate reaches step 2, with its reason in
-      [kept as ours](#kept-as-ours).
+   3. Our own code, only when no crate reaches step 2, or one that does
+      fails rules 2 to 4, with the reason in [kept as ours](#kept-as-ours).
 2. **No format changes.** It reads and writes exactly what our code did:
    official vectors and our existing tests pass before and after the switch,
    so no key, signature, sealed blob, disk, wire message or boot image
@@ -51,8 +50,9 @@ one is not used, and the part stays in our code.
    wait for Dependabot), so a hijacked release is usually yanked before it
    reaches us. One version in `Cargo.lock`, accepted by
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
-   reason stated in the pull request that brings it. The first crate in an
-   image also updates the supply chain row of [Known debt](debt.md#known-debt).
+   reason stated in the pull request that brings it. Each crate an
+   image gains, and each `cargo vet` exemption a step 2 crate needs, is named
+   in the supply chain row of [Known debt](debt.md#known-debt).
 
 Each crate sits behind the module of ours that used to hold the code, so the rest of the
 base does not change when a crate is switched, and one that later loses its
@@ -142,10 +142,10 @@ that guards the most, or faces the most hostile input, first.
 | P-256 ECDH (`libs/crypto`, for the TPM's salted sessions), switched | the TPM's public key, read from its bus | `libcrux-p256` 0.0.11, through its ECDH interface | generated from HACL\* code proved in F\* correct, memory safe and free of secret-dependent timing; it refuses secrets outside `1..n` and points off the curve or with a coordinate not below the prime, as RFC 5903 and our tests check; no `unsafe` of its own. RustCrypto's `p256` was set aside: its audit covers neither ECDH nor the 64-bit code |
 | Constant-time comparison of tags and TPM proofs (`libs/crypto`, `libs/tpm`, `libs/fs`), switched | the sealed blob, volume header, staging header and `adkfs` tags, and the TPM's HMAC proofs | `subtle` 2.6.1, `ConstantTimeEq`, without default features | audited `safe-to-deploy` through `cargo vet`'s imports, and already in the image through `curve25519-dalek`; 2 `unsafe` sites of its own; replaces our two hand-written comparisons, and the plain `==` on `adkfs` tags, with one |
 | Wiping secrets from memory (`kernel`, `libs/console`, `libs/crypto`, `libs/vault`, `user`), new | queued messages, typed lines, message buffers, Argon2id's work area and the keys it gives | `zeroize` 1.9.1, default features off, `alloc` on | the RustCrypto crate that most Rust cryptography uses to wipe secrets; 1.8.1 audited by Mozilla and the changes to 1.9.1 by Bytecode Alliance and Mozilla, all `safe-to-deploy` and imported by `cargo vet`; its writes are volatile, so the compiler cannot drop them as dead stores; adds about 15 `unsafe` sites, volatile writes and the pointer and view casts they need; it writes a byte at a time, so a wipe costs about a cycle per byte (a full 4 KiB message about 4,000 cycles, small messages almost nothing); 1.9.2 replaces them with a new bulk fill that no imported audit covers yet, so it waits for one |
-| Argon2id (`libs/crypto`), to switch | the disk password | `argon2` (RustCrypto), step 2 | no public audit; `cargo vet` imports only a review of the changes in `password-hash`; checked against the reference implementation's outputs, as ours is, so no key changes |
+| Argon2id (`libs/crypto`), to switch | the disk password | `argon2` (RustCrypto), step 2, `no_std` with `alloc` | no public audit; it hashes with RustCrypto's `blake2` rather than the proved `libcrux-blake2` ours uses, which adds `blake2` and `digest` to the image; `cargo vet` imports only a review of the changes in `password-hash`; checked against the reference implementation's outputs, as ours is, so no key changes |
 | AES-256 and AES-128-CFB (`libs/crypto`, `libs/tpm`), to switch | disk and sealed keys, TPM sessions | `aes` and `cfb-mode` (RustCrypto), step 2, built on the portable constant-time backend | NCC Group reviewed `aes` 0.6 in 2020 and the imported audits cover only the changes from 0.7.5 on; FIPS 197, OpenSSL and the timing tests, as ours |
-| Reading CPUID (`core/src/arch/x86_64`), to switch | the processor | `raw-cpuid` 11.5.0, step 1 | audited in full by the Bytecode Alliance; `bitflags` by a chain of imported audits |
-| The kernel's spin lock (`core/src/sync.rs`), to switch | every CPU | `lock_api` 0.4.14, step 2, under a one-word lock and our interrupt guard | trusted `safe-to-deploy` through its publisher by the Bytecode Alliance, Mozilla and ariel-os; the Loom models of the lock keep running against it |
+| Reading CPUID (`core/src/arch/x86_64`), to switch | the processor | `raw-cpuid` 11.5.0, step 1, `no_std` without `alloc` | audited in full by the Bytecode Alliance; `bitflags` by a chain of imported audits |
+| The kernel's spin lock (`core/src/sync.rs`), to switch | every CPU | `lock_api` 0.4.14, step 2, `no_std` without `alloc`, under a one-word lock and our interrupt guard | no imported audit of a whole version; its publisher, the author of `parking_lot`, is trusted `safe-to-deploy` by the Bytecode Alliance, Mozilla and ariel-os, and we trust him the same way; the Loom models of the lock keep running against it |
 
 ### Kept as ours
 
@@ -153,7 +153,7 @@ that guards the most, or faces the most hostile input, first.
 |------|-----|
 | SLH-DSA (`libs/sign`) | no audited or proved crate exists; it hashes with `libcrux-sha3`, and is checked by one NIST vector and our tests; the NIST ACVP vectors are not in the tests yet |
 | XTS mode, sealing construction, HKDF and the TPM's KDFa and KDFe (`libs/crypto`, `libs/tpm`) | a few lines each over the primitives above, HMAC included; XTS is checked against OpenSSL, HMAC against RFC 4231; `xts-mode`, the one XTS crate, is kept by one person rather than an organization, so it does not reach step 2 |
-| Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`), until the network block | `smoltcp` reaches step 2 and replaces ours when the network stack is completed ([roadmap](roadmap.md) item 16), not before; it has no public audit, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection), so the switch waits until they are keyed per connection, in the crate or in the thin layer of ours around it |
+| Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (`libs/net`), until roadmap item 16 | `smoltcp` reaches step 2 and replaces ours when the network stack is completed ([roadmap](roadmap.md) item 16), not before; it has no public audit, and it draws TCP initial sequence numbers from a generator seeded once per boot, which a peer that opens a few connections can predict (RFC 6528 asks for one secret-keyed number per connection), so the switch waits until they are keyed per connection, in the crate or in the thin layer of ours around it |
 | ELF (`libs/elf`) | `object` reaches step 2 but needs `alloc`, which the loader does not have (rule 3) |
 | VT escape sequences and UTF-8 (`libs/console`), to study | `vte` reaches step 2; it switches if it keeps what ours keeps: `utf8parse`, which it builds on, drops the byte that cuts a character short, which may be an escape or a newline |
 | UEFI calls (`boot`), to study | `uefi` reaches step 2 (rust-osdev; Google audits it only `safe-to-run`); it switches if it fits the loader's size and adds no `unsafe` the loader does not have today |
