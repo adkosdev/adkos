@@ -1475,7 +1475,7 @@ claim it as a BAR.
   of its serial number (`block ok sectors=… first=… serial=… model=…`, the model last so text in it cannot stand for another field; the
   whole serial never goes to the log), then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
-  `flush` travel on a lane (`user::lane`, the `lane` protocol of
+  `flush` travel on a lane (`adkos::lane`, the `lane` protocol of
   `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
   channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
   protocol works with copies alone; a local client such as `files` lends one

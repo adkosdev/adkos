@@ -12,11 +12,18 @@ bench = false
 
 [dependencies]
 adkos-abi.workspace = true
-adkos-heap.workspace = true
 adkos-protocols.workspace = true
 adkos-ring.workspace = true
 adkos-wire.workspace = true
 zeroize.workspace = true
+
+# The heap backs the global allocator, which only the target and the host
+# tests have.
+[target.'cfg(target_os = "none")'.dependencies]
+adkos-heap.workspace = true
+
+[dev-dependencies]
+adkos-heap.workspace = true
 
 [lints]
 workspace = true

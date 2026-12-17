@@ -50,7 +50,8 @@ Pieces that make this safe and fast:
   looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
-  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)).
+  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)); `users` is
+  never restarted, since a restart would forget the wrong attempts it counts.
 - **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
   starts a clean driver. The class layer re-submits requests that were in flight
