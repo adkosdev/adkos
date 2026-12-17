@@ -129,8 +129,8 @@ impl Page {
 
     /// The block at `at` of those this line holds, and its checked mark.
     fn block(&mut self, at: usize) -> Option<(&mut [u8; BLOCK], &mut bool)> {
-        (at < self.count).then_some(())?;
-        Some((self.blocks.get_mut(at)?, self.checked.get_mut(at)?))
+        let held = self.blocks.get_mut(..self.count)?;
+        Some((held.get_mut(at)?, self.checked.get_mut(at)?))
     }
 }
 
