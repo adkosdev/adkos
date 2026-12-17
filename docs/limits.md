@@ -126,7 +126,8 @@ counts in [Known debt](debt.md#known-debt).
 | Milliseconds an xHCI command may take | `user/src/bin/xhci.rs::LIMIT` | Not tested yet |
 | Scratchpad pages given to an xHCI controller | `user/src/bin/xhci.rs::MAX_SCRATCH` | Not tested yet |
 | USB devices the xHCI driver attaches | `user/src/bin/xhci.rs::MAX_DEVICES` | Not tested yet |
-| Hub tiers the xHCI driver follows | `user/src/bin/xhci.rs::MAX_DEPTH` | Not tested yet |
+| Hub tiers the xHCI driver follows | `libs/hid/src/xhci.rs::MAX_DEPTH` | Not tested yet |
+| Extended capabilities of an xHCI controller read | `libs/hid/src/xhci.rs::MAX_CAPABILITIES` | Not tested yet |
 | Transfer events kept while waiting for a command | `user/src/bin/xhci.rs::MAX_STASHED` | Not tested yet |
 | Ports of a USB hub | `libs/hid/src/lib.rs::MAX_HUB_PORTS` | Not tested yet |
 | LBA formats an NVMe namespace lists | `libs/disk/src/nvme.rs::MAX_FORMATS` | Not tested yet |
@@ -139,6 +140,7 @@ counts in [Known debt](debt.md#known-debt).
 | Limit | Constant | Tests |
 | --- | --- | --- |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | Not tested yet |
+| Pending keys dropped in one call before a question | `user/src/input.rs::MAX_DROPPED` | Not tested yet |
 | Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
 | Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
 | Words of a system object, a program's arguments or a filter | `libs/shell/src/grammar.rs::MAX_WORDS` | Not tested yet |
