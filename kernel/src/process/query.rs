@@ -4,7 +4,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::Locks;
 
 use super::{
     Call, Error, MAX_MESSAGE, Object, Record, Rights, Stats, System, UserAccess, read_message,

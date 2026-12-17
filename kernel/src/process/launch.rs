@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::Locks;
 
 use super::{
     ArgumentsEvent, Call, Error, Event, Exit, ExitedEvent, FIRST_LAUNCHED, Image, KilledEvent,
@@ -212,13 +212,13 @@ impl<L: Locks> System<L> {
         let both = Rights::READ.with(Rights::WRITE);
         self.grant(id, channel, both);
         self.retain(channel);
-        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel)
-            && let Some(channel) = self.channel_at_mut(id)
-        {
-            channel.inbox_mut(end).push_back(Message {
-                bytes: bytes.clone(),
-                handle: None,
-                sender: None,
+        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel) {
+            self.with_channel(id, |channel| {
+                channel.inbox_mut(end).push_back(Message {
+                    bytes: bytes.clone(),
+                    handle: None,
+                    sender: None,
+                });
             });
         }
         let record = Exit {
@@ -345,7 +345,7 @@ impl<L: Locks> System<L> {
             .channels
             .iter_mut()
             .flatten()
-            .flat_map(|channel| channel.inbox.iter_mut().flatten());
+            .flat_map(|channel| channel.get_mut().inbox.iter_mut().flatten());
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
             kept.messages = kept.messages.saturating_add(1);

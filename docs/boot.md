@@ -1011,8 +1011,11 @@ kernel stack of the next thread on every switch.
   and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now;
-  each process's handles also sit behind a lock of their own, the first
-  step to letting calls on different processes run at once.
+  each process's handles and each channel also sit behind a lock of their
+  own, the first step to letting calls on different processes run at once.
+  These locks are taken in a fixed order, the global lock first, then a
+  process's handles, then a channel, never two of one kind at once, and
+  debug builds stop on any lock taken out of that order.
   Messages start with the versioned header of the IDL's
   [wire format](wire.md) and never carry pointers or local addresses, so a
   channel can later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every

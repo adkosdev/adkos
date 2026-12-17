@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use crate::lock::{Lock, Locks};
+use crate::lock::Locks;
 
 use super::{
     Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
