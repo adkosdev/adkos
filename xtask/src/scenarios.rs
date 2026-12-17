@@ -1942,7 +1942,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     }
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
-    session.sees("adkos: process 19 says selftest done checks=6 failed=0")?;
+    session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
     session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
@@ -2005,7 +2005,8 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("header", "mode") == Some("test")
         && field("header", "machine").is_some_and(|machine| machine.starts_with("QEMU "))
         && field("checks", "stress") == Some("ok")
-        && field("totals", "checks") == Some("6")
+        && field("checks", "locks") == Some("ok")
+        && field("totals", "checks") == Some("7")
         && field("totals", "failed") == Some("0")
         && field("devices", "00:04.0")
             == Some("1b36:000d class=0c03 kind=usb driver=xhci isolated=yes")

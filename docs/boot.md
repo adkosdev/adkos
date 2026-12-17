@@ -456,7 +456,7 @@ normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` s
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
-<details>` or `adkos: check <name> failed: <error>`: `page-tables`,
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
 `stress`, `stress`. `adkos_user::checks::parse` reads them.
 
