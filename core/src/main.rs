@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 593 code lines
+//! Size: at most 595 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -362,9 +362,10 @@ fn start_pci(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
 fn discover(
     machine: &mut Machine,
     memory: &[MemoryRegion],
-    rsdp: u64,
+    info: &BootInfo,
     framebuffer: bool,
 ) -> Option<Hardware> {
+    let rsdp = info.acpi_rsdp;
     let firmware = Firmware {
         physical_offset: machine.physical_offset,
         memory,
@@ -419,7 +420,8 @@ fn discover(
     let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
-    let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
+    let counter_hz = info.counter_hz();
+    let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
@@ -643,7 +645,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         "failed"
     };
     let _ = writeln!(machine, "adkos: check relocations read-only {checked}");
-    let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
+    let hardware = discover(&mut machine, memory, info, framebuffer);
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
     let name = name.as_ref().map_or(&[][..], smbios::Name::as_bytes);

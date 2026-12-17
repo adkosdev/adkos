@@ -27,7 +27,13 @@ most useful contributions are the ones that test how well that works:
 ```sh
 cargo xtask ci-fast   # check of the generated protocol code, size budget, lint and documentation, dependency checks and host unit tests
 cargo xtask test      # also boots the scenarios in QEMU
+cargo xtask size --since origin/main   # the kernel's lines and what the change adds to the unsafe sites
 ```
+
+A change that adds `unsafe` sites says why in a line `Unsafe: <why>` in the
+body of one of its commit messages (not the subject); nothing else has to
+change for it. `ci-fast` checks this only
+when `ADKOS_SIZE_SINCE` names the base, as CI does.
 
 Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
 
