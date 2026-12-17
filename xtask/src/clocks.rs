@@ -1,24 +1,27 @@
 //! A source file that reads two different clocks measures one against the other, and does so
 //! through `rate::read_pair`, which reads them in pairs so that a paused CPU cannot skew the
 //! rate. A file that cannot, because one clock cannot be read beside the other, says why in a
-//! `//! Clocks: unpaired, <reason>` line.
+//! `//! Clocks: unpaired, <reason>` line. Comments do not count either way. A new clock, or a
+//! new function that wraps a read of one, adds its text to `CLOCKS`.
 
 use std::path::Path;
 
 use crate::Result;
 
-const PAIRED: &str = "rate::read_pair";
+const PAIRED: &str = "rate::read_pair(";
 const UNPAIRED: &str = "//! Clocks: unpaired, ";
 
 /// Each clock, by a name, and the text that reads it.
-const CLOCKS: [(&str, &[&str]); 4] = [
+const CLOCKS: [(&str, &[&str]); 6] = [
     (
         "time stamp counter",
-        &["_rdtsc", "timestamp(", "arch::counter"],
+        &["rdtsc", "timestamp()", "arch::counter"],
     ),
     ("ACPI PM timer", &["read_wide()", "read_pm_timer("]),
     ("local APIC timer", &["CURRENT_COUNT"]),
     ("firmware Stall", &[".stall("]),
+    ("firmware clock", &[".get_time("]),
+    ("generic timer", &["cntvct_el0", "cntpct_el0"]),
 ];
 
 /// Fails with each Rust file of `texts`, pairs of path and contents, outside `xtask` that reads
@@ -46,15 +49,24 @@ fn is_rust(path: &str) -> bool {
         .is_some_and(|extension| extension == "rs")
 }
 
-/// The clocks `text` reads, joined, when there are two or more and it neither pairs them nor
-/// says why not.
+/// The clocks `text` reads outside comments, joined, when there are two or more and it neither
+/// pairs them nor says why not.
 fn unpaired(text: &str) -> Option<String> {
+    let code: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let reads = |token: &str| code.iter().any(|line| line.contains(token));
     let read: Vec<&str> = CLOCKS
         .iter()
-        .filter(|(_, reads)| reads.iter().any(|read| text.contains(read)))
+        .filter(|(_, tokens)| tokens.iter().any(|token| reads(token)))
         .map(|(name, _)| *name)
         .collect();
-    let excused = text.contains(PAIRED) || text.lines().any(|line| line.starts_with(UNPAIRED));
+    let reason = |line: &str| {
+        line.strip_prefix(UNPAIRED)
+            .is_some_and(|why| !why.trim().is_empty())
+    };
+    let excused = code.iter().any(|line| line.contains(PAIRED)) || text.lines().any(reason);
     (read.len() > 1 && !excused).then(|| read.join(" and "))
 }
 
@@ -79,6 +91,18 @@ mod tests {
         let excused =
             "//! Clocks: unpaired, Stall has no reading\narch::counter(); firmware.stall(5);";
         assert_eq!(unpaired(excused), None);
+    }
+
+    #[test]
+    fn a_comment_or_an_empty_reason_excuses_nothing() {
+        let reads = "arch::counter(); firmware.stall(5);";
+        for excuse in ["// rate::read_pair(a, b, c)", "//! Clocks: unpaired,  "] {
+            assert!(
+                unpaired(&format!("{excuse}\n{reads}")).is_some(),
+                "{excuse}"
+            );
+        }
+        assert_eq!(unpaired("// _rdtsc() and read(CURRENT_COUNT)"), None);
     }
 
     #[test]
