@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 618 code lines
+//! Size: at most 624 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -566,6 +566,7 @@ pub extern "sysv64" fn dispatch(
         device: session.device,
         output: String::new(),
     };
+    let mut woke = false;
     loop {
         let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, wakes, got) = {
@@ -584,7 +585,7 @@ pub extern "sysv64" fn dispatch(
             (outcome, Events::take(&mut system), got)
         };
         let released = arch::timestamp();
-        wakes.apply();
+        woke |= wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
@@ -593,7 +594,10 @@ pub extern "sysv64" fn dispatch(
             count_call(start, got, released);
         }
         return match outcome {
-            Outcome::Return(value) => value,
+            Outcome::Return(value) => {
+                scheduler::returning(woke);
+                value
+            }
             Outcome::Yield => {
                 scheduler::yield_now();
                 0
@@ -624,13 +628,16 @@ impl Events {
         }
     }
 
-    fn apply(self) {
+    /// Wakes and frees what the call left, and says whether it woke anyone.
+    fn apply(self) -> bool {
+        let woke = !self.wakes.is_empty();
         for id in self.wakes {
             scheduler::wake(id);
         }
         for frame in self.freed {
             crate::free_frame(frame);
         }
+        woke
     }
 }
 

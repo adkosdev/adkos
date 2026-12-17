@@ -1,6 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 298 code lines
+//! Size: at most 307 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -13,7 +13,7 @@ use adkos_kernel::cores::legacy_smt_bits;
 use adkos_kernel::speculation::family;
 
 use super::gdt::MAX_CPUS;
-use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
+use super::interrupts::{RESCHEDULE_VECTOR, SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
 use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
 
@@ -40,6 +40,8 @@ const INTERRUPT_COMMAND_HIGH: u32 = 0x310;
 const DELIVERY_PENDING: u32 = 1 << 12;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
+const ASSERT: u32 = 1 << 14;
+const NO_ID: u32 = u32::MAX;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const PERIODIC: u32 = 1 << 17;
 const DIVIDE_BY_16: u32 = 0b11;
@@ -57,6 +59,8 @@ static REGISTERS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
 static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static IDLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// The local APIC ID of each CPU whose timer has started.
+static IDS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(NO_ID) }; MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timer {
@@ -159,6 +163,9 @@ pub fn start_local_timer() {
 
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
+    if let Some(slot) = IDS.get(cpu()) {
+        slot.store(id(), Ordering::Relaxed);
+    }
     write(DIVIDE, DIVIDE_BY_16);
 }
 
@@ -243,6 +250,19 @@ pub fn send(destination: u32, command: u32) {
         while read(INTERRUPT_COMMAND) & DELIVERY_PENDING != 0 {
             core::hint::spin_loop();
         }
+    }
+}
+
+/// Interrupts `cpu` with the reschedule vector, so that a halted CPU looks
+/// for a ready thread now instead of at its next timer tick. Does nothing
+/// for a CPU whose timer has not started.
+pub fn kick(cpu: usize) {
+    if let Some(id) = IDS
+        .get(cpu)
+        .map(|id| id.load(Ordering::Relaxed))
+        .filter(|&id| id != NO_ID)
+    {
+        send(id, ASSERT | u32::from(RESCHEDULE_VECTOR));
     }
 }
 
@@ -344,5 +364,5 @@ fn register(offset: u32) -> *mut u32 {
 
 pub fn wait_for_interrupt() {
     // SAFETY: interrupt handlers are installed; enabling interrupts only around `hlt` keeps the rest of the kernel uninterrupted.
-    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) }
+    unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }

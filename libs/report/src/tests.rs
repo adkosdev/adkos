@@ -603,7 +603,7 @@ fn times_the_boot_and_counts_the_memory_from_the_kernels_lines() {
 fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
     let log = "adkos: process 9 says ping rtt-ns=min:1,avg:1,p90:1,max:1,near:1/10,p99:1,slow:0.0% entries=9.00\n\
         adkos: process 9 says pong entries=9.00\n\
-        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00\n\
+        adkos: process 5 says ping rtt-ns=min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3% entries=2.00 busy-rtt-ns=min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%\n\
         adkos: process 6 says pong entries=2.01\n";
     assert_eq!(
         round_trips(log),
@@ -611,6 +611,10 @@ fn reads_round_trip_times_only_from_pings_and_pongs_processes() {
             (
                 "ipc-rtt-ns",
                 String::from("min:800,avg:950,p90:1500,max:4000,near:1/10,p99:1500,slow:0.3%")
+            ),
+            (
+                "ipc-busy-rtt-ns",
+                String::from("min:900,avg:990,p90:1600,max:2000,near:2/10,p99:1600,slow:0.0%")
             ),
             ("ipc-ping-entries", String::from("2.00")),
             ("ipc-pong-entries", String::from("2.01")),
