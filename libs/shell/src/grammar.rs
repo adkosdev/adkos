@@ -296,6 +296,13 @@ impl Options {
         lookup(&OPTIONS, word).is_some_and(|bit| self.0 & bit != 0)
     }
 
+    /// Whether any option but `--word` is set.
+    #[must_use]
+    pub fn has_other_than(self, word: &str) -> bool {
+        let bit = lookup(&OPTIONS, word).unwrap_or(0);
+        self.0 & !bit != 0
+    }
+
     /// Sets the option written `--word`, unless no option has that word.
     fn add(&mut self, word: &str) -> bool {
         let bit = lookup(&OPTIONS, word);
