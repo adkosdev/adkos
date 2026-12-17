@@ -8,14 +8,14 @@ use std::vec::Vec;
 
 use super::{SignedHash, ecdsa_p256, rsa_pkcs1};
 
-const MESSAGE: &[u8] = include_bytes!("vectors/message");
-const MODULUS: &[u8; 256] = include_bytes!("vectors/rsa-modulus");
+const MESSAGE: &[u8] = include_bytes!("vectors/message.bin");
+const MODULUS: &[u8; 256] = include_bytes!("vectors/rsa-modulus.bin");
 const EXPONENT: &[u8] = &[0x01, 0x00, 0x01];
-const RSA_SHA256: &[u8; 256] = include_bytes!("vectors/rsa-sha256");
-const RSA_SHA384: &[u8; 256] = include_bytes!("vectors/rsa-sha384");
-const POINT: &[u8; 64] = include_bytes!("vectors/ecdsa-point");
-const ECDSA_SHA256: &[u8; 64] = include_bytes!("vectors/ecdsa-sha256");
-const ECDSA_SHA384: &[u8; 64] = include_bytes!("vectors/ecdsa-sha384");
+const RSA_SHA256: &[u8; 256] = include_bytes!("vectors/rsa-sha256.bin");
+const RSA_SHA384: &[u8; 256] = include_bytes!("vectors/rsa-sha384.bin");
+const POINT: &[u8; 64] = include_bytes!("vectors/ecdsa-point.bin");
+const ECDSA_SHA256: &[u8; 64] = include_bytes!("vectors/ecdsa-sha256.bin");
+const ECDSA_SHA384: &[u8; 64] = include_bytes!("vectors/ecdsa-sha384.bin");
 
 fn rsa(hash: SignedHash, message: &[u8], signature: &[u8]) -> bool {
     rsa_pkcs1(hash, (MODULUS, EXPONENT), message, signature)
@@ -42,9 +42,9 @@ fn rsa_signatures_check_with_their_own_hash_only() {
 #[test]
 fn rsa_signatures_of_a_wrong_padding_fail() {
     for padding in [
-        &include_bytes!("vectors/rsa-block-type-2")[..],
-        include_bytes!("vectors/rsa-hash-not-last"),
-        include_bytes!("vectors/rsa-other-hash-oid"),
+        &include_bytes!("vectors/rsa-block-type-2.bin")[..],
+        include_bytes!("vectors/rsa-hash-not-last.bin"),
+        include_bytes!("vectors/rsa-other-hash-oid.bin"),
     ] {
         assert!(!rsa(SignedHash::Sha256, MESSAGE, padding));
     }

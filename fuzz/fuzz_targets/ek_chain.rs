@@ -9,10 +9,10 @@ use adkos_crypto::verify::{SignedHash, rsa_pkcs1};
 use adkos_tpm::genuine::check;
 use libfuzzer_sys::fuzz_target;
 
-const ROOT: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/root.der");
-const CA: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/intermediate.der");
-const EK: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.der");
-const POINT: &[u8; 64] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek-point");
+const ROOT: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/root.bin");
+const CA: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/intermediate.bin");
+const EK: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.bin");
+const POINT: &[u8; 64] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek-point.bin");
 
 fuzz_target!(|data: &[u8]| {
     if data != EK {

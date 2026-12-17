@@ -11,9 +11,9 @@ extern crate std;
 
 use super::{MAX_INTERMEDIATES, Refusal, check, scalars, sequence};
 
-const ROOT: &[u8] = include_bytes!("vectors/root.der");
-const CA: &[u8] = include_bytes!("vectors/intermediate.der");
-const POINT: &[u8; 64] = include_bytes!("vectors/ek-point");
+const ROOT: &[u8] = include_bytes!("vectors/root.bin");
+const CA: &[u8] = include_bytes!("vectors/intermediate.bin");
+const POINT: &[u8; 64] = include_bytes!("vectors/ek-point.bin");
 
 fn checked(certificate: &[u8], intermediates: &[&[u8]]) -> Result<(), Refusal> {
     check(certificate, POINT, &[ROOT], intermediates)
@@ -21,40 +21,40 @@ fn checked(certificate: &[u8], intermediates: &[&[u8]]) -> Result<(), Refusal> {
 
 #[test]
 fn a_manufacturers_ek_certificate_proves_its_key() {
-    assert_eq!(checked(include_bytes!("vectors/ek.der"), &[CA]), Ok(()));
-    let sha384 = include_bytes!("vectors/ek-sha384.der");
+    assert_eq!(checked(include_bytes!("vectors/ek.bin"), &[CA]), Ok(()));
+    let sha384 = include_bytes!("vectors/ek-sha384.bin");
     assert_eq!(checked(sha384, &[CA]), Ok(()));
-    let no_uses = include_bytes!("vectors/ek-no-uses.der");
+    let no_uses = include_bytes!("vectors/ek-no-uses.bin");
     assert_eq!(checked(no_uses, &[CA]), Ok(()));
 }
 
 #[test]
 fn the_chain_is_checked_as_it_stood_when_the_ek_was_certified() {
-    let later = include_bytes!("vectors/ek-after-its-ca.der");
+    let later = include_bytes!("vectors/ek-after-its-ca.bin");
     assert_eq!(checked(later, &[CA]), Err(Refusal::Untrusted));
-    let before_its_ca = include_bytes!("vectors/ek-from-1970.der");
+    let before_its_ca = include_bytes!("vectors/ek-from-1970.bin");
     assert_eq!(checked(before_its_ca, &[CA]), Err(Refusal::Untrusted));
 }
 
 #[test]
 fn another_key_or_use_is_refused() {
-    let other_key = include_bytes!("vectors/ek-of-other-key.der");
+    let other_key = include_bytes!("vectors/ek-of-other-key.bin");
     assert_eq!(checked(other_key, &[CA]), Err(Refusal::OtherKey));
     let mut moved = *POINT;
     moved[0] ^= 1;
-    let ek = include_bytes!("vectors/ek.der");
+    let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(check(ek, &moved, &[ROOT], &[CA]), Err(Refusal::OtherKey));
-    let other_use = include_bytes!("vectors/ek-other-use.der");
+    let other_use = include_bytes!("vectors/ek-other-use.bin");
     assert_eq!(checked(other_use, &[CA]), Err(Refusal::NotForAnEk));
 }
 
 #[test]
 fn a_chain_to_another_root_or_none_is_refused() {
-    let ek = include_bytes!("vectors/ek.der");
+    let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(checked(ek, &[]), Err(Refusal::Untrusted));
-    let other = include_bytes!("vectors/intermediate-of-other-root.der");
+    let other = include_bytes!("vectors/intermediate-of-other-root.bin");
     assert_eq!(checked(ek, &[other]), Err(Refusal::Untrusted));
-    let other_root = include_bytes!("vectors/other-root.der");
+    let other_root = include_bytes!("vectors/other-root.bin");
     assert_eq!(
         check(ek, POINT, &[other_root], &[CA]),
         Err(Refusal::Untrusted)
@@ -71,14 +71,14 @@ fn a_chain_to_another_root_or_none_is_refused() {
 
 #[test]
 fn a_p384_ca_is_not_checked() {
-    let ek = include_bytes!("vectors/ek-by-p384.der");
-    let ca = include_bytes!("vectors/intermediate-p384.der");
+    let ek = include_bytes!("vectors/ek-by-p384.bin");
+    let ca = include_bytes!("vectors/intermediate-p384.bin");
     assert_eq!(checked(ek, &[ca]), Err(Refusal::Unsupported));
 }
 
 #[test]
 fn a_changed_or_cut_certificate_is_refused() {
-    let ek = include_bytes!("vectors/ek.der");
+    let ek = include_bytes!("vectors/ek.bin");
     assert_eq!(checked(&ek[..ek.len() - 1], &[CA]), Err(Refusal::Malformed));
     assert_eq!(checked(&[], &[CA]), Err(Refusal::Malformed));
     let mut changed = *ek;
