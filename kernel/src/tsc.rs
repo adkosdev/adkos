@@ -43,9 +43,9 @@ impl fmt::Display for Frequency {
 /// includes it.
 #[must_use]
 pub fn from_hypervisor(signature: [u32; 3], max_leaf: u32, eax: u32) -> Option<Frequency> {
-    let mut name = [0; 12];
-    for (bytes, word) in name.chunks_exact_mut(4).zip(signature) {
-        bytes.copy_from_slice(&word.to_le_bytes());
+    let mut name = [0_u8; 12];
+    for (bytes, word) in name.as_chunks_mut::<4>().0.iter_mut().zip(signature) {
+        *bytes = word.to_le_bytes();
     }
     let known = TIMING_LEAF_SIGNATURES.contains(&&name);
     (known && max_leaf >= TIMING_LEAF && eax != 0).then(|| Frequency {
