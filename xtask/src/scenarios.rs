@@ -662,7 +662,7 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
     session.expect("adkos: driver net for ")?;
-    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: dma only-in-test-mode=")?;
     session.sees("shell ready, type help")?;
     uses_the_network(&mut session)?;
     session.reject("panic")
@@ -1959,7 +1959,7 @@ fn saves_the_report_without_an_iommu_in_test_mode(esp: &Path) -> Result {
     fs::write(machine.disk(), reports_stick()?)?;
     let mut session = machine.boot()?;
     session.expect("adkos: test mode, not secure: for diagnosis only")?;
-    session.expect("adkos: dma only in test mode for ")?;
+    session.expect("adkos: dma only-in-test-mode=")?;
     session.expect("adkos: process 19 says report saved")?;
     session.expect("shell ready, type help")?;
     session.reject("dma refused")?;
