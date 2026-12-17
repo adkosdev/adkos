@@ -6,8 +6,8 @@
 //! One is dated 1 January 1970, before its CA was valid. The
 //! variants change one thing each, as their names say; the other root has
 //! the same name as the real one and signs the same CA key. P-384 and P-521
-//! CAs sign an EK each, and a P-256 CA that expired in 2015 bears the P-384
-//! CA's name.
+//! CAs sign an EK each (the P-521 one twice, over SHA-512 and SHA-384), and a
+//! P-256 CA that expired in 2015 bears the P-384 CA's name.
 
 extern crate std;
 
@@ -103,6 +103,10 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
         ),
         (
             include_bytes!("vectors/ek-by-p521.bin"),
+            include_bytes!("vectors/intermediate-p521.bin"),
+        ),
+        (
+            include_bytes!("vectors/ek-by-p521-sha384.bin"),
             include_bytes!("vectors/intermediate-p521.bin"),
         ),
     ] {

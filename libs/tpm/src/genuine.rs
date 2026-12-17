@@ -20,7 +20,7 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use adkos_crypto::unproven;
+use adkos_crypto::unproven::{self, Hash};
 use adkos_crypto::verify::{SignedHash, ecdsa_p256, rsa_pkcs1};
 use rustls_pki_types::alg_id::{
     ECDSA_P256, ECDSA_P384, ECDSA_P521, ECDSA_SHA256, ECDSA_SHA384, ECDSA_SHA512, RSA_ENCRYPTION,
@@ -171,21 +171,25 @@ const ALL: &[&dyn SignatureVerificationAlgorithm] = &[
     &Ecdsa(SignedHash::Sha384),
     &Rsa(SignedHash::Sha256),
     &Rsa(SignedHash::Sha384),
-    &EcdsaP384,
-    &EcdsaP521,
+    &EcdsaP384(Hash::Sha256),
+    &EcdsaP384(Hash::Sha384),
+    &EcdsaP384(Hash::Sha512),
+    &EcdsaP521(Hash::Sha256),
+    &EcdsaP521(Hash::Sha384),
+    &EcdsaP521(Hash::Sha512),
 ];
 
 /// ECDSA by a P-256 key.
 #[derive(Debug)]
 struct Ecdsa(SignedHash);
 
-/// ECDSA by a P-384 key over SHA-384, not proved yet.
+/// ECDSA by a P-384 key, not proved yet.
 #[derive(Debug)]
-struct EcdsaP384;
+struct EcdsaP384(Hash);
 
-/// ECDSA by a P-521 key over SHA-512, not proved yet.
+/// ECDSA by a P-521 key, not proved yet.
 #[derive(Debug)]
-struct EcdsaP521;
+struct EcdsaP521(Hash);
 
 /// RSA with PKCS #1 v1.5 padding.
 #[derive(Debug)]
@@ -228,7 +232,7 @@ impl SignatureVerificationAlgorithm for EcdsaP384 {
     ) -> Result<(), InvalidSignature> {
         let point = uncompressed(public_key)?;
         let [r, s] = scalars::<48>(signature)?;
-        unproven::ecdsa_p384(point, message, (&r, &s))
+        unproven::ecdsa_p384(point, (self.0, message), (&r, &s))
             .then_some(())
             .ok_or(InvalidSignature)
     }
@@ -238,7 +242,7 @@ impl SignatureVerificationAlgorithm for EcdsaP384 {
     }
 
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        ECDSA_SHA384
+        ecdsa_with(self.0)
     }
 }
 
@@ -251,7 +255,7 @@ impl SignatureVerificationAlgorithm for EcdsaP521 {
     ) -> Result<(), InvalidSignature> {
         let point = uncompressed(public_key)?;
         let [r, s] = scalars::<66>(signature)?;
-        unproven::ecdsa_p521(point, message, (&r, &s))
+        unproven::ecdsa_p521(point, (self.0, message), (&r, &s))
             .then_some(())
             .ok_or(InvalidSignature)
     }
@@ -261,7 +265,16 @@ impl SignatureVerificationAlgorithm for EcdsaP521 {
     }
 
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        ECDSA_SHA512
+        ecdsa_with(self.0)
+    }
+}
+
+/// The identifier of ECDSA over `hash`, whatever the curve.
+const fn ecdsa_with(hash: Hash) -> AlgorithmIdentifier {
+    match hash {
+        Hash::Sha256 => ECDSA_SHA256,
+        Hash::Sha384 => ECDSA_SHA384,
+        Hash::Sha512 => ECDSA_SHA512,
     }
 }
 

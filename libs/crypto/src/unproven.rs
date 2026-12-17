@@ -7,38 +7,76 @@
 //!
 //! Attack: `fuzz ek_chain`
 
+use alloc::vec::Vec;
+
 use p384::ecdsa::signature::hazmat::PrehashVerifier;
 
 use adkos_sign::{sha384, sha512};
 
-/// Whether `r || s` signs `message`, hashed with SHA-384, under the P-384
+use crate::sha256;
+
+/// The hash a signature was made over. Manufacturers pair their curves
+/// with more than one: Nuvoton's and ST's P-521 roots sign with SHA-384.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hash {
+    /// SHA-256.
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+}
+
+impl Hash {
+    fn digest(self, message: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Sha256 => sha256(message).to_vec(),
+            Self::Sha384 => sha384(message).to_vec(),
+            Self::Sha512 => sha512(message).to_vec(),
+        }
+    }
+}
+
+/// Whether `r || s` signs `message`, hashed with `hash`, under the P-384
 /// key `point` (`x || y`, big-endian). A point off the curve, or `r` or `s`
 /// outside `1..n`, fails.
 #[must_use]
-pub fn ecdsa_p384(point: &[u8; 96], message: &[u8], (r, s): (&[u8; 48], &[u8; 48])) -> bool {
+pub fn ecdsa_p384(
+    point: &[u8; 96],
+    (hash, message): (Hash, &[u8]),
+    (r, s): (&[u8; 48], &[u8; 48]),
+) -> bool {
     let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(&sec1(point));
     let signature = p384::ecdsa::Signature::from_slice(&[&r[..], s].concat());
     match (key, signature) {
-        (Ok(key), Ok(signature)) => key.verify_prehash(&sha384(message), &signature).is_ok(),
+        (Ok(key), Ok(signature)) => key
+            .verify_prehash(&hash.digest(message), &signature)
+            .is_ok(),
         _ => false,
     }
 }
 
-/// Whether `r || s` signs `message`, hashed with SHA-512, under the P-521
+/// Whether `r || s` signs `message`, hashed with `hash`, under the P-521
 /// key `point` (`x || y`, big-endian, 66 bytes each), as
 /// [`ecdsa_p384`] does for P-384.
 #[must_use]
-pub fn ecdsa_p521(point: &[u8; 132], message: &[u8], (r, s): (&[u8; 66], &[u8; 66])) -> bool {
+pub fn ecdsa_p521(
+    point: &[u8; 132],
+    (hash, message): (Hash, &[u8]),
+    (r, s): (&[u8; 66], &[u8; 66]),
+) -> bool {
     let key = p521::ecdsa::VerifyingKey::from_sec1_bytes(&sec1(point));
     let signature = p521::ecdsa::Signature::from_slice(&[&r[..], s].concat());
     match (key, signature) {
-        (Ok(key), Ok(signature)) => key.verify_prehash(&sha512(message), &signature).is_ok(),
+        (Ok(key), Ok(signature)) => key
+            .verify_prehash(&hash.digest(message), &signature)
+            .is_ok(),
         _ => false,
     }
 }
 
 /// `point` as a SEC1 uncompressed point: `04 || x || y`.
-fn sec1<const N: usize>(point: &[u8; N]) -> alloc::vec::Vec<u8> {
+fn sec1<const N: usize>(point: &[u8; N]) -> Vec<u8> {
     [&[0x04][..], point].concat()
 }
 

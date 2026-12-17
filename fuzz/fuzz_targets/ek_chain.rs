@@ -5,7 +5,7 @@
 //! certificate but the test manufacturer's own may prove its EK.
 #![no_main]
 
-use adkos_crypto::unproven;
+use adkos_crypto::unproven::{self, Hash};
 use adkos_crypto::verify::{SignedHash, rsa_pkcs1};
 use adkos_tpm::genuine::{Checks, check};
 use libfuzzer_sys::fuzz_target;
@@ -41,15 +41,16 @@ fuzz_target!(|data: &[u8]| {
     if let (Some(point), Some(r), Some(s)) =
         (data.get(..132), data.get(132..198), data.get(198..264))
     {
+        let hash = [Hash::Sha256, Hash::Sha384, Hash::Sha512][usize::from(data[0] % 3)];
         let _ = unproven::ecdsa_p521(
             point.try_into().unwrap(),
-            b"body",
+            (hash, b"body"),
             (r.try_into().unwrap(), s.try_into().unwrap()),
         );
         let (point, r, s) = (&point[..96], &r[..48], &s[..48]);
         let _ = unproven::ecdsa_p384(
             point.try_into().unwrap(),
-            b"body",
+            (hash, b"body"),
             (r.try_into().unwrap(), s.try_into().unwrap()),
         );
     }
