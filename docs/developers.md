@@ -14,14 +14,15 @@ on a production or kiosk profile.
 ## The crates
 
 The names are fixed, because crates.io never renames a crate. `adkos-abi`,
-`adkos-wire` and `adkos-protocols` are under `MIT OR Apache-2.0`, as is usual
+`adkos-bytes`, `adkos-wire` and `adkos-protocols` are under `MIT OR Apache-2.0`, as is usual
 for Rust crates, and `adkos` and `cargo-adkos` will be when they exist as
 crates of their own; the rest of the base stays under Apache-2.0 alone.
 
 | Crate | What it is |
 |---|---|
 | `adkos` | The library for programs: the runtime on top of `std`. Today it lives in `adkos-user`, together with the base's own services, and moves to its own crate. |
-| `adkos-abi` | The raw system calls and their types, `no_std` and without dependencies. |
+| `adkos-abi` | The raw system calls and their types, `no_std`, depending only on `adkos-bytes`. |
+| `adkos-bytes` | The bounds-checked reader of numbers in bytes that the parsers share. |
 | `adkos-wire` | The [wire format](wire.md) of every message. |
 | `adkos-protocols` | The code generated from the IDL for every protocol. |
 | `cargo-adkos` | The developer tool, run as `cargo adkos`. |

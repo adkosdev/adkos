@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! What a machine needs to sign its own loader for UEFI Secure Boot and
 //! enroll its own key, with the private key kept in the TPM: the
 //! Authenticode hash of a PE32+ image ([`authenticode_sha256`]), the key's
@@ -16,6 +17,8 @@
 //! headers without the checksum and the certificate table entry, each
 //! section's raw data in file order, then any data after the sections, up
 //! to the certificate table.
+//!
+//! Attack: pending LF-11, mutants over the crate, every survivor killed
 #![no_std]
 #![forbid(unsafe_code)]
 

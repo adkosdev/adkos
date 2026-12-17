@@ -1,8 +1,13 @@
+//! Attack: `mutants libs/acpi/src/lib.rs`,
+//! `libs/acpi/src/proofs.rs::hostile_madt_entries_never_overrun`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
 use core::cmp::Reverse;
 
+pub mod io_apic;
 pub mod smbios;
 
 const HEADER: usize = 36;
@@ -38,6 +43,12 @@ const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
+const FADT_REVISION: usize = 8;
+/// The IA-PC boot architecture flags, which say from FADT revision
+/// [`BOOT_FLAGS_REVISION`] (ACPI 2.0) on whether the machine has an 8042.
+const BOOT_FLAGS: usize = 109;
+const BOOT_FLAGS_REVISION: u8 = 3;
+const KEYBOARD_CONTROLLER: u16 = 1 << 1;
 const SYSTEM_IO: u8 = 1;
 const DMAR_FLAGS: usize = 37;
 const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
@@ -477,6 +488,100 @@ pub struct Ecam {
     pub last_bus: u8,
 }
 
+impl Ecam {
+    /// The physical address of the configuration dword at `offset` of function `source` (bus,
+    /// device and function, as in a requester id) in this region (PCI Express Base Specification,
+    /// "Enhanced Configuration Access Mechanism"), or `None` when the region does not cover the
+    /// function's bus or `offset` is not an aligned dword of its 4 KiB space.
+    #[must_use]
+    pub fn config_address(&self, source: u16, offset: u16) -> Option<u64> {
+        let [_, bus] = source.to_le_bytes();
+        ((self.first_bus..=self.last_bus).contains(&bus)
+            && offset < 0x1000
+            && offset.is_multiple_of(4))
+        .then(|| {
+            self.base
+                .checked_add(u64::from(source) << 12)?
+                .checked_add(u64::from(offset))
+        })
+        .flatten()
+    }
+}
+
+/// The most ECAM regions of segment 0 kept: firmware that splits the segment's 256 buses lists a
+/// few.
+pub const MAX_SEGMENT_ZERO_REGIONS: usize = 8;
+
+const BUS_SIZE: u64 = 1 << 20;
+
+/// The ECAM regions of PCI segment 0, which the MCFG table may split by bus range.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SegmentZero {
+    regions: [Option<Ecam>; MAX_SEGMENT_ZERO_REGIONS],
+}
+
+impl SegmentZero {
+    /// No region.
+    pub const EMPTY: Self = Self {
+        regions: [None; MAX_SEGMENT_ZERO_REGIONS],
+    };
+
+    /// Keeps `region` if it is of segment 0, its buses are in order, its base is aligned to a bus,
+    /// it ends at or below `limit` counted from bus 0, it shares no bus with a region already kept,
+    /// and there is room; returns whether it was kept.
+    pub fn add(&mut self, region: Ecam, limit: u64) -> bool {
+        let end = region.base.checked_add(span(&region));
+        let usable = region.segment == 0
+            && region.first_bus <= region.last_bus
+            && region.base.is_multiple_of(BUS_SIZE)
+            && end.is_some_and(|end| end <= limit)
+            && !self
+                .kept()
+                .any(|kept| kept.first_bus <= region.last_bus && region.first_bus <= kept.last_bus);
+        let free = self.regions.iter_mut().find(|slot| slot.is_none());
+        match free {
+            Some(slot) if usable => {
+                *slot = Some(region);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether no region was kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kept().next().is_none()
+    }
+
+    /// The address of the configuration dword at `offset` of function `source`, through the
+    /// region that covers its bus, as [`Ecam::config_address`] gives it.
+    #[must_use]
+    pub fn config_address(&self, source: u16, offset: u16) -> Option<u64> {
+        self.kept()
+            .find_map(|region| region.config_address(source, offset))
+    }
+
+    /// Each region's base and length counted from bus 0, which no driver may claim.
+    pub fn ranges(self) -> impl Iterator<Item = (u64, u64)> {
+        self.regions
+            .into_iter()
+            .flatten()
+            .map(|region| (region.base, span(&region)))
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Ecam> {
+        self.regions.iter().flatten()
+    }
+}
+
+/// The length of `region` counted from bus 0, at most 256 MiB.
+fn span(region: &Ecam) -> u64 {
+    u64::from(region.last_bus)
+        .saturating_add(1)
+        .saturating_mul(BUS_SIZE)
+}
+
 /// Calls `region` with each ECAM region the MCFG table lists, and returns whether the table
 /// exists. A table whose regions do not fill it exactly is truncated.
 pub fn ecam(
@@ -571,6 +676,23 @@ pub fn topology(
 
 pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
+}
+
+/// Whether the machine has a PS/2 (8042) keyboard controller: no when the
+/// FADT is hardware-reduced, which has no legacy devices, or clears its
+/// 8042 flag; yes without a FADT, or with one older than ACPI 2.0 or too
+/// short to hold the flag, which does not say.
+pub fn keyboard_controller(memory: &impl PhysicalMemory, rsdp: u64) -> Result<bool, Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.is_none_or(|(fadt, _)| has_keyboard_controller(fadt)))
+}
+
+fn has_keyboard_controller(fadt: &[u8]) -> bool {
+    if u32_at(fadt, FADT_FLAGS) & HARDWARE_REDUCED != 0 {
+        return false;
+    }
+    let revision = fadt.get(FADT_REVISION).copied().unwrap_or(0);
+    let flags = u16_at(fadt, BOOT_FLAGS);
+    revision < BOOT_FLAGS_REVISION || flags.is_none_or(|flags| flags & KEYBOARD_CONTROLLER != 0)
 }
 
 /// The I/O ports of the chipset's power management, timer and general purpose event blocks the

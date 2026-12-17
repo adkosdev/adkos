@@ -1,3 +1,5 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,6 +16,10 @@ fn main(start: u64) -> u64 {
         3 => {
             adkos_user::write_code();
             3
+        }
+        4 => {
+            adkos_user::read_counter();
+            4
         }
         _ => 1,
     }

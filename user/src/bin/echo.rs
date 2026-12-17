@@ -1,3 +1,5 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -13,6 +15,9 @@ const NET: u64 = 1;
 const PORT: u16 = 7;
 const CONNECTIONS: usize = 4;
 const PAUSE: u64 = 10;
+/// How long a write waits for the connection to make room, in
+/// milliseconds, before it tries again.
+const ROOM_PATIENCE: u32 = 1000;
 
 fn call<'b, T: Wire<'b>>(
     request: &Request<'_>,
@@ -30,6 +35,25 @@ fn gone(fault: Fault) -> Result<(), Error> {
     }
 }
 
+/// Closes `id`, which failed with `fault`, unless the fault ends echo.
+fn end(id: u16, fault: Fault) -> Result<Option<usize>, Error> {
+    gone(fault)?;
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let close = Request::Close(socket::CloseRequest::default().with_id(id));
+    call::<socket::CloseResponse>(&close, &mut buffer, &mut slot).map_err(socket::error)?;
+    Ok(None)
+}
+
+/// Waits until `id` has room to write, or `ROOM_PATIENCE` passes.
+fn wait_for_room(id: u16, buffer: &mut [u8; MAX_MESSAGE], slot: &mut u64) -> Result<(), Fault> {
+    let wait = Request::Writable(
+        socket::WritableRequest::default()
+            .with_id(id)
+            .with_patience(ROOM_PATIENCE),
+    );
+    call::<socket::WritableResponse>(&wait, buffer, slot).map(drop)
+}
+
 /// Echoes what arrived on `id`: how many bytes, or `None` once it closed.
 fn echo(id: u16) -> Result<Option<usize>, Error> {
     let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
@@ -45,12 +69,7 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
             received.copy_from_slice(read.data.0);
             received
         }
-        Err(fault) => {
-            gone(fault)?;
-            let close = Request::Close(socket::CloseRequest::default().with_id(id));
-            call::<socket::CloseResponse>(&close, &mut buffer, &mut slot).map_err(socket::error)?;
-            return Ok(None);
-        }
+        Err(fault) => return end(id, fault),
     };
     let mut rest = received;
     while !rest.is_empty() {
@@ -59,17 +78,16 @@ fn echo(id: u16) -> Result<Option<usize>, Error> {
                 .with_id(id)
                 .with_data(Bytes(rest)),
         );
-        match call::<socket::WriteResponse>(&write, &mut buffer, &mut slot) {
-            Ok(written) => {
-                let (_, unsent) = rest
-                    .split_at_checked(usize::from(written.written))
-                    .ok_or(Error::BadAddress)?;
-                rest = unsent;
-            }
-            Err(fault) => return gone(fault).map(|()| None),
-        }
-        if !rest.is_empty() {
-            sleep(1);
+        let written = match call::<socket::WriteResponse>(&write, &mut buffer, &mut slot) {
+            Ok(written) => usize::from(written.written),
+            Err(fault) => return end(id, fault),
+        };
+        let (_, unsent) = rest.split_at_checked(written).ok_or(Error::BadAddress)?;
+        rest = unsent;
+        if written == 0
+            && let Err(fault) = wait_for_room(id, &mut buffer, &mut slot)
+        {
+            return end(id, fault);
         }
     }
     Ok(Some(received.len()))

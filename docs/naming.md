@@ -67,6 +67,11 @@ disks made before the installer writes real ones (`adkos-crypt2` and
 `adkos-crypt3`): all of them are refused, and such a disk is installed
 again.
 
+So are the account records made before they carried a version byte
+(`key`, `recovery` and `pending`, now version 1, bound to their kind):
+`users` answers `older account format` for them, logged as tampered, and
+such an account is made again, since no volume made then holds real data.
+
 Each format names, in `xtask/src/power_cuts.rs`, the host tests that
 cut power while it is rewritten in place, under a disk whose unflushed writes
 land in any subset, or why it is never rewritten in place; `cargo xtask

@@ -1,3 +1,6 @@
+//! Attack: `libs/bootinfo/src/proofs.rs::covered_bytes_lie_inside_a_range`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -5,7 +8,7 @@ use core::fmt;
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// From this version on fields are only appended, so a kernel accepts any
 /// later version and reads the fields it knows; a loader on the ESP can then
 /// boot every slot built since.
@@ -23,6 +26,8 @@ const LOADER_VERSION: u32 = 10;
 const INSTALL_VERSION: u32 = 11;
 /// The first version with [`BootInfo::mode`].
 const MODE_VERSION: u32 = 12;
+/// The first version with [`BootInfo::counter_hz`].
+const COUNTER_VERSION: u32 = 13;
 /// [`BootInfo::mode`] of a machine installed with every device behind an
 /// IOMMU.
 pub const STRICT: u32 = 0;
@@ -77,6 +82,10 @@ pub struct BootInfo {
     /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
     /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
     pub mode: u32,
+    /// Ticks per second of the CPU's free-running counter (the TSC on
+    /// `x86_64`), as the loader measured it across the firmware's `Stall`
+    /// service, or 0. See [`Self::counter_hz`].
+    pub counter_hz: u64,
 }
 
 impl BootInfo {
@@ -109,6 +118,7 @@ impl BootInfo {
             loader: Span { address: 0, len: 0 },
             install_image: 0,
             mode: STRICT,
+            counter_hz: 0,
         }
     }
 
@@ -178,6 +188,17 @@ impl BootInfo {
         match self.mode {
             STRICT | NO_IOMMU => Some(self.mode),
             _ => None,
+        }
+    }
+
+    /// The counter frequency the loader measured, or `None` from a loader
+    /// that predates the field or could not measure it.
+    #[must_use]
+    pub const fn counter_hz(&self) -> Option<u64> {
+        if self.version < COUNTER_VERSION || self.counter_hz == 0 {
+            None
+        } else {
+            Some(self.counter_hz)
         }
     }
 
@@ -454,7 +475,7 @@ impl MemoryRegion {
 /// splits puts the loader's pieces left over in the slots after `len`; when
 /// they run out, the whole region becomes the kernel's, which wastes memory
 /// but never lets the kernel reuse its own pages.
-pub fn claim(regions: &mut [MemoryRegion], len: usize, start: u64, pages: u64) -> usize {
+fn claim(regions: &mut [MemoryRegion], len: usize, start: u64, pages: u64) -> usize {
     let end = start.saturating_add(pages.saturating_mul(PAGE_SIZE));
     let (room, mut grown) = (regions.len(), len);
     for index in 0..len {
@@ -492,7 +513,178 @@ const fn piece(start: u64, end: u64, kind: MemoryKind) -> MemoryRegion {
     }
 }
 
-pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
+/// The memory map the kernel gets from the firmware's `regions[..len]`:
+/// on whole pages, sorted, merged and without overlaps, where the shared
+/// pages of two regions take the kind that is not free, with the loader's
+/// memory in each page-aligned `(start, pages)` of `kept` marked as the
+/// kernel's. `regions` needs `len` free slots after `len` for the pieces
+/// overlaps split off, and two more for each kept range, for the loader's
+/// pieces it splits off. Returns the new length.
+pub fn kernel_map(
+    regions: &mut [MemoryRegion],
+    len: usize,
+    kept: impl IntoIterator<Item = (u64, u64)>,
+) -> usize {
+    let firmware = regions.get_mut(..len).unwrap_or_default();
+    for region in firmware.iter_mut() {
+        *region = whole_pages(*region);
+    }
+    let len = normalize(firmware);
+    let len = separate(regions, len);
+    let len = kept
+        .into_iter()
+        .fold(len, |len, (start, pages)| claim(regions, len, start, pages));
+    normalize(regions.get_mut(..len).unwrap_or_default())
+}
+
+/// The start of the last page: no region reaches past it, since that page's
+/// end does not fit in a `u64`.
+const LAST_PAGE: u64 = u64::MAX - (PAGE_SIZE - 1);
+
+/// `region` on whole pages below [`LAST_PAGE`]. Usable memory shrinks to the
+/// pages it covers whole; any other grows to every page it touches, so that
+/// rounding never frees a byte a descriptor keeps.
+fn whole_pages(region: MemoryRegion) -> MemoryRegion {
+    let end = region.end().min(LAST_PAGE);
+    let (start, end) = if region.kind == MemoryKind::Usable {
+        (
+            region
+                .start
+                .checked_next_multiple_of(PAGE_SIZE)
+                .unwrap_or(LAST_PAGE),
+            end.saturating_sub(end % PAGE_SIZE),
+        )
+    } else {
+        (
+            region.start.saturating_sub(region.start % PAGE_SIZE),
+            end.checked_next_multiple_of(PAGE_SIZE).unwrap_or(LAST_PAGE),
+        )
+    };
+    piece(start, end, region.kind)
+}
+
+/// How much a region of `kind` keeps others out where two overlap: memory
+/// is free only where every descriptor says so, the loader's memory holds
+/// the kernel's pages, and ACPI's is freed once its tables are read. Ties
+/// go by the kind's number, so the order of the descriptors does not matter.
+const fn rank(kind: MemoryKind) -> (u8, u32) {
+    let rank = match kind {
+        MemoryKind::Usable => 0,
+        MemoryKind::AcpiReclaimable => 1,
+        MemoryKind::Bootloader => 2,
+        _ => 3,
+    };
+    (rank, kind as u32)
+}
+
+/// The most descriptors that overlap one another, directly or through
+/// others, that are split exactly; real firmware overlaps two or three.
+const MOST_OVERLAPPING: usize = 8;
+
+/// Splits overlapping regions among the sorted and merged `regions[..len]`,
+/// on whole pages, until none overlap: where two do, the shared pages take
+/// the kind that is not free (reserved over loader memory over ACPI
+/// reclaimable over usable). A firmware map should have no overlaps, but one
+/// that does must never make memory it reserves look free. A group of more
+/// than [`MOST_OVERLAPPING`] becomes one region first (see [`collapse`]), so
+/// each group takes a bounded number of splits and the work grows at most
+/// with the square of the descriptors, not their cube. Each split may need a free slot
+/// after `len`; without one, the higher rank keeps the rest of the two
+/// regions too, which wastes memory but frees nothing reserved. Returns the
+/// new length, sorted and merged.
+fn separate(regions: &mut [MemoryRegion], len: usize) -> usize {
+    let mut len = collapse(regions, len);
+    let mut index = 0;
+    while let Some(&[first, second]) = regions.get(index..len).and_then(<[_]>::first_chunk) {
+        if first.end() <= second.start {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let [before, mut shared, after] = split(first, second);
+        if after.pages > 0 {
+            if len < regions.len() {
+                insert_sorted(regions, len, after);
+                len = len.saturating_add(1);
+            } else {
+                shared = piece(shared.start, after.end(), shared.kind);
+            }
+        }
+        if let Some(pair) = regions.get_mut(index..index.saturating_add(2)) {
+            pair.copy_from_slice(&[before, shared]);
+        }
+    }
+    normalize(regions.get_mut(..len).unwrap_or_default())
+}
+
+/// Puts `region` among the sorted `regions[..len]`, after every region that
+/// starts no later, using the slot at `len`.
+fn insert_sorted(regions: &mut [MemoryRegion], len: usize, region: MemoryRegion) {
+    let sorted = regions.get(..len).unwrap_or_default();
+    let at = sorted.partition_point(|other| other.start <= region.start);
+    if let Some(moved) = regions.get_mut(at..=len) {
+        moved.rotate_right(1);
+        if let Some(slot) = moved.first_mut() {
+            *slot = region;
+        }
+    }
+}
+
+/// Turns each group of more than [`MOST_OVERLAPPING`] regions among the
+/// sorted `regions[..len]` that overlap one another into one region of the
+/// highest [`rank`] among them, which wastes memory but frees nothing
+/// reserved. Returns the new length, sorted and merged.
+fn collapse(regions: &mut [MemoryRegion], len: usize) -> usize {
+    let mut first = 0;
+    while let Some(&head) = regions.get(first).filter(|_| first < len) {
+        let (mut end, mut kind, mut last) = (head.end(), head.kind, first);
+        while let Some(next) = regions
+            .get(last.saturating_add(1))
+            .filter(|next| last.saturating_add(1) < len && next.start < end)
+        {
+            end = end.max(next.end());
+            kind = if rank(next.kind) > rank(kind) {
+                next.kind
+            } else {
+                kind
+            };
+            last = last.saturating_add(1);
+        }
+        if last.saturating_sub(first) >= MOST_OVERLAPPING
+            && let Some(group) = regions.get_mut(first..=last)
+        {
+            group.fill(piece(0, 0, kind));
+            if let Some(slot) = group.first_mut() {
+                *slot = piece(head.start, end, kind);
+            }
+        }
+        first = last.saturating_add(1);
+    }
+    normalize(regions.get_mut(..len).unwrap_or_default())
+}
+
+/// The pages of `first` before `second`, the pages they share, which the
+/// higher [`rank`] keeps, and the pages of the longer one after the shorter
+/// ends; any may be empty.
+fn split(first: MemoryRegion, second: MemoryRegion) -> [MemoryRegion; 3] {
+    let winner = if rank(second.kind) > rank(first.kind) {
+        second.kind
+    } else {
+        first.kind
+    };
+    let shared_end = first.end().min(second.end());
+    let longer = if first.end() > second.end() {
+        first
+    } else {
+        second
+    };
+    [
+        piece(first.start, second.start, first.kind),
+        piece(second.start, shared_end, winner),
+        piece(shared_end, longer.end(), longer.kind),
+    ]
+}
+
+fn normalize(regions: &mut [MemoryRegion]) -> usize {
     regions.sort_unstable_by_key(|region| region.start);
     let mut len: usize = 0;
     for index in 0..regions.len() {
@@ -526,6 +718,20 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
         }
     }
     true
+}
+
+/// The address of the 4-byte device register at `offset` from `base`,
+/// unless it reaches `limit` or shares a byte with any of `listed`.
+pub fn unlisted_register(
+    base: u64,
+    offset: u64,
+    mut listed: impl Iterator<Item = Range<u64>>,
+    limit: u64,
+) -> Option<u64> {
+    let address = base.checked_add(offset)?;
+    let end = address.checked_add(4).filter(|&end| end <= limit)?;
+    let shared = |range: Range<u64>| range.start.max(address) < range.end.min(end);
+    (!listed.any(shared)).then_some(address)
 }
 
 #[must_use]
@@ -648,6 +854,192 @@ mod tests {
             [
                 region(0x0000, 2, MemoryKind::Usable),
                 region(0x2000, 2, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlapping_regions_give_the_shared_pages_to_the_one_that_is_not_free() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Reserved),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x4000, 4, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlaps_without_room_give_the_rest_to_the_one_that_is_not_free() {
+        let mut regions = [
+            region(0x0000, 8, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Bootloader),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 6, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_kernels_pages_outrank_the_loaders_where_they_overlap() {
+        let mut regions = [
+            region(0x0000, 2, MemoryKind::Kernel),
+            region(0x1000, 2, MemoryKind::Bootloader),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 2);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Kernel),
+                region(0x2000, 1, MemoryKind::Bootloader),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_overlap_with_nothing_after_it_keeps_the_free_slot_for_the_next() {
+        let mut regions = [
+            region(0x0000, 4, MemoryKind::Usable),
+            region(0x2000, 2, MemoryKind::Reserved),
+            region(0x6000, 4, MemoryKind::Usable),
+            region(0x7000, 1, MemoryKind::Reserved),
+            region(0, 0, MemoryKind::Reserved),
+        ];
+        let len = separate(&mut regions, 4);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 2, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x6000, 1, MemoryKind::Usable),
+                region(0x7000, 1, MemoryKind::Reserved),
+                region(0x8000, 2, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn regions_that_only_touch_are_never_collapsed() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 18];
+        for (index, slot) in regions.iter_mut().take(9).enumerate() {
+            let kind = if index % 2 == 0 {
+                MemoryKind::Usable
+            } else {
+                MemoryKind::Reserved
+            };
+            *slot = region(0x1000 * index as u64, 1, kind);
+        }
+        let firmware = regions;
+        let len = separate(&mut regions, 9);
+        assert_eq!(regions[..len], firmware[..9]);
+    }
+
+    #[test]
+    fn the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 8];
+        regions[..3].copy_from_slice(&[
+            region(0x0000, 16, MemoryKind::Usable),
+            region(0x4000, 4, MemoryKind::Bootloader),
+            region(0x0000, 1, MemoryKind::AcpiNonVolatile),
+        ]);
+        let len = kernel_map(&mut regions, 3, [(0x5000, 2)]);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 1, MemoryKind::AcpiNonVolatile),
+                region(0x1000, 3, MemoryKind::Usable),
+                region(0x4000, 1, MemoryKind::Bootloader),
+                region(0x5000, 2, MemoryKind::Kernel),
+                region(0x7000, 1, MemoryKind::Bootloader),
+                region(0x8000, 8, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn kernel_pages_the_firmware_also_calls_acpi_reclaimable_stay_the_kernels() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 6];
+        regions[..2].copy_from_slice(&[
+            region(0x0000, 4, MemoryKind::AcpiReclaimable),
+            region(0x1000, 2, MemoryKind::Bootloader),
+        ]);
+        let len = kernel_map(&mut regions, 2, [(0x1000, 2)]);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x0000, 1, MemoryKind::AcpiReclaimable),
+                region(0x1000, 2, MemoryKind::Kernel),
+                region(0x3000, 1, MemoryKind::AcpiReclaimable),
+            ]
+        );
+    }
+
+    #[test]
+    fn unaligned_regions_round_so_that_usable_memory_never_grows() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 4];
+        regions[..2].copy_from_slice(&[
+            region(0x0800, 8, MemoryKind::Usable),
+            region(0x2800, 1, MemoryKind::Reserved),
+        ]);
+        let len = kernel_map(&mut regions, 2, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x1000, 1, MemoryKind::Usable),
+                region(0x2000, 2, MemoryKind::Reserved),
+                region(0x4000, 4, MemoryKind::Usable),
+            ]
+        );
+    }
+
+    #[test]
+    fn regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 4];
+        regions[..2].copy_from_slice(&[
+            region(LAST_PAGE - 0x2000, 5, MemoryKind::Usable),
+            region(LAST_PAGE - 0x1000, 4, MemoryKind::Reserved),
+        ]);
+        let len = kernel_map(&mut regions, 2, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(LAST_PAGE - 0x2000, 1, MemoryKind::Usable),
+                region(LAST_PAGE - 0x1000, 1, MemoryKind::Reserved),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind() {
+        let mut regions = [region(0, 0, MemoryKind::Reserved); 400];
+        for (index, slot) in regions.iter_mut().take(200).enumerate() {
+            let kind = if index % 2 == 0 {
+                MemoryKind::Usable
+            } else {
+                MemoryKind::AcpiReclaimable
+            };
+            *slot = region(0x10_0000 + index as u64 * 0x1000, 200, kind);
+        }
+        regions[200] = region(0x1000, 1, MemoryKind::Usable);
+        let len = kernel_map(&mut regions, 201, []);
+        assert_eq!(
+            regions[..len],
+            [
+                region(0x1000, 1, MemoryKind::Usable),
+                region(0x10_0000, 399, MemoryKind::AcpiReclaimable),
             ]
         );
     }
@@ -879,6 +1271,24 @@ mod tests {
     }
 
     #[test]
+    fn the_counter_frequency_is_unknown_from_an_older_loader_or_when_zero() {
+        let mut info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+            0,
+        );
+        assert_eq!(info.counter_hz(), None);
+        info.counter_hz = 2_400_000_000;
+        assert_eq!(info.counter_hz(), Some(2_400_000_000));
+        info.version = COUNTER_VERSION - 1;
+        assert_eq!(info.counter_hz(), None);
+    }
+
+    #[test]
     fn event_log_entries_are_sized_by_their_digests_and_data() {
         let read =
             |entry: &'static [u8]| move |at: usize, len: usize| entry.get(at..at.checked_add(len)?);
@@ -1025,6 +1435,25 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn an_unlisted_register_shares_no_byte_with_the_list_and_stays_below_the_limit() {
+        let listed = [0x1000..0x2000, 0x4000..0x5000];
+        let limit = 1 << 46;
+        let register =
+            |base: u64, offset| unlisted_register(base, offset, listed.iter().cloned(), limit);
+        assert_eq!(register(0xffc, 0), Some(0xffc));
+        assert_eq!(register(0x2000, 0x10), Some(0x2010));
+        assert_eq!(register(0x3ffc, 0), Some(0x3ffc));
+        assert_eq!(register(0xffe, 0), None, "straddles the start of a region");
+        assert_eq!(register(0x1ffc, 0), None, "the last register of a region");
+        assert_eq!(register(0x3000, 0x1000), None, "an offset into a region");
+        assert_eq!(register(limit - 4, 0), Some(limit - 4));
+        assert_eq!(register(limit - 2, 0), None, "reaches the limit");
+        assert_eq!(register(0xffff_0000_0000_0000, 0x10), None, "non-canonical");
+        assert_eq!(register(u64::MAX - 3, 0), None);
+        assert_eq!(register(u64::MAX - 0xf, 0x10), None);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 /// The echo test protocol: `ping` lends handles to `pong` and checks that
 /// each round number comes back unchanged.
+///
+/// Attack: `fuzz wire_echo`
 protocol echo = 1 @since(0) {
     const MAX_LABEL = 16;
 

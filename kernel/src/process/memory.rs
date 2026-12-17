@@ -1,12 +1,17 @@
 //! Memory: mappings, shared memory, the heap, charging pages to a process's
 //! budget, pressure levels and revoking expired mappings.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 361 code lines
 
 use alloc::vec::Vec;
 
 use super::{
     Call, Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_MAPPINGS, MAX_SHARED_PAGES,
     Mapping, Memory, NO_HANDLE, Object, PAGE_BYTES, RESERVE_PAGES, Rights, System, UserAccess,
-    pressure, pressure_level, store, tables_for,
+    audit, pressure, pressure_level, store, tables_for,
 };
 
 impl System {
@@ -141,11 +146,9 @@ impl System {
             }
         }
         if stuck > 0 {
-            let id = call.id;
-            call.user.audit(format_args!(
-                "process {id} killed: {stuck} expired mappings could not be closed"
-            ));
-            self.doomed.insert(id);
+            let detail = format_args!("killed: {stuck} expired mappings could not be closed");
+            self.audit(call, "killed: expired mappings could not be closed", detail);
+            self.doomed.insert(call.id);
         }
         self.drop_references(objects);
         stuck == 0
@@ -290,10 +293,9 @@ impl System {
         if used.saturating_add(tables) > process.budget
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
-            call.user.audit(format_args!(
-                "process {} exceeded its memory budget",
-                call.id
-            ));
+            let kind = "exceeded its memory budget";
+            let quiet = (call.id, Some(&process.quiet));
+            audit::audit(call.user, quiet, self.testing, kind, format_args!("{kind}"));
             return Err(Error::NoMemory);
         }
         process.used = used;

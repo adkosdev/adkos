@@ -1,43 +1,244 @@
-//! The size budget: the kernel's lines and the workspace's `unsafe` sites
-//! may not grow past the limits below. A pull request that needs more raises
-//! the limit here and says why.
+//! The size budget: each kernel source file may not grow past the code
+//! lines its own `//! Size:` line allows, and the workspace's `unsafe` sites
+//! may not grow without a reason. `cargo xtask size --since <rev>` fails
+//! when the sites grew since the merge base of `HEAD` and `<rev>`, unless a
+//! commit after that base says why in an `Unsafe: <why>` line. Keeping each
+//! file's limit in the file, and measuring `unsafe` against each change's own
+//! base, means that no two pull requests edit the same limit. `ci-fast` runs
+//! it on every pull request and merge queue entry against `HEAD^1` (set in
+//! `ADKOS_SIZE_SINCE`): the `main`, or the queue entry, it lands on.
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 12_758;
-const UNSAFE_SITES: usize = 305;
-
 const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
+/// How a kernel source file states its limit, in its leading comments:
+/// `//! Size: at most 120 code lines`.
+const SIZE: &str = "//! Size:";
 const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
 const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
+const TRAILER: &str = "Unsafe:";
 
-pub fn check(workspace: &Path) -> Result {
-    let mut kernel = 0;
+/// Checks each kernel file against its own limit and prints the `unsafe`
+/// sites; with `since`, also fails when the sites grew past the base
+/// without an `Unsafe:` line in a commit message.
+pub fn check(workspace: &Path, since: Option<&str>) -> Result {
+    let mut problems = kernel_problems(workspace)?;
+    if !problems.is_empty() {
+        problems.push("kernel files over their limit: shrink the change, or raise the file's limit and say why in the pull request".to_owned());
+    }
+    let sites = unsafe_sites_under(workspace)?;
+    match since {
+        None => println!("size: unsafe {sites} sites"),
+        Some(since) => match unsafe_since(workspace, since, sites) {
+            Ok(change) => println!("size: {change}"),
+            Err(error) => problems.push(error.to_string()),
+        },
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(problems.join("\n").into())
+}
+
+/// Each kernel source file over its own `//! Size:` limit, or stating
+/// none; prints the kernel's lines against the sum of the limits.
+fn kernel_problems(workspace: &Path) -> Result<Vec<String>> {
+    let (mut kernel, mut allowed) = (0, 0_usize);
+    let mut problems = Vec::new();
     for crate_path in KERNEL_CRATES {
         for file in rust_files(&workspace.join(crate_path))? {
-            if !is_test_file(file.strip_prefix(workspace)?) {
-                kernel += code_lines(&fs::read_to_string(&file)?);
+            let relative = file.strip_prefix(workspace)?;
+            if is_test_file(relative) {
+                continue;
+            }
+            let source = fs::read_to_string(&file)?;
+            let lines = code_lines(&source);
+            kernel += lines;
+            match written_limit(&source) {
+                Ok(limit) => {
+                    allowed = allowed.saturating_add(limit);
+                    if lines > limit {
+                        problems.push(format!(
+                            "{}: {lines} code lines, over its `{SIZE} at most {limit} code lines`",
+                            relative.display()
+                        ));
+                    }
+                }
+                Err(why) => problems.push(format!("{}: {why}", relative.display())),
             }
         }
     }
+    println!("size: kernel {kernel}/{allowed} lines");
+    Ok(problems)
+}
+
+/// The `unsafe` sites now against the merge base of `HEAD` and `since`,
+/// or why they may not grow.
+fn unsafe_since(workspace: &Path, since: &str, now: usize) -> Result<String> {
+    if since.starts_with('-') {
+        return Err(format!("size: {since} is not a revision").into());
+    }
+    let base = git(workspace, &["merge-base", "HEAD", since])
+        .map_err(|error| format!("{error}\nno merge base of HEAD and {since}; fetch it first"))?;
+    let before = unsafe_sites_at(workspace, &base)?;
+    let log = git(workspace, &["log", "--format=%B", &format!("{base}..HEAD")])?;
+    let change = verdict(before, now, &log).map_err(|error| format!("since {base}: {error}"))?;
+    Ok(format!("since {base}: {change}"))
+}
+
+/// What a change from `before` to `now` sites adds, and whether `log` holds
+/// an `Unsafe:` line that allows it to grow.
+fn verdict(before: usize, now: usize, log: &str) -> std::result::Result<String, String> {
+    let sites = now.cast_signed() - before.cast_signed();
+    let change = format!("unsafe {now} sites ({sites:+})");
+    if sites <= 0 {
+        return Ok(change);
+    }
+    let reasons = reasons(log);
+    if reasons.is_empty() {
+        return Err(format!(
+            "{change}: unsafe grew; remove it, or say why it must grow in a line `{TRAILER} <why>` in a commit message body"
+        ));
+    }
+    Ok(format!("{change}, allowed by: {}", reasons.join("; ")))
+}
+
+/// The text of each `Unsafe:` line (in any letter case) that gives a reason.
+fn reasons(log: &str) -> Vec<&str> {
+    log.lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.get(..TRAILER.len())
+                .is_some_and(|key| key.eq_ignore_ascii_case(TRAILER))
+        })
+        .map(|line| line[TRAILER.len()..].trim())
+        .filter(|reason| !reason.is_empty())
+        .collect()
+}
+
+/// The `unsafe` sites of every source root of `tree`.
+fn unsafe_sites_under(tree: &Path) -> Result<usize> {
     let mut sites = 0;
     for root in SOURCE_ROOTS {
-        for file in rust_files(&workspace.join(root))? {
+        for file in rust_files_if_any(&tree.join(root))? {
             sites += unsafe_sites(&fs::read_to_string(&file)?);
         }
     }
-    println!("size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites");
-    if kernel > KERNEL_LINES || sites > UNSAFE_SITES {
-        return Err("size budget exceeded: shrink the change or raise the limit in xtask/src/size.rs and say why in the pull request".into());
-    }
-    Ok(())
+    Ok(sites)
 }
 
-fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+/// The Rust files under `directory`, or none when the base has no such
+/// directory yet.
+fn rust_files_if_any(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+    if directory.exists() {
+        rust_files(directory)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// The `unsafe` sites at `revision`, counted on its source roots unpacked
+/// into a directory of this process's own.
+fn unsafe_sites_at(workspace: &Path, revision: &str) -> Result<usize> {
+    let tree = workspace
+        .join("target")
+        .join(format!("size-base-{}", std::process::id()));
+    if tree.exists() {
+        fs::remove_dir_all(&tree)?;
+    }
+    fs::create_dir_all(&tree)?;
+    let sites = unpack(workspace, revision, &tree).and_then(|()| unsafe_sites_under(&tree));
+    let cleaned = fs::remove_dir_all(&tree);
+    let sites = sites?;
+    cleaned?;
+    Ok(sites)
+}
+
+/// The code lines a kernel source file allows itself in its leading
+/// comments, or why it states none.
+fn written_limit(source: &str) -> std::result::Result<usize, String> {
+    let limits: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+        .filter_map(|line| line.strip_prefix(SIZE))
+        .collect();
+    match limits.as_slice() {
+        [] => Err(format!(
+            "has no `{SIZE} at most <n> code lines` line in its leading comments"
+        )),
+        [limit] => limit
+            .trim()
+            .strip_prefix("at most ")
+            .and_then(|rest| rest.strip_suffix(" code lines"))
+            .and_then(|number| number.parse().ok())
+            .ok_or_else(|| {
+                format!("cannot read `{SIZE}{limit}`: write `{SIZE} at most <n> code lines`")
+            }),
+        _ => Err(format!("has more than one `{SIZE}` line")),
+    }
+}
+
+/// Writes the source roots of `revision` under `tree` with `git archive`.
+fn unpack(workspace: &Path, revision: &str, tree: &Path) -> Result {
+    let roots: Vec<&str> = SOURCE_ROOTS
+        .iter()
+        .copied()
+        .filter(|root| {
+            git(
+                workspace,
+                &["cat-file", "-e", &format!("{revision}:{root}")],
+            )
+            .is_ok()
+        })
+        .collect();
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut archive = Command::new("git")
+        .current_dir(workspace)
+        .args(["archive", "--format=tar", revision, "--"])
+        .args(&roots)
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let stdout = archive.stdout.take().ok_or("git archive has no output")?;
+    let untar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(tree)
+        .stdin(stdout)
+        .status()?;
+    let archived = archive.wait()?;
+    if archived.success() && untar.success() {
+        Ok(())
+    } else {
+        Err(format!("unpacking {revision} failed: git archive {archived}, tar {untar}").into())
+    }
+}
+
+/// Runs git in the workspace and returns what it printed, trimmed.
+fn git(workspace: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+pub(crate) fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -57,21 +258,30 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
-fn is_test_file(path: &Path) -> bool {
+pub fn is_test_file(path: &Path) -> bool {
     let is_test = |name: &std::ffi::OsStr| TEST_MODULES.iter().any(|module| name == *module);
     path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
 /// Non-blank lines that are not comments, outside inline `cfg(test)` and
 /// `cfg(kani)` modules.
-fn code_lines(source: &str) -> usize {
+pub(crate) fn code_lines(source: &str) -> usize {
+    production_lines(source)
+        .into_iter()
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .count()
+}
+
+/// The trimmed lines of `source` outside inline `cfg(test)` and `cfg(kani)`
+/// modules.
+pub(crate) fn production_lines(source: &str) -> Vec<&str> {
     let mut lines = source.lines().map(str::trim).peekable();
-    let mut count = 0;
+    let mut kept = Vec::new();
     while let Some(line) = lines.next() {
         let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
-        let mut attributes = 0;
-        while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
-            attributes += 1;
+        let mut attributes = Vec::new();
+        while gated && let Some(attribute) = lines.next_if(|next| next.starts_with("#[")) {
+            attributes.push(attribute);
         }
         if gated
             && lines
@@ -81,12 +291,10 @@ fn code_lines(source: &str) -> usize {
             skip_block(&mut lines);
             continue;
         }
-        count += attributes;
-        if !line.is_empty() && !line.starts_with("//") {
-            count += 1;
-        }
+        kept.push(line);
+        kept.extend(attributes);
     }
-    count
+    kept
 }
 
 fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
@@ -101,7 +309,7 @@ fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
 
 /// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
 /// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
-fn unsafe_sites(source: &str) -> usize {
+pub(crate) fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)
@@ -120,6 +328,27 @@ fn unsafe_sites(source: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kernel_file_states_one_limit_in_its_leading_comments() {
+        assert_eq!(
+            written_limit("//! Docs.\n//!\n//! Size: at most 12 code lines\nfn a() {}\n"),
+            Ok(12)
+        );
+        assert_eq!(
+            written_limit("// Generated.\n//! Size: at most 3 code lines\n#![no_std]\n"),
+            Ok(3)
+        );
+        for source in [
+            "fn a() {}\n",
+            "fn a() {}\n//! Size: at most 3 code lines\n",
+            "//! Size: at most three code lines\n",
+            "//! Size: 3 code lines\n",
+            "//! Size: at most 3 code lines\n//! Size: at most 4 code lines\n",
+        ] {
+            assert!(written_limit(source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
@@ -155,6 +384,45 @@ mod tests {
             unsafe_sites("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
             0
         );
+    }
+
+    #[test]
+    fn a_change_that_does_not_grow_needs_no_reason() {
+        assert_eq!(verdict(10, 10, ""), Ok("unsafe 10 sites (+0)".into()));
+        assert_eq!(verdict(10, 9, ""), Ok("unsafe 9 sites (-1)".into()));
+    }
+
+    #[test]
+    fn any_growth_needs_a_reason() {
+        assert!(verdict(10, 11, "Add a driver\n").is_err());
+        assert_eq!(
+            verdict(10, 11, "Add a driver\n\nUnsafe: its ring\n"),
+            Ok("unsafe 11 sites (+1), allowed by: its ring".into())
+        );
+    }
+
+    #[test]
+    fn only_size_lines_with_a_reason_count() {
+        let log = "Add a driver\n\nUnsafe: the xHCI ring needs two unsafe blocks\nUnsafe:\n  unsafe:  \nUNSAFE: one more\nSigned-off-by: x\n";
+        assert_eq!(
+            reasons(log),
+            ["the xHCI ring needs two unsafe blocks", "one more"]
+        );
+        assert!(reasons("Make it safe\nUnsafety: no\n* Unsafe: a subject\n").is_empty());
+    }
+
+    #[test]
+    fn a_root_the_base_lacks_counts_as_empty() -> Result {
+        let tree = std::env::temp_dir().join(format!("size-empty-{}", std::process::id()));
+        fs::create_dir_all(tree.join("kernel/src"))?;
+        fs::write(
+            tree.join("kernel/src/lib.rs"),
+            "fn a() { unsafe { b() } }\n",
+        )?;
+        let sites = unsafe_sites_under(&tree);
+        fs::remove_dir_all(&tree)?;
+        assert_eq!(sites?, 1);
+        Ok(())
     }
 
     #[test]

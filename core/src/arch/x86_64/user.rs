@@ -1,3 +1,8 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 590 code lines
+
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
@@ -18,6 +23,10 @@ const USER_END: u64 = 1 << 47;
 const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
+/// The caching bits only a mapping of device registers or a framebuffer has.
+/// The kernel never copies through those pages: the physical window may not
+/// reach them, and it maps them write-back.
+const DEVICE_CACHING: u64 = UNCACHED | WRITE_COMBINING;
 
 /// How the CPU caches a physical mapping.
 #[derive(Debug, Clone, Copy)]
@@ -388,7 +397,7 @@ impl AddressSpace {
             let mut cursor = address;
             while cursor < end {
                 let entry = translate(self.root, cursor)?;
-                if entry & needed != needed {
+                if entry & needed != needed || entry & DEVICE_CACHING != 0 {
                     return None;
                 }
                 let offset = cursor % PAGE;
@@ -660,7 +669,7 @@ fn translate(root: u64, address: u64) -> Option<u64> {
     let directory = unsafe { *directory };
     if directory & (PRESENT | HUGE) == PRESENT | HUGE {
         let frame = (directory & ADDRESS & !(LARGE - 1)) | ((address % LARGE) & !(PAGE - 1));
-        return Some(frame | directory & (PRESENT | USER | WRITABLE));
+        return Some(frame | directory & (PRESENT | USER | WRITABLE | DEVICE_CACHING));
     }
     let entry = leaf(root, address, false, || None)?;
     // SAFETY: `leaf` returns a valid entry of this space's page tables.

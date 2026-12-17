@@ -2,6 +2,9 @@
 //! GPUs and accelerators: memory buffers, command queues and fences.
 //! Programs submit work without knowing the vendor; the commands themselves
 //! are in a buffer the device defines.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 
@@ -742,6 +745,36 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
             3 => Self::Submit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Capabilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
+    }
+}
+
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        CAPABILITIES => wire::arbitrary::reply_again::<CapabilitiesResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ALLOCATE => wire::arbitrary::reply_again::<AllocateResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        OPEN_QUEUE => wire::arbitrary::reply_again::<OpenQueueResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        SUBMIT => wire::arbitrary::reply_again::<SubmitResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
     }
 }
 

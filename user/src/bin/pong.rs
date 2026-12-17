@@ -1,3 +1,5 @@
+//! Attack: pending LF-9, test programs leave the release image
+
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]

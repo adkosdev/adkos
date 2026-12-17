@@ -6,6 +6,9 @@
 //! holds only the keys it allows, and a value only printable ASCII, so the
 //! summary carries nothing that was not chosen for it. Keys are only ever
 //! added; removing one or changing its meaning makes a new format.
+//!
+//! Attack: none, formats the test-mode report; its parser runs only in `cargo
+//! xtask report`, on reports a developer chose
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -19,6 +22,7 @@ mod cpu;
 mod devices;
 mod display;
 mod proofs;
+pub mod records;
 mod spread;
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,7 @@
 //! The loader's heap, for the IOMMU drivers' bookkeeping: a fixed arena handed out once and never
 //! taken back, so it needs no firmware and keeps working after `ExitBootServices`.
+//!
+//! Attack: none, a bump allocator over memory the loader owns
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -29,7 +31,7 @@ unsafe impl GlobalAlloc for Arena {
         let mut found = core::ptr::null_mut();
         let _ = self
             .used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 found = core::ptr::null_mut();
                 let start = (base.addr().checked_add(used)?)
                     .checked_next_multiple_of(layout.align())?

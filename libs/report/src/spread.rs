@@ -1,4 +1,7 @@
 //! How a measurement's tries spread, as test mode's report shows it.
+//!
+//! Attack: none, formats values the system measured itself into the test-mode
+//! report
 
 /// The largest value a report shows, so that a whole [`Spread`] fits a
 /// report value of 96 bytes; a larger one shows as this.
@@ -215,6 +218,33 @@ mod tests {
         assert_eq!(Spread::of(&mut samples).unwrap().near, 10);
         let found = Spread::of(&mut alloc::vec![u64::MAX; 25]).unwrap();
         assert_eq!((found.mean, found.near), (u64::MAX, 10));
+    }
+
+    #[test]
+    fn every_timed_value_converts_to_nanoseconds_and_the_counts_stay() {
+        let cycles = Spread {
+            min: 200,
+            mean: 400,
+            p90: 600,
+            max: 800,
+            near: 3,
+            repetitions: 10,
+            p99: 1000,
+            slow_per_mille: 7,
+        };
+        assert_eq!(
+            cycles.nanoseconds(2000),
+            Spread {
+                min: 100,
+                mean: 200,
+                p90: 300,
+                max: 400,
+                near: 3,
+                repetitions: 10,
+                p99: 500,
+                slow_per_mille: 7,
+            }
+        );
     }
 
     #[test]

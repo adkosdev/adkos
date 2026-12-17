@@ -8,6 +8,11 @@
 //! row after the newest line is cleared as it starts, so it marks where the
 //! log ends. Drawing never waits: text that comes while this CPU or another
 //! draws, such as an exception's report, reaches only the serial port.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 137 code lines
 
 use adkos_bootinfo::{Display, DisplayFormat};
 use adkos_console::{BACKGROUND, HEIGHT, MARGIN, PALETTE, WIDTH, coverage, glyph, mix};

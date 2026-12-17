@@ -2,6 +2,9 @@
 //! What every driver serves next to its class protocols: what the device is,
 //! which protocols it speaks, and a channel to each. A driver built later
 //! adds protocols here without changing the ones already defined.
+//!
+//! Attack: pending PRE-2, the IDL generates a fuzz target and a proof per
+//! protocol
 
 use adkos_wire as wire;
 
@@ -661,6 +664,33 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
             2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Identify(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
+    }
+}
+
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        IDENTIFY => wire::arbitrary::reply_again::<IdentifyResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        PROTOCOLS => wire::arbitrary::reply_again::<ProtocolsResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        OPEN => {
+            wire::arbitrary::reply_again::<OpenResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
     }
 }
 

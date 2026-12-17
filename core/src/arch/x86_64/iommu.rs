@@ -1,5 +1,10 @@
 //! The IOMMUs of `x86_64` machines, Intel VT-d and AMD-Vi, as the engines
 //! behind the kernel's common DMA isolation, and their interrupt remapping.
+//!
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 270 code lines
 
 use alloc::vec::Vec;
 
@@ -198,7 +203,7 @@ fn start_vtd(scope: &RemappingUnit<'_>) -> bool {
     };
     let size = iommu::register_bytes(scope.segment, scope.base, Iommu::register_bytes);
     let started = iommu::add_unit((scope.segment, scope.base, size), serves, |unit| {
-        let iommu = Iommu::new(unit).ok()?;
+        let iommu = Iommu::new(unit).ok().filter(|iommu| iommu.span() <= size)?;
         let found_translating = iommu.found_translating();
         let kind = Kind::Intel(iommu);
         Some((Engine { kind, io_apics }, found_translating))

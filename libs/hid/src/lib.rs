@@ -1,5 +1,11 @@
+//! Attack: `fuzz usb_descriptors`,
+//! `libs/hid/src/proofs.rs::a_hostile_keyboard_never_gets_the_control_endpoint_or_empty_packets`
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod xhci;
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;

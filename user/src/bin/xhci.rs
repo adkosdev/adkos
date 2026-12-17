@@ -1,3 +1,7 @@
+//! Attack: pending COB-2, fuzz what a hostile disk, USB controller or network
+//! card answers
+
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -14,8 +18,11 @@ use core::fmt::Write;
 use adkos_hid::{
     BLOCK, HUB, Keyboard, Outcome, REPORT, STATUS as BULK_STATUS, SYNCHRONIZE_CACHE, Storage,
     capacity, command_block, command_status, control_packet, find_keyboard, find_storage,
-    hub_ports, interface_class, port_speed, pressed, read_command, scratchpad_pages, speed_name,
-    write_command,
+    hub_ports, interface_class, pressed, read_command, scratchpad_pages, speed_name, write_command,
+    xhci::{
+        COMMAND_EVENT, CYCLE, FULL_SPEED, HIGH_SPEED, MAX_DEPTH, Place, Ring, SUPER_SPEED, Sorted,
+        TRANSFER_EVENT, TRB, TRBS, Trb, Wanted, legacy_support,
+    },
 };
 use adkos_serve::block::{Disk, Window};
 use adkos_user::block::{Server, find_partition};
@@ -32,23 +39,6 @@ const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const KEYS: u64 = 3;
 const INTERRUPT: u64 = 4;
-/// Set in the argument, above the interrupt count, in test mode, when the
-/// handle after the interrupt is a channel to serve the stick's reports
-/// zone on.
-const TEST_MODE: u64 = 1 << 8;
-/// A bus address the controller's IOMMU domain never maps: the kernel never
-/// hands out the first MiB, so no DMA buffer lies there.
-const STRAY: u64 = 0x8_0000;
-/// How long the controller has to fetch from [`STRAY`] and the IOMMU to log
-/// it, in milliseconds.
-const STRAY_WAIT: u64 = 200;
-/// The most DMA of the controller blocked before the proof that
-/// [`iommu_cleared`] reads away.
-const STALE_FAULTS: usize = 16;
-/// How many times the proof runs the stray fetch before it says `no`: a
-/// unit whose few fault records another device's fault fills drops the
-/// controller's, so one attempt alone can miss it.
-const STRAY_ATTEMPTS: usize = 3;
 const STRUCTURE: usize = 0x04;
 const SCRATCHPADS: usize = 0x08;
 const FEATURES: usize = 0x10;
@@ -82,7 +72,6 @@ const SETTLE_MS: u64 = 200;
 /// How long a device may take to recover after its port is reset (USB 2.0, 7.1.7.5).
 const RECOVERY_MS: u64 = 10;
 const CHANGES: u32 = 0x7f << 17;
-const LEGACY: u32 = 1;
 const FIRMWARE_OWNED: u32 = 1 << 16;
 const SYSTEM_OWNED: u32 = 1 << 24;
 const WIDE_CONTEXTS: u32 = 1 << 2;
@@ -104,14 +93,11 @@ const MAX_SCRATCH: usize = PAGE / 8;
 /// The pages of one scratchpad allocation, the most one DMA mapping holds.
 const SCRATCH_CHUNK: usize = adkos_abi::MAX_DMA_PAGES as usize;
 const MAX_DEVICES: u32 = 8;
-const MAX_DEPTH: u32 = 5;
 const DEVICE_PAGES: u64 = 2;
 const CONTROL_RING: usize = PAGE;
 const FIRST_RING: usize = PAGE + 1024;
 const SECOND_RING: usize = PAGE + 2048;
 const REPORT_AT: usize = PAGE + 3072;
-const TRBS: usize = 64;
-const TRB: usize = 16;
 /// The offset of the link TRB within a ring: its last slot.
 const LINK_AT: usize = (TRBS - 1) * TRB;
 /// The offset of a TRB's status word.
@@ -127,24 +113,12 @@ const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
-/// The speed a port reports for a full-speed device.
-const FULL_SPEED: u32 = 1;
-/// The speed a port reports for a high-speed device.
-const HIGH_SPEED: u32 = 3;
-/// The speed a port reports for a USB 3 device; faster USB 3 speeds are
-/// above it.
-const SUPER_SPEED: u32 = 4;
-const TRANSFER_EVENT: u32 = 32;
-const COMMAND_EVENT: u32 = 33;
-const CYCLE: u32 = 1;
 const TOGGLE: u32 = 1 << 1;
 const SHORT_OK: u32 = 1 << 2;
 const COMPLETE: u32 = 1 << 5;
 const IMMEDIATE: u32 = 1 << 6;
 const INWARD: u32 = 1 << 16;
 const IN_DATA: u32 = 3 << 16;
-const SUCCESS: u32 = 1;
-const SHORT: u32 = 13;
 const CONTROL_ENDPOINT: u32 = 4;
 const BULK_OUT: u32 = 2;
 const BULK_IN: u32 = 6;
@@ -184,88 +158,17 @@ const HUB_ENABLED: u16 = 1 << 1;
 const HUB_RESETTING: u16 = 1 << 4;
 const DESCRIPTORS: u16 = 256;
 const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// REQUEST SENSE for the 18 bytes of fixed-format sense data, which also
+/// clears the condition a stick reported, such as a unit attention.
+const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, SENSE as u8, 0];
+const SENSE: usize = 18;
+/// The conditions a stick may report once each before its first command
+/// runs: the unit attentions of a reset and of a new medium, and one more.
+const ATTENTIONS: usize = 3;
 const SECTOR: usize = 512;
 const LIMIT: u64 = 1000;
 const PAUSE: u64 = 10;
 const MAX_STASHED: usize = 16;
-
-#[derive(Clone, Copy)]
-struct Ring {
-    at: usize,
-    index: usize,
-    cycle: u32,
-}
-
-impl Ring {
-    const fn new(at: usize) -> Self {
-        Self {
-            at,
-            index: 0,
-            cycle: CYCLE,
-        }
-    }
-
-    /// The offset of the TRB at the ring's index.
-    const fn current(self) -> usize {
-        self.at.saturating_add(self.index.saturating_mul(TRB))
-    }
-}
-
-/// A transfer request block (xHCI specification, "Transfer Request Block
-/// (TRB)"): a 64-bit parameter, a 32-bit status and a 32-bit control word.
-/// In the control word bit 0 is the cycle bit and bits 15:10 the TRB type.
-/// An event carries its completion code in bits 31:24 of the status word and
-/// its slot ID in bits 31:24 of the control word; a transfer event also
-/// carries its endpoint ID in bits 20:16.
-#[derive(Clone, Copy)]
-struct Trb {
-    parameter: u64,
-    status: u32,
-    control: u32,
-}
-
-impl Trb {
-    /// A TRB of type `kind` with the control `flags`; the cycle bit is set
-    /// when it is pushed.
-    const fn new(parameter: u64, status: u32, kind: u32, flags: u32) -> Self {
-        Self {
-            parameter,
-            status,
-            control: kind << 10 | flags,
-        }
-    }
-
-    /// A command TRB of type `kind` that acts on `slot`.
-    const fn command(parameter: u64, kind: u32, slot: u32) -> Self {
-        Self::new(parameter, 0, kind, slot << 24)
-    }
-
-    fn bytes(self, cycle: u32) -> [u8; TRB] {
-        let mut trb = [0; TRB];
-        trb[..8].copy_from_slice(&self.parameter.to_le_bytes());
-        trb[8..12].copy_from_slice(&self.status.to_le_bytes());
-        trb[12..].copy_from_slice(&(self.control | cycle).to_le_bytes());
-        trb
-    }
-
-    const fn kind(self) -> u32 {
-        self.control >> 10 & 0x3f
-    }
-
-    const fn slot(self) -> u32 {
-        self.control >> 24
-    }
-
-    const fn endpoint(self) -> u32 {
-        self.control >> 16 & 0x1f
-    }
-
-    /// Whether the event reports success, a short packet included.
-    const fn succeeded(self) -> bool {
-        let code = self.status >> 24;
-        code == SUCCESS || code == SHORT
-    }
-}
 
 /// The control word of the link TRB that closes every ring, toggling the
 /// cycle bit.
@@ -276,26 +179,6 @@ const LINK_CONTROL: u32 = LINK << 10 | TOGGLE;
 /// and bits 31:16 the maximum packet size.
 const fn endpoint_info(kind: u32, packet: u32) -> u32 {
     ERRORS | kind << 3 | packet << 16
-}
-
-#[derive(Clone, Copy)]
-struct Place {
-    root: u32,
-    route: u32,
-    depth: u32,
-    speed: u32,
-    translator: u32,
-}
-
-impl Place {
-    fn say(self, line: &mut Text<96>) {
-        let _ = write!(line, "{}", self.root);
-        let mut route = self.route;
-        for _ in 0..self.depth {
-            let _ = write!(line, ".{}", route & 0xf);
-            route >>= 4;
-        }
-    }
 }
 
 struct Device {
@@ -390,14 +273,11 @@ fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
 }
 
 fn push(memory: &mut Dma, ring: &mut Ring, trb: Trb) -> Result<(), Error> {
-    put(memory, ring.current(), &trb.bytes(ring.cycle))?;
-    ring.index = ring.index.saturating_add(1);
-    if ring.index >= TRBS - 1 {
-        let control = LINK_CONTROL | ring.cycle;
-        let at = ring.at.saturating_add(LINK_AT + CONTROL_WORD);
+    put(memory, ring.current(), &trb.bytes(ring.cycle()))?;
+    if let Some(cycle) = ring.produced() {
+        let control = LINK_CONTROL | cycle;
+        let at = ring.start().saturating_add(LINK_AT + CONTROL_WORD);
         put(memory, at, &control.to_le_bytes())?;
-        ring.index = 0;
-        ring.cycle ^= CYCLE;
     }
     Ok(())
 }
@@ -456,7 +336,8 @@ impl Controller {
             failed_code: 0,
         };
         if test_mode {
-            controller.prove_blocked_dma();
+            let blocked = driver::prove_blocked_dma(&mut controller);
+            driver::say_blocked(CONSOLE, "xhci", blocked);
         }
         controller
             .start((structure & 0xff).min(MAX_DEVICES), &buffers)
@@ -544,51 +425,6 @@ impl Controller {
         wait(None, LIMIT, || self.status() & HALTED == 0)
     }
 
-    /// Test mode only: points the reset controller's command ring at
-    /// [`STRAY`], runs it and rings it, and says whether the IOMMU blocked
-    /// the fetch: `yes` when it logged it at that address, `elsewhere` at
-    /// another, `no` without a fault in [`STRAY_ATTEMPTS`] tries,
-    /// `untested` when the controller did not reset or no IOMMU serves it,
-    /// which leaves the command ring unrung. [`Self::start`] resets the
-    /// controller again after it.
-    fn prove_blocked_dma(&mut self) {
-        let mut blocked = None;
-        for _ in 0..STRAY_ATTEMPTS {
-            if self.halt_and_reset().is_err() || !iommu_cleared() {
-                say(format_args!("xhci iommu blocked-dma=untested"));
-                return;
-            }
-            blocked = self.fetch_stray();
-            if blocked.is_some() {
-                break;
-            }
-        }
-        let outcome = match blocked {
-            Some(STRAY) => "yes",
-            Some(_) => "elsewhere",
-            None => "no",
-        };
-        say(format_args!("xhci iommu blocked-dma={outcome}"));
-    }
-
-    /// Rings a command ring at [`STRAY`] and returns the address of the
-    /// controller's DMA the IOMMU blocked within [`STRAY_WAIT`], if any.
-    fn fetch_stray(&mut self) -> Option<u64> {
-        self.wide(self.operational_at(COMMAND_RING), STRAY | u64::from(CYCLE));
-        self.operational(COMMAND, RUN);
-        self.doorbell(0, 0);
-        let limit = deadline(STRAY_WAIT);
-        let blocked = loop {
-            match blocked_dma(MEMORY) {
-                Ok(Some(address)) => break Some(address),
-                _ if clock() >= limit => break None,
-                _ => sleep(1),
-            }
-        };
-        self.operational(COMMAND, 0);
-        blocked
-    }
-
     /// Halts and resets the controller.
     fn halt_and_reset(&mut self) -> Result<(), Error> {
         self.operational(COMMAND, 0);
@@ -615,7 +451,7 @@ impl Controller {
             .memory
             .word(at.saturating_add(CONTROL_WORD))
             .ok_or(Error::BadAddress)?;
-        if control & CYCLE != self.events.cycle {
+        if !self.events.holds(control) {
             return Ok(None);
         }
         barrier();
@@ -624,11 +460,7 @@ impl Controller {
             .memory
             .word(at.saturating_add(STATUS_WORD))
             .ok_or(Error::BadAddress)?;
-        self.events.index = self.events.index.saturating_add(1);
-        if self.events.index >= TRBS {
-            self.events.index = 0;
-            self.events.cycle ^= CYCLE;
-        }
+        self.events.consumed();
         let dequeue = self.physical(self.events.current()) | BUSY_EVENTS;
         self.wide(self.interrupter_at(0x18), dequeue);
         Ok(Some(Trb {
@@ -659,24 +491,24 @@ impl Controller {
     }
 
     fn expect(&mut self, kind: u32, slot: u32, endpoint: u32) -> Result<Trb, Error> {
+        let wanted = Wanted {
+            kind,
+            slot,
+            endpoint,
+        };
         let limit = deadline(LIMIT);
         loop {
             let next = self.event()?;
-            if let Some(event) = next {
-                let found = event.kind();
-                let mine = found == kind
-                    && (kind == COMMAND_EVENT
-                        || (event.slot() == slot && event.endpoint() == endpoint));
-                if mine {
-                    if event.succeeded() {
-                        return Ok(event);
-                    }
-                    self.failed_code = event.status >> 24;
+            match next.map(|event| wanted.sort(event)) {
+                Some(Sorted::Done(event)) => return Ok(event),
+                Some(Sorted::Failed(code)) => {
+                    self.failed_code = code;
                     return Err(Error::BadAddress);
                 }
-                if found == TRANSFER_EVENT && self.stashed.len() < MAX_STASHED {
+                Some(Sorted::Other(event)) if self.stashed.len() < MAX_STASHED => {
                     self.stashed.push(event);
                 }
+                _ => {}
             }
             if clock() >= limit {
                 return Err(Error::TimedOut);
@@ -937,8 +769,7 @@ impl Controller {
         let _ = write!(line, "xhci ");
         if identity[4] == HUB {
             let ports = self.hub(device, configuration[5]).at("hub")?;
-            let _ = write!(line, "hub port=");
-            place.say(&mut line);
+            let _ = write!(line, "hub port={place}");
             let _ = write!(line, " ports={ports}");
             say_text(&line);
             for port in 1..=ports {
@@ -952,8 +783,7 @@ impl Controller {
             && let Some(keyboard) = find_keyboard(&configuration)
         {
             let target = self.keyboard(device, keyboard).at("keyboard")?;
-            let _ = write!(line, "keyboard port=");
-            place.say(&mut line);
+            let _ = write!(line, "keyboard port={place}");
             let _ = write!(line, " slot={}", self.device(device).at("keyboard")?.slot);
             say_text(&line);
             found.keyboard = Some((device, target));
@@ -962,8 +792,7 @@ impl Controller {
         if let Some(storage) = find_storage(&configuration) {
             let (stick, head) = self.storage(device, storage).at("storage")?;
             found.stick.get_or_insert(stick);
-            let _ = write!(line, "storage port=");
-            place.say(&mut line);
+            let _ = write!(line, "storage port={place}");
             let _ = write!(line, " blocks={} first=", stick.blocks);
             for byte in head {
                 let shown = if byte.is_ascii_alphanumeric() {
@@ -976,8 +805,7 @@ impl Controller {
             say_text(&line);
             return Ok(());
         }
-        let _ = write!(line, "unused port=");
-        place.say(&mut line);
+        let _ = write!(line, "unused port={place}");
         say_text(&line);
         Ok(())
     }
@@ -1057,23 +885,8 @@ impl Controller {
             return Err(Error::NoMemory);
         }
         let status = self.reset_hub_port(device, port, parent.speed >= SUPER_SPEED)?;
-        let speed = if parent.speed >= SUPER_SPEED {
-            SUPER_SPEED
-        } else {
-            port_speed(status)
-        };
-        let translator = if parent.speed == HIGH_SPEED && speed < HIGH_SPEED {
-            self.device(device)?.slot | u32::from(port) << 8
-        } else {
-            parent.translator & 0xffff
-        };
-        let place = Place {
-            root: parent.root,
-            route: parent.route | u32::from(port) << parent.depth.saturating_mul(4),
-            depth: parent.depth.saturating_add(1),
-            speed,
-            translator,
-        };
+        let slot = self.device(device)?.slot;
+        let place = parent.below(port, status, slot).ok_or(Error::NotFound)?;
         Ok(Some(place))
     }
 
@@ -1176,7 +989,7 @@ impl Controller {
             ],
         )?;
         let mut answer = [0; 8];
-        self.scsi(device, targets, &READ_CAPACITY, (&mut answer, true))?;
+        self.first_scsi(device, targets, &READ_CAPACITY, &mut answer)?;
         let (blocks, size) = capacity(&answer).ok_or(Error::NotFound)?;
         if size as usize != SECTOR {
             return Err(Error::NotFound);
@@ -1193,7 +1006,10 @@ impl Controller {
         Ok((stick, head))
     }
 
-    fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<(), Error> {
+    /// Moves up to `length` bytes at `at` to or from the bulk endpoint
+    /// `target` and returns how many of them the device did not move, as
+    /// the transfer event reports.
+    fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<u32, Error> {
         let buffer = self.physical(at);
         let entry = self.device_mut(device)?;
         let ring = if target.is_multiple_of(2) {
@@ -1213,12 +1029,37 @@ impl Controller {
         )?;
         let slot = entry.slot;
         self.doorbell(slot, target);
-        self.expect(TRANSFER_EVENT, slot, target).map(drop)
+        self.expect(TRANSFER_EVENT, slot, target).map(Trb::residual)
+    }
+
+    /// Runs the first SCSI `command` after the stick is configured, which
+    /// reads `data`: a stick refuses it while it holds a condition, such as
+    /// the unit attention every reset leaves, until REQUEST SENSE clears it.
+    fn first_scsi(
+        &mut self,
+        device: usize,
+        targets: (u32, u32),
+        command: &[u8],
+        data: &mut [u8],
+    ) -> Result<(), Error> {
+        for _ in 0..ATTENTIONS {
+            match self.scsi(device, targets, command, (data, true)) {
+                Err(Error::AccessDenied) => {
+                    let mut sense = [0; SENSE];
+                    self.scsi(device, targets, &REQUEST_SENSE, (&mut sense, true))?;
+                }
+                done => return done,
+            }
+        }
+        self.scsi(device, targets, command, (data, true))
     }
 
     /// Runs the SCSI `command`; its `data` comes from the device when
     /// `inward`, and goes to it otherwise. `AccessDenied` means the device
-    /// refused the command.
+    /// refused the command. A data stage the device left short fails the
+    /// command, so that a short reply never leaves the bytes of an earlier
+    /// transfer to be taken as its own, but only after the status wrapper
+    /// is read, so that the next command finds the endpoint in step.
     fn scsi(
         &mut self,
         device: usize,
@@ -1234,20 +1075,22 @@ impl Controller {
         let block =
             command_block(tag, data.len() as u32, inward, command).ok_or(Error::BadAddress)?;
         put(&mut self.memory, BLOCK_AT, &block)?;
-        self.bulk(device, output, BLOCK_AT, BLOCK)?;
-        if !data.is_empty() && inward {
-            self.bulk(device, input, BULK_AT, data.len())?;
-        } else if !data.is_empty() {
+        moved_all(self.bulk(device, output, BLOCK_AT, BLOCK)?)?;
+        let missing = if data.is_empty() {
+            0
+        } else if inward {
+            self.bulk(device, input, BULK_AT, data.len())?
+        } else {
             put(&mut self.memory, BULK_AT, data)?;
-            self.bulk(device, output, BULK_AT, data.len())?;
-        }
-        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
+            self.bulk(device, output, BULK_AT, data.len())?
+        };
+        moved_all(self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?)?;
         let status = self
             .memory
             .read::<BULK_STATUS>(BULK_STATUS_AT)
             .ok_or(Error::BadAddress)?;
         match command_status(tag, &status) {
-            Some(Outcome::Passed { residue: 0 }) => {}
+            Some(Outcome::Passed { residue: 0 }) if missing == 0 => {}
             Some(Outcome::Failed) => return Err(Error::AccessDenied),
             _ => return Err(Error::BadAddress),
         }
@@ -1450,9 +1293,12 @@ struct Typing {
 
 impl Typing {
     const fn owns(&self, event: Trb) -> bool {
-        event.kind() == TRANSFER_EVENT
-            && event.slot() == self.slot
-            && event.endpoint() == self.target
+        Wanted {
+            kind: TRANSFER_EVENT,
+            slot: self.slot,
+            endpoint: self.target,
+        }
+        .matches(event)
     }
 }
 
@@ -1462,20 +1308,23 @@ struct Found {
     stick: Option<Stick>,
 }
 
-fn take_ownership(registers: &mut Registers, mut at: usize) -> Result<(), Error> {
-    for _ in 0..64 {
-        let header = registers.read(at);
-        if header & 0xff == LEGACY {
-            registers.write(at, header | SYSTEM_OWNED);
-            return wait(None, LIMIT, || registers.read(at) & FIRMWARE_OWNED == 0);
-        }
-        let next = ((header >> 8 & 0xff) as usize).saturating_mul(4);
-        if next == 0 {
-            return Ok(());
-        }
-        at = at.saturating_add(next);
+fn take_ownership(registers: &mut Registers, start: usize) -> Result<(), Error> {
+    let Some(at) = legacy_support(start, |at| registers.read(at)) else {
+        return Ok(());
+    };
+    let header = registers.read(at);
+    registers.write(at, header | SYSTEM_OWNED);
+    wait(None, LIMIT, || registers.read(at) & FIRMWARE_OWNED == 0)
+}
+
+/// Whether a bulk transfer moved every byte, given the bytes it left
+/// `missing`.
+const fn moved_all(missing: u32) -> Result<(), Error> {
+    if missing == 0 {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
     }
-    Ok(())
 }
 
 const fn halves(value: u64) -> [u32; 2] {
@@ -1493,6 +1342,29 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
     Ok(())
 }
 
+/// Test mode's stray DMA: a command ring at [`driver::STRAY`], run and rung.
+/// [`Controller::start`] resets the controller again after it.
+impl driver::StrayDma for Controller {
+    fn reset(&mut self) -> Result<(), Error> {
+        self.halt_and_reset()
+    }
+
+    fn stray(&mut self) {
+        let ring = driver::STRAY | u64::from(CYCLE);
+        self.wide(self.operational_at(COMMAND_RING), ring);
+        self.operational(COMMAND, RUN);
+        self.doorbell(0, 0);
+    }
+
+    fn stop(&mut self) {
+        self.operational(COMMAND, 0);
+    }
+
+    fn blocked(&mut self) -> Result<Option<u64>, Error> {
+        blocked_dma(MEMORY)
+    }
+}
+
 fn say_text(text: &Text<96>) {
     let _ = write(CONSOLE, text.as_bytes());
 }
@@ -1502,8 +1374,7 @@ fn say_text(text: &Text<96>) {
 /// as fit the line whole.
 fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci device port=");
-    place.say(&mut line);
+    let _ = write!(line, "xhci device port={place}");
     let _ = write!(
         line,
         " speed={} id={:02x}{:02x}:{:02x}{:02x} class={:02x} interfaces=",
@@ -1530,22 +1401,13 @@ fn say_device(place: Place, identity: &[u8; 18], configuration: &[u8]) {
 /// Logs why the device at `place`, or at its hub's `port`, was skipped.
 fn say_skipped(place: Place, port: Option<u8>, skipped: &Skipped) {
     let mut line = Text::<96>::new();
-    let _ = write!(line, "xhci port=");
-    place.say(&mut line);
+    let _ = write!(line, "xhci port={place}");
     if let Some(port) = port {
         let _ = write!(line, ".{port}");
     }
     let Skipped { stage, error, code } = skipped;
     let _ = write!(line, " skipped at {stage}: {error:?} code={code}");
     say_text(&line);
-}
-
-/// Whether an IOMMU serves the controller, once the DMA of it that the
-/// IOMMU blocked before, at most [`STALE_FAULTS`], is read away.
-fn iommu_cleared() -> bool {
-    (0..STALE_FAULTS)
-        .map_while(|_| blocked_dma(MEMORY).ok())
-        .any(|blocked| blocked.is_none())
 }
 
 fn say(line: core::fmt::Arguments<'_>) {
@@ -1556,8 +1418,9 @@ fn say(line: core::fmt::Arguments<'_>) {
 }
 
 fn main(argument: u64) -> u64 {
-    let interrupts = argument & !TEST_MODE;
-    let mut controller = match Controller::open(interrupts == 1, argument & TEST_MODE != 0) {
+    let interrupts = argument & !driver::TEST_MODE;
+    let mut controller = match Controller::open(interrupts == 1, argument & driver::TEST_MODE != 0)
+    {
         Ok(controller) => controller,
         Err(failure) => {
             driver::report(CONSOLE, "xhci", failure);
@@ -1587,13 +1450,7 @@ fn main(argument: u64) -> u64 {
                 continue;
             }
         };
-        let place = Place {
-            root,
-            route: 0,
-            depth: 0,
-            speed,
-            translator: 0,
-        };
+        let place = Place::root(root, speed);
         if let Err(skipped) = controller.attach(place, &mut found) {
             say_skipped(place, None, &skipped);
         }
@@ -1611,7 +1468,7 @@ fn main(argument: u64) -> u64 {
     if typing.is_none() {
         say(format_args!("xhci found no keyboard"));
     }
-    let zone = (argument & TEST_MODE != 0)
+    let zone = (argument & driver::TEST_MODE != 0)
         .then(|| controller.zone(found.stick, INTERRUPT.saturating_add(interrupts)))
         .flatten();
     let code = u64::from(controller.run(typing, zone).is_err());
