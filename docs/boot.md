@@ -79,7 +79,15 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second on timer ticks to prove interrupts work.
+   crate, which sleeps one second of its clock to prove interrupts work and
+   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   The kernel's clock, in milliseconds, reads the TSC at the rate the loader
+   measured, so it counts the time a CPU does not run, such as while a
+   hypervisor runs other work; timer interrupts missed then are not replayed,
+   so counting them would make every wait last longer than asked. Without a
+   plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
+   nor under a hypervisor it counts 10 ms timer ticks instead and prints
+   `clock counts timer ticks and loses time a cpu does not run: <reason>`.
 
 ## Signed images
 
@@ -1140,8 +1148,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
-  then times drawing in milliseconds of the system clock, which counts
-  10 ms timer ticks, so a time reads as a multiple of 10: the paint
+  then times drawing in milliseconds of the system clock: the paint
   above, every cell of the empty grid drawn once, and the grid scrolled 16
   times, all in the background color so nothing shows, and logs `display
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.

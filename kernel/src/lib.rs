@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1492 code lines
+//! Size: at most 1496 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod clock;
 pub mod cores;
 mod lock_times;
 mod memory;
@@ -44,6 +45,8 @@ const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
+/// The boot's sleep, which the boot scenarios time against the host's clock.
+const SLEEP_MS: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -125,6 +128,8 @@ pub trait Platform: Write + pci::Config {
     fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
+    /// Milliseconds of the kernel's clock.
+    fn milliseconds(&self) -> u64;
     /// How many times system calls took the lock on the process table since
     /// the last call (a call that blocks takes it again when it wakes) and
     /// how the cycles they spent waiting for and holding it spread, when
@@ -256,10 +261,10 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 hardware.timer_hz,
                 hardware.timer_input_hz
             )?;
+            writeln!(platform, "adkos: sleeping {SLEEP_MS} ms")?;
+            let elapsed = sleep(platform, SLEEP_MS);
+            writeln!(platform, "adkos: woke after {elapsed} ms")?;
             let ticks = u64::from(hardware.timer_hz);
-            writeln!(platform, "adkos: sleeping {ticks} ticks")?;
-            let elapsed = sleep(platform, ticks);
-            writeln!(platform, "adkos: woke after {elapsed} ticks")?;
             let deadline = ticks * THREAD_CHECK_SECONDS;
             let mut stage = Stage::start(platform, hardware.timer_hz);
             let threads = check_threads(platform, hardware.online, deadline)
@@ -434,12 +439,14 @@ fn report(
     }
 }
 
-fn sleep(platform: &mut impl Platform, ticks: u64) -> u64 {
-    let start = platform.ticks();
-    while elapsed(platform, start) < ticks {
+/// Waits `ms` milliseconds of the clock and returns how many passed, at least `ms`.
+fn sleep(platform: &mut impl Platform, ms: u64) -> u64 {
+    let start = platform.milliseconds();
+    let passed = |platform: &mut _| Platform::milliseconds(platform).saturating_sub(start);
+    while passed(platform) < ms {
         platform.wait_for_interrupt();
     }
-    elapsed(platform, start)
+    passed(platform)
 }
 
 /// Ticks since `start`, which an earlier `ticks()` returned.
@@ -2039,6 +2046,10 @@ mod tests {
             self.ticks
         }
 
+        fn milliseconds(&self) -> u64 {
+            self.ticks.saturating_mul(250)
+        }
+
         fn wait_for_interrupt(&mut self) {
             self.ticks = self.ticks.saturating_add(1);
         }
@@ -2468,8 +2479,8 @@ mod tests {
              adkos: check memory ok frames=8\n\
              adkos: check heap ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
-             adkos: sleeping 4 ticks\n\
-             adkos: woke after 4 ticks\n\
+             adkos: sleeping 1000 ms\n\
+             adkos: woke after 1000 ms\n\
              adkos: check threads ok count=16 cpus=3\n\
              adkos: time threads ms=\n\
              adkos: initrd files=10 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6 selftest=8\n\
