@@ -107,8 +107,9 @@ the shared check once instead of every scenario.
   so a page kept per round fails (network programs are not covered: QEMU's
   card reaches the network only in test mode, which opens no disk):
   `scenario gives_back_what_every_lifecycle_takes`. The file system's page
-  cache is allocated once at mount and rewriting files allocates nothing
-  that stays: `libs/fs/tests/cache_memory.rs::the_page_cache_never_grows_after_mount`.
+  cache and its cache of verified tree nodes are each allocated once at
+  mount, and rewriting files and making and removing directories allocates
+  nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:

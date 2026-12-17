@@ -1,10 +1,13 @@
-//! The page cache is one allocation made at mount: reading the whole disk and
-//! rewriting a file many times afterwards allocates nothing that stays.
+//! The page cache and the cache of verified tree nodes are each one
+//! allocation made at mount: rewriting a file and making and removing a
+//! directory many times afterwards allocates nothing that stays. The
+//! allocation counter is shared by the whole binary, so this stays its only
+//! test.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use adkos_fs::{BLOCK, Device, Fs, Kind};
+use adkos_fs::{BLOCK, Device, Fs, Kind, SEAL_KEY};
 
 /// Bytes allocated and not yet freed.
 static LIVE: AtomicIsize = AtomicIsize::new(0);
@@ -54,24 +57,26 @@ impl Device for Disk {
 }
 
 #[test]
-fn the_page_cache_never_grows_after_mount() {
-    const BLOCKS: usize = 4096;
-    let mut fs = Fs::format(Disk(vec![[0; BLOCK]; BLOCKS]), BLOCKS as u64).unwrap();
+fn the_caches_never_grow_after_mount() {
+    const BLOCKS: usize = 65536;
+    let disk = Disk(vec![[0; BLOCK]; BLOCKS]);
+    let mut fs = Fs::format_sealed(disk, BLOCKS as u64, [1; 16], [2; SEAL_KEY]).unwrap();
     let file = fs.create("/f", Kind::File).unwrap();
-    let mut data = [0; BLOCK];
-    let rewrite = |fs: &mut Fs<Disk>, round: u8| {
+    let live = |fs: &mut Fs<Disk>, round: u8| {
         fs.write(file, &[round; 2 * BLOCK]).unwrap();
         fs.read(file, 0, &mut [0; BLOCK]).unwrap();
+        fs.create("/d", Kind::Directory).unwrap();
+        fs.remove("/d").unwrap();
     };
-    rewrite(&mut fs, 0);
+    live(&mut fs, 0);
     let before = LIVE.load(Ordering::Relaxed);
-    for round in 1..=255 {
-        rewrite(&mut fs, round);
+    for round in 1..=1000_u16 {
+        live(&mut fs, round.to_le_bytes()[0]);
     }
-    let path = "/f";
-    let (inode, _, size) = fs.lookup(path).unwrap();
+    let (inode, _, size) = fs.lookup("/f").unwrap();
     assert_eq!((inode, size), (file, 2 * BLOCK as u64));
+    let mut data = [0; BLOCK];
     fs.read(file, 0, &mut data).unwrap();
-    assert_eq!(data, [255; BLOCK]);
+    assert_eq!(data, [1000_u16.to_le_bytes()[0]; BLOCK]);
     assert_eq!(LIVE.load(Ordering::Relaxed), before);
 }
