@@ -124,7 +124,17 @@ fn argon2id_matches_the_reference_implementation() {
         memory_kib: 8,
         passes: 0,
     };
-    assert!(!argon2id(b"password", b"salt", none, &mut [0; 32]));
+    assert!(!argon2id(b"password", b"saltsaltsalt", none, &mut [0; 32]));
+    let small = Cost {
+        memory_kib: 7,
+        passes: 1,
+    };
+    assert!(!argon2id(b"password", b"saltsaltsalt", small, &mut [0; 32]));
+    let enough = Cost {
+        memory_kib: 8,
+        passes: 1,
+    };
+    assert!(!argon2id(b"password", b"salt", enough, &mut [0; 32]));
 }
 
 #[test]
