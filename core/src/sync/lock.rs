@@ -3,9 +3,10 @@
 //!
 //! Attack: none, locks used by kernel code only
 //!
-//! Size: at most 62 code lines
+//! Size: at most 66 code lines
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
 use super::{AtomicBool, Ordering, disable_interrupts, restore_interrupts, spin};
@@ -33,6 +34,7 @@ impl<T> SpinLock<T> {
         Guard {
             lock: self,
             interrupts,
+            stays_on_this_cpu: PhantomData,
         }
     }
 
@@ -51,13 +53,17 @@ impl<T> SpinLock<T> {
         Some(Guard {
             lock: self,
             interrupts,
+            stays_on_this_cpu: PhantomData,
         })
     }
 }
 
+/// A held lock. It stays on the CPU that took it, since letting it go there
+/// restores that CPU's interrupts.
 pub struct Guard<'a, T> {
     lock: &'a SpinLock<T>,
     interrupts: bool,
+    stays_on_this_cpu: PhantomData<*mut ()>,
 }
 
 impl<T> Deref for Guard<'_, T> {

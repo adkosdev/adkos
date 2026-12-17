@@ -16,6 +16,8 @@ loom::thread_local! {
     static INTERRUPTS: Cell<bool> = Cell::new(true);
 }
 
+/// The kernel's constructor is a `const fn`, which Loom's atomics cannot
+/// be built in; this one builds the same fields.
 impl<T> SpinLock<T> {
     pub fn new(value: T) -> Self {
         Self {

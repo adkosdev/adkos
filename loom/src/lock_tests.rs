@@ -43,7 +43,11 @@ fn a_refused_try_leaves_the_lock_with_its_holder() {
         let triers: Vec<_> = (0..2)
             .map(|_| {
                 let lock = Arc::clone(&lock);
-                thread::spawn(move || lock.try_lock().map(|held| add_one(&held)).is_some())
+                thread::spawn(move || {
+                    let tried = lock.try_lock().map(|held| add_one(&held)).is_some();
+                    assert!(interrupts_enabled(), "a try left interrupts off");
+                    tried
+                })
             })
             .collect();
         add_one(&held);
@@ -64,7 +68,10 @@ fn the_next_holder_sees_what_the_last_one_wrote() {
         let lock = guarded();
         let other = {
             let lock = Arc::clone(&lock);
-            thread::spawn(move || add_one(&lock.lock()))
+            thread::spawn(move || {
+                add_one(&lock.lock());
+                assert!(interrupts_enabled(), "a waiter left interrupts off");
+            })
         };
         add_one(&lock.lock());
         other.join().expect("other");
@@ -72,19 +79,37 @@ fn the_next_holder_sees_what_the_last_one_wrote() {
     });
 }
 
-/// Interrupts stay off while the lock is held, a refused try leaves them as
-/// they were, and letting the lock go turns them back on.
+/// Interrupts stay off while a lock is held, even while waiting for it, and
+/// come back as they were: a refused try leaves them off under another
+/// lock, and letting an inner lock go keeps them off for the outer one.
 #[test]
-fn a_lock_restores_interrupts_once() {
+fn locks_put_interrupts_back_as_they_were() {
     loom::model(|| {
-        let lock = SpinLock::new(());
-        let held = lock.lock();
+        let outer = SpinLock::new(());
+        let inner = Arc::new(SpinLock::new(()));
+        let waiter = {
+            let inner = Arc::clone(&inner);
+            thread::spawn(move || {
+                let held = inner.lock();
+                assert!(
+                    !interrupts_enabled(),
+                    "a waiter took the lock with interrupts on"
+                );
+                drop(held);
+                assert!(interrupts_enabled());
+            })
+        };
+        let held = outer.lock();
         assert!(!interrupts_enabled());
-        assert!(lock.try_lock().is_none());
+        assert!(outer.try_lock().is_none());
         assert!(!interrupts_enabled(), "a refused try turned interrupts on");
+        drop(inner.lock());
+        assert!(!interrupts_enabled(), "an inner lock turned interrupts on");
         drop(held);
-        assert!(interrupts_enabled());
-        assert!(lock.try_lock().is_some(), "a lock let go stayed taken");
-        assert!(interrupts_enabled());
+        assert!(
+            interrupts_enabled(),
+            "letting the lock go left interrupts off"
+        );
+        waiter.join().expect("waiter");
     });
 }

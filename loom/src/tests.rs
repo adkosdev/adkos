@@ -21,13 +21,7 @@ fn ring(words: &[AtomicU32]) -> Ring<'_> {
 
 /// Five bytes, two data words plus the length: tag, then a check byte.
 fn message(producer: u8, count: u8) -> [u8; 5] {
-    [
-        producer,
-        count,
-        producer ^ count,
-        !producer,
-        count.wrapping_mul(7),
-    ]
+    [producer, count, producer ^ count, !producer, count.wrapping_mul(7)]
 }
 
 /// The consumer runs on a thread of its own: Loom then explores the producers
