@@ -262,7 +262,10 @@ fn position_independent(kind: u64, target: u64) -> Vec<u8> {
         kind,
         0x10,
     ];
-    for (word, slot) in words.iter().zip(bytes[0x140..].chunks_exact_mut(8)) {
+    for (word, slot) in words
+        .iter()
+        .zip(bytes[0x140..].as_chunks_mut::<8>().0.iter_mut())
+    {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     bytes
