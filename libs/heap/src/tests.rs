@@ -224,12 +224,17 @@ fn random_blocks_never_overlap_and_keep_their_contents() {
         usize::try_from(seed % u64::try_from(below).unwrap()).unwrap()
     };
     let mut live: Vec<(*mut u8, Layout, u8)> = Vec::new();
-    for step in 0..if cfg!(miri) { 300 } else { 10_000_usize } {
+    let (steps, most_pages) = if cfg!(miri) {
+        (300, 3)
+    } else {
+        (10_000_usize, 20)
+    };
+    for step in 0..steps {
         if live.len() < 64 && (live.is_empty() || random(5) < 3) {
             let size = if random(2) == 0 {
                 random(2 * PAGE) + 1
             } else {
-                random(20) * PAGE + random(PAGE) + 1
+                random(most_pages) * PAGE + random(PAGE) + 1
             };
             let layout = Layout::from_size_align(size, 1 << random(5)).unwrap();
             let block = heap.allocate(layout);
