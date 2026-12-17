@@ -7,6 +7,9 @@ publish.workspace = true
 
 [dependencies]
 adkos-crypto.workspace = true
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
+untrusted.workspace = true
 
 [dev-dependencies]
 adkos-bootinfo.workspace = true

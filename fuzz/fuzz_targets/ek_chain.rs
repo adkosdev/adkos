@@ -1,0 +1,27 @@
+//! A forged endorsement key certificate, or a forged CA certificate in its
+//! chain, from a device on the TPM's bus: the fuzzer's bytes go to the chain
+//! check as the EK certificate and as the CA, and to the RSA check as a key
+//! and signature. Nothing may panic, and no forged certificate may prove the
+//! test manufacturer's EK.
+#![no_main]
+
+use adkos_crypto::verify::{SignedHash, rsa_pkcs1};
+use adkos_tpm::genuine::check;
+use libfuzzer_sys::fuzz_target;
+
+const ROOT: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/root.der");
+const CA: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/intermediate.der");
+const EK: &[u8] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek.der");
+const POINT: &[u8; 64] = include_bytes!("../../libs/tpm/src/genuine/vectors/ek-point");
+
+fuzz_target!(|data: &[u8]| {
+    if data != EK {
+        assert!(check(data, POINT, &[ROOT], &[CA]).is_err());
+    }
+    if data != CA {
+        assert!(check(EK, POINT, &[ROOT], &[data]).is_err());
+    }
+    let (key, signature) = data.split_at(data.len() / 2);
+    let (modulus, exponent) = key.split_at(key.len().saturating_sub(4));
+    let _ = rsa_pkcs1(SignedHash::Sha256, (modulus, exponent), b"body", signature);
+});

@@ -27,6 +27,7 @@ mod argon2;
 mod blake2b;
 mod p256;
 mod sha256;
+pub mod verify;
 
 pub use adkos_sign::sha384;
 pub use aes::{Aes128, Aes256, Xts};

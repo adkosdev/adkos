@@ -205,7 +205,13 @@ closes in item 11 in two steps:
    the credential with it. The check goes where `users` parses the EK
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index (the commands and the reading in pieces are built, in
-   `adkos_tpm::certificate`; the check is not); it comes with remote
+   `adkos_tpm::certificate`, and so is the chain check, in
+   `adkos_tpm::genuine`; `users` does not call it yet, nor is there a store
+   of the manufacturers' CAs). The chain is checked as it stood when the EK
+   certificate was issued, since there is no trusted clock at boot; ECDSA
+   on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked,
+   and a CA on another curve, such as P-384, is refused until audited code
+   checks it ([dependencies](dependencies.md)). It comes with remote
    attestation, which also needs it, and firmware TPMs, which have no bus, can then be told apart. A device can
    also refuse to make the EK, which today only gives a warning (step 1);
    once the certificate is checked, a discrete TPM that makes no EK is
