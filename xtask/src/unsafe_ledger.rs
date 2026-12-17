@@ -4,7 +4,7 @@
 //! request raising the count here and naming what exercises it. A count
 //! that drops must be lowered too, so the ledger only ever matches the code.
 //! Every workspace crate other than those listed forbids `unsafe` outright.
-//! The size budget still caps the total.
+//! The size budget still refuses any growth of the total without a reason.
 
 use std::fs;
 use std::path::Path;
