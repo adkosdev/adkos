@@ -34,6 +34,11 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 /// before a reset or a stop have all arrived; the firmware takes longer to start the
 /// loader again.
 const RESET_SILENCE: Duration = Duration::from_millis(300);
+/// Between the two readings of where a machine that stopped printing is.
+const STATE_GAP: Duration = Duration::from_secs(1);
+/// How long a monitor read may take while describing that machine, so a hung
+/// QEMU delays the failure by seconds, not minutes.
+const STATE_PATIENCE: Duration = Duration::from_secs(2);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
     (
@@ -917,7 +922,10 @@ impl Session {
                         return Ok(line);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
+                Err(RecvTimeoutError::Timeout) => {
+                    let state = self.state();
+                    return Err(self.failure(pattern, &format!("timed out ({state})")));
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     let reason = self.exit_reason();
                     return Err(self.failure(pattern, &reason));
@@ -999,8 +1007,13 @@ impl Session {
     /// The reply of the QEMU monitor to `command`, which never reaches the
     /// guest's console.
     pub fn monitor(&self, command: &str) -> Result<String> {
+        self.monitor_within(command, MONITOR_TIMEOUT)
+    }
+
+    /// As [`Self::monitor`], waiting at most `patience` for each read.
+    fn monitor_within(&self, command: &str, patience: Duration) -> Result<String> {
         let mut monitor = UnixStream::connect(&self.monitor)?;
-        monitor.set_read_timeout(Some(MONITOR_TIMEOUT))?;
+        monitor.set_read_timeout(Some(patience))?;
         read_to_prompt(&mut monitor)?;
         writeln!(monitor, "{command}")?;
         read_to_prompt(&mut monitor)
@@ -1066,6 +1079,39 @@ impl Session {
         }
     }
 
+    /// What the machine was doing when a wait for its output ran out: whether
+    /// QEMU runs it, where its first CPU was, twice one second apart (one
+    /// place twice is a hang, two a loop or slow progress), and how often that
+    /// CPU was reset, which QEMU does twice as it starts; a machine silent
+    /// after a reset that keeps resetting crashes before it prints.
+    fn state(&self) -> String {
+        let resets = self.first_cpu_resets();
+        let described = self.status().and_then(|status| {
+            let before = self.instruction_pointer()?;
+            thread::sleep(STATE_GAP);
+            let after = self.instruction_pointer()?;
+            Ok(format!("machine {status}, cpu 0 at {before} then {after}"))
+        });
+        match described {
+            Ok(described) => format!("{described}, cpu 0 resets={resets}"),
+            Err(error) => format!("monitor unreachable: {error}; cpu 0 resets={resets}"),
+        }
+    }
+
+    fn status(&self) -> Result<String> {
+        let reply = self.monitor_within("info status", STATE_PATIENCE)?;
+        vm_status(&reply).ok_or_else(|| format!("no status in {reply:?}").into())
+    }
+
+    fn instruction_pointer(&self) -> Result<String> {
+        let registers = self.monitor_within("info registers", STATE_PATIENCE)?;
+        instruction_pointer(&registers).ok_or_else(|| "no instruction pointer".into())
+    }
+
+    fn first_cpu_resets(&self) -> usize {
+        first_cpu_resets(&fs::read_to_string(reset_log(&self.monitor)).unwrap_or_default())
+    }
+
     /// Why QEMU ended: its exit code or the signal that killed it, and
     /// whether the guest triple faulted first.
     fn exit_reason(&mut self) -> String {
@@ -1087,6 +1133,34 @@ impl Session {
             log
         })
     }
+}
+
+/// The `RIP=` (or, outside long mode, `EIP=`) value of the monitor's
+/// `info registers`.
+fn instruction_pointer(registers: &str) -> Option<String> {
+    registers
+        .split_whitespace()
+        .find_map(|field| {
+            field
+                .strip_prefix("RIP=")
+                .or_else(|| field.strip_prefix("EIP="))
+        })
+        .map(|value| format!("0x{value}"))
+}
+
+/// The state the monitor's `info status` names, such as `running`.
+fn vm_status(reply: &str) -> Option<String> {
+    reply
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("VM status: "))
+        .map(str::to_owned)
+}
+
+/// How many times QEMU's reset log shows the first CPU reset.
+fn first_cpu_resets(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.trim() == "CPU Reset (CPU 0)")
+        .count()
 }
 
 /// Where a session's QEMU logs its CPU resets, beside its monitor socket.
@@ -1377,6 +1451,29 @@ mod tests {
             describe_exit("exit status: 0", "CPU Reset (CPU 0)\nTriple fault\n"),
             "QEMU exited (exit status: 0, after a triple fault of the guest)"
         );
+    }
+
+    #[test]
+    fn reads_where_a_silent_machine_is() {
+        let registers = "info registers\r\nCPU#0\r\nRAX=0000000000000001 RBX=0\r\n\
+            RIP=000000007fe9a3c1 RFL=00000246 [---Z-P-] CPL=0\r\n(qemu) ";
+        assert_eq!(
+            instruction_pointer(registers).as_deref(),
+            Some("0x000000007fe9a3c1")
+        );
+        assert_eq!(
+            instruction_pointer("EIP=0000fff0 EFL=00000002").as_deref(),
+            Some("0x0000fff0")
+        );
+        assert_eq!(instruction_pointer("(qemu) "), None);
+        let status = "info status\r\nVM status: paused (internal-error)\r\n(qemu) ";
+        assert_eq!(
+            vm_status(status).as_deref(),
+            Some("paused (internal-error)")
+        );
+        assert_eq!(vm_status(""), None);
+        let log = "CPU Reset (CPU 0)\nEAX=0\nCPU Reset (CPU 1)\nCPU Reset (CPU 0)\n";
+        assert_eq!(first_cpu_resets(log), 2);
     }
 
     fn test_socket(name: &str) -> PathBuf {
