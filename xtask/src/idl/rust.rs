@@ -625,8 +625,7 @@ impl Writer<'_> {
         for method in calls.iter().filter(|method| method.reply.is_some()) {
             let guard = self
                 .later(method.since)
-                .map(|level| format!(" if level >= {level}"))
-                .unwrap_or_default();
+                .map_or_default(|level| format!(" if level >= {level}"));
             let _ = writeln!(
                 self.out,
                 "        {}{guard} => wire::arbitrary::reply_again::<{}Response>(header, body, handles, level, bytes, sent),",
