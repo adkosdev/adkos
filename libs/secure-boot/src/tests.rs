@@ -1347,11 +1347,9 @@ fn what_we_encode_is_der() {
 
 #[test]
 fn a_modulus_below_2048_bits_is_refused() {
-    let mut certificate = key().certificate(&[0x5a; RSA_SIZE]);
-    let at = certificate
-        .windows(RSA_SIZE + 1)
-        .position(|window| window[0] == 0 && window[1..] == [0xab; RSA_SIZE])
-        .unwrap();
-    certificate[at + 1] = 0x7f;
+    let mut modulus = [0xab; RSA_SIZE];
+    modulus[0] = 0x7f;
+    let certificate = SecureBootKey::new(modulus).certificate(&[0x5a; RSA_SIZE]);
+    assert!(der::rsa_modulus(&key().certificate(&[0x5a; RSA_SIZE])).is_some());
     assert_eq!(der::rsa_modulus(&certificate), None);
 }
