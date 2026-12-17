@@ -4,38 +4,77 @@
 //! shown, each name once with its first value.
 #![no_main]
 
-use std::fmt;
+use std::iter::Peekable;
+use std::str::Chars;
 
 use adkos_shell::grammar::{Line, Words};
 use adkos_shell::records;
 use libfuzzer_sys::fuzz_target;
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 
-/// A JSON object's fields in the order written, duplicates kept.
-struct Ordered(Vec<(String, String)>);
+/// The fields of each object in `json`, a JSON array of objects of
+/// strings, in the order written with duplicates kept; `None` when `json`
+/// is anything else. Strict to RFC 8259 for that subset: no stray
+/// whitespace but the newlines the shell writes, every control character
+/// escaped, `\u` with four hex digits.
+fn objects(json: &str) -> Option<Vec<Vec<(String, String)>>> {
+    let mut chars = json.chars().peekable();
+    expect(&mut chars, '[')?;
+    let mut all = Vec::new();
+    if chars.peek() == Some(&'\n') {
+        loop {
+            expect(&mut chars, '\n')?;
+            all.push(object(&mut chars)?);
+            if chars.peek() != Some(&',') {
+                break;
+            }
+            expect(&mut chars, ',')?;
+        }
+        expect(&mut chars, '\n')?;
+    }
+    expect(&mut chars, ']')?;
+    expect(&mut chars, '\n')?;
+    chars.next().is_none().then_some(all)
+}
 
-impl<'de> Deserialize<'de> for Ordered {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(OrderedVisitor)
+fn object(chars: &mut Peekable<Chars<'_>>) -> Option<Vec<(String, String)>> {
+    expect(chars, '{')?;
+    let mut fields = Vec::new();
+    while chars.peek() != Some(&'}') {
+        if !fields.is_empty() {
+            expect(chars, ',')?;
+        }
+        let name = string(chars)?;
+        expect(chars, ':')?;
+        fields.push((name, string(chars)?));
+    }
+    expect(chars, '}')?;
+    Some(fields)
+}
+
+fn string(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    expect(chars, '"')?;
+    let mut text = String::new();
+    loop {
+        match chars.next()? {
+            '"' => return Some(text),
+            '\\' => text.push(match chars.next()? {
+                '"' => '"',
+                '\\' => '\\',
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let valid = hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit());
+                    char::from_u32(u32::from_str_radix(&hex, 16).ok().filter(|_| valid)?)?
+                }
+                _ => return None,
+            }),
+            control if u32::from(control) < 0x20 => return None,
+            other => text.push(other),
+        }
     }
 }
 
-struct OrderedVisitor;
-
-impl<'de> Visitor<'de> for OrderedVisitor {
-    type Value = Ordered;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an object of strings")
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Ordered, M::Error> {
-        let mut fields = Vec::new();
-        while let Some(field) = map.next_entry()? {
-            fields.push(field);
-        }
-        Ok(Ordered(fields))
-    }
+fn expect(chars: &mut Peekable<Chars<'_>>, wanted: char) -> Option<()> {
+    (chars.next()? == wanted).then_some(())
 }
 
 /// The fields of `record` that `pick` shows, each name once with its first
@@ -82,13 +121,12 @@ fuzz_target!(|data: &[u8]| {
     let mut json = String::new();
     records::write_as(records::Form::Json, &kept, view, &mut json).expect("writing to a String");
     if view.count {
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        assert_eq!(parsed["count"].as_u64(), u64::try_from(view.len).ok());
+        assert_eq!(json, format!("{{\"count\":{}}}\n", view.len));
         return;
     }
-    let objects: Vec<Ordered> = serde_json::from_str(&json).expect("valid JSON");
+    let objects = objects(&json).unwrap_or_else(|| panic!("not the JSON promised: {json:?}"));
     assert_eq!(objects.len(), view.len);
     for (object, record) in objects.iter().zip(&kept) {
-        assert_eq!(object.0, shown(record, view.pick));
+        assert_eq!(object, &shown(record, view.pick));
     }
 });

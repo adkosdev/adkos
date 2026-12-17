@@ -30,8 +30,6 @@ adkos-ring = { path = "../libs/ring" }
 adkos-tpm = { path = "../libs/tpm" }
 adkos-vault = { path = "../libs/vault" }
 adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
-serde = "1.0.230"
-serde_json = "1.0.157"
 
 [profile.release]
 debug = 1
