@@ -1495,6 +1495,19 @@ fn a_report_asks_only_questions_that_read() {
     let mut longer = probe::questions()[0].clone();
     longer.push(0);
     assert!(!probe::reads_only(&longer));
+    assert!(probe::reads_only(&crate::certificate::buffer_question()));
+    assert!(probe::reads_only(&crate::certificate::size_question()));
+    for (offset, len) in [(0, 1), (0, 0x12c), (0x12c, 0x200), (u16::MAX, u16::MAX)] {
+        assert!(probe::reads_only(&crate::certificate::read_piece(
+            offset, len
+        )));
+    }
+    let mut other_index = crate::certificate::read_piece(0, 16);
+    if let Some(byte) = other_index.get_mut(17) {
+        *byte ^= 1;
+    }
+    assert!(!probe::reads_only(&other_index));
+    assert!(!probe::reads_only(&[0; 3]));
 }
 
 #[test]

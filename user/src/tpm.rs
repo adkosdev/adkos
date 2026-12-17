@@ -8,6 +8,7 @@
 use alloc::vec::Vec;
 
 use adkos_gpt::installed::Mode;
+use adkos_tpm::certificate;
 use adkos_tpm::genuine::{Checks, Proof, Refusal};
 
 use crate::{MAX_MESSAGE, Registers, clock, sleep};
@@ -368,6 +369,40 @@ pub const fn handle_count(argument: u64) -> u64 {
 #[must_use]
 pub const fn may_be_a_chip(argument: u64) -> bool {
     argument & INTERFACE_BITS != ACPI_STARTED_TPM
+}
+
+/// The TPM holds no certificate for its endorsement key.
+pub const NO_CERTIFICATE: Failure = "no certificate";
+/// The TPM did not give its endorsement key's certificate as asked.
+pub const UNREADABLE_CERTIFICATE: Failure = "certificate unreadable";
+
+/// The certificate of the ECC P-256 endorsement key, read through `call`
+/// in pieces as large as the TPM gives, without any padding after it
+/// ([`certificate::without_padding`]), or why the TPM shows none. A
+/// failure of `call` itself, to talk to the TPM, is the outer error, so it
+/// never reads as a missing certificate.
+pub fn read_certificate(
+    mut call: impl FnMut(&[u8]) -> Result<Vec<u8>, Failure>,
+) -> Result<Result<Vec<u8>, Failure>, Failure> {
+    let Ok(buffer) = certificate::buffer_max(&call(&certificate::buffer_question())?) else {
+        return Ok(Err(UNREADABLE_CERTIFICATE));
+    };
+    let size = match certificate::stored_size(&call(&certificate::size_question())?) {
+        Ok(Some(size)) => size,
+        Ok(None) => return Ok(Err(NO_CERTIFICATE)),
+        Err(_) => return Ok(Err(UNREADABLE_CERTIFICATE)),
+    };
+    let mut der = Vec::with_capacity(usize::from(size));
+    for (offset, len) in certificate::pieces(size, buffer) {
+        let answer = call(&certificate::read_piece(offset, len))?;
+        let Ok(piece) = certificate::piece(&answer, len) else {
+            return Ok(Err(UNREADABLE_CERTIFICATE));
+        };
+        der.extend_from_slice(piece);
+    }
+    let kept = certificate::without_padding(&der).len();
+    der.truncate(kept);
+    Ok(Ok(der))
 }
 
 /// The code that may check the chain of a TPM's EK certificate in `mode`:

@@ -443,6 +443,13 @@ the shared check once instead of every scenario.
   `kernel/src/lib.rs::test_mode_starts_no_files_or_users`,
   `kernel/src/lib.rs::test_mode_leaves_every_virtio_disk_off`,
   `scenario shows_every_check_in_selftest`.
+- Test mode sends the TPM only commands that read, the reads of the EK
+  certificate included, and reports whether that certificate chains to
+  the manufacturers' CAs and which CA issued one that does not, never the
+  certificate itself:
+  `libs/tpm/src/tests.rs::a_report_asks_only_questions_that_read`,
+  `libs/tpm/src/genuine/tests.rs::a_certificate_tells_its_point_and_its_issuer`,
+  `scenario reads_the_tpm_in_test_mode`.
 - In test mode `xhci`, `nvme` and `ahci` show the IOMMU blocking a DMA of
   their controller at an address no domain maps; `nvme` and `ahci` start
   only for that, and make it with what the controller writes back for one

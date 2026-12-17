@@ -614,7 +614,14 @@ attack `lockout` count and maximum with `lockout-interval-s` and
 index where a manufacturer may store the endorsement key certificate
 (`ek-cert-rsa`, `ek-cert-p256`, `ek-cert-p384`) `no` or the size it holds,
 rounded down to 64 bytes so that it tells the model and not the chip, from
-its public area alone, never the certificate (`adkos_tpm::probe`), then whether the loader handed over a TPM event log
+its public area alone (`adkos_tpm::probe`), then whether the ECC P-256
+certificate chains to the manufacturers' CAs, checked as `users` checks
+it but against the key the certificate names, since test mode makes no
+EK (`ek-chain=proven` when `strict` takes it, `unproven` when only
+`no-iommu` does, or why neither does, such as `no certificate` or
+`certificate untrusted`), with the name of the CA that issued it
+(`ek-issuer`) when it is not proven, so a CA the store lacks can be
+added; the certificate itself is never reported, then whether the loader handed over a TPM event log
 (`event-log=yes|no|unreadable`), how many of its entries extend a
 register (`events`), and whether replaying their SHA-256 digests gives
 the values the TPM holds in PCRs 0 to 7 (`replay=matches`, `differs:`

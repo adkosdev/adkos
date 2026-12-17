@@ -159,6 +159,22 @@ pub fn check(
     }
 }
 
+/// The P-256 point (`x || y`) `certificate` certifies, if it is one with
+/// such a key, for a [`check`] with no EK at hand to compare it with, as
+/// the test mode's report makes: it shows only whether the chain holds.
+#[must_use]
+pub fn certified_point(certificate: &[u8]) -> Option<[u8; 64]> {
+    let parts = der::certificate(certificate)?;
+    parts.key.strip_prefix(&[4])?.try_into().ok()
+}
+
+/// The common name of the CA that issued `certificate`, which tells which
+/// CA a chain the store cannot follow needs; it names a CA, not a TPM.
+#[must_use]
+pub fn issuer_name(certificate: &[u8]) -> Option<&str> {
+    der::common_name(der::certificate(certificate)?.issuer)
+}
+
 /// Whether `leaf` chains to `anchors` as things stood at `time`. Alone, with
 /// no CA, the only date `rustls-webpki` can find wrong is the leaf's own.
 fn verified(
