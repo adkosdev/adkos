@@ -192,7 +192,7 @@ const ALLOWED: [(&str, &str, &str); 34] = [
     ),
     (
         "user/src/bin/ping.rs",
-        "let Some(timed) = timed",
+        "let (Some(timed), Some(busy)) = (timed, busy)",
         "without a cycle counter there is nothing to time; the round trips already passed",
     ),
     (
