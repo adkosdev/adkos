@@ -7,6 +7,17 @@ use alloc::vec::Vec;
 use super::*;
 use crate::KEY;
 
+/// [`super::check`], with the key shown so tests can compare it.
+fn check(
+    store: &impl Store,
+    waits: &mut Attempts,
+    clock: impl Fn() -> u64,
+    attempt: Attempt<'_>,
+    cost: Cost,
+) -> Result<Key, Failure> {
+    super::check(store, waits, clock, attempt, cost).map(|key| *key.expose())
+}
+
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,

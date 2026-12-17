@@ -1187,7 +1187,7 @@ fn encrypted_volume(esp: &Path) -> Result<Vec<u8>> {
         device,
         blocks,
         directory_key,
-        adkos_vault::volume::block_seal_key(&key),
+        *adkos_vault::volume::block_seal_key(&key).expose(),
     )
     .map_err(fs_error)?;
     volume.set_epoch(0).map_err(fs_error)?;

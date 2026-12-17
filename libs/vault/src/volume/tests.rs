@@ -4,6 +4,15 @@ use std::vec::Vec;
 
 use super::*;
 
+/// The functions under test, with their secrets shown so tests can compare them.
+fn open(header: &[u8], factor: Factor, secret: &[u8], machine: &[u8], cost: Cost) -> Option<Key> {
+    super::open(header, factor, secret, machine, cost).map(|key| *key.expose())
+}
+
+fn code_text(code: &[u8; super::CODE]) -> [u8; CODE_TEXT] {
+    *super::code_text(code).expose()
+}
+
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,

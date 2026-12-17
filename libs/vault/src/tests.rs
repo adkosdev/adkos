@@ -1,5 +1,18 @@
 use super::*;
 
+/// The functions under test, with their secrets shown so tests can compare them.
+fn unlock(name: &str, password: &[u8], machine: &[u8], record: &[u8], cost: Cost) -> Option<Key> {
+    super::unlock(name, password, machine, record, cost).map(|key| *key.expose())
+}
+
+fn class_key(user: &Key, class: u8) -> Key {
+    *super::class_key(user, class).expose()
+}
+
+fn recovery_code(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
+    *super::recovery_code(random).expose()
+}
+
 /// The smallest memory Argon2id takes under Miri, which runs it far slower.
 const CHEAP: Cost = Cost {
     memory_kib: if cfg!(miri) { 8 } else { 64 },

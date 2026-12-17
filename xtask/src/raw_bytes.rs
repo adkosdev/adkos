@@ -121,7 +121,7 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
 
 /// Whether an `allow` or `expect` attribute of `source` names a lint group
 /// that holds the rule. Spaces are dropped, so `clippy :: all` is caught too.
-fn allows_a_group(source: &str) -> bool {
+pub fn allows_a_group(source: &str) -> bool {
     let code: String = source.chars().filter(|c| !c.is_whitespace()).collect();
     ["allow(", "expect("].iter().any(|level| {
         code.split(level).skip(1).any(|rest| {
