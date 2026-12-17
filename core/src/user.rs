@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 618 code lines
+//! Size: at most 649 code lines
 
 use alloc::boxed::Box;
 use alloc::string::String;
