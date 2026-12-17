@@ -80,10 +80,17 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
    the TSC at the rate the loader measured, when the CPU says its TSC is
    invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
-   `clock=tsc`. The loader measures the TSC before ExitBootServices across
-   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
-   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
-   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   `clock=tsc`. Both rates come from readings of the two clocks taken in
+   pairs (`adkos_bootinfo::rate`): a pause of a virtual CPU while it measures
+   lets both run on and cancels out, of 16 pairs the narrowest counts, so a
+   pause inside one is dropped, and the span grows with that pair's width.
+   The loader measures the TSC before ExitBootServices the same way against
+   the ACPI PM timer for at least a hundredth of a second, or, without one, across three
+   5 ms waits of the firmware's `Stall` service, keeping the shortest, since
+   `Stall` may wait longer but never shorter; it prints `counter hz=N
+   against=pm-timer` or `against=stall`. A pause at either end of every wait
+   still makes the `Stall` measure too high (a row of
+   [Known debt](debt.md#known-debt)). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
@@ -1265,7 +1272,11 @@ then keeps every IOMMU unit blocking until the kernel takes it over, as the
 list below says. It reads PCI configuration space, to find display and USB
 controllers and the bridges in front of devices, only through the ECAM regions
 that the MCFG table lists for segment 0 below the CPU's physical limit, at their
-own address as the firmware maps them, and prints `pci config=ecam`. The legacy
+own address as the firmware maps them, and prints `pci config=ecam`. A region
+is kept only where its buses' registers lie above the first MiB and outside
+every range of the UEFI memory map other than device registers and the
+firmware's reserved space, and share no bus and no address with another
+region; without a memory map no region is kept. The legacy
 `0xcf8`/`0xcfc` ports are never used. Without such a region it prints
 `pci config=none` and sees no PCI function, so every step that needs one fails
 closed: no unit is left to the display, no reserved region is mapped for a
@@ -1380,7 +1391,10 @@ At boot the kernel walks PCI configuration space (every bus, function 0 and
 the others of multi-function devices) and lists each function under `/dev`
 as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
 space only through the ECAM regions that the ACPI MCFG table lists for segment
-0 inside the first 4 GiB (up to 8, which share no bus), in the physical window, as it reaches the IOMMU
+0 inside the first 4 GiB (up to 8, which share no bus and no address, each
+above the first MiB and outside every range of the memory map that is not
+reserved, so a table that lies cannot aim configuration writes at the
+kernel's memory or at another bus), in the physical window, as it reaches the IOMMU
 registers, and prints `pci config=ecam` before its first walk. The legacy
 `0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
 `pci config=none`, sees no PCI device and starts no driver (a machine without
