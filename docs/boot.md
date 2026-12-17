@@ -576,7 +576,10 @@ the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`.
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+and an account unlock, timed 10 times in the same form (`unlock-ns`): Argon2id
+over a password at the cost a real account uses, then the key unwrap, on a
+record `selftest` wraps itself, so no account is read and no key kept.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
