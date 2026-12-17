@@ -621,6 +621,18 @@ pub fn write_text(text: &str, out: &mut impl Write) -> fmt::Result {
     Ok(())
 }
 
+/// Text shown with every control character escaped, newlines too, so a
+/// name from a listing or a typed path can neither break its line nor
+/// drive the terminal.
+#[derive(Debug, Clone, Copy)]
+pub struct Escaped<'a>(pub &'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        records::write_escaped(self.0, f)
+    }
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"

@@ -15,7 +15,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-disk = { path = "../libs/disk" }
 adkos-fs = { path = "../libs/fs" }
+adkos-gpt = { path = "../libs/gpt" }
 adkos-hid = { path = "../libs/hid" }
 adkos-kernel = { path = "../kernel" }
 adkos-net = { path = "../libs/net" }
@@ -32,6 +34,13 @@ adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 debug = 1
 
 [[bin]]
+name = "ahci_answers"
+path = "fuzz_targets/ahci_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dns_answer"
 path = "fuzz_targets/dns_answer.rs"
 test = false
@@ -46,8 +55,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gpt_table"
+path = "fuzz_targets/gpt_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "net_frames"
 path = "fuzz_targets/net_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvme_answers"
+path = "fuzz_targets/nvme_answers.rs"
 test = false
 doc = false
 bench = false
