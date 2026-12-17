@@ -195,12 +195,12 @@ pub(crate) fn checksum<'a>(
     descriptor: &[u8],
     blocks: impl Iterator<Item = &'a [u8; BLOCK]>,
 ) -> u32 {
-    let mut crc = crc32fast::Hasher::new();
-    crc.update(descriptor);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(descriptor);
     for block in blocks {
-        crc.update(block);
+        hasher.update(block);
     }
-    crc.finalize()
+    hasher.finalize()
 }
 
 /// The home blocks a journal descriptor lists, one per journaled block.
