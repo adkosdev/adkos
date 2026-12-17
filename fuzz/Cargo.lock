@@ -174,7 +174,6 @@ name = "adkos-vault"
 version = "0.1.0"
 dependencies = [
  "adkos-crypto",
- "zeroize",
 ]
 
 [[package]]

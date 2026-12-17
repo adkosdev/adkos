@@ -17,6 +17,7 @@ extern crate alloc;
 mod arch;
 mod console;
 mod entropy;
+mod fadt;
 mod heap;
 mod iommu;
 #[cfg(kasan)]
@@ -261,9 +262,13 @@ impl Platform for Machine {
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        let mut ports = CHIPSET_PORTS.lock().to_vec();
+        let mut ports = fadt::chipset_ports();
         ports.extend(console::ports());
         ports
+    }
+
+    fn keyboard_controller(&mut self) -> bool {
+        fadt::keyboard_controller()
     }
 
     fn interrupt(
@@ -305,8 +310,6 @@ const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
-/// The chipset's power management, timer and event ports the FADT lists.
-static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -406,10 +409,7 @@ fn discover(
             }
         });
     arch::keep_routing(topology);
-    let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
-        *CHIPSET_PORTS.lock() = ports;
-    }
+    let pm_timer = fadt::keep(&firmware, rsdp);
     let tpm = match adkos_acpi::tpm_table(&firmware, rsdp) {
         Ok(Some(table)) => match table.supported() {
             Some(found) => start_tpm(found, memory).map_err(tpm::Missing::Refused),
@@ -421,7 +421,7 @@ fn discover(
         Ok(None) => Err(tpm::Missing::NoTable),
         Err(_) => Err(tpm::Missing::Unreadable),
     };
-    let _ = writeln!(machine, "adkos: tpm {}", tpm::Status(&tpm));
+    let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
         arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));

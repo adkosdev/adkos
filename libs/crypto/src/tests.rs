@@ -3,8 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    Aes128, Aes256, Cost, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256, hmac_sha384,
-    open, same_bytes, seal, sha256,
+    Aes128, Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256,
+    hmac_sha384, open, same_bytes, seal, sha256,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -213,4 +213,29 @@ fn derive_keeps_its_output() {
             "8ba2757c3221ab56163f7b03bea78b0b86796dd13fa3c3361ad9ef456aa648a68b52ae1faf1072af74aade4c830c837bc9251aa5f5c65e40415abb6811062260"
         )
     );
+}
+
+/// Counts the wipes of the values it is put in.
+struct Counted<'a>(&'a core::cell::Cell<u32>);
+
+impl zeroize::Zeroize for Counted<'_> {
+    fn zeroize(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+#[test]
+fn a_secret_is_wiped_once_when_dropped() {
+    let wipes = core::cell::Cell::new(0);
+    let secret = Secret::new(Counted(&wipes));
+    assert_eq!(wipes.get(), 0);
+    drop(secret);
+    assert_eq!(wipes.get(), 1);
+}
+
+#[test]
+fn a_secret_keeps_its_value_until_dropped() {
+    let mut secret = Secret::new([1u8; 4]);
+    secret.expose_mut()[0] = 9;
+    assert_eq!(secret.expose(), &[9, 1, 1, 1]);
 }

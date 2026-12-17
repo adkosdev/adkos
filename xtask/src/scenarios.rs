@@ -3,7 +3,7 @@ use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
@@ -38,6 +38,10 @@ type Check = fn(&Path) -> Result;
 /// The boot scenarios, in name order, so that two new scenarios land in
 /// different places of the list.
 const SCENARIOS: &[(&str, Check)] = &[
+    (
+        "boots_after_an_interrupted_variable_write",
+        boots_after_an_interrupted_variable_write,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
@@ -325,6 +329,10 @@ const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
 const SILENT_ATTEMPTS: usize = 4;
 const STREAM_BYTES: usize = 100_000;
+/// The slowest the release echo may stream, in kilobits per second: twice
+/// the 1.6 Mbit/s that an echo sleeping until the next 10 ms timer tick
+/// after each write of one segment reached on any machine.
+const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
 /// Programs that use the network one after another: twice the 64 mappings a
@@ -350,9 +358,19 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 /// 4.3 s.
 const SLEEP_HOST_WAIT: Duration = Duration::from_secs(3);
 
+/// Whether the scenarios boot the release build: only then is a rate a
+/// measure of how the programs wait rather than of unoptimized code or of a
+/// kernel slowed by KASAN.
+static RELEASE: AtomicBool = AtomicBool::new(false);
+
+fn note_profile(profile: Profile) {
+    RELEASE.store(matches!(profile, Profile::Release), Ordering::Relaxed);
+}
+
 /// Runs every scenario. In CI a scenario that cannot run fails instead of
 /// being skipped ([`skips_fail`]).
 pub fn run_all(profile: Profile) -> Result {
+    note_profile(profile);
     let shipped = build::system(profile, false)?;
     let shipped_results = run_shipped(&shipped);
     let esp = build::system(profile, true)?;
@@ -422,6 +440,7 @@ pub fn count() -> usize {
 
 /// Runs the scenario called `name` alone.
 pub fn run_one(profile: Profile, name: &str) -> Result {
+    note_profile(profile);
     let named = |(known, _): &&(&str, Check)| *known == name;
     let shipped = SHIPPED_SCENARIOS.iter().find(named);
     let (_, check) = shipped
@@ -730,6 +749,75 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
 }
 
 const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
+/// A reset while the firmware writes a UEFI variable leaves a variable it
+/// never marked valid. The next boot rewrites the firmware's whole variable
+/// store, which takes minutes on QEMU's emulated flash with a busy host, and
+/// still reaches the kernel; the variable is gone after it.
+fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf());
+    let variables = machine.variables();
+    let mut store = fs::read(qemu::Firmware::locate()?.variables)?;
+    let Some(variable) = interrupt_a_variable_write(&mut store) else {
+        return skip("the firmware's variable store is not an empty authenticated OVMF store");
+    };
+    fs::write(&variables, &store)?;
+    let mut session = machine.boot()?;
+    loads_kernel(&mut session, false, false)?;
+    session.expect("adkos: hello from the kernel")?;
+    drop(session);
+    let after = fs::read(&variables)?;
+    if after
+        .windows(variable.len())
+        .any(|window| window == variable)
+    {
+        return Err("the firmware kept the variable it never marked valid".into());
+    }
+    Ok(())
+}
+
+/// The GUID that names an authenticated variable store, as stored.
+const AUTHENTICATED_STORE: [u8; 16] = [
+    0x78, 0x2c, 0xf3, 0xaa, 0x7b, 0x94, 0x9a, 0x43, 0xa1, 0x80, 0x2e, 0x14, 0x4e, 0xc3, 0x77, 0x92,
+];
+
+/// Writes into an empty OVMF variable store (an `EFI_FIRMWARE_VOLUME` whose
+/// `VARIABLE_STORE_HEADER` names authenticated variables) a variable as a
+/// reset left one in this firmware: its 60-byte header, its name and part of
+/// its data written, and its state never set, so the firmware finds bytes
+/// that are neither a variable nor free space and must rewrite the store.
+/// Returns those bytes, or `None` for another kind of store.
+fn interrupt_a_variable_write(store: &mut [u8]) -> Option<Vec<u8>> {
+    const SIGNATURE: usize = 0x28;
+    const HEADER_LENGTH: usize = 0x30;
+    const STORE_HEADER: usize = 0x1c;
+    if store.get(SIGNATURE..SIGNATURE + 4)? != b"_FVH" {
+        return None;
+    }
+    let length = store.get(HEADER_LENGTH..HEADER_LENGTH + 2)?;
+    let length = usize::from(length[0]) | usize::from(length[1]) << 8;
+    if store.get(length..length + 16)? != AUTHENTICATED_STORE {
+        return None;
+    }
+    let first = (length + STORE_HEADER).next_multiple_of(4);
+    let name: Vec<u8> = "adkos\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut variable = vec![0xaa, 0x55, 0xff, 0x00];
+    variable.extend(3_u32.to_le_bytes());
+    variable.extend([0; 8 + 16 + 4]);
+    variable.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
+    variable.extend(1024_u32.to_le_bytes());
+    variable.extend([0x5a; 16]);
+    variable.extend(&name);
+    variable.extend([0; 512]);
+    let room = store
+        .get_mut(first..first + variable.len())
+        .filter(|room| room.iter().all(|&byte| byte == 0xff))?;
+    room.copy_from_slice(&variable);
+    Some(variable)
+}
 
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
     session.expect(LOADING_KERNEL)?;
@@ -1251,7 +1339,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "new notes kind=dir\rset notes/a.txt text=\"hola adkos\"\rcd notes\rget a.txt\r",
     )?;
     session.type_serial(
-        "ls\rcd ..\rrm notes\rrm notes/a.txt\rnew more kind=dir\rrm more\rls | pick name\r",
+        "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
     for line in &lines[7..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
@@ -1321,11 +1409,12 @@ fn runs_programs(session: &mut Session) -> Result {
 }
 
 /// `>` saves an answer to a new file or after the end of one, and `cp`
-/// copies a file, into a directory too, but never over a file that exists.
+/// copies a file, into a directory too; `--dry` shows the file it would
+/// replace.
 fn copies_and_saves_files(session: &mut Session) -> Result {
     session.type_serial(concat!(
         "ls proc | first 1 > procs.txt\rget procs.txt\r",
-        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt --dry\r",
         "get sys mem free --append > again.txt\rls | where name = again.txt\r",
         "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
     ))?;
@@ -1334,7 +1423,8 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
         "process 9 says ok",
         "process 9 says id=",
         "process 9 says ok",
-        "process 9 says error: the target exists",
+        "process 9 says /again.txt",
+        "process 9 says --dry: nothing changed",
         "process 9 says ok",
         "process 9 says name=again.txt kind=file",
         "process 9 says ok",
@@ -1343,30 +1433,80 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    asks_before_destroying(session)?;
     acts_on_patterns(session)
 }
 
+/// A destructive step shows what it touches and goes ahead only once the
+/// person types yes, or with `--force`.
+fn asks_before_destroying(session: &mut Session) -> Result {
+    answers(
+        session,
+        "ls proc | first 1 > again.txt",
+        "replace it",
+        "yes",
+    )?;
+    session.expect("process 9 says ok")?;
+    answers(session, "rm kept/procs.txt", "remove it", "no")?;
+    session.expect("process 9 says nothing changed")?;
+    session.type_serial(concat!(
+        "get kept/procs.txt\rrm kept/procs.txt --force\rls kept | count\r",
+        "mv procs.txt .\rset procs.txt text=x --dry\r",
+    ))?;
+    for line in [
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says count=0",
+        "process 9 says error: the target is the file itself",
+        "process 9 says /procs.txt",
+        "process 9 says --dry: nothing changed",
+    ] {
+        session.expect(line)?;
+    }
+    Ok(())
+}
+
+/// Types `line`, waits for the question it asks, and answers it.
+fn answers(session: &mut Session, line: &str, question: &str, answer: &str) -> Result {
+    session.type_serial(&format!("{line}\r"))?;
+    session.expect(&format!("process 9 says {question}? type yes"))?;
+    session.type_serial(&format!("{answer}\r"))
+}
+
 /// A `*` in the last name acts on every entry it matches: `ls` filters by
-/// name, `cp` copies each into a directory, and `rm` lists them and their
-/// count, then removes them only once the person types yes.
+/// name, `cp` copies each into a directory and asks before it replaces a
+/// file there, and `rm` lists them and their count, then removes them only
+/// once the person types yes.
 fn acts_on_patterns(session: &mut Session) -> Result {
     session.type_serial(concat!(
         "new logs kind=dir\rnew logs/a.log text=a\rnew logs/b.log text=b\r",
         "new logs/c.txt text=c\rls logs/*.log | count\r",
         "new old kind=dir\rcp logs/*.log old\r",
-        "rm logs/*.log\rno\rrm logs/*.log\ryes\r",
-        "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
-        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
     ))?;
     for line in [
         "process 9 says count=2",
         "process 9 says /logs/a.log",
         "process 9 says 2 match",
         "process 9 says done for 2 of 2",
-        "process 9 says remove them? type yes",
-        "process 9 says nothing removed",
-        "process 9 says remove them? type yes",
-        "process 9 says done for 2 of 2",
+    ] {
+        session.expect(line)?;
+    }
+    answers(session, "rm logs/*.log", "remove them", "no")?;
+    session.expect("process 9 says nothing changed")?;
+    session.type_serial("cp logs/*.log old\r")?;
+    session.expect("process 9 says 2 of them replace a file in /old")?;
+    session.expect("process 9 says replace them? type yes")?;
+    session.type_serial("yes\r")?;
+    session.expect("process 9 says done for 2 of 2")?;
+    session.type_serial("rm logs/*.log --dry\r")?;
+    session.expect("process 9 says --dry: nothing changed")?;
+    answers(session, "rm logs/*.log", "remove them", "yes")?;
+    session.expect("process 9 says done for 2 of 2")?;
+    session.type_serial(concat!(
+        "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
+        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
+    ))?;
+    for line in [
         "process 9 says name=c.txt",
         "process 9 says count=2",
         "process 9 says error: nothing in /logs matches",
@@ -1455,8 +1595,27 @@ fn stays_idle(session: &mut Session) -> Result {
     Err(format!("cpus stayed busy: (busy, idle) ticks per window {windows:?}").into())
 }
 
+/// Streams `STREAM_BYTES` through the echo and back. In release, the echo
+/// must also beat `STREAM_FLOOR_KBIT` in the faster of two tries, so that a
+/// wait for the clock on its path, which caps every try whatever the
+/// machine's speed, fails here while one slow moment of the host does not.
 fn streams(session: &mut Session) -> Result {
+    let mut kbit = stream_once(session)?;
+    if RELEASE.load(Ordering::Relaxed) && kbit < STREAM_FLOOR_KBIT {
+        kbit = kbit.max(stream_once(session)?);
+        if kbit < STREAM_FLOOR_KBIT {
+            return Err(
+                format!("tcp echo streamed {kbit} kbit/s, under {STREAM_FLOOR_KBIT}").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Streams `STREAM_BYTES` through the echo once, and returns the rate.
+fn stream_once(session: &mut Session) -> Result<u64> {
     let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
+    let started = Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.write_all(&sent)?;
@@ -1466,9 +1625,18 @@ fn streams(session: &mut Session) -> Result {
     if echoed != sent {
         return Err(format!("tcp echo returned {} of {STREAM_BYTES} bytes", echoed.len()).into());
     }
+    let kbit = kilobits_per_second(STREAM_BYTES, started.elapsed());
+    println!("tcp echo streamed {kbit} kbit/s");
     session.sees("adkos: process 15 says net tcp 10.0.2.2:")?;
     session.sees(&format!(" closed received={STREAM_BYTES}"))?;
-    Ok(())
+    Ok(kbit)
+}
+
+/// `bytes` moved in `during`, in kilobits per second.
+fn kilobits_per_second(bytes: usize, during: Duration) -> u64 {
+    let bits = u128::try_from(bytes).unwrap_or(u128::MAX).saturating_mul(8);
+    let kbit = bits.saturating_mul(1000) / during.as_micros().max(1);
+    u64::try_from(kbit).unwrap_or(u64::MAX)
 }
 
 fn connects_out(session: &mut Session) -> Result {
@@ -2262,7 +2430,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     for byte in record.get_mut(integrity).ok_or("short writer key")? {
         *byte ^= 0x5a;
     }
-    let slots = volume::encode(&key, &records).ok_or("cannot encode the volume slots")?;
+    let slots = volume::encode(key.expose(), &records).ok_or("cannot encode the volume slots")?;
     Ok(volume::pack(sealer, blob, &slots).ok_or("volume header too large")?)
 }
 
@@ -3334,6 +3502,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stream_rate_is_in_kilobits_per_second() {
+        let second = Duration::from_secs(1);
+        assert_eq!(kilobits_per_second(200_000, second), 1600);
+        assert_eq!(
+            kilobits_per_second(100_000, Duration::from_millis(250)),
+            3200
+        );
+        assert_eq!(kilobits_per_second(0, second), 0);
+        assert_eq!(kilobits_per_second(1, Duration::ZERO), 8000);
+        assert_eq!(kilobits_per_second(usize::MAX, Duration::ZERO), u64::MAX);
+    }
+
+    #[test]
     fn the_quiet_check_finds_numbers_a_program_chose() {
         for quiet in [
             "adkos: process 9 exited",
@@ -3396,6 +3577,31 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn interrupts_a_variable_write_only_in_an_empty_store() {
+        let mut store = vec![0xff; 0x1000];
+        store[0x28..0x2c].copy_from_slice(b"_FVH");
+        store[0x30] = 0x48;
+        store[0x31] = 0;
+        store[0x48..0x58].copy_from_slice(&AUTHENTICATED_STORE);
+        let variable = interrupt_a_variable_write(&mut store).unwrap();
+        assert_eq!(store[0x64..0x64 + variable.len()], variable);
+        assert_eq!(variable[..4], [0xaa, 0x55, 0xff, 0x00]);
+        assert_eq!(variable[36..40], 12_u32.to_le_bytes());
+        assert_eq!(variable.len(), 60 + 12 + 512);
+        assert!(
+            store[0x64 + variable.len()..]
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert_eq!(interrupt_a_variable_write(&mut store), None);
+        let mut plain = vec![0xff; 0x1000];
+        plain[0x28..0x2c].copy_from_slice(b"_FVH");
+        plain[0x30] = 0x48;
+        assert_eq!(interrupt_a_variable_write(&mut plain), None);
+        assert_eq!(interrupt_a_variable_write(&mut [0xff; 0x20]), None);
     }
 
     #[test]
