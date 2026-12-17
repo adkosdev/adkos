@@ -114,7 +114,8 @@ reads them in full.
 - Within about 15 minutes, a pull request from outside the project is closed
   automatically, with a comment that says why, when its "What and why"
   section is missing or shorter than 40 characters, when it changes more than
-  500 lines or 50 files, when a commit is not signed off by its author, or
+  500 lines or 50 files, when it has more than 250 commits, when a commit is
+  not signed off by its author, or
   when it changes what decides how the code is checked, built or which crates
   it trusts: `.github/`, `xtask/`, any `.cargo/` or `supply-chain/`
   directory, `Cargo.toml`, `Cargo.lock`, build script, linker script,
