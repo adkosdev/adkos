@@ -75,6 +75,8 @@ fn rsa_keys_outside_the_limits_fail() {
     assert!(!signed(&even, EXPONENT));
     assert_eq!(usable_key(&even, EXPONENT), None);
     assert_eq!(usable_key(MODULUS, EXPONENT), Some(2048));
+    assert_eq!(usable_key(MODULUS, &[3]), Some(2048));
+    assert_eq!(usable_key(MODULUS, &[1, 0, 0]), None);
     assert!(!signed(&MODULUS[1..], EXPONENT));
     assert!(!signed(&[0xff; 513], EXPONENT));
     assert!(!signed(&[], EXPONENT));
