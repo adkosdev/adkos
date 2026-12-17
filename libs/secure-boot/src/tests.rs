@@ -1291,9 +1291,11 @@ fn only_pcrs_the_tpm_holds_otherwise_differ_and_pcr_5_allows_exit_boot_services(
     assert_eq!(replayed.differing(&read), [2, 5]);
 }
 
-/// Whether `bytes` is a run of strict DER elements, as the `der` crate
-/// reads them, down through every constructed element.
-fn strict_der(bytes: &[u8]) -> bool {
+/// Whether `bytes` is a run of elements whose tags and lengths the `der`
+/// crate reads as DER, down through every constructed element. Values are
+/// checked by the typed reads in the test below; the RSA key inside the
+/// certificate's bit string by [`der::rsa_modulus`].
+fn der_framed(bytes: &[u8]) -> bool {
     use ::der::asn1::AnyRef;
     use ::der::{Decode, Reader, SliceReader, Tagged};
 
@@ -1304,7 +1306,7 @@ fn strict_der(bytes: &[u8]) -> bool {
         let Ok(element) = AnyRef::decode(&mut reader) else {
             return false;
         };
-        if element.tag().is_constructed() && !strict_der(element.value()) {
+        if element.tag().is_constructed() && !der_framed(element.value()) {
             return false;
         }
     }
@@ -1312,19 +1314,44 @@ fn strict_der(bytes: &[u8]) -> bool {
 }
 
 #[test]
-fn what_we_encode_is_strict_der() {
-    assert!(strict_der(&key().certificate(&[0x5a; RSA_SIZE])));
-    for element in [
-        der::unsigned(&[0, 0, 0x80]),
-        der::unsigned(&[]),
-        der::octets(&[7; 0x100]),
-        der::set_of(&[&der::small(2), &der::small(1)]),
-        der::flags(2, &[0x84]),
-        der::bmp(der::context_primitive(0), "adkos"),
-        der::boolean(true),
-        der::null(),
-    ] {
-        assert!(strict_der(&element), "{element:02x?}");
+fn what_we_encode_is_der() {
+    use ::der::Decode;
+    use ::der::asn1::{BitStringRef, Null, UintRef};
+
+    assert!(der_framed(&key().certificate(&[0x5a; RSA_SIZE])));
+    let unsigned = unsigned_image();
+    let signed = key()
+        .signed_image(&unsigned, &[0x5a; RSA_SIZE], &[0xa5; RSA_SIZE])
+        .unwrap();
+    let signature = &signed[unsigned.len() + 8..];
+    let padding = signature
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == 0)
+        .count();
+    assert!(der_framed(&signature[..signature.len() - padding]));
+    for value in [&[0, 0, 0x80][..], &[0, 1], &[0x7f], &[]] {
+        let encoded = der::unsigned(value);
+        assert!(UintRef::from_der(&encoded).is_ok(), "{value:02x?}");
     }
-    assert!(!strict_der(&[0x04, 0x81, 0x01, 0x00]));
+    assert!(bool::from_der(&der::boolean(true)).unwrap());
+    assert!(!bool::from_der(&der::boolean(false)).unwrap());
+    assert!(Null::from_der(&der::null()).is_ok());
+    assert!(BitStringRef::from_der(&der::flags(2, &[0x84])).is_ok());
+    assert_eq!(
+        der::set_of(&[&der::small(2), &der::small(1)]),
+        [0x31, 6, 2, 1, 1, 2, 1, 2]
+    );
+    assert!(!der_framed(&[0x04, 0x81, 0x01, 0x00]));
+}
+
+#[test]
+fn a_modulus_below_2048_bits_is_refused() {
+    let mut certificate = key().certificate(&[0x5a; RSA_SIZE]);
+    let at = certificate
+        .windows(RSA_SIZE + 1)
+        .position(|window| window[0] == 0 && window[1..] == [0xab; RSA_SIZE])
+        .unwrap();
+    certificate[at + 1] = 0x7f;
+    assert_eq!(der::rsa_modulus(&certificate), None);
 }

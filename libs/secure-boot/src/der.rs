@@ -153,7 +153,7 @@ pub fn generalized_time(text: &str) -> Vec<u8> {
 /// `subjectPublicKeyInfo`, the seventh field of its `TBSCertificate`; the
 /// rest of the certificate is not checked. `None` when the elements on the
 /// way are not strict DER, as the `der` crate reads it, or the modulus is
-/// not 256 bytes.
+/// not a whole 2048 bits (256 bytes, the top bit set).
 pub fn rsa_modulus(certificate: &[u8]) -> Option<[u8; 256]> {
     let mut certificate = sequence_in(AnyRef::from_der(certificate).ok()?)?;
     let mut fields = sequence_in(AnyRef::decode(&mut certificate).ok()?)?;
@@ -165,12 +165,14 @@ pub fn rsa_modulus(certificate: &[u8]) -> Option<[u8; 256]> {
     let bits = BitStringRef::decode(&mut public_key).ok()?;
     let mut rsa_public_key = sequence_in(AnyRef::from_der(bits.as_bytes()?).ok()?)?;
     let modulus = UintRef::decode(&mut rsa_public_key).ok()?;
-    modulus.as_bytes().try_into().ok()
+    let modulus: [u8; 256] = modulus.as_bytes().try_into().ok()?;
+    (modulus[0] & 0x80 != 0).then_some(modulus)
 }
 
 /// A reader over the content of `element` when it is a `SEQUENCE`.
 fn sequence_in(element: AnyRef<'_>) -> Option<SliceReader<'_>> {
-    (element.tag() == Tag::Sequence)
-        .then(|| SliceReader::new(element.value()).ok())
-        .flatten()
+    if element.tag() != Tag::Sequence {
+        return None;
+    }
+    SliceReader::new(element.value()).ok()
 }
