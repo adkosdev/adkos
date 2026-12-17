@@ -1415,7 +1415,7 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says HOLA",
-        "process 9 says error: that place belongs to the system; the shell cannot change it",
+        "process 9 says error: that place is kept by the users service; the shell cannot reach it",
         "process 9 says error: no such file or directory; ls shows what is there",
     ] {
         session.expect(line)?;
@@ -2725,7 +2725,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /user/ana/notes",
         "top secret",
         "> get /users/ana/key",
-        "error: that place belongs to the system; the shell cannot change it",
+        "error: that place is kept by the users service; the shell cannot reach it",
         "> ls / | pick name",
         "name=users",
     ] {
@@ -3194,7 +3194,9 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
-    session.expect("adkos: process 9 says error: the disk is full; rm what you no longer need")?;
+    session.expect(
+        "adkos: process 9 says error: no room is left on the volume or in that directory",
+    )?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)

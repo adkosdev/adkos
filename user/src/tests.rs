@@ -249,4 +249,12 @@ fn every_file_failure_says_what_to_do() {
         explain(Failure::NotEmpty),
         "the directory is not empty; rm what it holds first"
     );
+    assert_eq!(
+        explain(Failure::Denied),
+        "that place is kept by the users service; the shell cannot reach it"
+    );
+    assert_eq!(
+        explain(Failure::Full),
+        "no room is left on the volume or in that directory; rm what you no longer need"
+    );
 }

@@ -633,8 +633,8 @@ then the filters, the options and what each level asks; `help user` and
 `help` with anything else is refused. The table it reads lives in
 `libs/shell/src/help.rs`.
 
-When the `files` service refuses a step, the shell says why in words and
-what to type instead (`error: the directory is not empty; rm what it holds
+When the `files` service refuses a step, the shell says why in words and,
+where it can, what to type instead (`error: the directory is not empty; rm what it holds
 first`), from `explain` in `user/src/file.rs`; the other services' errors
 still show their internal names.
 

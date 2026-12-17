@@ -143,21 +143,23 @@ pub fn map(channel: u64, at: &str, into: u64) -> Result<u64, Fault> {
 #[must_use]
 pub const fn explain(failure: Failure) -> &'static str {
     match failure {
-        Failure::Device => {
-            "the disk could not read or write it; try again, and type check sys if it keeps failing"
-        }
+        Failure::Device => "the disk could not read or write it; try again",
         Failure::Corrupt => "the volume is damaged where it lies; copy out what you still need",
         Failure::NotFound => "no such file or directory; ls shows what is there",
         Failure::Exists => "a file or directory of that name exists; pick another name",
         Failure::NotEmpty => "the directory is not empty; rm what it holds first",
-        Failure::Full => "the disk is full; rm what you no longer need",
-        Failure::BadName => {
-            "a name has 1 to 255 bytes, without spaces, / or control characters, and is not . or .."
+        Failure::Full => {
+            "no room is left on the volume or in that directory; rm what you no longer need"
         }
-        Failure::NotDirectory => "a part of the path is a file, not a directory",
+        Failure::BadName => {
+            "a name has 1 to 255 bytes, without white space, / or control characters, and is not . or ..; a directory cannot move into itself"
+        }
+        Failure::NotDirectory => "a part of the path is a file; ls its parent to see which",
         Failure::IsDirectory => "it is a directory; ls it, or rm it once it is empty",
-        Failure::TooLarge => "it is larger than the files service takes",
-        Failure::Denied => "that place belongs to the system; the shell cannot change it",
+        Failure::TooLarge => {
+            "it is larger than one step of the files service takes; write less at a time"
+        }
+        Failure::Denied => "that place is kept by the users service; the shell cannot reach it",
         _ => "the files service refused it for a reason newer than this shell",
     }
 }
