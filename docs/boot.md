@@ -221,9 +221,9 @@ by the revoked key (refused), the version 1 list again (refused as a
 rollback), and a forged list (refused). Signing is deterministic and runs only
 on the build host; it is not hardened against timing attacks.
 
-Not covered yet: the loader itself is trusted as it is; each machine will
-sign it for UEFI Secure Boot with a key of its own ([Secure
-Boot](secure-boot.md)). The TPM seal already holds only for this loader, with
+Each machine with a TPM signs the loader for UEFI Secure Boot with a key of
+its own, kept in that TPM, and the loader enrols the key in setup mode
+([Secure Boot](secure-boot.md)); only the `x86_64` loader is built. The TPM seal already holds only for this loader, with
 no boot options: the firmware measures the loader into PCR 4 and the loader
 measures its root key and the boot options in `\adkos\cmdline`
 ([below](#encrypted-users-and-the-tpm)).
@@ -323,7 +323,8 @@ signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
 signature. The scenarios type the disk password at boot and run both: the
 first prints its greeting and exits, the second is refused and audited.
 
-Not covered yet: per-user keys, and a TPM counter for the list version.
+Not covered yet: per-user keys. On a machine with a TPM, the list version is
+also kept in the TPM's release index ([above](#signed-images)).
 
 ## Address space
 
@@ -1751,8 +1752,9 @@ own loader in PCR 4 before it can run a single instruction, and extending
 PCR 12 with the public root key no longer releases the secret. PCR 7 holds
 the Secure Boot state, its key databases and the keys that let each image
 run, so turning Secure Boot on or off, or changing its keys, also keeps the
-secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline`, so options never extend it as a mark below does, when it holds more
-than ASCII whitespace, and stops if the firmware refuses the measurement (`boot options measured into pcr 13`), so a boot with options,
+secret. The loader extends PCR 13 with the SHA-512 of `\adkos\cmdline` when it
+holds more than ASCII whitespace (`boot options measured into pcr 13`), and
+stops if the firmware refuses the measurement, so a boot with options,
 even with the right loader, does not release it either; `users` checks PCR
 13 before it asks, and says `tpm changed, type the recovery code` rather than
 offering to seal the disk again, and it refuses to seal during such a boot.
@@ -1843,7 +1845,9 @@ certificate yet ([Secure Boot](secure-boot.md)), the key signs one
 written; the signature is taken only with the TPM's HMAC over its answer)
 and `users` keeps it there; a new key gets a new certificate. A kept
 certificate is checked to be byte for byte this key's, not its signature,
-since only `users` writes the authenticated volume. Nothing else signs with the key yet. A TPM may take many seconds to make an
+since only `users` writes the authenticated volume. The key also signs the
+loader and the `PK`, `KEK` and `db` writes of
+[enrolment](secure-boot.md#enrolment), and nothing else. A TPM may take many seconds to make an
 RSA key; it happens at setup and when the disk is sealed to a new or
 cleared TPM.
 
