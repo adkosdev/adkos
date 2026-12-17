@@ -2,9 +2,11 @@ extern crate std;
 
 use std::vec::Vec;
 
+use aes::cipher::{BlockEncrypt, KeyInit};
+
 use super::{
-    Aes128, Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256,
-    hmac_sha384, open, same_bytes, seal, sha256,
+    Aes256, Cost, Secret, Sha256, Xts, argon2id, blake2b, derive, hmac, hmac_sha256, hmac_sha384,
+    open, same_bytes, seal, sha256,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -31,7 +33,8 @@ fn aes_256_matches_openssl_and_decrypts() {
 fn aes_128_matches_fips_197() {
     let key: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
     let plain: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
-    let block = Aes128::new(&key).encrypt(&plain);
+    let mut block = plain.into();
+    aes::Aes128Enc::new(&key.into()).encrypt_block(&mut block);
     assert_eq!(block.to_vec(), hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
 }
 

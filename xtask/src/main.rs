@@ -733,19 +733,24 @@ fn loom() -> Result {
 
 /// One test at a time, so the timings do not disturb each other, printing every
 /// t so a run shows how far each primitive is from the limit.
+///
+/// Runs the timing tests on the portable AES the images build, not on the
+/// host's AES-NI.
 fn timing() -> Result {
-    run(build::cargo().args([
-        "test",
-        "--release",
-        "--package",
-        "adkos-crypto",
-        "--test",
-        "timing",
-        "--",
-        "--ignored",
-        "--test-threads=1",
-        "--nocapture",
-    ]))
+    run(build::cargo()
+        .env("RUSTFLAGS", "--cfg aes_force_soft")
+        .args([
+            "test",
+            "--release",
+            "--package",
+            "adkos-crypto",
+            "--test",
+            "timing",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ]))
 }
 
 /// The sanitizers the host tests run under.
@@ -1152,6 +1157,10 @@ mod tests {
         (
             "chacha20_backend",
             "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal targets; the host passes read it unset",
+        ),
+        (
+            "aes_force_soft",
+            "the target passes read it set, as `.cargo/config.toml` sets it for bare-metal and UEFI targets; the host passes read it unset",
         ),
         (
             "kani",

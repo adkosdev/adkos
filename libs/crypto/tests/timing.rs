@@ -20,7 +20,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use adkos_crypto::{Aes128, Aes256, p256_shared};
+use adkos_crypto::{Aes256, aes128_cfb_encrypt, p256_shared};
 
 const SAMPLES: usize = 200_000;
 /// dudect reports a leak above 4.5; shared CI runners are noisier, so a leak must stand out more.
@@ -109,8 +109,17 @@ fn t_over<const N: usize>(
 /// with other random inputs, and only a difference that shows in both fails: a real leak does.
 /// `measure` takes the measurement's number as its seed. Checks with a scattered fixed key draw it
 /// from the seed too, so a gap tied to one key value on one CPU is not confirmed, while a branch on
-/// the key shows under both keys (docs/debt.md).
+/// the key shows under both keys (docs/debt.md). It refuses to measure a build without
+/// `--cfg aes_force_soft`, whose AES would be the host's AES-NI rather than the code the images run.
+#[expect(
+    clippy::assertions_on_constants,
+    reason = "the build flag is the constant checked"
+)]
 fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
+    assert!(
+        cfg!(aes_force_soft),
+        "build with --cfg aes_force_soft, as cargo xtask timing does"
+    );
     let t = measure(1);
     println!("{name}: t = {t:.2}");
     if t.abs() < LIMIT {
@@ -136,10 +145,12 @@ fn the_key_schedule_takes_the_same_time_for_every_key() {
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
-fn the_aes_128_key_schedule_and_encryption_take_the_same_time_for_every_key() {
-    assert_constant("aes-128", |seed| {
+fn the_tpm_cfb_encryption_takes_the_same_time_for_every_key() {
+    assert_constant("tpm cfb", |seed| {
         t_of(seed, [0; 16], |key| {
-            black_box(Aes128::new(key).encrypt(&[0x42; 16]));
+            let mut data = [0x42; 16];
+            aes128_cfb_encrypt(key, &mut data);
+            black_box(data);
         })
     });
 }

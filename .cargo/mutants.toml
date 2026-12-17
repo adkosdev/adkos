@@ -23,6 +23,7 @@ examine_globs = [
     "libs/acpi/src/lib.rs",
     "libs/acpi/src/registers.rs",
     "libs/acpi/src/spcr.rs",
+    "libs/crypto/src/aes.rs",
     "libs/elf/src/lib.rs",
     "libs/hid/src/xhci/capabilities.rs",
     "libs/initrd/src/lib.rs",
@@ -54,6 +55,9 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # crypto: the low bit of a byte shifted left by one is always 0, so
+    # carrying the top bit in with | or ^ gives the same tweak.
+    "^libs/crypto/src/aes\\.rs:\\d+:\\d+: replace \\| with \\^ in Xts::apply$",
     # kernel: outside a build for the boot scenarios no function is the DMA
     # probe, so claim_probe returns None anyway; the scenarios build's tests,
     # which xtask runs, catch it (the probe runs before any domain is given).

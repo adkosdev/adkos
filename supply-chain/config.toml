@@ -46,6 +46,11 @@ dependency-criteria = { hax-lib = [] }
 [policy.xtask]
 criteria = "safe-to-run"
 
+[[exemptions.aes]]
+version = "0.7.5"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto; no whole-version audit exists (the 2020 NCC Group review predates the fixsliced code); 0.7.5 is the base of the imported audits of the changes to 0.8.4, and we read the portable code of 0.8.4 that the images build"
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -68,6 +73,11 @@ notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/depend
 [[exemptions.cc]]
 version = "1.13.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.cfb-mode]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "Step 2 of docs/dependencies.md: RustCrypto, for the TPM's CFB; read before it shipped, no whole-version audit imported"
 
 [[exemptions.cmov]]
 version = "0.5.4"
@@ -149,11 +159,6 @@ notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/depend
 
 [[exemptions.ff]]
 version = "0.14.0"
-criteria = "safe-to-deploy"
-notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
-
-[[exemptions.fiat-crypto]]
-version = "0.3.0"
 criteria = "safe-to-deploy"
 notes = "P-384 and P-521 checks, used only in the no-iommu mode; see docs/dependencies.md"
 

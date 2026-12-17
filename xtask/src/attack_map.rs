@@ -200,7 +200,6 @@ const STARTING_PENDING: &[&str] = &[
     "kernel/src/tpm.rs",
     "libs/console/src/editor.rs",
     "libs/console/src/lib.rs",
-    "libs/crypto/src/aes.rs",
     "libs/crypto/src/argon2.rs",
     "libs/crypto/src/blake2b.rs",
     "libs/crypto/src/lib.rs",

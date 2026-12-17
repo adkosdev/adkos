@@ -4,8 +4,8 @@ Part of [boot](../boot.md). The encrypted user volumes, their TPM seal, sessions
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), Argon2id (one
-lane), a one-block HKDF and
+`libs/crypto` is AES-256 through RustCrypto's `aes` (and our XTS over it),
+our own Argon2id (one lane), a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time), with SHA-256 from `libcrux-sha2`,
 BLAKE2b from `libcrux-blake2`, SHA-384 from `libs/sign` and HMAC (RFC 2104)
