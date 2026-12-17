@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 605 code lines
+//! Size: at most 610 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -575,6 +575,15 @@ impl Machine {
     }
 }
 
+/// Logs the barrier costs and starts the lock, heap and scheduler timing that
+/// the self-test reports.
+fn start_measuring(machine: &mut Machine) {
+    log_barrier_costs(machine);
+    user::TIME_LOCK.store(true, Ordering::Relaxed);
+    heap::COUNTING.store(true, Ordering::Relaxed);
+    scheduler::TIMING.store(true, Ordering::Relaxed);
+}
+
 extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
     let Some(info) = (unsafe { boot_info.as_ref() }).filter(|info| info.is_compatible()) else {
@@ -634,8 +643,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let _ = writeln!(machine, "{}", records::Version);
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
-        log_barrier_costs(&mut machine);
-        user::TIME_LOCK.store(true, Ordering::Relaxed);
+        start_measuring(&mut machine);
     }
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(

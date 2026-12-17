@@ -6,6 +6,9 @@ use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size
 use super::rust::camel;
 use super::{Error, MAX_BODY, MAX_HANDLES, TEST_IDS};
 
+/// The longest list a generated Kani proof decodes.
+pub const PROOF_LIST: u64 = 4;
+
 /// What a declared type is, as the generator needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
@@ -15,6 +18,9 @@ pub struct Shape {
     pub max: u64,
     /// The most handles it holds.
     pub handles: u64,
+    /// Too large for a Kani proof: holds text, whose UTF-8 check alone
+    /// exhausts CBMC, or a list of more than [`PROOF_LIST`] items.
+    pub heavy: bool,
 }
 
 /// Constants and declared types of one protocol, in declaration order.
@@ -38,16 +44,19 @@ impl Context {
                 borrows: false,
                 max: scalar.size(),
                 handles: 0,
+                heavy: false,
             },
             Type::Handle => Shape {
                 borrows: false,
                 max: 4,
                 handles: 1,
+                heavy: false,
             },
             Type::Text(size) | Type::Bytes(size) => Shape {
                 borrows: true,
                 max: self.size(size).saturating_add(4),
                 handles: 0,
+                heavy: matches!(ty, Type::Text(_)),
             },
             Type::List(item, size) => {
                 let item = self.shape(item);
@@ -55,6 +64,7 @@ impl Context {
                     borrows: item.borrows,
                     max: item.max.saturating_mul(self.size(size)).saturating_add(4),
                     handles: item.handles.saturating_mul(self.size(size)),
+                    heavy: item.heavy || self.size(size) > PROOF_LIST,
                 }
             }
             Type::Optional(inner) => {
@@ -68,6 +78,7 @@ impl Context {
                 borrows: false,
                 max: 0,
                 handles: 0,
+                heavy: false,
             }),
         }
     }
@@ -78,6 +89,7 @@ impl Context {
                 borrows: false,
                 max: 0,
                 handles: 0,
+                heavy: false,
             },
             |shape, field| {
                 let field = self.shape(&field.ty);
@@ -85,6 +97,7 @@ impl Context {
                     borrows: shape.borrows || field.borrows,
                     max: shape.max.saturating_add(field.max),
                     handles: shape.handles.saturating_add(field.handles),
+                    heavy: shape.heavy || field.heavy,
                 }
             },
         )
@@ -185,6 +198,7 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
                         borrows: false,
                         max: base.size(),
                         handles: 0,
+                        heavy: false,
                     },
                 );
             }
@@ -513,6 +527,7 @@ fn union(
         borrows: false,
         max: 0,
         handles: 0,
+        heavy: false,
     };
     for variant in variants {
         name(
@@ -537,6 +552,7 @@ fn union(
         }
         let inner = context.shape(&variant.ty);
         shape.borrows |= inner.borrows;
+        shape.heavy |= inner.heavy;
         shape.max = shape.max.max(inner.max);
         shape.handles = shape.handles.max(inner.handles);
     }
