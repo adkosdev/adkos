@@ -44,6 +44,31 @@ Each crate sits behind the module of ours that used to hold the code, so the res
 base does not change when a crate is switched, and one that later loses its
 footing can be replaced in one place.
 
+## Building offline
+
+A build script or a procedural macro runs on the machine that builds, so a
+hostile one could download a payload or send out what it finds. In CI,
+downloading and running are separate steps. `.github/scripts/fetch.sh`,
+with the network, downloads every crate the lock files of the workspace,
+`fuzz/` and `loom/` name, each checked against its SHA-256 there, and
+cargo-deny's advisory database and crates.io index; it runs no crate's code.
+Then `.github/scripts/offline.sh` runs `cargo xtask ci-fast` in new network
+and mount namespaces of the runner's kernel: only the loopback interface, an
+empty `/run` that hides the local sockets that could still reach out
+(systemd-resolved's DNS, D-Bus, Docker), the runner's own user with no
+supplementary group and no way to gain privileges (so no `sudo`), only a
+short list of environment variables, and `CARGO_NET_OFFLINE=true`, so
+cargo-deny reads the database it was given. A step of `ci-fast` checks that
+connections made through `offline.sh` fail.
+
+What it does not cover: files the runner's user can write stay writable, so
+the workflows run nothing with the network after an offline step; and the
+public API check (`cargo xtask semver`) on pull requests and the jobs of
+`ci-full` other than its checks still compile with the network (see the
+Supply chain row of [Known debt](debt.md#known-debt)). On a Linux machine,
+`fetch.sh` and then `offline.sh cargo xtask …` build the same way; Cargo's
+`--offline` alone only stops Cargo's own downloads, not a build script's.
+
 ## Sources archive
 
 Every crates.io package that a lock file of the workspace, `fuzz/` or `loom/`
@@ -106,7 +131,7 @@ that guards the most, or faces the most hostile input, first.
 | AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
 | VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
 | UEFI calls (`boot`) | `uefi` has only `safe-to-run` audits, by Google, not `safe-to-deploy` |
-| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`) | each is safe Rust under `#![forbid(unsafe_code)]` and reads with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`), moving to the one reader `libs/bytes` ([debt](debt.md)) | each is safe Rust under `#![forbid(unsafe_code)]` and reads field by field with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `libs/bytes` is under 100 lines, forbids `unsafe` and has Kani proofs of its range checks and byte orders; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
 | Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`, `libs/iommu`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
@@ -114,6 +139,7 @@ that guards the most, or faces the most hostile input, first.
 | FAT32 image writer (`xtask/src/fat.rs`) | a host tool that writes the ESP image from our own build tree and parses nothing; `fatfs`, the common crate, would need its own review under `cargo vet` for about 400 lines that only write |
 | TPM commands (`libs/tpm`) | `tss-esapi` needs the C TPM stack and `std` |
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
+| NVMe capabilities, completions and `IDENTIFY`, ATA `IDENTIFY DEVICE` (`libs/disk`) | no `no_std` crate reads them apart from a whole driver, and the base ships only its own drivers |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
 | Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
 | Shell and terminal | not a parser of hostile input beyond the VT sequences above |

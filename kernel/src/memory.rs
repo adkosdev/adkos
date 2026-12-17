@@ -1,4 +1,6 @@
 //! Attack: `kernel/src/memory.rs::large_runs_are_aligned_free_and_taken_whole`
+//!
+//! Size: at most 204 code lines
 
 use core::ops::Range;
 
@@ -158,10 +160,8 @@ impl<'a> FrameAllocator<'a> {
 
     /// Takes `LARGE_FRAMES` free frames aligned to their own size, so they can back one large page.
     pub fn allocate_large(&mut self) -> Option<u64> {
-        let (chunk, run) = self
-            .free_map
-            .as_chunks_mut::<LARGE_WORDS>()
-            .0
+        let (runs, _) = self.free_map.as_chunks_mut::<LARGE_WORDS>();
+        let (chunk, run) = runs
             .iter_mut()
             .enumerate()
             .find(|(_, run)| run.iter().all(|&bits| bits == u64::MAX))?;

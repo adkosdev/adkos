@@ -1,8 +1,9 @@
 //! Attack: `fuzz pci_config`,
 //! `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`
+//!
+//! Size: at most 480 code lines
 
 use alloc::vec::Vec;
-use core::ops::RangeInclusive;
 
 use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 
@@ -606,18 +607,6 @@ pub fn finish_message_interrupts(platform: &mut impl Config, pci: &Pci, at: u8, 
 fn split(word: u32) -> [u16; 2] {
     let [a, b, c, d] = word.to_le_bytes();
     [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
-}
-
-/// The physical address of the configuration dword at `offset` of function `source` in an ECAM
-/// region that covers `buses` and whose bus 0 starts at `base` (PCI Express Base Specification,
-/// "Enhanced Configuration Access Mechanism"), or `None` when the region does not cover the
-/// function's bus or `offset` is not an aligned dword of its 4 KiB space.
-#[must_use]
-pub fn ecam_address(base: u64, buses: RangeInclusive<u8>, source: u16, offset: u16) -> Option<u64> {
-    let [_, bus] = source.to_le_bytes();
-    (buses.contains(&bus) && offset < 0x1000 && offset.is_multiple_of(4))
-        .then(|| base.checked_add(u64::from(source) << 12 | u64::from(offset)))
-        .flatten()
 }
 
 #[cfg(kani)]

@@ -167,10 +167,8 @@ pub mod process {
 
         #[must_use]
         pub fn decode(bytes: &[u8]) -> Option<Self> {
-            let word = |index: usize| {
-                let words = bytes.as_chunks::<8>().0;
-                words.get(index).copied().map(u64::from_le_bytes)
-            };
+            let fields = adkos_bytes::Fields::new(bytes);
+            let word = |index: usize| fields.u64_le(index.checked_mul(8)?);
             Some(Self {
                 arguments: (word(0)?, word(1)?),
                 handles: (word(2)?, word(3)?),

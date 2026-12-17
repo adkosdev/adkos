@@ -2,6 +2,8 @@
 //!
 //! Attack: `mutants kernel/src/process/*.rs`,
 //! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 385 code lines
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -89,10 +91,8 @@ impl System {
             .program_keys
             .is_some_and(|keys| keys.accepts(adkos_keys::PROGRAMS, &message, signature));
         if !signed {
-            call.user.audit(format_args!(
-                "process {} loaded an unsigned program",
-                call.id
-            ));
+            let kind = "loaded an unsigned program";
+            self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::AccessDenied);
         }
         self.launch(call, Image::Loaded(Arc::from(image)), options)
@@ -144,8 +144,8 @@ impl System {
             || quota.messages > caller.messages
             || quota.programs >= caller.programs
         {
-            call.user
-                .audit(format_args!("process {} exceeded its quota", call.id));
+            let kind = "exceeded its quota";
+            self.audit(call, kind, format_args!("{kind}"));
             return Err(Error::NoMemory);
         }
         Ok(quota)

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! A parser for the 64-bit little-endian ELF executables adkos loads. The
 //! layouts follow the System V ABI's "ELF-64 Object File Format": the file
 //! header, program headers, the dynamic section and `Elf64_Rela`

@@ -1,5 +1,6 @@
 //! Attack: `fuzz vault_header`
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -8,6 +9,8 @@ extern crate alloc;
 pub mod account;
 pub mod area;
 pub mod attempts;
+pub mod items;
+pub mod keyring;
 pub mod volume;
 
 use alloc::vec::Vec;

@@ -102,6 +102,58 @@ fn permissions_are_plain(text: &str) -> bool {
     named == plain
 }
 
+/// The `actions/upload-artifact` steps that would fail their job when the
+/// artifact service does not answer. A stored file only helps read a run, so
+/// each such step sets `continue-on-error: true`.
+fn uploads_that_can_fail(text: &str) -> Vec<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let key = |line: &str| line.trim_start().trim_start_matches("- ").to_owned();
+    let mut failing = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if !(key(line).starts_with("uses:") && line.contains("actions/upload-artifact")) {
+            continue;
+        }
+        let start = (0..=at)
+            .rev()
+            .find(|&i| lines[i].trim_start().starts_with("- "))
+            .unwrap_or(at);
+        let step_indent = indent(lines[start]);
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| !line.trim().is_empty() && indent(line) <= step_indent)
+            .map_or(lines.len(), |length| start + 1 + length);
+        let soft = lines[start..end]
+            .iter()
+            .any(|line| indent(line) <= step_indent + 2 && key(line) == "continue-on-error: true");
+        if !soft {
+            failing.push(at + 1);
+        }
+    }
+    failing
+}
+
+#[test]
+fn no_artifact_upload_fails_a_job() {
+    for (name, text) in workflows() {
+        let lines = uploads_that_can_fail(&text);
+        assert!(
+            lines.is_empty(),
+            "{name}: lines {lines:?} upload an artifact without continue-on-error: true"
+        );
+    }
+}
+
+#[test]
+fn uploads_that_can_fail_are_found() {
+    let soft = "      - if: always()\n        uses: actions/upload-artifact@x\n        continue-on-error: true\n        with:\n          name: a\n";
+    let hard = "      - uses: actions/upload-artifact@x\n        with:\n          name: a\n      - run: true\n        continue-on-error: true\n";
+    let nested = "      - uses: actions/upload-artifact@x\n        with:\n          continue-on-error: true\n";
+    assert!(uploads_that_can_fail(soft).is_empty());
+    assert_eq!(uploads_that_can_fail(nested), [1]);
+    assert_eq!(uploads_that_can_fail(hard), [1]);
+}
+
 #[test]
 fn no_workflow_reads_a_secret() {
     for (name, text) in workflows() {

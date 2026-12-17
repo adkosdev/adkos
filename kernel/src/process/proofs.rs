@@ -103,15 +103,22 @@ fn lending_keeps_held_handles_within_the_limit() {
     }
 }
 
+/// A deadline for the expiry proof. The table only compares deadlines with
+/// each other and with the time, so small values and the two largest cover
+/// every order between them, `FOREVER` included.
+fn deadline() -> u64 {
+    kani::any_where(|until: &u64| *until <= 2 || *until >= FOREVER - 1)
+}
+
 #[kani::proof]
 #[kani::unwind(3)]
 fn expire_removes_exactly_the_handles_past_their_deadline() {
-    let deadlines: [u64; 2] = [kani::any(), kani::any()];
+    let deadlines: [u64; 2] = [deadline(), deadline()];
     let mut table = Table::new(2);
     for (object, until) in [1_u8, 2].into_iter().zip(deadlines) {
         table.insert((object, Rights::NONE, until));
     }
-    let now: u64 = kani::any();
+    let now = kani::any_where(|now: &u64| *now <= 3 || *now >= FOREVER - 1);
     let gone = deadlines.map(|until| until <= now && until != FOREVER);
     let expired = table.expire(now);
     assert_eq!(table.held() + expired.len(), 2);

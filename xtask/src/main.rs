@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![forbid(unsafe_code)]
 #![allow(
     clippy::indexing_slicing,
@@ -5,23 +6,32 @@
     reason = "host build tool that reads only the repository"
 )]
 
+mod age;
 mod attack_map;
+mod bench;
 mod build;
+mod build_time;
 mod chaos;
 mod fail_open;
 mod fat;
 mod guarantees;
 mod hidden_chars;
 mod idl;
+mod jump_tables;
+mod kani;
 mod markers;
+mod miri;
+mod nightly;
 mod outdated;
 mod power_cuts;
 mod qemu;
+mod raw_bytes;
 mod report;
 mod scenarios;
 mod size;
 mod slots;
 mod tracked;
+mod unsafe_ledger;
 #[cfg(test)]
 mod workflows;
 
@@ -38,9 +48,13 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
+       cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
+       cargo xtask size [--since <rev>]
+       cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
+       cargo xtask miri-times <junit.xml>...
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
 
@@ -53,19 +67,31 @@ commands:
              `scenarios <name>` runs that one alone, and so does `kasan <name>`
   chaos      boot machines drawn from a seed (default: the clock), 8 unless
              `--boots` says how many: CPUs, threads per core, memory, CPU
-             model and whether a reset interrupts a first boot; ends with
-             `chaos seed=<n> scenarios=<n> failed=<n> skipped=<n>`, and a
-             failed boot prints the command that boots its machine again
+             model and whether a reset or a power cut interrupts a first
+             boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
+             skipped=<n>`, and a failed boot prints the command that boots
+             its machine again
+  bench      `bench net` measures the network from the host against the
+             system's echo in test mode, or with `--peer` against any echo
+             server on UDP and TCP at that address, 5 seconds a measure
+             unless `--seconds` says how many: round trips, transactions,
+             throughput, round trips under load and a flood of datagrams
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
-             kernel logic and the libraries for aarch64
-  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+             kernel logic and the libraries for aarch64 and riscv64
+  size       fail if a kernel file exceeds its own line limit, and print the
+             unsafe sites; `--since <rev>` also fails when they grew since the
+             merge base with <rev>, unless a commit since then has an
+             `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
+  unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
+             an entry names no real test, or a crate not allowed unsafe does
+             not forbid it
   guarantees fail if a guarantee of the security model has no entry in
              docs/guarantees.md, or an entry names a test that does not exist
              or has no test
@@ -80,12 +106,20 @@ commands:
              exemption in supply-chain/ (needs cargo-vet, and the network
              only for crates of Cargo.lock not downloaded yet);
              vet --update fetches the other auditors' audits again
+  age        fail if a crates.io version the lock files gained since <rev> (default
+             origin/main) is less than 7 days old and has no RustSec exception in
+             supply-chain/cooldown-exceptions.txt, or if an exception is no longer
+             needed (needs git, curl and the network)
+  build-time fail if an external crate whose code runs while building is
+             missing from supply-chain/build-time.txt at its exact version
   outdated   fail if a crates.io crate the system uses as a normal dependency
              has had a newer stable release for more than 30 days (needs curl and the
              network; weekly)
   miri       run the kernel and library unit tests under Miri (needs cargo-nextest and the
              nightly miri component); `--shard <n>/<count>` runs only shard n (from 0)
-             of count, for parallel runners
+             of count, for parallel runners; the shards are cut by the times in
+             xtask/miri-times.txt
+  miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
@@ -102,14 +136,49 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, idl --check, size,
-             guarantees, power cuts, attack map, lint, deny, unused, vet
-             and host unit tests: minutes, for every pull request
+             guarantees, power cuts, attack map, lint, deny, unused, vet,
+             build-time and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             the boot scenarios under KASAN, then mutants";
+             the boot scenarios under KASAN, then mutants: every stage runs
+             even after one fails, and target/nightly/report.md says how each
+             ended, how long it took and what it did, beside the nights before
+             it";
+
+/// The stages of `cargo xtask nightly`, in the order they run. The details
+/// of the stages in the middle are what they are set to cover.
+const NIGHTLY_STAGES: &[nightly::Stage] = &[
+    nightly::Stage {
+        name: "fuzz",
+        run: || fuzz(600),
+        details: fuzz_figures,
+    },
+    nightly::Stage {
+        name: "properties",
+        run: long_properties,
+        details: || {
+            format!("{PROPERTY_CASES} cases per long property, {POWER_CUT_MASKS} power-cut masks")
+        },
+    },
+    nightly::Stage {
+        name: "sanitizers",
+        run: sanitize,
+        details: || SANITIZERS.join(" and "),
+    },
+    nightly::Stage {
+        name: "kasan",
+        run: || scenarios::run_all(Profile::Kasan),
+        details: || format!("{} scenarios", scenarios::count()),
+    },
+    nightly::Stage {
+        name: "mutants",
+        run: mutants,
+        details: || nightly::figures::mutants(&mutants_output()),
+    },
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -145,7 +214,7 @@ fn execute(args: &[String]) -> Result {
     if command == Some("verify") {
         proved = verified_crates(options)?;
     } else if command == Some("miri") {
-        shard = Shard::parse(options)?;
+        shard = miri::Shard::parse(options)?;
     } else {
         let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
         let allowed = |arg: &str| {
@@ -156,7 +225,10 @@ fn execute(args: &[String]) -> Result {
                 || (names_a_scenario && !arg.starts_with('-'))
                 || (command == Some("vet") && arg == "--update")
         };
-        let checks_its_own_options = matches!(command, Some("semver" | "report" | "chaos"));
+        let checks_its_own_options = matches!(
+            command,
+            Some("semver" | "report" | "age" | "chaos" | "bench" | "miri-times" | "size")
+        );
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -172,10 +244,12 @@ fn execute(args: &[String]) -> Result {
         Some("scenarios") => boot_scenarios(profile, options),
         Some("kasan") => boot_scenarios(Profile::Kasan, options),
         Some("chaos") => chaos::run(profile, options),
+        Some("bench") => bench::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
-        Some("size") => size::check(&build::workspace()),
+        Some("size") => size(options),
         Some("fail-open") => fail_open::check(&build::workspace()),
+        Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
@@ -186,7 +260,9 @@ fn execute(args: &[String]) -> Result {
         Some("unused") => unused_dependencies(),
         Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("outdated") => outdated::check(),
-        Some("miri") => miri(shard),
+        Some("build-time") => build_time::check(),
+        Some("miri") => miri::miri(shard),
+        Some("miri-times") => miri::write_times(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
@@ -195,6 +271,7 @@ fn execute(args: &[String]) -> Result {
         Some("timing") => timing(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(options),
+        Some("age") => age::check(since(options, "age")?),
         Some("report") => report::compare(options),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
@@ -203,23 +280,13 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(true))?;
             scenarios::run_all(Profile::Kasan)?;
             coverage()?;
-            miri(None)?;
+            miri::miri(None)?;
             loom()?;
             timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
             verify(&[])
         }
-        Some("nightly") => {
-            let fuzzed = fuzz(600);
-            let properties = long_properties();
-            let sanitized = sanitize();
-            let kasan = scenarios::run_all(Profile::Kasan);
-            mutants()
-                .and(fuzzed)
-                .and(properties)
-                .and(sanitized)
-                .and(kasan)
-        }
+        Some("nightly") => nightly::run(NIGHTLY_STAGES),
         _ => Err(USAGE.into()),
     }
 }
@@ -229,15 +296,20 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
-    size::check(&build::workspace())?;
+    let since = std::env::var("ADKOS_SIZE_SINCE")
+        .ok()
+        .filter(|since| !since.is_empty());
+    size::check(&build::workspace(), since.as_deref())?;
     guarantees::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
+    unsafe_ledger::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
     attack_map::check(&build::workspace())?;
     lint()?;
     deny()?;
     unused_dependencies()?;
     vet(false)?;
+    build_time::check()?;
     host_tests()
 }
 
@@ -267,8 +339,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 13] = [
+const VERIFIED: [&str; 14] = [
     "libs/bootinfo",
+    "libs/bytes",
     "libs/hid",
     "libs/tpm",
     "libs/ring",
@@ -333,24 +406,48 @@ fn prove(crate_path: &str) -> Result {
         "-Z",
         "unstable-options",
         "--harness-timeout",
-        "600s",
+        &format!("{}s", kani::TIMEOUT_SECONDS),
         "--jobs",
         "--output-format",
         "terse",
     ]);
-    run(&mut kani).map_err(|error| {
-        format!(
-            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+    let hint = "if a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup";
+    let mut child = kani
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{kani:?}: {error}\n{hint}"))?;
+    let stdout = child.stdout.take().ok_or("Kani has no output")?;
+    let mut log = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+        let line = line?;
+        println!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("{kani:?} failed with {status}\n{hint}").into());
+    }
+    let times = kani::harness_times(&log);
+    if kani::verified(&log) != Some(times.len()) {
+        return Err(format!(
+            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
+            times.len(),
+            kani::verified(&log)
         )
-        .into()
-    })
+        .into());
+    }
+    for warning in kani::warnings(&times) {
+        println!("::warning::{crate_path}: {warning}");
+    }
+    Ok(())
 }
 
-/// A second architecture, so code that only `x86_64` can build stays in the
-/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
-const PORTABLE_TARGET: &str = "aarch64-unknown-none";
+/// The other architectures, so code that only `x86_64` can build stays in the
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
+const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
-/// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
+/// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
 const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
 
@@ -374,6 +471,7 @@ const FEATURED_PACKAGES: [&str; 4] = [
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
+    raw_bytes::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])
@@ -392,10 +490,12 @@ fn lint() -> Result {
         .args(&featured_host)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
-    run(build::cargo()
-        .args(["clippy", "--target", PORTABLE_TARGET])
-        .args(portable_packages())
-        .args(["--", "-D", "warnings"]))?;
+    for target in PORTABLE_TARGETS {
+        run(build::cargo()
+            .args(["clippy", "--target", target])
+            .args(portable_packages())
+            .args(["--", "-D", "warnings"]))?;
+    }
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
@@ -423,11 +523,21 @@ fn documentation() -> Command {
 }
 
 /// Runs cargo-deny on the workspace and on `fuzz/` and `loom/`, which are
-/// workspaces of their own under the same `deny.toml`.
+/// workspaces of their own under the same `deny.toml`. When Cargo is offline
+/// (`CARGO_NET_OFFLINE=true`), so is cargo-deny: it reads the advisory
+/// database that `cargo deny fetch` downloaded before.
 fn deny() -> Result {
-    run(build::cargo().args(["deny", "--workspace", "check"]))?;
+    let deny = || {
+        let mut command = build::cargo();
+        command.arg("deny");
+        if std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|value| value == "true") {
+            command.arg("--offline");
+        }
+        command
+    };
+    run(deny().args(["--workspace", "check"]))?;
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
-        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+        run(deny().args(["--manifest-path", manifest, "check"])).map_err(
             |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }
@@ -530,6 +640,9 @@ fn timing() -> Result {
     ]))
 }
 
+/// The sanitizers the host tests run under.
+const SANITIZERS: [&str; 2] = ["thread", "address"];
+
 /// The sanitizers instrument the standard library too, so it is rebuilt with
 /// them (`-Zbuild-std`), each into a target directory of its own. Tests
 /// unwind, as build-std must agree on one panic strategy. The heap check
@@ -539,7 +652,7 @@ fn timing() -> Result {
 /// that runs rustfmt and QEMU, not adkos code.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
-    for sanitizer in ["thread", "address"] {
+    for sanitizer in SANITIZERS {
         let flags = format!("-Zsanitizer={sanitizer}");
         let mut test = nightly_cargo(&toolchain);
         test.env("RUSTFLAGS", &flags)
@@ -574,36 +687,6 @@ fn sanitize() -> Result {
 /// The sanitizers need an explicit target so `-Zsanitizer` skips build scripts.
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
-/// Libraries whose unit tests run under Miri. Some take minutes each, even
-/// where tests shrink their sizes with `cfg(miri)`.
-const MIRI_PACKAGES: [&str; 25] = [
-    "adkos-abi",
-    "adkos-acpi",
-    "adkos-bootinfo",
-    "adkos-console",
-    "adkos-crypto",
-    "adkos-elf",
-    "adkos-fs",
-    "adkos-heap",
-    "adkos-hid",
-    "adkos-initrd",
-    "adkos-iommu",
-    "adkos-kernel",
-    "adkos-keys",
-    "adkos-net",
-    "adkos-protocols",
-    "adkos-report",
-    "adkos-ring",
-    "adkos-secure-boot",
-    "adkos-serve",
-    "adkos-shell",
-    "adkos-sign",
-    "adkos-tpm",
-    "adkos-user",
-    "adkos-vault",
-    "adkos-wire",
-];
-
 /// Miri and cargo-fuzz need a nightly toolchain; `ADKOS_NIGHTLY` picks which one.
 fn nightly_toolchain() -> String {
     std::env::var("ADKOS_NIGHTLY").unwrap_or_else(|_| "nightly".into())
@@ -617,72 +700,6 @@ fn nightly_cargo(toolchain: &str) -> Command {
         .env("ADKOS_PUBLIC_KEY", build::public_key_path())
         .args(["run", toolchain, "cargo"]);
     command
-}
-
-/// One of `count` parts of the Miri tests, so CI can spread them over
-/// runners. cargo-nextest deals the tests of every package out in turn, so
-/// the slow tests of one package land on different runners.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Shard {
-    index: usize,
-    count: usize,
-}
-
-impl Shard {
-    fn parse(args: &[String]) -> Result<Option<Self>> {
-        let [flag, value] = args else {
-            return match args {
-                [] => Ok(None),
-                _ => Err(format!("miri takes only --shard <n>/<count>\n\n{USAGE}").into()),
-            };
-        };
-        let parsed = value
-            .split_once('/')
-            .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
-        match parsed {
-            Some((index, count)) if flag == "--shard" && index < count => {
-                Ok(Some(Self { index, count }))
-            }
-            _ => {
-                Err(format!("bad shard {flag} {value}: want --shard <n>/<count>, n < count").into())
-            }
-        }
-    }
-
-    /// The shard as cargo-nextest's `--partition` names it, counting from 1.
-    fn partition(self) -> String {
-        format!("slice:{}/{}", self.index + 1, self.count)
-    }
-}
-
-/// Runs the unit tests of `MIRI_PACKAGES` under Miri, or this shard's part
-/// of them. cargo-nextest runs each test in its own Miri process, one per
-/// core. It runs no doc tests, so the first shard runs those with Cargo.
-fn miri(shard: Option<Shard>) -> Result {
-    let toolchain = nightly_toolchain();
-    let packages: Vec<&str> = MIRI_PACKAGES
-        .iter()
-        .flat_map(|package| ["--package", package])
-        .collect();
-    let mut tests = nightly_cargo(&toolchain);
-    tests
-        .args(["miri", "nextest", "run", "--no-fail-fast"])
-        .args(&packages);
-    if let Some(shard) = shard {
-        tests.args(["--partition", &shard.partition()]);
-    }
-    let tested = run(&mut tests).map_err(|error| {
-        format!(
-            "{error}\nif a tool is missing, miri needs cargo-nextest and: rustup toolchain install {toolchain} --component miri"
-        )
-        .into()
-    });
-    if shard.is_some_and(|shard| shard.index > 0) {
-        return tested;
-    }
-    let mut doc_tests = nightly_cargo(&toolchain);
-    doc_tests.args(["miri", "test", "--doc"]).args(&packages);
-    tested.and(run(&mut doc_tests))
 }
 
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.
@@ -823,15 +840,31 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-protocols", "libs/protocols"),
 ];
 
+/// `cargo xtask size [--since <rev>]`: the size budget, against the merge
+/// base with `<rev>` when one is given.
+fn size(options: &[String]) -> Result {
+    let since = match options {
+        [] => None,
+        [flag, revision] if flag == "--since" => Some(revision.as_str()),
+        _ => return Err(format!("size takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    size::check(&build::workspace(), since)
+}
+
+/// The revision of `--since <rev>`, origin/main without it.
+fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
+    match options {
+        [] => Ok("origin/main"),
+        [flag, revision] if flag == "--since" => Ok(revision),
+        _ => Err(format!("{command} takes only --since <rev>\n\n{USAGE}").into()),
+    }
+}
+
 /// Compares the public API with the one at the merge base of HEAD and
 /// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
 /// new minor version of the crate (`0.x` rules).
 fn semver(options: &[String]) -> Result {
-    let since = match options {
-        [] => "origin/main",
-        [flag, revision] if flag == "--since" => revision,
-        _ => return Err(format!("semver takes only --since <rev>\n\n{USAGE}").into()),
-    };
+    let since = since(options, "semver")?;
     let base = Command::new("git")
         .args(["merge-base", "HEAD", since])
         .output()?;
@@ -875,6 +908,14 @@ fn existed(base: &str, package: &str, folder: &str) -> Result<bool> {
             .any(|line| line.trim() == named))
 }
 
+/// How many cases the night gives each long property test, as
+/// `PROPTEST_CASES` takes it.
+const PROPERTY_CASES: &str = "200000";
+
+/// How many torn-write masks the night gives each power-cut test, as
+/// `POWER_CUT_MASKS` takes it.
+const POWER_CUT_MASKS: &str = "256";
+
 /// The property tests, with many more cases than the host tests run, and
 /// the slot table's power cuts with every subset of up to eight cached
 /// writes at each cut.
@@ -889,7 +930,7 @@ fn long_properties() -> Result {
             "adkos-vault",
             "props::",
         ])
-        .env("PROPTEST_CASES", "200000"))?;
+        .env("PROPTEST_CASES", PROPERTY_CASES))?;
     run(build::cargo()
         .args([
             "test",
@@ -898,14 +939,38 @@ fn long_properties() -> Result {
             "adkos-gpt",
             "power_cuts::",
         ])
-        .env("POWER_CUT_MASKS", "256"))
+        .env("POWER_CUT_MASKS", POWER_CUT_MASKS))
 }
 
-/// Which files are mutated is set in `.cargo/mutants.toml`.
+/// Which files are mutated is set in `.cargo/mutants.toml`. The lists of an
+/// earlier run are removed first, so that what is read afterwards is this
+/// run's. A failure names the mutants no test caught.
 fn mutants() -> Result {
+    let output = mutants_output();
+    if output.exists() {
+        std::fs::remove_dir_all(&output)?;
+    }
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!("{error}\nif a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        let missed = nightly::figures::mutants_list(&output, "missed");
+        let missed = if missed.is_empty() {
+            String::new()
+        } else {
+            format!("mutants no test caught:\n{}\n", missed.trim_end())
+        };
+        format!("{error}\n{missed}if a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
     })
+}
+
+/// The folder cargo-mutants writes its lists to.
+fn mutants_output() -> std::path::PathBuf {
+    build::workspace().join("mutants.out")
+}
+
+/// What the fuzz targets hold after a run, for the nightly report.
+fn fuzz_figures() -> String {
+    let fuzz = build::workspace().join("fuzz");
+    let targets = fuzz_targets(&fuzz).unwrap_or_default();
+    nightly::figures::fuzz(&fuzz, &targets)
 }
 
 fn run(command: &mut Command) -> Result {
@@ -1052,28 +1117,6 @@ mod tests {
         let two = options("boots_without_acpi boots_to_kernel_with_128_mib");
         let error = boot_scenarios(Profile::from_flag(false), &two).unwrap_err();
         assert_eq!(error.to_string(), "scenarios takes one name");
-    }
-
-    #[test]
-    fn miri_shards_name_nextest_partitions() -> Result {
-        assert_eq!(Shard::parse(&[])?, None);
-        let shard = Shard::parse(&options("--shard 0/6"))?.ok_or("no shard")?;
-        assert_eq!(shard.partition(), "slice:1/6");
-        let shard = Shard::parse(&options("--shard 5/6"))?.ok_or("no shard")?;
-        assert_eq!(shard.partition(), "slice:6/6");
-        for bad in [
-            "--shard",
-            "--shard 6/6",
-            "--shard 0/0",
-            "--shard 1",
-            "--shard -1/6",
-            "--part 0/2",
-            "--shard 0/2 x",
-            "--release",
-        ] {
-            assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
-        }
-        Ok(())
     }
 
     #[test]
