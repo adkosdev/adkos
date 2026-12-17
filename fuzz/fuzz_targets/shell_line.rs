@@ -7,10 +7,11 @@
 //! current directory, and a pattern acts only on entries of its own
 //! directory, whatever names the files service lists. A line on a user
 //! shows at most its first two words, a plain name and one known word.
+//! A `help` that is answered never reaches the accounts.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{grammar::Line, system, units, users};
+use adkos_shell::{grammar::Line, help, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -47,6 +48,10 @@ fuzz_target!(|data: &[u8]| {
     let Ok(line) = Line::parse(text) else {
         return;
     };
+    if let Some(Ok(asked)) = help::ask(&line) {
+        assert!(users::ask(text).is_none(), "{text:?} reached users and help");
+        let _ = asked.to_string();
+    }
     if let Some(Ok(query)) = system::ask(text) {
         let path = query.path().to_string();
         let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();

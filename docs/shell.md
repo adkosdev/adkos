@@ -625,6 +625,12 @@ end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
 
+`help` lists every step built on files and on `proc`, `sys` and `dev`,
+each with its level of danger, then the filters, the options and what
+each level asks; `help user` and `help disk` list the steps on accounts
+and disks the same way. `help` takes nothing more, and the table it reads
+lives in `libs/shell/src/help.rs`.
+
 Files follow the grammar too, answered by the `files` service (see
 [boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
 `new <path>` (`kind=dir` for a directory, `text=<text>` for a file's

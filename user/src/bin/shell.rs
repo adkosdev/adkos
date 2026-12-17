@@ -25,7 +25,8 @@ use adkos_wire::{self as wire, Bytes, Text, status};
 use adkos_shell::Escaped;
 use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Action, Place};
-use adkos_shell::grammar::Save;
+use adkos_shell::grammar::{self, Save};
+use adkos_shell::help;
 use adkos_shell::system::{self, Query};
 use adkos_shell::users;
 use adkos_shell::{
@@ -1882,6 +1883,12 @@ fn execute(
         Some(Ok(launched)) => return run(&launched, session, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
+    }
+    if let Some(asked) = grammar::Line::parse(line).ok().as_ref().and_then(help::ask) {
+        return match asked {
+            Ok(help) => write!(console, "{help}"),
+            Err(refused) => writeln!(console, "error: {refused}"),
+        };
     }
     if let Some(asked) = system::ask(line) {
         return match asked {

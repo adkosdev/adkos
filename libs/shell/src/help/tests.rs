@@ -1,0 +1,85 @@
+extern crate std;
+
+use std::string::{String, ToString};
+
+use super::{DISKS, FILES, Help, QUERIES, Refused, Step, USERS, ask};
+use crate::danger::Level;
+use crate::grammar::Line;
+
+fn asked(line: &str) -> Option<Result<Help, Refused>> {
+    ask(&Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+}
+
+#[test]
+fn help_alone_and_on_a_kind_without_records_is_answered_here() {
+    assert_eq!(asked("help"), Some(Ok(Help::All)));
+    assert_eq!(asked("help user"), Some(Ok(Help::Users)));
+    assert_eq!(asked("help disk"), Some(Ok(Help::Disks)));
+    for line in [
+        "help proc",
+        "help sys mem",
+        "help dev",
+        "help /srv",
+        "help notes.txt",
+        "ls",
+        "rm user ana",
+    ] {
+        assert_eq!(asked(line), None, "{line}");
+    }
+}
+
+#[test]
+fn help_with_anything_more_is_refused() {
+    for line in [
+        "help user ana",
+        "help --json",
+        "help user --dry",
+        "help | count",
+        "help > help.txt",
+        "help svc",
+        "help disk nvme0",
+    ] {
+        assert_eq!(asked(line), Some(Err(Refused)), "{line}");
+    }
+    assert!(Refused.to_string().contains("help user"));
+}
+
+#[test]
+fn every_step_is_shown_with_its_level() {
+    let shown = |help: Help, steps: &[Step]| {
+        let text: String = help.to_string();
+        for step in steps {
+            let line = std::format!("  {}: {} ({})\n", step.form, step.does, step.level);
+            assert!(text.contains(&line), "{line}");
+        }
+    };
+    shown(Help::All, &FILES);
+    shown(Help::All, &QUERIES);
+    shown(Help::Users, &USERS);
+    shown(Help::Disks, &DISKS);
+    assert!(Help::All.to_string().contains("--force does not skip"));
+}
+
+#[test]
+fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
+    let level = |steps: &[Step], form: &str| {
+        steps
+            .iter()
+            .find(|step| step.form == form)
+            .map(|step| step.level)
+    };
+    assert_eq!(level(&FILES, "rm <path>"), Some(Level::Destructive));
+    assert_eq!(level(&USERS, "rm user <name>"), Some(Level::Irreversible));
+    assert_eq!(
+        level(&DISKS, "install disk <name>"),
+        Some(Level::Irreversible)
+    );
+    assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
+}
+
+#[test]
+fn the_levels_read_as_words() {
+    assert_eq!(Level::Normal.to_string(), "normal");
+    assert_eq!(Level::Destructive.to_string(), "destructive");
+    assert_eq!(Level::Irreversible.to_string(), "irreversible");
+}

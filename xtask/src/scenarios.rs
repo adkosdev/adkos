@@ -1447,6 +1447,15 @@ fn asks_before_destroying(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    session.type_serial("help\rhelp user\rhelp user ana\r")?;
+    for line in [
+        "rm <path>: removes a file or an empty directory (destructive)",
+        "process 9 says levels: normal runs at once",
+        "rm user <name>: removes it; type its name back to confirm (irreversible)",
+        "process 9 says error: help takes a kind and nothing else",
+    ] {
+        session.expect(line)?;
+    }
     Ok(())
 }
 
