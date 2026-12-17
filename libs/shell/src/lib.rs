@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod danger;
 pub mod files;
 pub mod grammar;
 pub mod records;

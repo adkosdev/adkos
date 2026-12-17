@@ -1238,7 +1238,7 @@ fn claims(
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
+        let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
