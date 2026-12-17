@@ -1,9 +1,10 @@
 extern crate std;
 
 use std::string::{String, ToString};
+use std::vec::Vec;
 
 use super::{Action, MAX_PATH, Place, Refused, Request, ask, old_form, request};
-use crate::grammar::Line;
+use crate::grammar::{Compare, Filter, Line, Verb};
 
 fn place(path: &str) -> Place {
     Place::root()
@@ -107,6 +108,18 @@ fn each_verb_on_a_file_names_whole_paths() {
     ] {
         assert_eq!(done(line), (action, String::from(at)), "{line}");
     }
+    let copied = ran("cp web.conf web.conf.bak", "/srv");
+    assert_eq!(copied.action, Action::Copy);
+    assert_eq!(copied.to, place("/srv/web.conf.bak"));
+    for (line, path, append) in [
+        ("ls > list.txt", "list.txt", false),
+        ("get a.txt --append > /all.txt", "/all.txt", true),
+        ("ls | where size > 10K > big", "big", false),
+    ] {
+        let save = ran(line, "/srv").save.unwrap_or_else(|| panic!("{line}"));
+        assert_eq!((save.path, save.append), (path, append), "{line}");
+    }
+    assert_eq!(ran("ls", "/srv").save, None);
     let moved = ran("mv a.txt ../b.txt", "/srv");
     assert_eq!(moved.action, Action::Move);
     assert_eq!(moved.at, place("/srv/a.txt"));
@@ -128,7 +141,6 @@ fn other_lines_are_left_to_the_rest_of_the_shell() {
         "ls /proc",
         "get /sys/mem free",
         "help /dev",
-        "cp a b",
         "run /bin/hello",
         "watch a.txt",
         "notes",
@@ -148,9 +160,25 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("rm /", Refused::Root),
         ("rm ..", Refused::Root),
         ("mv / a", Refused::Root),
-        ("mv a.txt", Refused::NoTarget),
+        ("mv a.txt", Refused::NoTarget(Verb::Mv)),
+        ("cp a.txt", Refused::NoTarget(Verb::Cp)),
+        ("rm a > b", Refused::NotHere("> after this verb")),
+        ("cd a > b", Refused::NotHere("> after this verb")),
+        ("ls a --deep > b", Refused::NotHere("an --option")),
         ("set a.txt", Refused::NoText),
-        ("rm *.log", Refused::Pattern("*.log")),
+        ("get *.log", Refused::OneFile("*.log")),
+        ("cd lo*", Refused::OneFile("lo*")),
+        ("new *.txt", Refused::OneFile("*.txt")),
+        ("set *.txt text=a", Refused::OneFile("*.txt")),
+        ("rm logs*/a.log", Refused::Pattern("logs*/a.log")),
+        ("rm logs/*/", Refused::Pattern("logs/*/")),
+        ("cp a.txt *.bak", Refused::OneFile("*.bak")),
+        ("mv a.txt \"*\"", Refused::OneFile("*")),
+        ("ls > *.log", Refused::OneFile("*.log")),
+        (
+            "ls *.log | sort name | first 1 | last 1 | count | sort name | first 1 | last 1 | count",
+            Refused::TooManyFilters,
+        ),
         ("ls ~", Refused::Home),
         ("get ~/notes", Refused::Home),
         ("mv a ~/b", Refused::Home),
@@ -158,7 +186,6 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("rm a.txt b.txt", Refused::Extra("b.txt")),
         ("ls a --deep", Refused::NotHere("an --option")),
         ("rm a --force", Refused::NotHere("an --option")),
-        ("ls > list.txt", Refused::NotHere("> file")),
         ("get a.txt | count", Refused::NotHere("| after this verb")),
         ("ls | rm", Refused::NotHere("a verb after |")),
         ("rm a size=1", Refused::NotHere("field=value")),
@@ -185,6 +212,11 @@ fn a_refusal_writes_typed_words_escaped() {
             .to_string()
             .starts_with("the path \\u{7} is")
     );
+    assert_eq!(
+        Refused::NoTarget(Verb::Cp).to_string(),
+        "cp needs where to: cp <from> <to>"
+    );
+    assert!(Refused::NoTarget(Verb::Mv).to_string().starts_with("mv "));
 }
 
 #[test]
@@ -280,4 +312,75 @@ fn a_line_on_a_file_the_grammar_refuses_never_reaches_the_first_spelling() {
     ] {
         assert!(ask(line, &Place::root()).is_none(), "{line}");
     }
+}
+
+#[test]
+fn a_place_knows_its_name_and_its_parent() {
+    for (path, name, parent) in [
+        ("/", "", "/"),
+        ("/a", "a", "/"),
+        ("/srv/www/web.conf", "web.conf", "/srv/www"),
+    ] {
+        let at = place(path);
+        assert_eq!((at.name(), at.parent().as_str()), (name, parent), "{path}");
+    }
+}
+
+#[test]
+fn a_pattern_names_a_directory_and_the_names_it_matches() {
+    for (line, here, at, pattern) in [
+        ("rm *.log", "/srv", "/srv", "*.log"),
+        ("rm logs/*.log", "/srv", "/srv/logs", "*.log"),
+        ("rm /*", "/srv", "/", "*"),
+        ("mv ../a* /b", "/srv/x", "/srv", "a*"),
+        ("cp *.conf /backup", "/etc", "/etc", "*.conf"),
+    ] {
+        let asked = ran(line, here);
+        assert_eq!(
+            (asked.at.as_str(), asked.pattern),
+            (at, Some(pattern)),
+            "{line}"
+        );
+    }
+    let asked = ran("rm *.log", "/");
+    assert!(asked.matches("a.log") && asked.matches(".log"));
+    assert!(!asked.matches("a.log.gz") && !asked.matches("a.txt"));
+    assert!(!ran("rm a.log", "/").matches("a.log"));
+    assert_eq!(
+        asked.on("a.log").map(|one| (one.at, one.pattern)),
+        Some((place("/a.log"), None))
+    );
+    for name in ["", ".", "..", "a/b", "../x"] {
+        assert_eq!(asked.on(name), None, "{name:?}");
+    }
+    let long = "a".repeat(MAX_PATH);
+    assert_eq!(asked.on(&long), None);
+}
+
+#[test]
+fn ls_with_a_pattern_filters_by_name_first() {
+    let asked = ran("ls logs/*.log | count", "/");
+    assert_eq!((asked.at.as_str(), asked.pattern), ("/logs", None));
+    let filters: Vec<_> = asked.filters.iter().collect();
+    assert_eq!(
+        filters,
+        [
+            Filter::Where {
+                field: "name",
+                compare: Compare::Like,
+                value: "*.log"
+            },
+            Filter::Count
+        ]
+    );
+}
+
+#[test]
+fn a_pattern_matches_in_linear_time_at_absurd_sizes() {
+    let asked = ran("rm *a*b*", "/");
+    let name = "a".repeat(1_000_000);
+    assert!(!asked.matches(&name));
+    let mut both = name.clone();
+    both.push('b');
+    assert!(asked.matches(&both));
 }

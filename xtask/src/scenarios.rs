@@ -668,6 +668,15 @@ fn uses_the_network_in_test_mode(esp: &Path) -> Result {
     session.reject("panic")
 }
 
+/// Boots the system in test mode with its echo on port 7, and returns once
+/// the echo listens.
+pub fn boots_with_echo(esp: &Path) -> Result<Session> {
+    fs::write(esp.join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = Machine::new(esp.to_path_buf()).legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    Ok(session)
+}
+
 /// Adds a DMAR table whose only VT-d unit sits on PCI segment 1, which the kernel cannot reach.
 fn stops_on_a_pci_segment_other_than_0(esp: &Path) -> Result {
     let mut dmar = vec![47, 0];
@@ -1289,6 +1298,65 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says HOLA",
         "process 9 says error: Denied",
         "process 9 says error: NotFound",
+    ] {
+        session.expect(line)?;
+    }
+    copies_and_saves_files(session)
+}
+
+/// `>` saves an answer to a new file or after the end of one, and `cp`
+/// copies a file, into a directory too, but never over a file that exists.
+fn copies_and_saves_files(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "ls proc | first 1 > procs.txt\rget procs.txt\r",
+        "cp procs.txt again.txt\rcp procs.txt again.txt\r",
+        "get sys mem free --append > again.txt\rls | where name = again.txt\r",
+        "new kept kind=dir\rcp procs.txt kept\rls kept | pick name\r",
+    ))?;
+    for line in [
+        "process 9 says > ls proc | first 1 > procs.txt",
+        "process 9 says ok",
+        "process 9 says id=",
+        "process 9 says ok",
+        "process 9 says error: the target exists",
+        "process 9 says ok",
+        "process 9 says name=again.txt kind=file",
+        "process 9 says ok",
+        "process 9 says ok",
+        "process 9 says name=procs.txt",
+    ] {
+        session.expect(line)?;
+    }
+    acts_on_patterns(session)
+}
+
+/// A `*` in the last name acts on every entry it matches: `ls` filters by
+/// name, `cp` copies each into a directory, and `rm` lists them and their
+/// count, then removes them only once the person types yes.
+fn acts_on_patterns(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "new logs kind=dir\rnew logs/a.log text=a\rnew logs/b.log text=b\r",
+        "new logs/c.txt text=c\rls logs/*.log | count\r",
+        "new old kind=dir\rcp logs/*.log old\r",
+        "rm logs/*.log\rno\rrm logs/*.log\ryes\r",
+        "ls logs | pick name\rls old | count\rrm logs/*.zip\r",
+        "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
+    ))?;
+    for line in [
+        "process 9 says count=2",
+        "process 9 says /logs/a.log",
+        "process 9 says 2 match",
+        "process 9 says done for 2 of 2",
+        "process 9 says remove them? type yes",
+        "process 9 says nothing removed",
+        "process 9 says remove them? type yes",
+        "process 9 says done for 2 of 2",
+        "process 9 says name=c.txt",
+        "process 9 says count=2",
+        "process 9 says error: nothing in /logs matches",
+        "process 9 says error: /logs/c.txt is no directory",
+        "process 9 says done for 1 of 1",
+        "process 9 says count=1",
     ] {
         session.expect(line)?;
     }
@@ -3169,7 +3237,8 @@ fn physical_window(tlb: &str) -> Result<String> {
 /// at an unlock, typed in the shell, never reach the serial port, and once
 /// the user is locked no part of them is left in the guest's memory: not in
 /// the shell's line editor and history, nor in a message buffer of the
-/// shell, `users` or the kernel.
+/// shell, `users` or the kernel. Nor is the disk password typed at setup
+/// and as the old password, which `users` derives the seal's auth from.
 fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -3201,7 +3270,8 @@ fn forgets_what_was_typed_as_a_secret(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     session.reject("CANARY-")?;
-    let left = parts_left(&session.memory()?, &secrets);
+    let typed = [item, password, wrong, DISK_PASSWORD];
+    let left = parts_left(&session.memory()?, &typed);
     if left.is_empty() {
         Ok(())
     } else {

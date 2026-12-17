@@ -1433,7 +1433,14 @@ claim it as a BAR.
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. `identity`, asked on the channel
+  and move each request in one command. What their controllers and disks
+  report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
+  takes a namespace only in an LBA format it lists with 512-byte sectors
+  and no metadata (formats past 16 included), and `ahci` a disk only with
+  48-bit addresses, since it sends only 48-bit commands, 512-byte logical
+  sectors and no more sectors than ATA allows, so every sector number fits
+  the 48 bits a command carries.
+  `identity`, asked on the channel
   and never on the lane, answers the model and serial number each driver
   read once at start: `nvme` from the Identify Controller data, `ahci` from
   `IDENTIFY DEVICE` on the first port whose link is up and whose device
@@ -2139,6 +2146,13 @@ key, wraps it under that password and a new recovery key, removes the
 `pending` record and unlocks. The shell prints that recovery key once, to
 the user alone, so the owner who created the account can neither open it
 nor read what it seals, and the one-use code opens nothing afterwards.
+Each of the three records that wrap an account's key (`key`, `recovery`,
+`pending`) starts with a format version byte (1), and its wrapping key is
+derived from the account's name and the record's kind
+(`<name>/<kind>/1`), so a copy of one record put in place of another, or
+under another account, opens nothing; a record of another version or size,
+as a cut write leaves it, answers `tampered` before any password is tried
+and counts no attempt (`adkos_vault::account`).
 `recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
@@ -2302,6 +2316,35 @@ sequence numbers come from `entropy`.
 Not done yet: interrupts instead of polling, the peer's receive window,
 round-trip estimates, lease renewal, and other network cards.
 
+`cargo xtask bench net` measures this path from the host, so that a change
+to `net` or to its driver can be set against what there was before. It boots
+the system in test mode with `echo` and runs five measures against port 7,
+five seconds each unless `--seconds` says otherwise, and prints one line for
+each:
+
+- `net-udp-rtt-ns`: datagrams of 64 bytes sent one at a time, each after the
+  answer to the one before: how many answers came (`count`), the median, the
+  99th and 99.9th percentiles and the longest round trip, and how many
+  answers did not come within half a second (`lost`), which the times leave
+  out.
+- `net-tcp-rr-per-second`: one-byte requests on one connection, each after
+  the answer to the one before.
+- `net-tcp-kbit-per-second`: one connection written as fast as it takes, by
+  what comes back.
+- `net-udp-rtt-loaded-ns`: the round trips again while such a connection
+  runs.
+- `net-udp-flood-per-second`: datagrams sent without waiting: how many come
+  back (`echoed`) of how many leave the host (`sent`).
+
+With `--peer <ip:port>` nothing is booted and the same measures run against
+any echo server that answers on UDP and TCP at that address. That is how
+another system is measured for comparison: start it in QEMU with the same
+network options and an echo service, forward one host port to it for both
+protocols and name that port. The figures compare systems and versions on
+one machine, one QEMU and one build profile (the default is the debug
+build; `--release` measures the optimised one); QEMU's user network is in
+every one of them, and without KVM the machine's speed is too.
+
 ## Shell
 
 The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
@@ -2326,9 +2369,10 @@ prints the records that come back, following [shell.md](shell.md).
   from the current directory: `ls` lists a directory, `get` prints a file,
   `cd` changes the current directory, `new <path>` creates a file
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
-  writes, `mv <from> <to>` moves or renames and `rm <path>` removes
-  ([shell.md](shell.md#status)). The first spelling, `/file` before the
-  path, still runs with a note. `run` starts a program
+  writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
+  `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
+  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
