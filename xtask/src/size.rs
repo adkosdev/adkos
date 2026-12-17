@@ -17,10 +17,10 @@ use std::process::Command;
 
 use crate::Result;
 
-const KERNEL_CRATES: [&str; 3] = ["core/src", "kernel/src", "libs/iommu/src"];
-const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
-const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
-const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
+const KERNEL_CRATES: &[&str] = &["core/src", "kernel/src", "libs/iommu/src"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user", "fuzz"];
+const UNSAFE_FORMS: &[&str] = &["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
+const TEST_MODULES: &[&str] = &["tests", "fuzz", "proofs"];
 
 /// A count that may not grow without a reason: what it counts and the key
 /// of the commit message line that gives the reason.
@@ -48,7 +48,7 @@ const FILE_LINES: usize = 1_500;
 /// Files already past [`FILE_LINES`], each with the most code lines it may
 /// keep until it is split (`docs/debt.md`); a limit is lowered as its file
 /// shrinks, never raised.
-const OVERSIZED: [(&str, usize); 2] = [
+const OVERSIZED: &[(&str, usize)] = &[
     ("user/src/bin/shell.rs", 1_900),
     ("user/src/bin/users.rs", 2_800),
 ];

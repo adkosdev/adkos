@@ -13,16 +13,16 @@ use crate::Result;
 use crate::guarantees::test_problem;
 use crate::size::{is_test_file, production_lines, rust_files, unsafe_sites};
 
-const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
+const SOURCE_ROOTS: &[&str] = &["boot", "core", "kernel", "libs", "user"];
 
 /// The crates allowed `unsafe`, by directory; every other workspace crate
 /// must forbid it.
-const UNSAFE_CRATES: [&str; 4] = ["boot", "core", "libs/heap", "user"];
+const UNSAFE_CRATES: &[&str] = &["boot", "core", "libs/heap", "user"];
 
 /// Each file with `unsafe` sites outside tests, its count, and a test (in
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
 /// scenario, or a host test (Miri runs both that are named).
-const LEDGER: [(&str, usize, &str); 35] = [
+const LEDGER: &[(&str, usize, &str)] = &[
     ("boot/src/arena.rs", 4, BOOTS),
     ("boot/src/handoff.rs", 1, BOOTS),
     (
@@ -168,7 +168,7 @@ pub fn check(workspace: &Path) -> Result {
 
 /// Forms the size budget does not count as `unsafe` sites but that a
 /// forbidding crate rejects, so the ledger counts them too.
-const MORE_FORMS: [&str; 2] = ["unsafe trait", "global_asm!"];
+const MORE_FORMS: &[&str] = &["unsafe trait", "global_asm!"];
 
 /// The `unsafe` sites of `source` outside inline test and proof modules,
 /// with [`MORE_FORMS`].
