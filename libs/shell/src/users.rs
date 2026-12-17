@@ -3,6 +3,8 @@
 //! `new` and `unlock`. A secret never goes on the line: the shell asks for
 //! each one at a prompt, without echo, so a line on a user never shows,
 //! logs or repeats a word past the one that names the account.
+//!
+//! Attack: `fuzz shell_line`
 
 use core::fmt::{self, Display, Formatter};
 
