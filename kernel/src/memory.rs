@@ -160,9 +160,9 @@ impl<'a> FrameAllocator<'a> {
 
     /// Takes `LARGE_FRAMES` free frames aligned to their own size, so they can back one large page.
     pub fn allocate_large(&mut self) -> Option<u64> {
-        let (chunk, run) = self
-            .free_map
-            .chunks_exact_mut(LARGE_WORDS)
+        let (runs, _) = self.free_map.as_chunks_mut::<LARGE_WORDS>();
+        let (chunk, run) = runs
+            .iter_mut()
             .enumerate()
             .find(|(_, run)| run.iter().all(|&bits| bits == u64::MAX))?;
         run.fill(0);
@@ -267,7 +267,9 @@ mod proofs {
             }
             None => assert!(
                 before
-                    .chunks_exact(LARGE_WORDS)
+                    .as_chunks::<LARGE_WORDS>()
+                    .0
+                    .iter()
                     .all(|run| run.iter().any(|&bits| bits != u64::MAX))
             ),
         }

@@ -32,7 +32,10 @@ one is not used, and the part stays in our code.
 4. **Our checks still apply.** The timing tests run against a cryptographic
    crate as they ran against our code, and the fuzz targets, proofs and boot
    scenarios of the part it replaces keep running against it.
-5. **Pinned and reviewed.** One version in `Cargo.lock`, accepted by
+5. **Pinned and reviewed.** Only a version out on crates.io for seven days
+   is chosen (`global-min-publish-age` in `.cargo/config.toml`, and the same
+   wait for Dependabot), so a hijacked release is usually yanked before it
+   reaches us. One version in `Cargo.lock`, accepted by
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
    reason stated in the pull request that brings it. The first crate in an
    image also updates the supply chain row of [Known debt](debt.md#known-debt).
