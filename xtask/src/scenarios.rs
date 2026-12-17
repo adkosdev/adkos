@@ -38,6 +38,10 @@ type Check = fn(&Path) -> Result;
 /// The boot scenarios, in name order, so that two new scenarios land in
 /// different places of the list.
 const SCENARIOS: &[(&str, Check)] = &[
+    (
+        "boots_after_an_interrupted_variable_write",
+        boots_after_an_interrupted_variable_write,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
@@ -728,6 +732,75 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
 }
 
 const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
+/// A reset while the firmware writes a UEFI variable leaves a variable it
+/// never marked valid. The next boot rewrites the firmware's whole variable
+/// store, which takes minutes on QEMU's emulated flash with a busy host, and
+/// still reaches the kernel; the variable is gone after it.
+fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf());
+    let variables = machine.variables();
+    let mut store = fs::read(qemu::Firmware::locate()?.variables)?;
+    let Some(variable) = interrupt_a_variable_write(&mut store) else {
+        return skip("the firmware's variable store is not an empty authenticated OVMF store");
+    };
+    fs::write(&variables, &store)?;
+    let mut session = machine.boot()?;
+    loads_kernel(&mut session, false, false)?;
+    session.expect("adkos: hello from the kernel")?;
+    drop(session);
+    let after = fs::read(&variables)?;
+    if after
+        .windows(variable.len())
+        .any(|window| window == variable)
+    {
+        return Err("the firmware kept the variable it never marked valid".into());
+    }
+    Ok(())
+}
+
+/// The GUID that names an authenticated variable store, as stored.
+const AUTHENTICATED_STORE: [u8; 16] = [
+    0x78, 0x2c, 0xf3, 0xaa, 0x7b, 0x94, 0x9a, 0x43, 0xa1, 0x80, 0x2e, 0x14, 0x4e, 0xc3, 0x77, 0x92,
+];
+
+/// Writes into an empty OVMF variable store (an `EFI_FIRMWARE_VOLUME` whose
+/// `VARIABLE_STORE_HEADER` names authenticated variables) a variable as a
+/// reset left one in this firmware: its 60-byte header, its name and part of
+/// its data written, and its state never set, so the firmware finds bytes
+/// that are neither a variable nor free space and must rewrite the store.
+/// Returns those bytes, or `None` for another kind of store.
+fn interrupt_a_variable_write(store: &mut [u8]) -> Option<Vec<u8>> {
+    const SIGNATURE: usize = 0x28;
+    const HEADER_LENGTH: usize = 0x30;
+    const STORE_HEADER: usize = 0x1c;
+    if store.get(SIGNATURE..SIGNATURE + 4)? != b"_FVH" {
+        return None;
+    }
+    let length = store.get(HEADER_LENGTH..HEADER_LENGTH + 2)?;
+    let length = usize::from(length[0]) | usize::from(length[1]) << 8;
+    if store.get(length..length + 16)? != AUTHENTICATED_STORE {
+        return None;
+    }
+    let first = (length + STORE_HEADER).next_multiple_of(4);
+    let name: Vec<u8> = "adkos\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut variable = vec![0xaa, 0x55, 0xff, 0x00];
+    variable.extend(3_u32.to_le_bytes());
+    variable.extend([0; 8 + 16 + 4]);
+    variable.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
+    variable.extend(1024_u32.to_le_bytes());
+    variable.extend([0x5a; 16]);
+    variable.extend(&name);
+    variable.extend([0; 512]);
+    let room = store
+        .get_mut(first..first + variable.len())
+        .filter(|room| room.iter().all(|&byte| byte == 0xff))?;
+    room.copy_from_slice(&variable);
+    Some(variable)
+}
 
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
     session.expect(LOADING_KERNEL)?;
@@ -1844,14 +1917,14 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 9 says kind=data first=")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
-    session.sees(
+    session.expect(
         "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
     session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
-    session.sees("adkos: process 9 says this erases virtio0")?;
+    session.expect("adkos: process 9 says this erases virtio0")?;
     session.type_serial("et01\r")?;
     session.sees("adkos: process 9 says installed on virtio0")?;
     session.reject("process 18 says")?;
@@ -1994,8 +2067,9 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
 /// (the stick's controller isolated and its stray DMA blocked, the disk off, the
 /// legacy virtio network card not isolated and so given DMA only in test mode), the USB hub and stick,
 /// the screen and how long drawing on it took, the processor's vendor and
-/// protections, how long the drivers took to start and the memory the base
-/// uses, no TPM and so a verdict that misses only it, and the display as
+/// protections, how long the drivers took to start, its timings each split
+/// into ten repetitions, the kernel entries of a round trip, the heap
+/// allocations of a system call, the memory the base uses, no TPM and so a verdict that misses only it, and the display as
 /// missing a driver, and ends with the boot log.
 fn summarizes_this_boot(report: &str) -> bool {
     let Some(parsed) = adkos_report::parse(report) else {
@@ -2037,13 +2111,21 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "vendor").is_some_and(|vendor| vendor != "unknown")
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
-        && field("timing", "syscall-ns").is_some_and(|syscall| syscall.starts_with("min:"))
-        && field("timing", "ipc-rtt-ns").is_some_and(|round_trip| round_trip.starts_with("min:"))
-        && field("timing", "verw-cycles").is_some_and(|verw| verw.starts_with("min:"))
-        && field("timing", "cr3-cycles").is_some_and(|cr3| cr3.starts_with("min:"))
-        && field("timing", "bhi-cycles").is_some_and(|bhi| bhi.starts_with("min:"))
-        && field("timing", "user-mode-lock-hold").is_some_and(|hold| hold.starts_with("min:"))
-        && field("timing", "stress-lock-wait").is_some_and(|wait| wait.starts_with("min:"))
+        && field("timing", "syscall-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
+        && field("timing", "ipc-ping-entries").is_some_and(entered)
+        && field("timing", "ipc-pong-entries").is_some_and(entered)
+        && field("timing", "user-mode-allocations").is_some_and(ten_repetitions)
+        && field("timing", "stress-allocations").is_some_and(ten_repetitions)
+        && field("timing", "user-mode-wake-here").is_some_and(|wait| wait != "none")
+        && field("timing", "user-mode-wake-elsewhere").is_some()
+        && field("timing", "stress-wake-here").is_some()
+        && field("timing", "stress-wake-elsewhere").is_some()
+        && field("timing", "verw-cycles").is_some_and(ten_repetitions)
+        && field("timing", "cr3-cycles").is_some_and(ten_repetitions)
+        && field("timing", "bhi-cycles").is_some_and(ten_repetitions)
+        && field("timing", "user-mode-lock-hold").is_some_and(ten_repetitions)
+        && field("timing", "stress-lock-wait").is_some_and(ten_repetitions)
         && field("memory", "base-used-kib").is_some()
         && field("tpm", "interface") == Some("none")
         && field("verdict", "strict") == Some("no")
@@ -2052,6 +2134,16 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("verdict", "tpm").is_some()
         && field("verdict", "iommu").is_none()
         && parsed.log.contains("adkos: machine QEMU ")
+}
+
+/// Whether an average count of kernel entries shows at least one entry.
+fn entered(entries: &str) -> bool {
+    entries.contains('.') && entries != "0.00"
+}
+
+/// Whether a timing shows the spread of ten repetitions.
+fn ten_repetitions(spread: &str) -> bool {
+    spread.starts_with("min:") && spread.contains(",near:") && spread.contains("/10,p99:")
 }
 
 /// Test mode reaches machines the base does not support: without an IOMMU
@@ -2664,9 +2756,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
     session.type_serial("set /user/ana/plans secret plans\r")?;
-    session.type_serial(&format!(
-        "do /user/bob create\rswordfish\rdo /user/bob create\r{code}\r"
-    ))?;
+    session.type_serial(&format!("new user bob\rswordfish\rnew user bob\r{code}\r"))?;
     for line in [
         "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
@@ -2694,29 +2784,44 @@ fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) ->
     session.sees("adkos: process 18 says users create bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users create bob proof accepted")?;
     session.type_serial(&format!(
-        "do /user/bob unlock\r{first}\rdo /user/bob recover\r{first}\rbobpass9\rbobpass9\r"
+        "unlock user bob\r{first}\runlock user bob recovery\r{first}\rbobpass9\rbobpass9\r"
     ))?;
     session.expect(&says("error: wrong password"))?;
     session.expect(&says("error: wrong password"))?;
-    session.type_serial(&format!(
-        "do /user/bob remove\rbobpass2\rdo /user/bob remove\r{DISK_PASSWORD}\r"
-    ))?;
-    session.type_serial(
-        "do /user/ana remove\rbobpass1\rdo /user/ana remove\rswordfish\rdo /user/ana unlock\rswordfish\r",
-    )?;
-    for line in [
-        "to remove bob, their password, or the disk password or recovery code:",
-        "error: wrong password",
-        "removed bob",
-        "error: wrong password",
-        "removed ana",
-        "error: not found",
+    session.type_serial("rm user bob --dry\r")?;
+    session.expect(&says("--dry: nothing changed"))?;
+    removes(session, "rm user bob", "bob", "nobody")?;
+    session.expect(&says("nothing changed"))?;
+    for (line, secret, outcome) in [
+        ("rm user bob", "bobpass2", "error: wrong password"),
+        ("rm user bob", DISK_PASSWORD, "removed bob"),
+        ("do /user/ana remove", "bobpass1", "error: wrong password"),
+        ("rm user ana", "swordfish", "removed ana"),
     ] {
-        session.expect(&says(line))?;
+        let name = if line.contains("bob") { "bob" } else { "ana" };
+        removes(session, line, name, name)?;
+        session.expect(&says(&format!("to remove {name}, their password")))?;
+        session.type_serial(&format!("{secret}\r"))?;
+        session.expect(&says(outcome))?;
+        if line.starts_with("do ") {
+            session.expect(&says("note: type rm user ana; the form with do goes away"))?;
+        }
     }
+    session.type_serial("unlock user ana\rswordfish\r")?;
+    session.expect(&says("error: not found"))?;
     session.sees("adkos: process 18 says users remove bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users remove ana proof accepted")?;
     Ok(())
+}
+
+/// Types `line`, which removes the account `name`, waits for the question
+/// that asks for its name, and types `typed` back.
+fn removes(session: &mut Session, line: &str, name: &str, typed: &str) -> Result {
+    session.type_serial(&format!("{line}\r"))?;
+    session.expect(&format!(
+        "adkos: process 9 says removing {name} cannot be undone; type its name to go on:"
+    ))?;
+    session.type_serial(&format!("{typed}\r"))
 }
 
 /// Fails if any of `clear_text` is found on the installed disk at `disk`
@@ -3497,6 +3602,31 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn interrupts_a_variable_write_only_in_an_empty_store() {
+        let mut store = vec![0xff; 0x1000];
+        store[0x28..0x2c].copy_from_slice(b"_FVH");
+        store[0x30] = 0x48;
+        store[0x31] = 0;
+        store[0x48..0x58].copy_from_slice(&AUTHENTICATED_STORE);
+        let variable = interrupt_a_variable_write(&mut store).unwrap();
+        assert_eq!(store[0x64..0x64 + variable.len()], variable);
+        assert_eq!(variable[..4], [0xaa, 0x55, 0xff, 0x00]);
+        assert_eq!(variable[36..40], 12_u32.to_le_bytes());
+        assert_eq!(variable.len(), 60 + 12 + 512);
+        assert!(
+            store[0x64 + variable.len()..]
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert_eq!(interrupt_a_variable_write(&mut store), None);
+        let mut plain = vec![0xff; 0x1000];
+        plain[0x28..0x2c].copy_from_slice(b"_FVH");
+        plain[0x30] = 0x48;
+        assert_eq!(interrupt_a_variable_write(&mut plain), None);
+        assert_eq!(interrupt_a_variable_write(&mut [0xff; 0x20]), None);
     }
 
     #[test]
