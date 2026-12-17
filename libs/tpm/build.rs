@@ -23,7 +23,7 @@ const FOLDERS: [(&str, &str, &str); 3] = [
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut code = String::new();
-    let test_ca = test_ca();
+    let test_ca = test_ca()?;
     for (constant, folder, only) in FOLDERS {
         let names = certificates(folder)?;
         writeln!(code, "{only}pub const {constant}: &[&[u8]] = &[")?;
@@ -34,7 +34,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "    include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {path:?})),"
             )?;
         }
-        if let Some(path) = test_ca.as_ref().filter(|_| constant == "ANCHORS") {
+        if constant == "ANCHORS"
+            && let Some(path) = &test_ca
+        {
             writeln!(code, "    include_bytes!({path:?}),")?;
         }
         writeln!(
@@ -51,13 +53,21 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// The path of the scenarios' test CA, with the `test-manufacturer`
 /// feature and `ADKOS_TEST_EK_CA` set. The feature without the variable,
-/// as in a lint of every feature, adds nothing.
-fn test_ca() -> Option<String> {
-    env::var_os("CARGO_FEATURE_TEST_MANUFACTURER")?;
+/// as in a lint of every feature, adds nothing. It is not listed in
+/// `ANCHORS_NAMES`, which the README's table of hashes covers.
+fn test_ca() -> Result<Option<String>, Box<dyn Error>> {
+    if env::var_os("CARGO_FEATURE_TEST_MANUFACTURER").is_none() {
+        return Ok(None);
+    }
     println!("cargo:rerun-if-env-changed={TEST_CA}");
-    let path = env::var(TEST_CA).ok()?;
+    let Some(path) = env::var_os(TEST_CA) else {
+        return Ok(None);
+    };
+    let path = path
+        .into_string()
+        .map_err(|_| format!("{TEST_CA} is not UTF-8"))?;
     println!("cargo:rerun-if-changed={path}");
-    Some(path)
+    Ok(Some(path))
 }
 
 /// The names, without `.bin`, of the files in `folder`, sorted, so the

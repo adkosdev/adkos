@@ -10,6 +10,7 @@ use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
+use crate::ek::Issuer;
 use crate::qemu::{self, DISK_PASSWORD, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
@@ -1811,7 +1812,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     fs::File::create(&target)?.set_len(1 << 30)?;
     let machine = Machine::new(esp.to_path_buf())
         .tpm()
-        .uncertified()
+        .certified_by(None)
         .kept_disk()
         .other_disk(target.clone())
         .legacy_virtio()
@@ -2543,20 +2544,32 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
     Ok(())
 }
 
-/// In `strict`, a TPM that may be a chip of its own and holds no
-/// certificate for its endorsement key is refused before the first seal:
-/// a device on its bus could be answering for it. The disk is not set up.
+/// In `strict`, a TPM that may be a chip of its own is refused before the
+/// first seal when it holds no certificate for its endorsement key, or one
+/// from a CA nobody trusts, as a device on its bus answering for the TPM
+/// could: the disk is not set up.
 fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
     }
-    let mut session = Machine::new(esp.to_path_buf()).tpm().uncertified().boot()?;
-    session.expect("adkos: process 9 says new disk: type the first user's name")?;
-    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
-    session.sees("adkos: process 18 says users tpm refused chip=maybe reason=no certificate")?;
-    session.sees("adkos: process 9 says error: ")?;
-    session.reject("users sealed")?;
-    session.reject("created ana")?;
+    for (issuer, reason) in [
+        (None, "no certificate"),
+        (Some(Issuer::Stranger), "certificate untrusted"),
+    ] {
+        let _ = fs::remove_dir_all(esp.with_extension("tpm"));
+        let mut session = Machine::new(esp.to_path_buf())
+            .tpm()
+            .certified_by(issuer)
+            .boot()?;
+        session.expect("adkos: process 9 says new disk: type the first user's name")?;
+        session.type_serial(&format!("ana\r{DISK_PASSWORD}\r{DISK_PASSWORD}\r"))?;
+        session.sees(&format!(
+            "adkos: process 18 says users tpm refused chip=maybe reason={reason}"
+        ))?;
+        session.sees("reason=tpm unproven")?;
+        session.reject("users sealed")?;
+        session.reject("created ana")?;
+    }
     Ok(())
 }
 

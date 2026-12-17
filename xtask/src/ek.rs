@@ -11,19 +11,25 @@ use adkos_tpm::{certificate, endorsement};
 
 use crate::{Result, build, qemu};
 
-/// `TPM_ST_SESSIONS`, `TPM_RH_PLATFORM`, `TPM_RS_PW` and `TPM_ALG_SHA256`.
+/// `TPM_ST_SESSIONS`: a command with an authorization area.
 const SESSIONS: u16 = 0x8002;
+/// `TPM_RH_PLATFORM`: the platform hierarchy, which writes the index.
 const PLATFORM: u32 = 0x4000_000c;
+/// `TPM_RS_PW`: a password session.
 const PASSWORD: u32 = 0x4000_0009;
+/// `TPM_ALG_SHA256`, the index's name algorithm.
 const SHA256: u16 = 0x000b;
+/// `TPM_CC_NV_DefineSpace`.
 const NV_DEFINE_SPACE: u32 = 0x0000_012a;
+/// `TPM_CC_NV_Write`.
 const NV_WRITE: u32 = 0x0000_0137;
-/// The attributes manufacturers give an EK certificate's index: written by
-/// the platform, read by it, the owner or anyone with its empty auth value,
-/// outside the dictionary attack count, and created by the platform, so
-/// clearing the TPM keeps it (`TPMA_NV_PPWRITE`, `PPREAD`, `OWNERREAD`,
-/// `AUTHREAD`, `NO_DA` and `PLATFORMCREATE`).
-const INDEX_ATTRIBUTES: u32 = 1 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 25 | 1 << 30;
+/// The attributes the TCG EK profile gives an EK certificate's index:
+/// written by the platform, which may lock it, read by it, the owner or
+/// anyone with its empty auth value, outside the dictionary attack count,
+/// and created by the platform, so clearing the TPM keeps it
+/// (`TPMA_NV_PPWRITE`, `WRITEDEFINE`, `PPREAD`, `OWNERREAD`, `AUTHREAD`,
+/// `NO_DA` and `PLATFORMCREATE`).
+const INDEX_ATTRIBUTES: u32 = 1 | 1 << 13 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 25 | 1 << 30;
 /// The most bytes one `TPM2_NV_Write` carries; swtpm takes 1024.
 const WRITE_PIECE: usize = 512;
 
@@ -54,40 +60,44 @@ const CA_USAGE: [u8; 4] = [BIT_STRING, 0x02, 0x01, 0x06];
 const EK_USAGE: [u8; 4] = [BIT_STRING, 0x02, 0x03, 0x08];
 const CA_NAME: &str = "adkos scenarios EK CA";
 
-/// Writes the test CA's certificate under the target directory, unless one
-/// for its key is there already, so `users` is not built again, and
+/// Who certifies a new TPM's endorsement key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Issuer {
+    /// The test CA the scenario build of `users` trusts.
+    TestCa,
+    /// A CA of a key drawn for this TPM alone, which nothing trusts, as a
+    /// device answering for a TPM could make.
+    Stranger,
+}
+
+/// Writes the test CA's certificate under the target directory, unless the
+/// same certificate is there already, so `users` is not built again, and
 /// answers its path, for `ADKOS_TEST_EK_CA`.
 pub fn test_ca_file() -> Result<PathBuf> {
     let seed = build::test_ek_ca_seed()?;
-    let path = build::target_directory().join("keys").join("ek-ca.der");
-    let public = public_key(&seed)?;
-    let kept = fs::read(&path).is_ok_and(|old| old.windows(64).any(|bytes| bytes == public));
-    if kept {
-        return Ok(path);
+    let keys = build::target_directory().join("keys");
+    let path = keys.join("ek-ca.der");
+    let tbs = ca_tbs(&seed)?;
+    let kept = fs::read(&path).is_ok_and(|old| old.windows(tbs.len()).any(|bytes| bytes == tbs));
+    if !kept {
+        fs::create_dir_all(&keys)?;
+        fs::write(&path, signed(&seed, &tbs)?)?;
     }
-    let tbs = sequence(&[
-        &version_and_serial(1)?,
-        &algorithm()?,
-        &name()?,
-        &validity()?,
-        &name()?,
-        &key_info(&public)?,
-        &extensions(&[
-            &extension(&BASIC_CONSTRAINTS, true, &sequence(&[&BOOLEAN_TRUE])?)?,
-            &extension(&KEY_USAGE, true, &CA_USAGE)?,
-        ])?,
-    ])?;
-    fs::write(&path, signed(&seed, &tbs)?)?;
     Ok(path)
 }
 
 /// Certifies the endorsement key of the TPM a machine booting `esp` keeps,
-/// as a manufacturer would: the L-2 key `users` checks, at its index.
-pub fn certify_tpm(esp: &Path) -> Result {
+/// as a manufacturer would, by `issuer`: the L-2 key `users` checks, at its
+/// index.
+pub fn certify_tpm(esp: &Path, issuer: Issuer) -> Result {
     let answer = qemu::tpm_command(esp, &endorsement::endorsement_key())?;
     let key = endorsement::endorsement_primary(&answer)
         .map_err(|code| format!("no endorsement key: {code:#x}"))?;
-    let der = ek_certificate(&key.point)?;
+    let seed = match issuer {
+        Issuer::TestCa => build::test_ek_ca_seed()?,
+        Issuer::Stranger => stranger_seed()?,
+    };
+    let der = ek_certificate(&seed, &key.point)?;
     let size = u16::try_from(der.len())?;
     let mut public = Vec::new();
     public.extend_from_slice(&certificate::INDEX.to_be_bytes());
@@ -110,11 +120,37 @@ pub fn certify_tpm(esp: &Path) -> Result {
     Ok(())
 }
 
-/// The test CA's certificate for the EK `point` (`x || y`), as the TCG EK
-/// profile has it: no subject, the TPM's maker in its `subjectAltName`, and
-/// the EK certificate's purpose.
-fn ek_certificate(point: &[u8; 64]) -> Result<Vec<u8>> {
-    let seed = build::test_ek_ca_seed()?;
+/// A random P-256 key, drawn again in the rare case it is out of range.
+fn stranger_seed() -> Result<[u8; 32]> {
+    for _ in 0..4 {
+        let seed = build::random::<32>()?;
+        if libcrux_p256::validate_private_key(&seed) {
+            return Ok(seed);
+        }
+    }
+    Err("no P-256 key drawn".into())
+}
+
+/// The signed part of the self-signed CA of the key `seed`.
+fn ca_tbs(seed: &[u8; 32]) -> Result<Vec<u8>> {
+    sequence(&[
+        &version_and_serial(1)?,
+        &algorithm()?,
+        &name()?,
+        &validity()?,
+        &name()?,
+        &key_info(&public_key(seed)?)?,
+        &extensions(&[
+            &extension(&BASIC_CONSTRAINTS, true, &sequence(&[&BOOLEAN_TRUE])?)?,
+            &extension(&KEY_USAGE, true, &CA_USAGE)?,
+        ])?,
+    ])
+}
+
+/// The certificate the CA of the key `seed` gives the EK `point`
+/// (`x || y`), as the TCG EK profile has it: no subject, the TPM's maker in
+/// its `subjectAltName`, and the EK certificate's purpose.
+fn ek_certificate(seed: &[u8; 32], point: &[u8; 64]) -> Result<Vec<u8>> {
     let maker = sequence(&[
         &attribute(&TPM_MANUFACTURER, "id:41444B53")?,
         &attribute(&TPM_MODEL, "scenario TPM")?,
@@ -136,7 +172,7 @@ fn ek_certificate(point: &[u8; 64]) -> Result<Vec<u8>> {
             &extension(&EXTENDED_KEY_USAGE, false, &purposes)?,
         ])?,
     ])?;
-    signed(&seed, &tbs)
+    signed(seed, &tbs)
 }
 
 /// The certificate of `tbs`, signed with ECDSA on P-256 over SHA-256 by the
@@ -270,8 +306,9 @@ fn sized(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A command authorized by the platform hierarchy's empty password, which
-/// a new TPM has until its firmware sets one.
+/// A command authorized by the platform hierarchy's password, which is
+/// empty after every `TPM2_Startup(CLEAR)` until firmware sets one, and
+/// `qemu::tpm_command` starts the TPM so.
 fn command(code: u32, handles: &[u32], parameters: &[u8]) -> Result<Vec<u8>> {
     let mut body: Vec<u8> = handles
         .iter()
@@ -296,21 +333,51 @@ fn done(esp: &Path, command: &[u8]) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{der, integer};
+    use adkos_tpm::genuine::{Cas, Checks, Proof, Refusal, check};
+
+    use super::{ca_tbs, der, ek_certificate, integer, public_key, signed};
 
     #[test]
     fn encodes_lengths_and_integers_as_der() {
         assert_eq!(der(0x04, &[1; 3]).ok(), Some(vec![0x04, 3, 1, 1, 1]));
+        let long = der(0x04, &[0; 200]).ok();
         assert_eq!(
-            der(0x04, &[0; 200]).ok().map(|d| d[..3].to_vec()),
-            Some(vec![0x04, 0x81, 200])
+            long.as_ref().and_then(|d| d.get(..3)),
+            Some(&[0x04, 0x81, 200][..])
         );
+        let longer = der(0x04, &[0; 300]).ok();
         assert_eq!(
-            der(0x04, &[0; 300]).ok().map(|d| d[..4].to_vec()),
-            Some(vec![0x04, 0x82, 1, 44])
+            longer.as_ref().and_then(|d| d.get(..4)),
+            Some(&[0x04, 0x82, 1, 44][..])
         );
         assert_eq!(integer(&[0, 0, 0x7f]).ok(), Some(vec![0x02, 1, 0x7f]));
         assert_eq!(integer(&[0, 0x80]).ok(), Some(vec![0x02, 2, 0, 0x80]));
         assert_eq!(integer(&[0, 0]).ok(), Some(vec![0x02, 1, 0]));
+    }
+
+    /// The EK certificates the test CA makes pass the chain check `users`
+    /// runs, with proved code, and a stranger's do not.
+    #[test]
+    fn the_test_ca_certifies_eks_that_users_takes() -> crate::Result {
+        let ca_seed = [7; 32];
+        let ca = signed(&ca_seed, &ca_tbs(&ca_seed)?)?;
+        let cas = Cas {
+            anchors: &[&ca],
+            intermediates: &[],
+        };
+        for byte in 1..=16 {
+            let point = public_key(&[byte; 32])?;
+            let certified = ek_certificate(&ca_seed, &point)?;
+            assert_eq!(
+                check(&certified, &point, cas, &[], Checks::Proven),
+                Ok(Proof::Proven)
+            );
+            let stranger = ek_certificate(&[byte.wrapping_add(100); 32], &point)?;
+            assert_eq!(
+                check(&stranger, &point, cas, &[], Checks::Proven),
+                Err(Refusal::Untrusted)
+            );
+        }
+        Ok(())
     }
 }

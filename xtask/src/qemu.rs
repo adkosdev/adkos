@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use crate::ek::Issuer;
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
@@ -144,6 +145,9 @@ pub struct Machine {
     /// The transport of the ESP, the network card and the other disk.
     virtio: Virtio,
     tpm: Option<Tpm>,
+    /// Who certifies a new TPM's endorsement key ([`crate::ek`]), if
+    /// anyone.
+    tpm_issuer: Option<Issuer>,
     installed: bool,
     kept: bool,
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
@@ -160,18 +164,11 @@ struct Tpm {
     device: &'static str,
     /// The PCR banks swtpm allocates in a new TPM.
     banks: &'static str,
-    /// Whether a new TPM gets its endorsement key's certificate from the
-    /// test manufacturer ([`crate::ek`]).
-    certified: bool,
 }
 
 impl Tpm {
     const fn new(device: &'static str, banks: &'static str) -> Self {
-        Self {
-            device,
-            banks,
-            certified: true,
-        }
+        Self { device, banks }
     }
 }
 
@@ -186,6 +183,7 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             virtio: Virtio::Modern,
             tpm: None,
+            tpm_issuer: Some(Issuer::TestCa),
             installed: false,
             kept: false,
             secure_boot: false,
@@ -349,14 +347,11 @@ impl Machine {
         .installed()
     }
 
-    /// A new TPM without its endorsement key's certificate, as some
-    /// firmware TPMs and a device answering for a TPM are.
-    pub fn uncertified(self) -> Self {
+    /// A new TPM whose endorsement key `issuer` certifies, or nobody; by
+    /// default the test CA does.
+    pub fn certified_by(self, issuer: Option<Issuer>) -> Self {
         Self {
-            tpm: self.tpm.map(|tpm| Tpm {
-                certified: false,
-                ..tpm
-            }),
+            tpm_issuer: issuer,
             ..self
         }
     }
@@ -372,7 +367,7 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some(tpm) => Some(start_tpm(&self.esp, tpm)?),
+            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -586,12 +581,7 @@ impl Machine {
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
 /// `banks` allocated.
-fn start_tpm(
-    esp: &Path,
-    Tpm {
-        banks, certified, ..
-    }: Tpm,
-) -> Result<Child> {
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -600,8 +590,8 @@ fn start_tpm(
             .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
             .arg(&state)
             .stdout(Stdio::null()))?;
-        if certified {
-            crate::ek::certify_tpm(esp)?;
+        if let Some(issuer) = issuer {
+            crate::ek::certify_tpm(esp, issuer)?;
         }
     }
     let _ = fs::remove_file(&socket);

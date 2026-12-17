@@ -394,14 +394,16 @@ pub const fn refusal_reason(refused: Refusal) -> Failure {
     }
 }
 
-/// Whether a first seal may go to a TPM that may be a chip of its own
-/// ([`may_be_a_chip`]), in `mode`, once its EK certificate `shown` the
-/// [`Proof`] that it is a manufacturer's, or why it did not. Proved code's
-/// proof seals as is (`Ok(None)`). Anything less refuses in `strict` with
-/// its reason (`Err`), since a device on the TPM's bus could be answering
-/// for it, and seals with that reason as a warning in `no-iommu`
-/// (`Ok(Some)`).
+/// Whether a first seal may go to a TPM, in `mode`, once its EK
+/// certificate `shown` the [`Proof`] that it is a manufacturer's, or why it
+/// did not. Proved code's proof seals as is (`Ok(None)`). For a TPM that
+/// may be a chip of its own ([`may_be_a_chip`]), anything less refuses in
+/// `strict` with its reason (`Err`), since a device on the TPM's bus could
+/// be answering for it, and seals with that reason as a warning in
+/// `no-iommu` (`Ok(Some)`). A firmware TPM, with no bus to answer for it
+/// on, only warns.
 pub const fn verdict(
+    may_be_a_chip: bool,
     mode: Mode,
     shown: Result<Proof, Failure>,
 ) -> Result<Option<Failure>, Failure> {
@@ -410,9 +412,9 @@ pub const fn verdict(
         Ok(Proof::Unproven) => "unproven signature",
         Err(reason) => reason,
     };
-    match mode {
-        Mode::Strict => Err(reason),
-        Mode::NoIommu => Ok(Some(reason)),
+    match (may_be_a_chip, mode) {
+        (true, Mode::Strict) => Err(reason),
+        (true, Mode::NoIommu) | (false, _) => Ok(Some(reason)),
     }
 }
 
@@ -469,13 +471,13 @@ mod tests {
 
     #[test]
     fn strict_seals_only_with_a_proven_certificate() {
-        assert_eq!(verdict(Mode::Strict, Ok(Proof::Proven)), Ok(None));
+        assert_eq!(verdict(true, Mode::Strict, Ok(Proof::Proven)), Ok(None));
         assert_eq!(
-            verdict(Mode::Strict, Ok(Proof::Unproven)),
+            verdict(true, Mode::Strict, Ok(Proof::Unproven)),
             Err("unproven signature")
         );
         assert_eq!(
-            verdict(Mode::Strict, Err("no certificate")),
+            verdict(true, Mode::Strict, Err("no certificate")),
             Err("no certificate")
         );
         assert_eq!(certificate_checks(Mode::Strict), Checks::Proven);
@@ -483,16 +485,31 @@ mod tests {
 
     #[test]
     fn no_iommu_seals_with_a_warning_without_a_proven_certificate() {
-        assert_eq!(verdict(Mode::NoIommu, Ok(Proof::Proven)), Ok(None));
+        assert_eq!(verdict(true, Mode::NoIommu, Ok(Proof::Proven)), Ok(None));
         assert_eq!(
-            verdict(Mode::NoIommu, Ok(Proof::Unproven)),
+            verdict(true, Mode::NoIommu, Ok(Proof::Unproven)),
             Ok(Some("unproven signature"))
         );
         assert_eq!(
-            verdict(Mode::NoIommu, Err("no endorsement key")),
+            verdict(true, Mode::NoIommu, Err("no endorsement key")),
             Ok(Some("no endorsement key"))
         );
         assert_eq!(certificate_checks(Mode::NoIommu), Checks::AlsoUnproven);
+    }
+
+    #[test]
+    fn a_firmware_tpm_only_warns_in_either_mode() {
+        for mode in Mode::ALL {
+            assert_eq!(verdict(false, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(false, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(
+                verdict(false, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+        }
     }
 
     #[test]

@@ -411,10 +411,10 @@ impl Tpm {
 
     /// Proves that `primary` lives in the TPM that holds the endorsement
     /// key, and, for a TPM that may be a chip of its own, that the key is a
-    /// manufacturer's, as [`Self::judge`] requires in `mode`. A firmware
+    /// manufacturer's, as [`tpm::verdict`] requires in `mode`. A firmware
     /// TPM, which has no bus to answer for it on, is not asked for the key's
-    /// certificate, and one that makes no endorsement key is sealed with a
-    /// warning.
+    /// certificate; one of either kind that makes no endorsement key is
+    /// judged as `tpm::verdict` says.
     fn prove_with_endorsement(
         &mut self,
         primary: &adkos_tpm::Primary,
@@ -441,9 +441,10 @@ impl Tpm {
         if !self.may_be_a_chip {
             return Ok(());
         }
-        let shown = self.endorsement_certificate().and_then(|der| {
+        let shown = self.endorsement_certificate()?.and_then(|der| {
             let checks = tpm::certificate_checks(mode);
-            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
+            let der = certificate::without_padding(&der);
+            genuine::check(der, &key.point, manufacturers::CAS, &[], checks)
                 .map_err(tpm::refusal_reason)
         });
         self.judge(mode, shown)
@@ -451,13 +452,9 @@ impl Tpm {
 
     /// Whether a seal may go on once the TPM `shown` that its endorsement
     /// key is a manufacturer's, or why not (see [`tpm::verdict`]), and says
-    /// why on the console when it is not shown. A firmware TPM only warns.
+    /// why on the console when it is not shown.
     fn judge(&self, mode: Mode, shown: Result<genuine::Proof, Failure>) -> Result<(), Failure> {
-        let verdict = if self.may_be_a_chip {
-            tpm::verdict(mode, shown)
-        } else {
-            Ok(shown.err())
-        };
+        let verdict = tpm::verdict(self.may_be_a_chip, mode, shown);
         let chip = if self.may_be_a_chip { "maybe" } else { "no" };
         match verdict {
             Ok(None) => Ok(()),
@@ -477,21 +474,28 @@ impl Tpm {
     }
 
     /// The certificate of the endorsement key, read from the TPM in pieces
-    /// as large as it gives.
-    fn endorsement_certificate(&mut self) -> Result<Vec<u8>, Failure> {
-        let buffer = certificate::buffer_max(&self.call(&certificate::buffer_question())?)
-            .map_err(|_| UNREADABLE_CERTIFICATE)?;
-        let size = certificate::stored_size(&self.call(&certificate::size_question())?)
-            .map_err(|_| UNREADABLE_CERTIFICATE)?
-            .ok_or(NO_CERTIFICATE)?;
+    /// as large as it gives, or why the TPM shows none. A failure to talk to
+    /// the TPM is the outer error, so it stops the seal in either mode
+    /// rather than read as a missing certificate.
+    fn endorsement_certificate(&mut self) -> Result<Result<Vec<u8>, Failure>, Failure> {
+        let buffer = self.call(&certificate::buffer_question())?;
+        let Ok(buffer) = certificate::buffer_max(&buffer) else {
+            return Ok(Err(UNREADABLE_CERTIFICATE));
+        };
+        let size = match certificate::stored_size(&self.call(&certificate::size_question())?) {
+            Ok(Some(size)) => size,
+            Ok(None) => return Ok(Err(NO_CERTIFICATE)),
+            Err(_) => return Ok(Err(UNREADABLE_CERTIFICATE)),
+        };
         let mut der = Vec::with_capacity(usize::from(size));
         for (offset, len) in certificate::pieces(size, buffer) {
             let answer = self.call(&certificate::read_piece(offset, len))?;
-            der.extend_from_slice(
-                certificate::piece(&answer, len).map_err(|_| UNREADABLE_CERTIFICATE)?,
-            );
+            let Ok(piece) = certificate::piece(&answer, len) else {
+                return Ok(Err(UNREADABLE_CERTIFICATE));
+            };
+            der.extend_from_slice(piece);
         }
-        Ok(der)
+        Ok(Ok(der))
     }
 
     /// Makes a random credential for the endorsement key `key`, bound to

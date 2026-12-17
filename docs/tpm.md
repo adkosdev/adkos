@@ -214,9 +214,13 @@ closes in item 11 in two steps:
    `users tpm refused chip=maybe reason=<why>`, then
    `users unavailable reason=tpm unproven`; in `no-iommu` it is sealed
    with `users tpm unverified chip=maybe reason=<why>`
-   (`adkos_user::tpm::verdict`). The boot scenarios' TPMs carry a
-   certificate from a test CA that `cargo xtask` keeps; only their build
-   of `users` trusts it (the `scenarios` feature). The store trusts only the roots,
+   (`adkos_user::tpm::verdict`). Only the certificate of the ECC P-256
+   EK is read, at index `0x01c0000a`, and anything after its DER in the
+   index is dropped ([debt](debt.md)). The boot scenarios' TPMs carry a
+   certificate from a test CA whose key `cargo xtask` keeps in
+   `target/keys/ek-ca.seed` (`ADKOS_EK_CA_SEED`); only their build of
+   `users` trusts it (the `scenarios` feature), and one scenario gives a
+   TPM no certificate and another one from a CA nobody trusts. The store trusts only the roots,
    and holds the CAs between them and the EKs too, since a TPM keeps only
    its EK certificate and nothing is fetched at boot; the signatures of
    P-384 roots on their P-256 CAs are checked by the tests, so `strict`
@@ -283,7 +287,9 @@ closes in item 11 in two steps:
    ([The TPM bus](#the-tpm-bus), step 1). (done)
 6. The endorsement key's certificate checked against its manufacturer's CA
    ([The TPM bus](#the-tpm-bus), step 2), without which step 5 proves
-   nothing against a device that answers for the whole TPM.
+   nothing against a device that answers for the whole TPM. (done in
+   `users`; the store of CAs is not yet confirmed on real TPMs, see
+   [debt](debt.md))
 7. The lockout hierarchy's auth value kept in the final volume's header,
    so `users` resets the count after a right disk secret and the owner can
    clear the TPM from the shell
