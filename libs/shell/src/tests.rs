@@ -465,7 +465,13 @@ fn show_runs_the_filters_and_escapes_the_records() {
     let shown = |records: &str, line: &str| {
         let parsed = crate::grammar::Line::parse(line).unwrap();
         let mut out = String::new();
-        super::show(records, parsed.filters.iter(), &mut out).map(|()| out)
+        super::show(
+            records,
+            parsed.filters.iter(),
+            super::records::Form::of(parsed.options),
+            &mut out,
+        )
+        .map(|()| out)
     };
     let dir =
         "name=a kind=file size=10\nname=b kind=dir size=0\nname=c\u{1b}[2J kind=file size=2\n";

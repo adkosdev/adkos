@@ -17,7 +17,7 @@ use core::fmt::{self, Display, Formatter, Write};
 
 use crate::danger::Care;
 use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Own, Save, Verb};
-use crate::records::{self, View};
+use crate::records::{self, Form, View};
 use crate::{Error, MAX_RECORDS};
 
 /// The kinds the kernel answers, by the branch of its namespace and the
@@ -53,6 +53,7 @@ pub struct Query<'a> {
     filters: Few<Filter<'a>, MAX_FILTERS>,
     save: Option<Save<'a>>,
     care: Care,
+    form: Form,
 }
 
 /// Why a line on `proc`, `sys` or `dev` cannot run. Its text says what to
@@ -157,6 +158,7 @@ fn checked<'a>(
         filters: line.filters,
         save: line.save,
         care: Care::of(line.options),
+        form: Form::of(line.options),
     })
 }
 
@@ -168,7 +170,8 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
     let parts = [
         (!line.fields.is_empty(), "field=value"),
         (
-            line.options.has_other_than(&["append", "dry", "force"]),
+            line.options
+                .has_other_than(&["append", "dry", "force", "json"]),
             "an --option",
         ),
         (
@@ -187,6 +190,10 @@ fn refuse_other_parts(line: &Line<'_>, ask: Ask) -> Result<(), Refused<'static>>
             "| after help",
         ),
         (ask == Ask::Fields && line.save.is_some(), "> after help"),
+        (
+            ask == Ask::Fields && line.options.has("json"),
+            "--json after help",
+        ),
     ];
     match parts.iter().find(|&&(found, _)| found) {
         Some(&(_, part)) => Err(Refused::NotHere(part)),
@@ -261,8 +268,8 @@ impl<'a> Query<'a> {
         }
         let view = records::apply(lines, self.filters.iter()).map_err(|_| Error::BadFilter)?;
         match self.field {
-            Some(field) => values(lines, view, field, out),
-            None => Ok(records::write(lines, view, out)?),
+            Some(field) => values(lines, view, field, self.form, out),
+            None => Ok(records::write_as(self.form, lines, view, out)?),
         }
     }
 }
@@ -272,10 +279,20 @@ fn values(
     records: &[&str],
     view: View<'_>,
     field: &str,
+    form: Form,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     if view.count {
-        return Ok(records::write(records, view, out)?);
+        return Ok(records::write_as(form, records, view, out)?);
+    }
+    let shown = records.iter().take(view.len);
+    if form == Form::Json {
+        let mut values = [""; MAX_RECORDS];
+        for (slot, record) in values.iter_mut().zip(shown) {
+            *slot = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;
+        }
+        let values = values.get(..view.len).unwrap_or_default();
+        return Ok(records::write_json_values(values.iter().copied(), out)?);
     }
     for record in records.iter().take(view.len) {
         let value = records::value_of(record, field, view.pick).ok_or(Error::NoField)?;

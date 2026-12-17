@@ -19,7 +19,7 @@ use crate::danger::Care;
 use crate::grammar::{
     self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
 };
-use crate::records;
+use crate::records::{self, Form};
 
 /// The branches of the first spelling, which its own parser still runs:
 /// a path below them is not taken as a file.
@@ -153,6 +153,8 @@ pub struct Request<'a> {
     pub pattern: Option<&'a str>,
     /// The line's `--dry` and `--force`.
     pub care: Care,
+    /// How `ls` writes the entries: as fields, or as JSON after `--json`.
+    pub form: Form,
 }
 
 impl Request<'_> {
@@ -380,6 +382,7 @@ fn checked<'a>(
         save: line.save,
         pattern,
         care: Care::of(line.options),
+        form: Form::of(line.options),
     };
     if action == Action::List
         && let Some(pattern) = request.pattern.take()
@@ -487,8 +490,13 @@ fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static
     };
     let parts = [
         (
-            line.options.has_other_than(&["append", "dry", "force"]),
+            line.options
+                .has_other_than(&["append", "dry", "force", "json"]),
             "an --option",
+        ),
+        (
+            verb != Verb::Ls && line.options.has("json"),
+            "--json after this verb",
         ),
         (
             changes_nothing && Care::of(line.options).any(),
