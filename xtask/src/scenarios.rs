@@ -38,6 +38,10 @@ type Check = fn(&Path) -> Result;
 /// The boot scenarios, in name order, so that two new scenarios land in
 /// different places of the list.
 const SCENARIOS: &[(&str, Check)] = &[
+    (
+        "boots_after_an_interrupted_variable_write",
+        boots_after_an_interrupted_variable_write,
+    ),
     ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("boots_the_install_image", boots_the_install_image),
     ("boots_to_kernel_with_128_mib", |esp| {
@@ -745,6 +749,75 @@ pub fn boots_after_a_reset(machine: Machine, hardware: &str, after: Duration) ->
 }
 
 const LOADING_KERNEL: &str = "adkos-boot: loading \\adkos\\kernel";
+
+/// A reset while the firmware writes a UEFI variable leaves a variable it
+/// never marked valid. The next boot rewrites the firmware's whole variable
+/// store, which takes minutes on QEMU's emulated flash with a busy host, and
+/// still reaches the kernel; the variable is gone after it.
+fn boots_after_an_interrupted_variable_write(esp: &Path) -> Result {
+    let machine = Machine::new(esp.to_path_buf());
+    let variables = machine.variables();
+    let mut store = fs::read(qemu::Firmware::locate()?.variables)?;
+    let Some(variable) = interrupt_a_variable_write(&mut store) else {
+        return skip("the firmware's variable store is not an empty authenticated OVMF store");
+    };
+    fs::write(&variables, &store)?;
+    let mut session = machine.boot()?;
+    loads_kernel(&mut session, false, false)?;
+    session.expect("adkos: hello from the kernel")?;
+    drop(session);
+    let after = fs::read(&variables)?;
+    if after
+        .windows(variable.len())
+        .any(|window| window == variable)
+    {
+        return Err("the firmware kept the variable it never marked valid".into());
+    }
+    Ok(())
+}
+
+/// The GUID that names an authenticated variable store, as stored.
+const AUTHENTICATED_STORE: [u8; 16] = [
+    0x78, 0x2c, 0xf3, 0xaa, 0x7b, 0x94, 0x9a, 0x43, 0xa1, 0x80, 0x2e, 0x14, 0x4e, 0xc3, 0x77, 0x92,
+];
+
+/// Writes into an empty OVMF variable store (an `EFI_FIRMWARE_VOLUME` whose
+/// `VARIABLE_STORE_HEADER` names authenticated variables) a variable as a
+/// reset left one in this firmware: its 60-byte header, its name and part of
+/// its data written, and its state never set, so the firmware finds bytes
+/// that are neither a variable nor free space and must rewrite the store.
+/// Returns those bytes, or `None` for another kind of store.
+fn interrupt_a_variable_write(store: &mut [u8]) -> Option<Vec<u8>> {
+    const SIGNATURE: usize = 0x28;
+    const HEADER_LENGTH: usize = 0x30;
+    const STORE_HEADER: usize = 0x1c;
+    if store.get(SIGNATURE..SIGNATURE + 4)? != b"_FVH" {
+        return None;
+    }
+    let length = store.get(HEADER_LENGTH..HEADER_LENGTH + 2)?;
+    let length = usize::from(length[0]) | usize::from(length[1]) << 8;
+    if store.get(length..length + 16)? != AUTHENTICATED_STORE {
+        return None;
+    }
+    let first = (length + STORE_HEADER).next_multiple_of(4);
+    let name: Vec<u8> = "adkos\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut variable = vec![0xaa, 0x55, 0xff, 0x00];
+    variable.extend(3_u32.to_le_bytes());
+    variable.extend([0; 8 + 16 + 4]);
+    variable.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
+    variable.extend(1024_u32.to_le_bytes());
+    variable.extend([0x5a; 16]);
+    variable.extend(&name);
+    variable.extend([0; 512]);
+    let room = store
+        .get_mut(first..first + variable.len())
+        .filter(|room| room.iter().all(|&byte| byte == 0xff))?;
+    room.copy_from_slice(&variable);
+    Some(variable)
+}
 
 fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
     session.expect(LOADING_KERNEL)?;
@@ -2357,7 +2430,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     for byte in record.get_mut(integrity).ok_or("short writer key")? {
         *byte ^= 0x5a;
     }
-    let slots = volume::encode(&key, &records).ok_or("cannot encode the volume slots")?;
+    let slots = volume::encode(key.expose(), &records).ok_or("cannot encode the volume slots")?;
     Ok(volume::pack(sealer, blob, &slots).ok_or("volume header too large")?)
 }
 
@@ -3504,6 +3577,31 @@ mod tests {
         assert_eq!(printed(&said, "cut-1"), None);
         assert_eq!(printed(&said, "cut-10"), Some("text"));
         assert_eq!(printed(&said, "cut-2"), None);
+    }
+
+    #[test]
+    fn interrupts_a_variable_write_only_in_an_empty_store() {
+        let mut store = vec![0xff; 0x1000];
+        store[0x28..0x2c].copy_from_slice(b"_FVH");
+        store[0x30] = 0x48;
+        store[0x31] = 0;
+        store[0x48..0x58].copy_from_slice(&AUTHENTICATED_STORE);
+        let variable = interrupt_a_variable_write(&mut store).unwrap();
+        assert_eq!(store[0x64..0x64 + variable.len()], variable);
+        assert_eq!(variable[..4], [0xaa, 0x55, 0xff, 0x00]);
+        assert_eq!(variable[36..40], 12_u32.to_le_bytes());
+        assert_eq!(variable.len(), 60 + 12 + 512);
+        assert!(
+            store[0x64 + variable.len()..]
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert_eq!(interrupt_a_variable_write(&mut store), None);
+        let mut plain = vec![0xff; 0x1000];
+        plain[0x28..0x2c].copy_from_slice(b"_FVH");
+        plain[0x30] = 0x48;
+        assert_eq!(interrupt_a_variable_write(&mut plain), None);
+        assert_eq!(interrupt_a_variable_write(&mut [0xff; 0x20]), None);
     }
 
     #[test]
