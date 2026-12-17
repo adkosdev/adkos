@@ -695,6 +695,50 @@ fn an_iommu_that_did_not_start_or_remap_fits_no_install_mode() {
 }
 
 #[test]
+fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none() {
+    use crate::verdict::{Miss, Verdict, decide};
+    let device = "adkos: dma only in test mode for 03:00.3\n";
+    let no_iommu = FIT.replace("units=1", "units=0");
+    let refused = format!("{FIT}{device}");
+    let unremapped = format!("{}{device}", FIT.replace("remapping=yes", "remapping=no"));
+    for (log, started, strict, no_iommu, misses, dma_refused) in [
+        (FIT, Some(true), true, false, vec![], vec![]),
+        (
+            no_iommu.as_str(),
+            Some(true),
+            false,
+            true,
+            vec![Miss::NoIommu],
+            vec![],
+        ),
+        (
+            refused.as_str(),
+            Some(true),
+            true,
+            false,
+            vec![],
+            vec!["03:00.3"],
+        ),
+        (
+            unremapped.as_str(),
+            None,
+            false,
+            false,
+            vec![Miss::NoRemapping, Miss::TpmSilent],
+            vec![],
+        ),
+    ] {
+        let expected = Verdict {
+            strict,
+            no_iommu,
+            misses,
+            dma_refused,
+        };
+        assert_eq!(decide(log, started), expected);
+    }
+}
+
+#[test]
 fn a_missing_silent_or_unstarted_tpm_fits_no_install_mode() {
     let no_tpm = FIT.replace("interface=crb", "interface=none");
     for (log, started, fix) in [
@@ -817,16 +861,13 @@ fn an_install_mode_the_verdict_no_longer_allows_is_worse() {
 #[test]
 fn proofs_say_what_an_attack_showed_and_what_was_only_read() {
     let log = format!(
-        "adkos: check page-tables ok\nadkos: check user-mode ok processes=6 aslr=yes\n{USB_LOG}"
+        "adkos: check page-tables ok\nadkos: check user-mode ok processes=7 aslr=yes\n{USB_LOG}"
     );
     let tpm = [("replay", String::from("matches"))];
     let fields = proofs(&log, &tpm);
     assert_eq!(keys(&fields), PROOF_KEYS);
     assert!(fields[0].1.starts_with("attack: "));
-    assert_eq!(
-        fields[1].1,
-        "attack: blocked on 1 of 2 USB controllers, other drivers untested"
-    );
+    assert_eq!(fields[1].1, "attack: blocked for xhci 1/2");
     assert!(fields[2].1.starts_with("computed: "));
     assert!(fields[3].1.starts_with("read: "));
     assert!(fields[4].1.starts_with("read: "));
@@ -845,6 +886,38 @@ fn proofs_never_claim_what_did_not_happen() {
     assert_eq!(proofs("", &[])[2].1, "untested: no TPM answered");
     let no_log = [("event-log", String::from("no"))];
     assert_eq!(proofs("", &no_log)[2].1, "untested: event-log=no");
+}
+
+#[test]
+fn the_dma_proof_counts_each_kind_of_driver_that_tries_and_names_those_that_showed_nothing() {
+    let log = format!(
+        "{USB_LOG}adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: driver nvme for 00:05.0 process=10 isolated=yes\n\
+        adkos: driver net for 00:03.0 process=15 isolated=yes\n\
+        adkos: driver ahci for 00:1f.2 off\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n\
+        adkos: process 10 says nvme iommu blocked-dma=untested\n\
+        adkos: process 15 says xhci iommu blocked-dma=yes\n\
+        adkos: process 15 says net blocked-dma=yes\n"
+    );
+    assert_eq!(
+        proofs(&log, &[])[1].1,
+        "attack: blocked for xhci 1/2 nvme 1/2"
+    );
+    let failed = format!(
+        "{USB_LOG}adkos: process 17 says xhci iommu blocked-dma=no\n\
+        adkos: driver nvme for 00:04.0 process=9 isolated=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=no\n"
+    );
+    assert_eq!(
+        proofs(&failed, &[])[1].1,
+        "attack: blocked for xhci 1/2, not shown for nvme"
+    );
+    let forged = "adkos: driver Nvme for 00:04.0 process=9\n\
+        adkos: driver nvme for 4 process=9\n\
+        adkos: process 9 says Nvme iommu blocked-dma=yes\n\
+        adkos: process 9 says nvme iommu blocked-dma=yes\n";
+    assert!(proofs(forged, &[])[1].1.starts_with("untested: "));
 }
 
 #[test]

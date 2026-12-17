@@ -594,17 +594,64 @@ restart sys
 ## Status
 
 The shell built so far still uses the first spelling of this contract: a
-slash before the system kinds (`/proc`, `/sys`, `/dev`, `/net`, `/user`),
-`/file` before file paths and `do <path> <action>` for actions. It moves to
+slash before the system kinds (`/net`, `/user`) and `do <path> <action>`
+for actions. It moves to
 the grammar above in small steps, one kind at a time. Every command in this
 section is written as the shell accepts it today, not in the grammar above.
 
-The first shell runs `help`, `ls` and `get` with the filters `where` (comparisons only), `sort`, `pick`, `count` and `first` over `/proc`,
-`/sys` and `/dev`, answered by the kernel through a namespace handle, and
-`ls`, `get`, `new`, `set`, `rm` and `mv` over `/file`, answered by the `files`
-service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
+The grammar above, but for the script keywords, is already parsed, without
+running anything, by `libs/shell/src/grammar.rs`: it splits a line into its
+verb or action, its object, fields, options, `with` list, filters and
+`> file`, refuses a bad line with what to type instead, and writes a line
+back in one canonical form (`ping 9.9.9.9` as `ping net 9.9.9.9`).
+`libs/shell/src/units.rs` reads sizes, durations and dates.
+`libs/shell/src/records.rs` runs the filters over records, comparing a
+value with a unit as what it measures. The commands below move onto it kind
+by kind.
+
+`ls`, `get` and `help` on `proc`, `sys` and `dev` already follow the
+grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
+width`, `help dev`. The kernel answers them through a namespace handle,
+and every filter runs on its records. These kinds take no fields, options,
+`with` or `> file` yet, and a pipeline does not end in a verb. The first
+spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
+with the line to type instead, until it is removed.
+
+Files follow the grammar too, answered by the `files` service (see
+[boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
+`new <path>` (`kind=dir` for a directory, `text=<text>` for a file's
+text), `set <file> text=<text>`, `mv <from> <to>` and `rm <path>`. A path
+starts at the root with `/` and at the current directory otherwise, `.` and
+`..` are resolved by the shell, and `..` at the root stays there; `cd`
+alone goes to the root, and `cd` to a path that is no directory, or is
+missing, says so. `new <file> text=<text>` creates the file and then
+writes it, so a write that fails leaves the file empty. `ls` takes every
+filter. A file's text is shown
+with its control characters escaped. `cp <from> <to>` copies a file, and
+`mv` and `cp` put it inside `<to>` when that is a directory. `> file` after
+`ls` or `get`, on files and on `proc`, `sys` and `dev`, writes what the
+command shows to a new file, or after the end of one with `--append`.
+Until the levels of danger are built, `cp`, `mv` and `>` never replace a
+file that exists: they say so, and the person removes it first. A `*` in
+the last name of a path is a pattern: `ls logs/*.log` lists the entries it
+matches, as `| where name like *.log` would, and `rm`, `cp` and `mv` show
+each path it matches and their count, then act on each one; `rm` acts only
+once the person types `yes`, and `cp` and `mv` need a directory as their
+target, and say so when it matches nothing. A `*` before the last
+name is refused, and so is one where a single file is named: after `get`,
+`cd`, `new` and `set`, in the target of `cp` and `mv` and after `>`. A
+directory of more than 4096 entries, the most a listing reads, is refused
+as a whole. The `yes` is the next line read, even one typed before the list
+appeared; dropping what was typed ahead is not built yet. Not built yet:
+`~`, `cp` of a directory, options other than
+`--append`, the levels of danger and the current directory in the
+prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
+`/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
+still runs, followed by a note with the line to type instead (`ls /notes`).
+
+`run <program> [number]` starts an
 allowed test program from the boot archive (`hello`, `fault`, and in the
-scenarios build `shout` and `fetch`) in the foreground, only in test mode, through a launcher
+scenarios build `shout`, `fetch` and `crowd`) in the foreground, only in test mode, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`; `run <program> ... memory <MiB>` sets the page budget it lends the
 program. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
@@ -623,7 +670,9 @@ one it asks for the first user's name and password, the same on every
 machine, and on a locked one for its password or recovery code
 ([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
-`recover` or `remove` manages an encrypted user; the shell asks for the
+`recover`, `new-recovery` or `remove` manages an encrypted user (`new-recovery`
+takes the user's password and shows a new recovery key, after which the old
+one no longer works); the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
 command line, and for `create` and `remove` the proof `users` wants (the disk
 password or recovery code, or for `remove` also the user's own password).

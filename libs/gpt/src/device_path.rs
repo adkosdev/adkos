@@ -2,6 +2,8 @@
 //! it was started from (UEFI specification, "Device Path Protocol"). The
 //! loader reads each node's header from firmware memory; the decisions are
 //! here, where host tests reach them.
+//!
+//! Attack: pending LF-8, fuzz the firmware and disk tables
 
 /// The longest device path the loader follows, far beyond any real one.
 pub const MAX_LEN: usize = 4096;
@@ -26,7 +28,7 @@ pub fn node(header: [u8; HEADER]) -> Option<Node> {
     if [kind, subtype] == END_ENTIRE_PATH {
         return Some(Node::End);
     }
-    let len = usize::from(u16::from_le_bytes([low, high]));
+    let len = usize::from(adkos_bytes::le::u16([low, high]));
     (len >= HEADER).then_some(Node::Next(len))
 }
 

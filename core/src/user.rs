@@ -1,3 +1,8 @@
+//! Attack: pending AUD-3, logic moved to pure functions with host tests and
+//! Miri
+//!
+//! Size: at most 613 code lines
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -6,7 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAccess};
-use adkos_kernel::random::{Pool, Sources};
+use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, Caching, LARGE, PAGE, Serial};
@@ -43,22 +48,6 @@ struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
     output: String,
-}
-
-struct Cpu;
-
-impl Sources for Cpu {
-    fn seed(&mut self) -> Option<u64> {
-        arch::hardware_seed()
-    }
-
-    fn random(&mut self) -> Option<u64> {
-        arch::hardware_random()
-    }
-
-    fn jitter(&mut self) -> u64 {
-        arch::jitter()
-    }
 }
 
 impl Access<'_> {
@@ -122,7 +111,8 @@ impl UserAccess for Access<'_> {
         let size = pages.checked_mul(PAGE)?;
         let align = if size >= LARGE { LARGE } else { PAGE };
         let (start, end) = (0..8)
-            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .filter_map(|_| random_page(CODE_START))
+            .map(|start| start.next_multiple_of(align))
             .find_map(|start| {
                 let end = start.checked_add(size)?;
                 self.space.free(start, end).then_some((start, end))
@@ -209,10 +199,12 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_shared(address, frames, writable, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_shared(address, frames, writable, crate::allocate_frame)
+            })
     }
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
@@ -237,7 +229,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn entropy(&mut self, pool: &mut Pool) {
-        pool.harvest(&mut Cpu);
+        pool.harvest(&mut crate::entropy::Cpu);
     }
 
     fn blocked_dma(&mut self, device: Pci) -> Result<Option<u64>, Error> {
@@ -247,10 +239,12 @@ impl UserAccess for Access<'_> {
 
 impl Access<'_> {
     fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, Caching)) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_physical(address, physical, size, kind, crate::allocate_frame)
-        })
+        (0..8)
+            .filter_map(|_| random_page(CODE_START))
+            .find(|&address| {
+                self.space
+                    .map_physical(address, physical, size, kind, crate::allocate_frame)
+            })
     }
 }
 
@@ -261,9 +255,10 @@ struct Session<'a> {
     outcome: Option<UserOutcome>,
 }
 
-fn random_page(start: u64) -> u64 {
-    let page = arch::random() % REGION_PAGES;
-    start.saturating_add(page.saturating_mul(PAGE))
+/// A random page of the region from `start`, or `None` without randomness.
+fn random_page(start: u64) -> Option<u64> {
+    let page = crate::entropy::layout_word()? % REGION_PAGES;
+    Some(start.saturating_add(page.saturating_mul(PAGE)))
 }
 
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
@@ -271,13 +266,14 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
         loop {
             let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let (restart, events) = {
+            let (restart, events, testing) = {
                 let mut system = SYSTEM.lock();
-                (system.restart(id, killed), Events::take(&mut system))
+                let restart = system.restart(id, killed);
+                (restart, Events::take(&mut system), system.testing())
             };
             events.apply();
             if let Some((attempt, attempts)) = restart {
-                report(id, &run);
+                report(id, &run, testing);
                 if let Some(pci) = SYSTEM.lock().device(id)
                     && cleared
                     && crate::iommu::allows_dma(&pci)
@@ -297,28 +293,16 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             };
             wakes.apply();
             if !finished {
-                report(id, &run);
+                report(id, &run, testing);
             }
             return;
         }
     }))
 }
 
-fn report(id: u32, run: &UserRun) {
+fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let mut serial = Serial::attach();
-    let _ = match run.outcome {
-        Some(UserOutcome::Exited(code)) => {
-            writeln!(serial, "adkos: process {id} exited code={code}")
-        }
-        Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
-            serial,
-            "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
-            address.unwrap_or(0),
-            run.stack
-        ),
-        None => writeln!(serial, "adkos: process {id} not started"),
-    };
+    let _ = run.report(id, testing, &mut Serial::attach());
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -334,7 +318,16 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
-    let (code, stack) = (random_page(CODE_START), random_page(STACK_START));
+    crate::entropy::refresh();
+    let layout = random_page(CODE_START).zip(random_page(STACK_START));
+    let Some((code, stack)) = layout else {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} no randomness for its layout"
+        );
+        return (UserRun::default(), true);
+    };
     let size = executable.map_or(0, |executable| executable.span().1);
     let mut run = UserRun {
         code,
@@ -382,7 +375,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         bus_master(&pci, false);
         crate::iommu::clear(&pci)
     });
-    if space.large_pages() > 0 {
+    if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
             Serial::attach(),
@@ -411,8 +404,9 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
 }
 
 /// Maps a page at each end of one top-level entry, 512 GiB of address space,
-/// and unmaps them in turn, then maps a borrowed page there, reserves it and
-/// releases it. The entry must stay until the last page is gone, the user
+/// and unmaps them in turn, then maps a borrowed page there, copies into it,
+/// maps it uncached as a device page that a copy must refuse, then reserves
+/// and releases it. The entry must stay until the last page is gone, the user
 /// root must match the root below the kernel half throughout, and every frame
 /// must come back.
 pub fn check_page_tables() -> bool {
@@ -437,6 +431,18 @@ pub fn check_page_tables() -> bool {
     let borrowed = crate::allocate_frame();
     let shared = borrowed.is_some_and(|frame| {
         space.map_shared(TOP, &[frame], true, crate::allocate_frame)
+            && space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_physical(
+                TOP,
+                frame,
+                PAGE,
+                (false, Caching::Uncached),
+                crate::allocate_frame,
+            )
+            && !space.write(TOP, &[0])
+            && space.release_shared(TOP, 1, crate::free_frame)
+            && space.map_shared(TOP, &[frame], true, crate::allocate_frame)
             && space.reserve_shared(TOP, 1)
             && space.top_entries() == Some(1)
             && space.release_shared(TOP, 1, crate::free_frame)

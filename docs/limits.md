@@ -81,6 +81,8 @@ counts in [Known debt](debt.md#known-debt).
 | I/O APICs read from the ACPI tables | `libs/acpi/src/lib.rs::MAX_IO_APICS` | Not tested yet |
 | Bytes of an SMBIOS table read | `libs/acpi/src/smbios.rs::MAX_TABLE` | Not tested yet |
 | Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | Not tested yet |
+| ECAM regions of PCI segment 0 kept | `libs/acpi/src/lib.rs::MAX_SEGMENT_ZERO_REGIONS` | Not tested yet |
+| Bytes of an endorsement key certificate read from the TPM | `libs/tpm/src/certificate.rs::MAX_SIZE` | Not tested yet |
 
 ## Secrets and users
 
@@ -93,8 +95,9 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of a release writer's key blob | `libs/vault/src/volume.rs::MAX_WRITER_KEY` | Not tested yet |
 | Longest wait after wrong passwords, in milliseconds | `libs/vault/src/attempts.rs::MAX_DELAY` | Not tested yet |
 | Wrong auth values the TPM takes before it refuses | `user/src/bin/users.rs::MAX_TRIES` | Not tested yet |
-| Users unlocked at once | `user/src/bin/users.rs::MAX_UNLOCKED` | Not tested yet |
-| Bytes of a user name | `user/src/bin/users.rs::MAX_NAME` | Not tested yet |
+| Users unlocked at once | `libs/vault/src/keyring.rs::MAX_UNLOCKED` | Not tested yet |
+| Bytes of a user name | `libs/vault/src/account.rs::MAX_NAME` | Not tested yet |
+| Bytes of text one sealed item holds | `libs/vault/src/items.rs::MAX_ITEM` | Not tested yet |
 
 ## Storage
 
@@ -126,6 +129,8 @@ counts in [Known debt](debt.md#known-debt).
 | Hub tiers the xHCI driver follows | `user/src/bin/xhci.rs::MAX_DEPTH` | Not tested yet |
 | Transfer events kept while waiting for a command | `user/src/bin/xhci.rs::MAX_STASHED` | Not tested yet |
 | Ports of a USB hub | `libs/hid/src/lib.rs::MAX_HUB_PORTS` | Not tested yet |
+| LBA formats an NVMe namespace lists | `libs/disk/src/nvme.rs::MAX_FORMATS` | Not tested yet |
+| Sectors an ATA disk may report | `libs/disk/src/ahci.rs::MAX_SECTORS` | Not tested yet |
 | Bytes of a USB port's key in a report | `libs/report/src/usb.rs::MAX_PORT` | Not tested yet |
 | Bytes a report field keeps | `libs/report/src/lib.rs::MAX_VALUE` | Not tested yet |
 
@@ -134,6 +139,12 @@ counts in [Known debt](debt.md#known-debt).
 | Limit | Constant | Tests |
 | --- | --- | --- |
 | Records the shell lists | `libs/shell/src/lib.rs::MAX_RECORDS` | Not tested yet |
+| Entries of one directory the shell reads | `user/src/bin/shell.rs::MAX_LISTED` | Not tested yet |
+| Bytes of a shell path from the root | `libs/shell/src/files.rs::MAX_PATH` | Not tested yet |
+| Words of a system object, a program's arguments or a filter | `libs/shell/src/grammar.rs::MAX_WORDS` | Not tested yet |
+| `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |
+| Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
+| Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
 | Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |
@@ -184,6 +195,7 @@ Constants whose name looks like a limit but that bound nothing a caller sends.
 - `core/src/arch/x86_64/interrupts.rs::TABLE_LIMIT`: the interrupt table's size less one, as the processor reads it.
 - `core/src/arch/x86_64/smp.rs::GDT_LIMIT`: the startup table's size less one, as the processor reads it.
 - `kernel/src/pci.rs::PREFETCH_LIMIT_HIGH`: the offset of a bridge register.
+- `libs/tpm/src/certificate.rs::NV_BUFFER_MAX`: a TPM property code.
 - `user/src/bin/xhci.rs::SET_HUB_DEPTH`: a USB request code.
 - `user/src/bin/xhci.rs::READ_CAPACITY`: a SCSI command.
 - `libs/protocols/src/sample.rs::MAX_ITEMS`: a protocol built only for the tests of the generated code.

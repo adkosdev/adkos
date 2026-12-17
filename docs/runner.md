@@ -11,11 +11,18 @@ those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
+The setup mounts `target/scenarios`, where the scenarios keep their machines'
+disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
+for a new TPM's first answer; on a runner whose disk is slow to sync that
+fails with `Could not receive response to CMD_GET_INFO`, and a guest's writes
+to a disk time out.
+
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
+| `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-full` | every pull request (boot scenarios, short fuzzing and mutants of the changed lines only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
+| `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
@@ -26,22 +33,31 @@ check, already done on the pull request, and `ci-full` runs every job but
 `checks`, which repeats `ci-fast`, and proves every crate, even for a
 Markdown-only change.
 
-On pull requests, `ci-full` runs only the boot scenarios, and none when the
-pull request changes only Markdown files (`*.md`); lint and host tests are
-`ci-fast`'s. The scenarios under KASAN, coverage, Miri, Loom, timing, fuzzing
-and Kani run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
+On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
+the mutants of the changed lines (see below),
+and neither when the pull request changes only Markdown files (`*.md`); lint
+and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
+change that breaks one shows on its pull request; there it starts from an
+empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
+run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
-and a full `ci-full` takes about 25 of them, so running it on every push of
+and a full `ci-full` takes about 20 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
 same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
-The queue also runs cargo mutants on the lines the queued change touches in
-the files of `.cargo/mutants.toml` (`cargo mutants --in-diff <diff>`), so a
-change whose tests miss a mutant, or let one hang, stops before it merges and
-not the night after. A change that touches none of those lines has no mutants
-and passes at once; one that only deletes lines, weakens tests or edits
+Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
+the files of `.cargo/mutants.toml` and in every other file of the kernel and
+the libraries, whose host tests cover them; not the boot loader, `core`, the
+user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
+So a change whose tests miss a mutant, or let one hang, shows it on its own
+pull request, stops before it merges and not the night after, wherever its
+code lives. On a pull request it takes one runner for under three minutes,
+beside jobs that take longer. Kani proofs and the
+code only fuzz targets build are left out, since no `cargo test` compiles
+them. A change that touches none of those lines has no mutants and passes at
+once; one that only deletes lines, weakens tests or edits
 `.cargo/mutants.toml` is left to the nightly run.
 
 To freeze `main`, someone of the project opens an issue with the label
@@ -51,14 +67,50 @@ pull request that reaches it and each has to be queued again afterwards.
 GitHub's queue has no pause of its own. An issue opened from outside the
 project does not count, whatever its labels.
 
-Kani checks a crate's harnesses at once, one per core, on a runner with
-16 GB, so each harness keeps its unwinding bound as low as its loops need: a
-bound of 40 on the ring's harnesses once took about 10 GB for one of them and
-the runner went down.
+Each Miri runner takes a sixth of the tests by time: `cargo xtask miri`
+gives the longest test to the runner with the least time so far, using the
+times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
+Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
+`cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
+runners drift apart.
+
+Kani runs on three runners, each proving a few crates one after another;
+the crates are grouped so that each runner takes about the same time. It
+checks a crate's harnesses at once, one per core, on a runner with 16 GB, so
+each harness keeps its unwinding bound as low as its loops need: a bound of
+40 on the ring's harnesses once took about 10 GB for one of them and the
+runner went down.
+
+`nightly` runs every stage even after one fails, and ends with a report on
+the page of the run and in its `nightly-report` artifact: the commit, the
+runner's CPU, cores, memory, KVM, QEMU and compilers, and for each stage
+whether it passed, how long it took and a few details, with the error of
+each one that failed. The details of `fuzz` and `mutants` are counted from
+what they leave: the targets, the inputs their corpus holds and the findings
+saved, and the mutants caught, missed, timed out and unviable. A failed
+`mutants` lists the mutants no test caught. The details of the other stages
+are what they are set to cover: the cases of each long property test, the
+sanitizers and the number of scenarios under KASAN.
+The report is rewritten after each stage, so a night cut short still
+shows what it finished.
+
+The report also compares the night with the ones before it. `cargo xtask
+nightly` keeps one line per night in `target/nightly/history.tsv` (the
+commit, the CPU, and each stage with how it ended and its seconds), and the
+workflow carries the file from one night to the next in
+the Actions cache and uploads it with the report. Beside the time of each
+stage the report gives the time of its last pass and its usual time, the
+median of its last seven passes. A stage's time is only comparable between
+nights on the same CPU, so both come from nights on the CPU of this one. The
+report ends with the number of clean nights in a row and with what is worth
+a look: a stage that failed after passing the last time it ran, and a stage
+that took over 20 % longer than usual. A night cut short before its last
+stage is not added to the history, so the count of clean nights is of the
+nights the history holds.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
-under KASAN and the long `adkfs` property tests, then runs cargo mutants over the files listed in
+under KASAN and the long property tests, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
@@ -79,8 +131,17 @@ request could run its own code on that machine.
 - **Settings → Actions → General** requires approval before running workflows
   from outside collaborators and from pull requests from forks.
 - The workflows only read the repository (`permissions: contents: read`), keep
-  no credentials in the checkout and use no secrets.
-- `contribution-gate` is the one exception: it may comment on and close pull
+  no credentials in the checkout and use no secrets. `ci-fast` may also read
+  issues, to see the merge freeze. A host test (`xtask/src/workflows.rs`) fails
+  if a workflow names `secrets` in any form, sets no top-level permissions,
+  writes `permissions` in a form it cannot read, or asks for a permission not
+  listed there with its reason.
+- `sources` may write releases: on each change of a lock file in `main` it
+  uploads every crates.io package that a lock file of `main` has named and
+  that is not kept yet, as the `.crate` checked against the lock's SHA-256,
+  to the `sources-*` releases (see [dependencies](dependencies.md#sources-archive)).
+  It only downloads; no crate's code runs there.
+- `contribution-gate` may comment on and close pull
   requests. Every 15 minutes it runs from `main` over the open pull
   requests, reads them only through the API and never checks out their code.
   It does not use `pull_request_target`, which GitHub blocks by default in
@@ -88,6 +149,10 @@ request could run its own code on that machine.
   write access. It skips owners,
   members, collaborators, anyone with write access, bots and drafts, and
   closes any other pull request whose template "What and why" is missing or
-  shorter than 40 characters, that changes more than 500 lines (`Cargo.lock`
-  files and `supply-chain/` aside) or 50 files, or that touches `.github/`,
-  with a comment that lists what it missed.
+  shorter than 40 characters, that changes more than 500 lines or 50 files,
+  that touches a file that decides how the code is checked, built or which
+  crates it trusts (`.github/`, `xtask/`, any `.cargo/` or `supply-chain/`,
+  manifests, lock files, build and linker scripts, toolchain and tool
+  settings, and the lists the checks read; see `MAINTAINER_ONLY`), or with a
+  commit that its author has not signed off (`sign-off.mjs`), with a
+  comment that lists what it missed.

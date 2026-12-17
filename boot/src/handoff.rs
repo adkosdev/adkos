@@ -1,3 +1,5 @@
+//! Attack: pending COB-4, fuzz the boot handoff and the release index
+
 use core::fmt::Write;
 
 use adkos_bootinfo::{
@@ -6,7 +8,8 @@ use adkos_bootinfo::{
 };
 use adkos_gpt::installed::Mode;
 
-use crate::iommu::Takeover;
+use crate::iommu::{Tables, Takeover};
+use crate::pci::Config;
 use crate::uefi::{
     Firmware, Kept, MemoryDescriptor, MemoryMap, MemoryType, PAGE, PAGE_SIZE, Status,
 };
@@ -47,8 +50,29 @@ pub struct Handoff {
     loader: Span,
     install_image: bool,
     mode: Mode,
+    counter_hz: u64,
     takeover: Takeover,
+    pci: Config,
     kept: &'static [Kept],
+}
+
+/// The loader's way to PCI configuration space and the IOMMU tables that block DMA at the
+/// handover, both logged.
+fn prepare_dma_block(firmware: &Firmware, framebuffer: bool) -> (Config, Takeover) {
+    let rsdp = firmware.acpi_rsdp();
+    let pci = Config::find(&Tables, rsdp);
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: pci config={}",
+        if pci.found() { "ecam" } else { "none" }
+    );
+    let takeover = Takeover::prepare(firmware, rsdp, &pci, framebuffer);
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: iommu units={} ready to block",
+        takeover.units()
+    );
+    (pci, takeover)
 }
 
 pub fn prepare(
@@ -74,12 +98,7 @@ pub fn prepare(
         ),
     )?[0];
     let display = firmware.display();
-    let takeover = Takeover::prepare(firmware, firmware.acpi_rsdp(), display.is_usable());
-    let _ = writeln!(
-        Console(firmware),
-        "adkos-boot: iommu units={} ready to block",
-        takeover.units()
-    );
+    let (pci, takeover) = prepare_dma_block(firmware, display.is_usable());
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
@@ -111,7 +130,12 @@ pub fn prepare(
     let huge = {
         let ram = map
             .descriptors()
-            .filter(|descriptor| descriptor.kind != MemoryType::Other)
+            .filter(|descriptor| {
+                !matches!(
+                    descriptor.kind,
+                    MemoryType::Other | MemoryType::DeviceRegisters
+                )
+            })
             .map(|descriptor| descriptor.start..end_of(&descriptor));
         map_physical_memory(
             &mut address_space,
@@ -148,7 +172,9 @@ pub fn prepare(
         loader: span(offset, verified.loader),
         install_image: verified.install_image,
         mode: verified.mode,
+        counter_hz: crate::clock::counter_hz(firmware),
         takeover,
+        pci,
         kept,
     })
 }
@@ -265,14 +291,16 @@ impl Handoff {
             loader,
             install_image,
             mode,
+            counter_hz,
             takeover,
+            pci,
             kept,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
             Err(status) => return status,
         };
-        crate::usb::take_from_firmware();
+        crate::usb::take_from_firmware(&map, &pci);
         takeover.block();
         let len = translate(&map, kept, regions);
         let memory_map = Span {
@@ -299,6 +327,7 @@ impl Handoff {
         info.loader = loader;
         info.install_image = u32::from(install_image);
         info.mode = u32::from(mode.value());
+        info.counter_hz = counter_hz;
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
@@ -357,6 +386,6 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::FirmwareRuntime
         }
         MemoryType::Unusable => MemoryKind::Defective,
-        MemoryType::Other => MemoryKind::Reserved,
+        MemoryType::Other | MemoryType::DeviceRegisters => MemoryKind::Reserved,
     }
 }
