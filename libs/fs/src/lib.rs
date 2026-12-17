@@ -78,12 +78,16 @@ pub trait Device {
 }
 
 #[derive(Debug)]
+/// A line of the page cache, held inline so that the whole cache is one
+/// allocation made at mount and never grows.
 struct Page {
     first: u64,
-    blocks: Vec<[u8; BLOCK]>,
+    /// How many of `blocks` hold the disk's blocks from `first`.
+    count: usize,
+    blocks: [[u8; BLOCK]; cache::PAGE_BLOCKS],
     /// Blocks already checked against the tree of a sealed volume since
     /// they were read; a write through the cache clears the mark.
-    checked: Vec<bool>,
+    checked: [bool; cache::PAGE_BLOCKS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,8 +393,9 @@ impl<D: Device> Fs<D> {
             cache: (0..PAGES)
                 .map(|_| Page {
                     first: u64::MAX,
-                    blocks: Vec::new(),
-                    checked: Vec::new(),
+                    count: 0,
+                    blocks: [[0; BLOCK]; cache::PAGE_BLOCKS],
+                    checked: [false; cache::PAGE_BLOCKS],
                 })
                 .collect(),
             cursor: 0,
