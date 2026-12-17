@@ -32,7 +32,10 @@ one is not used, and the part stays in our code.
 4. **Our checks still apply.** The timing tests run against a cryptographic
    crate as they ran against our code, and the fuzz targets, proofs and boot
    scenarios of the part it replaces keep running against it.
-5. **Pinned and reviewed.** One version in `Cargo.lock`, accepted by
+5. **Pinned and reviewed.** Only a version out on crates.io for seven days
+   is chosen (`global-min-publish-age` in `.cargo/config.toml`, and the same
+   wait for Dependabot), so a hijacked release is usually yanked before it
+   reaches us. One version in `Cargo.lock`, accepted by
    `cargo deny`, with its `unsafe` counted in the trusted code it adds and its
    reason stated in the pull request that brings it. The first crate in an
    image also updates the supply chain row of [Known debt](debt.md#known-debt).
@@ -128,7 +131,7 @@ that guards the most, or faces the most hostile input, first.
 | AES-256 (`libs/crypto`) | NCC Group reviewed `aes` 0.6 with RustCrypto's AES-GCM in 2020, and the imported audits cover only the changes from 0.7.5 on, so 0.6 to 0.7.5 has no review; it switches once that gap is covered |
 | VT escape sequences (`libs/console`) | `vte` has no `safe-to-deploy` audit imported by `cargo vet` |
 | UEFI calls (`boot`) | `uefi` has only `safe-to-run` audits, by Google, not `safe-to-deploy` |
-| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`), moving to the one reader `libs/bytes` ([debt](debt.md)) | each is safe Rust under `#![forbid(unsafe_code)]` and reads field by field with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `libs/bytes` is under 100 lines, forbids `unsafe` and has Kani proofs of its range checks and byte orders; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
+| Fixed layouts in parsers (`libs/fs`, `libs/gpt`, `libs/acpi`, `libs/bootinfo`, `libs/initrd`, `libs/secure-boot`, `libs/tpm`, `libs/wire`), moving to the one reader `libs/bytes` where they still read raw bytes ([debt](debt.md)) | each is safe Rust under `#![forbid(unsafe_code)]` and reads field by field with bounds-checked slices, so a mistake is a wrong value, never memory unsafety; `libs/bytes` is about 150 lines, forbids `unsafe` and has Kani proofs of its range checks and byte orders; `zerocopy` 0.8.27 is audited, but it would add about 380 `unsafe` sites of its own to the trusted code (counted in its source, without tests and SIMD code), and tried on `libs/gpt` it made the parser longer, 528 lines against 481 |
 | Kernel core: page tables, IOMMU, interrupts, scheduler, system calls, handles (`core`, `kernel`, `libs/iommu`) | the small trusted core; Kani covers its handle table and frame allocator today, and Verus will prove more ([roadmap](roadmap.md) item 13); the `x86_64` crate is unaudited and would add `unsafe` to it |
 | Drivers: virtio, NVMe, AHCI, xHCI, PS/2, display | the base ships only its own drivers ([capsules](capsules.md#drivers-as-capsules)); `virtio-drivers` is unaudited too |
 | ACPI tables and the AML interpreter to come (`libs/acpi`) | the `acpi` and `aml` crates have no audit and less use than the bar; our table parser has Kani proofs |
@@ -138,7 +141,7 @@ that guards the most, or faces the most hostile input, first.
 | HID and USB descriptors (`libs/hid`) | no `no_std` USB-host HID crate that meets the bar |
 | NVMe capabilities, completions and `IDENTIFY`, ATA `IDENTIFY DEVICE` (`libs/disk`) | no `no_std` crate reads them apart from a whole driver, and the base ships only its own drivers |
 | `adkfs`, the wire format, the IDL and generated protocols, initrd, boot information | our own formats; the IDL generates the protocol code |
-| Heap allocator (`libs/heap`) | 155 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
+| Heap allocator (`libs/heap`) | about 160 lines; the common crates (`linked_list_allocator`, `talc`) have no audit |
 | Shell and terminal | not a parser of hostile input beyond the VT sequences above |
 
 TLS ([roadmap](roadmap.md) item 9) is not written by hand when it comes: it
