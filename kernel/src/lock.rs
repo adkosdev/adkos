@@ -4,8 +4,6 @@
 //! names the family of locks it is given through [`Locks`] and takes each one
 //! through [`Lock::with`], so that no guard outlives the work done under it.
 
-use core::sync::atomic::{AtomicU8, Ordering};
-
 /// A lock around a value of type `T`.
 pub trait Lock<T>: Send + Sync + core::fmt::Debug {
     /// A free lock around `value`.
@@ -34,7 +32,10 @@ pub trait Locks {
     /// The [`Rank`]s the running CPU holds, one bit each. Only that CPU
     /// reads and writes it, under the global lock, so with interrupts off
     /// and without moving to another CPU.
-    fn held() -> &'static AtomicU8;
+    fn held() -> u8;
+
+    /// Records `ranks` as the [`Rank`]s the running CPU holds.
+    fn set_held(ranks: u8);
 }
 
 /// Where a kernel lock sits in the lock order. A CPU takes locks only in
@@ -71,16 +72,16 @@ impl<L: Locks, T: Send> Ranked<L, T> {
             return self.lock.with(work);
         }
         let bit = 1_u8 << self.rank as u8;
-        let held = L::held().load(Ordering::Relaxed);
+        let held = L::held();
         assert!(
             held < bit,
             "lock order: {:?} taken while holding ranks {held:#b}",
             self.rank
         );
         self.lock.with(|value| {
-            L::held().fetch_or(bit, Ordering::Relaxed);
+            L::set_held(L::held() | bit);
             let result = work(value);
-            L::held().fetch_and(!bit, Ordering::Relaxed);
+            L::set_held(L::held() & !bit);
             result
         })
     }
@@ -98,7 +99,7 @@ impl<L: Locks, T: Send> Ranked<L, T> {
 pub mod host {
     extern crate std;
 
-    use core::sync::atomic::AtomicU8;
+    use core::cell::Cell;
 
     use super::{Lock, Locks};
 
@@ -139,7 +140,7 @@ pub mod host {
     }
 
     std::thread_local! {
-        static HELD: &'static AtomicU8 = std::boxed::Box::leak(std::boxed::Box::new(AtomicU8::new(0)));
+        static HELD: Cell<u8> = const { Cell::new(0) };
     }
 
     /// The family of standard mutexes.
@@ -149,8 +150,12 @@ pub mod host {
     impl Locks for Host {
         type Of<T: Send> = Mutex<T>;
 
-        fn held() -> &'static AtomicU8 {
-            HELD.with(|held| *held)
+        fn held() -> u8 {
+            HELD.with(Cell::get)
+        }
+
+        fn set_held(ranks: u8) {
+            HELD.with(|held| held.set(ranks));
         }
     }
 }
@@ -194,7 +199,7 @@ mod tests {
         let channel = Ranked::<Host, u8>::new(Rank::Channel, 2);
         let sum = process.with(|first| channel.with(|second| *first + *second));
         assert_eq!(sum, 3);
-        assert_eq!(Host::held().load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(Host::held(), 0);
         assert_eq!(channel.with(|second| *second), 2);
     }
 
@@ -218,8 +223,7 @@ mod tests {
     /// must stop it before waiting.
     #[test]
     fn a_lock_taken_inside_itself_is_caught_not_waited_on() {
-        let lock: &'static Ranked<Host, u8> =
-            std::boxed::Box::leak(std::boxed::Box::new(Ranked::new(Rank::Channel, 1)));
+        let lock = std::sync::Arc::new(Ranked::<Host, u8>::new(Rank::Channel, 1));
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let caught = std::panic::catch_unwind(|| lock.with(|_| lock.with(|_| ()))).is_err();
