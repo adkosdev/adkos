@@ -94,7 +94,7 @@ Critical debt is closed before anything else is built.
    include-all unit when a scope lists a bridge the kernel cannot find; a
    device behind a bridge gets only ports and registers inside every upstream
    bridge's windows; no program runs on a CPU that would leave the kernel's
-   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt): the DMA window at the handover and peer-to-peer DMA without ACS, critical and closed below, then the timing checks and the devices on bus 0, minor.)
+   indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt), all minor: the DMA window at the handover, peer-to-peer DMA without ACS, the timing checks and the devices on bus 0.)
 
 **Audited code**, also in this stage: the cryptography and the parsers of
 untrusted input moved to the audited or widely used crates of [audited
@@ -154,7 +154,7 @@ would otherwise have to do twice:
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt
   routing and chipset registers behind the `x86_64` layer alone; the
   kernel's `Platform` names devices by bus (PCI by segment and address, a
-  firmware node for platform and virtio-mmio devices) and reads
+  firmware node for platform and virtio-mmio devices); it already reads
   configuration space only through ECAM. Part A closes only when `aarch64`
   builds and reaches the kernel log on QEMU `virt` with one virtio-mmio
   device, so the trait set is known to be neutral before the ABI freezes.
