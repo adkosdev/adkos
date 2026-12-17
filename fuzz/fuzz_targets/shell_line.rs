@@ -4,7 +4,8 @@
 //! path inside its kind's branch, at most one name deep, and a line of the
 //! first spelling is rewritten without panicking. A line on a file names
 //! whole paths from the root, without `.`, `..` or empty parts, from any
-//! current directory.
+//! current directory, and a pattern acts only on entries of its own
+//! directory, whatever names the files service lists.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
@@ -43,6 +44,18 @@ fuzz_target!(|data: &[u8]| {
     if let Some(Ok(request)) = files::request(&line, &here) {
         assert_whole(request.at.as_str(), text);
         assert_whole(request.to.as_str(), text);
+        if let Some(pattern) = request.pattern {
+            assert!(!pattern.contains('/'), "{text:?} gave the pattern {pattern:?}");
+            if let Some(one) = request.on(text) {
+                assert_whole(one.at.as_str(), text);
+                assert_eq!(one.at.parent(), request.at, "{text:?} left its directory");
+            }
+        }
+    }
+    if let Some(save) = line.save
+        && let Ok(at) = files::resolve(&here, save.path)
+    {
+        assert_whole(at.as_str(), text);
     }
     let written = line.to_string();
     assert_eq!(Line::parse(&written), Ok(line), "{text:?} was written back as {written:?}");

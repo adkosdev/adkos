@@ -10,10 +10,9 @@ pub const TIMEOUT_SECONDS: u32 = 600;
 /// A harness slower than this is reported as a warning.
 const SLOW_SECONDS: f64 = TIMEOUT_SECONDS as f64 / 5.0;
 
-/// Each harness that finished and its verification time in seconds. In a
-/// parallel run each result starts with a line `Thread <n>: ` and runs to
-/// the next line from a thread, so it belongs to the harness that thread
-/// started last.
+/// Each harness that finished and its verification time in seconds. Every
+/// line of a parallel run starts with `Thread <n>: `, so a result belongs to
+/// the harness that thread started last.
 pub fn harness_times(log: &str) -> Vec<(String, f64)> {
     let mut started: Vec<(String, String)> = Vec::new();
     let mut finished = Vec::new();
@@ -29,8 +28,8 @@ pub fn harness_times(log: &str) -> Vec<(String, f64)> {
             started.push((thread.to_owned(), name));
         } else if rest.trim().is_empty() {
             let mut time = None;
-            while let Some(result) = lines.next_if(|next| !next.starts_with("Thread ")) {
-                time = time.or_else(|| verification_seconds(result));
+            while let Some(next) = lines.next_if(|next| !next.starts_with("Thread ")) {
+                time = time.or_else(|| verification_seconds(next));
             }
             let index = started.iter().position(|(each, _)| each == thread);
             if let (Some(time), Some(index)) = (time, index) {
@@ -83,10 +82,6 @@ Thread 1: Checking harness b::quick...
 Thread 1:
 VERIFICATION RESULT:
  ** 0 of 19 failed
-
- ** 1 of 1 cover properties satisfied
-
-
 VERIFICATION:- SUCCESSFUL
 Verification Time: 0.69s
 Thread 1: Checking harness c::middle...
@@ -95,6 +90,17 @@ VERIFICATION RESULT:
  ** 0 of 59 failed
 VERIFICATION:- SUCCESSFUL
 Verification Time: 211.3s
+Thread 0: Checking harness d::covered...
+Thread 0: 
+VERIFICATION RESULT:
+ ** 0 of 196 failed
+
+ ** 1 of 1 cover properties satisfied
+
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.07s
+
 Thread 1: 
 CBMC failed
 VERIFICATION:- FAILED
@@ -105,7 +111,11 @@ CBMC timed out.
     fn each_result_belongs_to_the_harness_its_thread_started() {
         assert_eq!(
             harness_times(LOG),
-            [("b::quick".to_owned(), 0.69), ("a::slow".to_owned(), 211.3)]
+            [
+                ("b::quick".to_owned(), 0.69),
+                ("a::slow".to_owned(), 211.3),
+                ("d::covered".to_owned(), 1.07)
+            ]
         );
     }
 

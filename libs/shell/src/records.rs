@@ -258,7 +258,7 @@ impl<'a> Value<'a> {
 /// characters. Each piece between stars is taken where it first occurs
 /// after the one before, which is enough when `*` is the only wildcard, so
 /// it never backtracks and takes time linear in `text` and `pattern`.
-fn like(text: &str, pattern: &str) -> bool {
+pub(crate) fn like(text: &str, pattern: &str) -> bool {
     let mut pieces = pattern.split('*');
     let Some(mut rest) = pieces.next().and_then(|first| text.strip_prefix(first)) else {
         return false;

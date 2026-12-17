@@ -1,6 +1,6 @@
 # cargo mutants, run by `cargo xtask mutants` and the nightly run: only the
 # parsers and the kernel's process code, so a run takes minutes. Widen as
-# tests catch up. The merge queue also mutates the changed lines of every
+# tests catch up. Pull requests and the merge queue also mutate the changed lines of every
 # file of the kernel and the libraries (see `mutants` in ci-full.yml), so
 # code outside this list does not merge with mutants alive either.
 examine_globs = [
@@ -35,6 +35,9 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # disk: the low and high bits of FLBAS's format index share no bit, so
+    # joining them with | or ^ gives the same index.
+    "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",
     # Wiping a key as it is freed: safe code cannot read the freed memory.
     "^libs/vault/src/keyring\\.rs:\\d+:9: replace <impl Drop for Held>::drop with \\(\\)$",
     # keys: the second comparison of a verdict repeats the first on purpose,

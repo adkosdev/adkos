@@ -1,5 +1,5 @@
 //! Files in the grammar ([docs/shell.md](../../../docs/shell.md#grammar)):
-//! `ls`, `get`, `cd`, `new`, `set`, `mv` and `rm` on a path, which starts
+//! `ls`, `get`, `cd`, `new`, `set`, `mv`, `cp` and `rm` on a path, which starts
 //! at the root when it starts with `/` and at the current directory
 //! otherwise. `.` and `..` are resolved here, so the files service always
 //! gets a whole path from the root, and `..` at the root stays there.
@@ -15,7 +15,9 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use crate::grammar::{self, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Options, Verb};
+use crate::grammar::{
+    self, Compare, Few, Filter, Head, Kind, Line, MAX_FILTERS, Object, Save, Verb,
+};
 use crate::records;
 
 /// The branches of the first spelling, which its own parser still runs:
@@ -50,6 +52,21 @@ impl Place {
     #[must_use]
     pub fn is_root(&self) -> bool {
         self.len == 1
+    }
+
+    /// The last part of the path, its file's own name; empty at the root.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        let path = self.as_str();
+        path.rsplit_once('/').map_or(path, |(_, name)| name)
+    }
+
+    /// The directory that holds this place; the root for the root.
+    #[must_use]
+    pub fn parent(&self) -> Self {
+        let mut parent = *self;
+        parent.up();
+        parent
     }
 
     /// `path` read from this place: from the root when it starts with `/`.
@@ -123,10 +140,40 @@ pub struct Request<'a> {
     pub action: Action<'a>,
     /// The file or directory acted on.
     pub at: Place,
-    /// Where `mv` moves it, and the same place for every other action.
+    /// Where `mv` and `cp` take it, and the same place for every other
+    /// action.
     pub to: Place,
     /// The filters `ls` runs on the entries; none for every other action.
     pub filters: Few<Filter<'a>, MAX_FILTERS>,
+    /// The file `>` saves the output of `ls` or `get` to, as typed.
+    pub save: Option<Save<'a>>,
+    /// For `rm`, `cp` and `mv`, the `*` pattern of the names in the
+    /// directory `at` the verb acts on, one after the other.
+    pub pattern: Option<&'a str>,
+}
+
+impl Request<'_> {
+    /// Whether `name` matches the request's pattern; false without one.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        self.pattern
+            .is_some_and(|pattern| records::like(name, pattern))
+    }
+
+    /// The same request on the one entry `name` of the directory `at`, or
+    /// `None` when `name` is not one plain name or the path grows longer
+    /// than [`MAX_PATH`].
+    #[must_use]
+    pub fn on(&self, name: &str) -> Option<Self> {
+        if matches!(name, "" | "." | "..") || name.contains('/') {
+            return None;
+        }
+        Some(Self {
+            at: self.at.join(name).ok()?,
+            pattern: None,
+            ..*self
+        })
+    }
 }
 
 /// What is done at a request's place.
@@ -143,8 +190,12 @@ pub enum Action<'a> {
     Create { directory: bool, text: &'a str },
     /// `set`: replaces the file's text.
     Write { text: &'a str },
-    /// `mv`: moves or renames it to the request's `to`.
+    /// `mv`: moves or renames it to the request's `to`, or into `to` when
+    /// that is a directory.
     Move,
+    /// `cp`: copies a file to the request's `to`, or into `to` when that is
+    /// a directory.
+    Copy,
     /// `rm`: removes a file or an empty directory.
     Remove,
 }
@@ -158,8 +209,13 @@ pub enum Refused<'a> {
     TooLong(&'a str),
     /// `rm` or `mv` of the root.
     Root,
-    /// A `*` pattern, which comes with the list it matches.
+    /// A `*` outside the last name of a path.
     Pattern(&'a str),
+    /// A `*` where one file is named: after `get`, `cd`, `new` and `set`,
+    /// in the target of `cp` and `mv`, and after `>`.
+    OneFile(&'a str),
+    /// A pattern after `ls` with every filter already taken.
+    TooManyFilters,
     /// `~`, which needs the session's own home.
     Home,
     /// A part of the grammar this verb does not take yet.
@@ -167,7 +223,7 @@ pub enum Refused<'a> {
     /// A field this verb does not take, or a bad value of one it does.
     BadField(&'a str),
     /// `mv` without its target.
-    NoTarget,
+    NoTarget(Verb),
     /// `set` without the text to write.
     NoText,
     /// A word after the file that this verb does not take.
@@ -186,8 +242,16 @@ impl Display for Refused<'_> {
             Self::Root => f.write_str("the root cannot be moved or removed"),
             Self::Pattern(path) => {
                 records::write_escaped(path, f)?;
-                f.write_str(": patterns are not built yet; name each file")
+                f.write_str(": a * goes only in the last name of a path, with no / after it")
             }
+            Self::OneFile(path) => {
+                records::write_escaped(path, f)?;
+                f.write_str(": this names one file, so it cannot hold a *")
+            }
+            Self::TooManyFilters => write!(
+                f,
+                "a pattern takes one of the {MAX_FILTERS} filters; write it as | where name like"
+            ),
             Self::Home => f.write_str("~ is not built yet; write the path from /"),
             Self::NotHere(part) => write!(f, "{part} does not go with this command yet"),
             Self::BadField(field) => {
@@ -196,7 +260,10 @@ impl Display for Refused<'_> {
                     ": new takes text=<text> or kind=dir, set takes text=<text>, the others none",
                 )
             }
-            Self::NoTarget => f.write_str("mv needs where to: mv <from> <to>"),
+            Self::NoTarget(verb) => {
+                let verb = if verb == Verb::Cp { "cp" } else { "mv" };
+                write!(f, "{verb} needs where to: {verb} <from> <to>")
+            }
             Self::NoText => f.write_str("set needs the text: set <file> text=\"<text>\""),
             Self::Extra(word) => {
                 records::write_escaped(word, f)?;
@@ -207,10 +274,10 @@ impl Display for Refused<'_> {
 }
 
 /// The verbs that act on files here.
-const VERBS: [&str; 7] = ["ls", "get", "cd", "new", "set", "mv", "rm"];
+const VERBS: [&str; 8] = ["ls", "get", "cd", "new", "set", "mv", "cp", "rm"];
 
 /// What a typed line asks of the files service from the current directory
-/// `here`, or `None` when it is not one of the seven verbs on a file. Such
+/// `here`, or `None` when it is not one of the eight verbs on a file. Such
 /// a line that the grammar refuses is refused here too, so it never
 /// reaches the first spelling's parser.
 #[must_use]
@@ -221,7 +288,7 @@ pub fn ask<'a>(text: &'a str, here: &Place) -> Option<Result<Request<'a>, Refuse
     }
 }
 
-/// Whether `text` starts with one of the seven verbs followed by a word
+/// Whether `text` starts with one of the eight verbs followed by a word
 /// that is neither a kind nor a path of the first spelling.
 fn names_a_file(text: &str) -> bool {
     let mut words = text.split_whitespace();
@@ -231,7 +298,7 @@ fn names_a_file(text: &str) -> bool {
 }
 
 /// What `line` asks of the files service from the current directory
-/// `here`, or `None` when it is not one of the seven verbs on a file. `ls`
+/// `here`, or `None` when it is not one of the eight verbs on a file. `ls`
 /// and `cd` without an object act on `here` and on the root; the grammar
 /// gives every other verb an object.
 #[must_use]
@@ -245,7 +312,7 @@ pub fn request<'a>(line: &Line<'a>, here: &Place) -> Option<Result<Request<'a>, 
         None => None,
         Some(_) => return None,
     };
-    if matches!(verb, Verb::Cp | Verb::Run | Verb::Watch) {
+    if matches!(verb, Verb::Run | Verb::Watch) {
         return None;
     }
     Some(checked(line, verb, path, here))
@@ -266,13 +333,13 @@ fn checked<'a>(
     here: &Place,
 ) -> Result<Request<'a>, Refused<'a>> {
     refuse_other_parts(line, verb)?;
-    let at = match path {
-        Some((path, true)) => return Err(Refused::Pattern(path)),
-        Some((path, false)) => resolve(here, path)?,
-        None if verb == Verb::Cd => Place::root(),
-        None => *here,
+    let (at, pattern) = match path {
+        Some((path, true)) => patterned(here, verb, path)?,
+        Some((path, false)) => (resolve(here, path)?, None),
+        None if verb == Verb::Cd => (Place::root(), None),
+        None => (*here, None),
     };
-    if verb != Verb::Mv
+    if !matches!(verb, Verb::Mv | Verb::Cp)
         && let Some(word) = line.word
     {
         return Err(Refused::Extra(word));
@@ -286,24 +353,92 @@ fn checked<'a>(
             text: only_field(line, "text")?.ok_or(Refused::NoText)?,
         },
         Verb::Mv => Action::Move,
+        Verb::Cp => Action::Copy,
         _ => Action::Remove,
     };
-    if matches!(action, Action::Move | Action::Remove) && at.is_root() {
+    if matches!(action, Action::Move | Action::Remove) && at.is_root() && pattern.is_none() {
         return Err(Refused::Root);
     }
     let to = match action {
-        Action::Move => resolve(here, line.word.ok_or(Refused::NoTarget)?)?,
+        Action::Move | Action::Copy => resolve(
+            here,
+            without_pattern(line.word.ok_or(Refused::NoTarget(verb))?)?,
+        )?,
         _ => at,
     };
-    Ok(Request {
+    if let Some(save) = line.save {
+        without_pattern(save.path)?;
+    }
+    let mut request = Request {
         action,
         at,
         to,
         filters: line.filters,
-    })
+        save: line.save,
+        pattern,
+    };
+    if action == Action::List
+        && let Some(pattern) = request.pattern.take()
+    {
+        request.filters = with_name_like(pattern, &line.filters)?;
+    }
+    Ok(request)
 }
 
-fn resolve<'p>(here: &Place, path: &'p str) -> Result<Place, Refused<'p>> {
+/// The directory and the name pattern of `path`, which holds a `*` in its
+/// last name, for the verbs that act on many files.
+fn patterned<'a>(
+    here: &Place,
+    verb: Verb,
+    path: &'a str,
+) -> Result<(Place, Option<&'a str>), Refused<'a>> {
+    if !matches!(verb, Verb::Ls | Verb::Rm | Verb::Cp | Verb::Mv) {
+        return Err(Refused::OneFile(path));
+    }
+    let (directory, pattern) = match path.rsplit_once('/') {
+        Some(("", pattern)) => ("/", pattern),
+        Some((directory, pattern)) => (directory, pattern),
+        None => (".", path),
+    };
+    if pattern.is_empty() || directory.contains('*') {
+        return Err(Refused::Pattern(path));
+    }
+    Ok((resolve(here, directory)?, Some(pattern)))
+}
+
+/// `filters` after `where name like <pattern>`, which is what a pattern
+/// after `ls` means.
+fn with_name_like<'a>(
+    pattern: &'a str,
+    filters: &Few<Filter<'a>, MAX_FILTERS>,
+) -> Result<Few<Filter<'a>, MAX_FILTERS>, Refused<'a>> {
+    let mut all = Few::default();
+    let name_like = Filter::Where {
+        field: "name",
+        compare: Compare::Like,
+        value: pattern,
+    };
+    for filter in core::iter::once(name_like).chain(filters.iter()) {
+        all.push(filter).map_err(|_| Refused::TooManyFilters)?;
+    }
+    Ok(all)
+}
+
+/// `path` unless it holds a `*`: a target or a saved file names one file.
+fn without_pattern(path: &str) -> Result<&str, Refused<'_>> {
+    if path.contains('*') {
+        return Err(Refused::OneFile(path));
+    }
+    Ok(path)
+}
+
+/// `path` as typed, read from `here`; `~` is refused until the session has a
+/// home.
+///
+/// # Errors
+///
+/// Fails on `~` and on a path longer than [`MAX_PATH`].
+pub fn resolve<'p>(here: &Place, path: &'p str) -> Result<Place, Refused<'p>> {
     if path == "~" || path.starts_with("~/") {
         return Err(Refused::Home);
     }
@@ -342,9 +477,12 @@ fn only_field<'a>(line: &Line<'a>, name: &str) -> Result<Option<&'a str>, Refuse
 fn refuse_other_parts(line: &Line<'_>, verb: Verb) -> Result<(), Refused<'static>> {
     let takes_fields = matches!(verb, Verb::New | Verb::Set);
     let parts = [
-        (line.options != Options::default(), "an --option"),
+        (line.options.has_other_than("append"), "an --option"),
         (!line.lent.is_empty(), "with"),
-        (line.save.is_some(), "> file"),
+        (
+            line.save.is_some() && !matches!(verb, Verb::Ls | Verb::Get),
+            "> after this verb",
+        ),
         (!takes_fields && !line.fields.is_empty(), "field=value"),
         (
             verb != Verb::Ls && !line.filters.is_empty(),

@@ -8,6 +8,7 @@
 
 mod age;
 mod attack_map;
+mod bench;
 mod build;
 mod build_time;
 mod chaos;
@@ -47,8 +48,10 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
        cargo xtask scenarios [<name>]
        cargo xtask chaos [--seed <n>] [--boots <n>] [--release | --kasan]
+       cargo xtask bench net [--peer <ip:port>] [--seconds <n>] [--release | --kasan]
        cargo xtask verify [<crate>...]
        cargo xtask semver [--since <rev>]
+       cargo xtask size [--since <rev>]
        cargo xtask age [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
        cargo xtask miri-times <junit.xml>...
@@ -68,14 +71,22 @@ commands:
              boot; ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again
+  bench      `bench net` measures the network from the host against the
+             system's echo in test mode, or with `--peer` against any echo
+             server on UDP and TCP at that address, 5 seconds a measure
+             unless `--seconds` says how many: round trips, transactions,
+             throughput, round trips under load and a flood of datagrams
   kasan      run the boot scenarios with the kernel under KASAN (needs the
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/protocols from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
-             kernel logic and the libraries for aarch64
-  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
+             kernel logic and the libraries for aarch64 and riscv64
+  size       fail if a kernel file exceeds its own line limit, and print the
+             unsafe sites; `--since <rev>` also fails when they grew since the
+             merge base with <rev>, unless a commit since then has an
+             `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
@@ -216,7 +227,7 @@ fn execute(args: &[String]) -> Result {
         };
         let checks_its_own_options = matches!(
             command,
-            Some("semver" | "report" | "age" | "chaos" | "miri-times")
+            Some("semver" | "report" | "age" | "chaos" | "bench" | "miri-times" | "size")
         );
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
@@ -233,9 +244,10 @@ fn execute(args: &[String]) -> Result {
         Some("scenarios") => boot_scenarios(profile, options),
         Some("kasan") => boot_scenarios(Profile::Kasan, options),
         Some("chaos") => chaos::run(profile, options),
+        Some("bench") => bench::run(profile, options),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
-        Some("size") => size::check(&build::workspace()),
+        Some("size") => size(options),
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
@@ -284,7 +296,10 @@ fn ci_fast() -> Result {
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
     idl::run(&build::workspace(), true)?;
-    size::check(&build::workspace())?;
+    let since = std::env::var("ADKOS_SIZE_SINCE")
+        .ok()
+        .filter(|since| !since.is_empty());
+    size::check(&build::workspace(), since.as_deref())?;
     guarantees::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
     unsafe_ledger::check(&build::workspace())?;
@@ -431,11 +446,11 @@ fn prove(crate_path: &str) -> Result {
     Ok(())
 }
 
-/// A second architecture, so code that only `x86_64` can build stays in the
-/// crates of `NON_PORTABLE_PACKAGES`. No image is built for it yet.
-const PORTABLE_TARGET: &str = "aarch64-unknown-none";
+/// The other architectures, so code that only `x86_64` can build stays in the
+/// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
+const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
-/// Host packages that are not built for `PORTABLE_TARGET`: the user runtime
+/// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
 /// makes system calls in `x86_64` assembly, and xtask runs only on the host.
 const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
 
@@ -478,10 +493,12 @@ fn lint() -> Result {
         .args(&featured_host)
         .args(["--", "-D", "warnings"]))?;
     run(documentation().arg("--all-features").args(&host_packages))?;
-    run(build::cargo()
-        .args(["clippy", "--target", PORTABLE_TARGET])
-        .args(portable_packages())
-        .args(["--", "-D", "warnings"]))?;
+    for target in PORTABLE_TARGETS {
+        run(build::cargo()
+            .args(["clippy", "--target", target])
+            .args(portable_packages())
+            .args(["--", "-D", "warnings"]))?;
+    }
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
@@ -825,6 +842,17 @@ const PUBLIC_API: [(&str, &str); 2] = [
     ("adkos-user", "user"),
     ("adkos-protocols", "libs/protocols"),
 ];
+
+/// `cargo xtask size [--since <rev>]`: the size budget, against the merge
+/// base with `<rev>` when one is given.
+fn size(options: &[String]) -> Result {
+    let since = match options {
+        [] => None,
+        [flag, revision] if flag == "--since" => Some(revision.as_str()),
+        _ => return Err(format!("size takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    size::check(&build::workspace(), since)
+}
 
 /// The revision of `--since <rev>`, origin/main without it.
 fn since<'a>(options: &'a [String], command: &str) -> Result<&'a str> {
