@@ -6,7 +6,7 @@ use alloc::vec;
 use super::*;
 use crate::account::NOT_FOUND;
 use crate::keyring::{LOCKED, NO_CLASS};
-use crate::{AFTER_FIRST_UNLOCK, KEY, UNLOCKED, seal_file};
+use crate::{AFTER_FIRST_UNLOCK, KEY, Secret, UNLOCKED, seal_file};
 
 const RANDOM: [u8; FILE_RANDOM] = [5; FILE_RANDOM];
 const ANA: (&str, &str) = ("ana", "note");
@@ -44,7 +44,7 @@ impl Memory {
 fn unlocked(names: &[&str]) -> Keyring {
     let mut keys = Keyring::default();
     for (at, name) in (1..).zip(names) {
-        keys.unlock(name, [at; KEY]).unwrap();
+        keys.unlock(name, &Secret::new([at; KEY])).unwrap();
     }
     keys
 }
@@ -184,7 +184,7 @@ fn a_stored_text_past_the_limit_is_too_large() {
     let (files, keys) = (Memory::default(), unlocked(&["ana"]));
     let key = keys.class_key("ana", UNLOCKED).unwrap();
     for (size, answer) in [(MAX_ITEM, true), (MAX_ITEM + 1, false)] {
-        let sealed = seal_file(&key, "note", &RANDOM, &vec![1; size]);
+        let sealed = seal_file(key.expose(), "note", &RANDOM, &vec![1; size]);
         files.put(ANA, &[&[UNLOCKED][..], &sealed].concat());
         assert_eq!(load(&files, &keys, ANA).is_ok(), answer);
     }

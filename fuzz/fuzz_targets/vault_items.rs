@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use adkos_vault::account::{Failure, NOT_FOUND, Store};
 use adkos_vault::items::{self, MAX_ITEM};
 use adkos_vault::keyring::{Keyring, MAX_UNLOCKED};
-use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, KEY, UNLOCKED};
+use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, KEY, Secret, UNLOCKED};
 use libfuzzer_sys::fuzz_target;
 
 const NAMES: [&str; 10] = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
@@ -95,7 +95,7 @@ fuzz_target!(|data: &[u8]| {
         match op % 7 {
             0 => {
                 let fits = model.keys.contains_key(name) || model.keys.len() < MAX_UNLOCKED;
-                let unlocked = keys.unlock(name, [arg; KEY]).is_ok();
+                let unlocked = keys.unlock(name, &Secret::new([arg; KEY])).is_ok();
                 assert_eq!(unlocked, fits);
                 if unlocked {
                     model.unlocked.insert(name, true);

@@ -15,6 +15,7 @@ pub mod pci;
 pub mod process;
 pub mod random;
 pub mod speculation;
+mod terminal;
 pub mod topology;
 pub mod tpm;
 pub mod tsc;
@@ -33,6 +34,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
+use terminal::KEYBOARD_LINE;
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -167,6 +169,9 @@ pub trait Platform: Write + pci::Config {
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
     /// The chipset's own I/O ports above `0x1000` that no device may claim.
     fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
+    /// Whether the firmware says the machine has a PS/2 keyboard controller;
+    /// never on an architecture without one.
+    fn keyboard_controller(&mut self) -> bool;
 }
 
 /// A message interrupt: the device writes `data` to `address`, and the kernel
@@ -727,11 +732,7 @@ const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
-const KEYBOARD_LINE: u8 = 1;
 const AHCI_BAR: u8 = 0x24;
-const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
-/// The 16550 registers `input` reads: data through line status.
-const SERIAL_REGISTERS: u16 = 6;
 
 /// Splits the pages free at boot, less the kernel's reserve and the kernel
 /// heap their quotas and records can take, between the services in `ids` by
@@ -909,9 +910,10 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let keyboard = terminal::keyboard_controller(platform);
     let serial = boot.serial.filter(|_| testing(mode));
-    let serial_line = serial.map(|port| port.line);
-    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, serial_line);
+    let legacy = (keyboard, serial.map(|port| port.line));
+    let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
     let usb: Vec<u32> = hardware
         .iter()
         .map(|entry| entry.0)
@@ -927,7 +929,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         system.set_testing(testing(mode));
-        terminal(system, keys, reader, serial);
+        terminal::grant(system, keys, reader, keyboard, serial);
         keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -1147,35 +1149,6 @@ fn testing(mode: Mode) -> bool {
     mode == Mode::SelfTest || cfg!(feature = "scenarios")
 }
 
-/// Grants `input` the keyboard, and the serial port when it is a console,
-/// and the shell the keys and the console. When it is not, `input` gets an
-/// empty range of ports in its place, so its handles keep their numbers.
-fn terminal(
-    system: &mut process::System,
-    keys: process::Object,
-    reader: process::Object,
-    serial: Option<SerialPort>,
-) {
-    use process::{Object, Rights};
-    let both = Rights::READ.with(Rights::WRITE);
-    let ports = |(base, count)| Object::Ports { base, count };
-    let keyboard = ports(KEYBOARD_PORTS);
-    system.register("keyboard", keyboard);
-    system.grant(INPUT, keyboard, both);
-    if let Some(port) = serial {
-        let serial = ports((port.base, SERIAL_REGISTERS));
-        system.register("serial", serial);
-        system.grant(INPUT, serial, Rights::READ);
-    } else {
-        system.grant(INPUT, ports((0, 0)), Rights::READ);
-    }
-    system.grant(INPUT, keys, Rights::WRITE);
-    system.grant(SHELL, reader, Rights::READ);
-    system.grant(SHELL, Object::Console, Rights::ALL);
-    system.grant(SHELL, Object::Namespace, Rights::READ);
-    system.grant(SHELL, Object::Launcher, Rights::WRITE);
-}
-
 /// Grants `users` its handles and the shell its channel to `users`, and
 /// answers the ends of its channels that `files` serves: the file system,
 /// and the staging partition, which only a machine with a TPM uses. Outside
@@ -1239,7 +1212,7 @@ fn claims(
             .ok_or(tpm::Missing::Refused("registers"))
     });
     if clear != tpm {
-        let _ = writeln!(platform, "adkos: tpm {}", tpm::Status(&clear));
+        let _ = writeln!(platform, "{}", tpm::Line(&clear));
     }
     if let Ok(tpm) = clear {
         reserved.push((tpm.page(), TPM_SIZE));
@@ -1438,7 +1411,7 @@ fn protect(
     claims: &mut pci::Claims,
     hardware: &[Driven],
     probe: Option<(&process::Pci, u64)>,
-    serial_line: Option<u8>,
+    (keyboard, serial_line): (bool, Option<u8>),
 ) -> (usize, Vec<(u32, u32)>) {
     let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
@@ -1464,7 +1437,8 @@ fn protect(
         .iter()
         .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
         .collect();
-    for line in [Some(KEYBOARD_LINE), serial_line].into_iter().flatten() {
+    let lines = [keyboard.then_some(KEYBOARD_LINE), serial_line];
+    for line in lines.into_iter().flatten() {
         match platform.legacy_interrupt(line, INPUT) {
             Some(interrupt) => interrupts.push((INPUT, interrupt)),
             None => break,
@@ -1898,7 +1872,7 @@ mod tests {
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
         legacy: Vec<(u8, u32)>,
-        routed: bool,
+        lines: Lines,
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
@@ -1908,6 +1882,16 @@ mod tests {
         probed_at: Option<u64>,
         chipset_ports: Vec<(u16, u16)>,
         kernel_registers: Vec<(u64, u64)>,
+    }
+
+    /// The legacy interrupt lines: not routed, routed, or routed on a machine
+    /// without a PS/2 controller.
+    #[derive(Default, PartialEq)]
+    enum Lines {
+        #[default]
+        Unrouted,
+        Routed,
+        NoKeyboard,
     }
 
     #[derive(Default, PartialEq)]
@@ -2162,6 +2146,10 @@ mod tests {
             self.chipset_ports.clone()
         }
 
+        fn keyboard_controller(&mut self) -> bool {
+            self.lines != Lines::NoKeyboard
+        }
+
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u32> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
@@ -2177,7 +2165,7 @@ mod tests {
 
         fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u32> {
             self.legacy.push((line, owner));
-            self.routed.then_some(u32::from(line).saturating_add(50))
+            (self.lines != Lines::Unrouted).then_some(u32::from(line).saturating_add(50))
         }
     }
 
@@ -2536,7 +2524,7 @@ mod tests {
         boot(&mut platform, "selftest").unwrap();
         assert_eq!(platform.legacy, [(1, INPUT)]);
         let mut routed = FakePlatform {
-            routed: true,
+            lines: Lines::Routed,
             ..FakePlatform::new()
         };
         boot(&mut routed, "selftest").unwrap();
@@ -2545,9 +2533,26 @@ mod tests {
     }
 
     #[test]
+    fn without_a_ps2_controller_input_gets_no_keyboard_ports_or_line() {
+        let mut platform = FakePlatform {
+            lines: Lines::NoKeyboard,
+            user_flaw: Some(UserFlaw::Running),
+            ..FakePlatform::new()
+        };
+        boot(&mut platform, "selftest").unwrap();
+        assert_eq!(platform.legacy, [(4, INPUT)]);
+        assert!(platform.console.contains("adkos: no ps/2 controller\n"));
+        let keyboard = process::Object::Ports {
+            base: terminal::KEYBOARD_PORTS.0,
+            count: 0,
+        };
+        assert!(platform.system.held(INPUT).contains(&keyboard));
+    }
+
+    #[test]
     fn outside_test_mode_the_serial_port_takes_no_keys() {
         let mut routed = FakePlatform {
-            routed: true,
+            lines: Lines::Routed,
             ..FakePlatform::new()
         };
         boot(&mut routed, "").unwrap();
@@ -2560,13 +2565,14 @@ mod tests {
     }
 
     #[test]
-    fn input_keeps_its_handle_numbers_without_the_serial_port() {
-        for serial in [None, Some(TEST_SERIAL)] {
+    fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
+        let serials = [None, Some(TEST_SERIAL)];
+        for (keyboard, serial) in [false, true].into_iter().flat_map(|k| serials.map(|s| (k, s))) {
             let mut system = process::System::new();
             assert!(system.create(INPUT, SERVICE));
             assert!(system.create(SHELL, SERVICE));
             let [keys, reader] = system.channel();
-            terminal(&mut system, keys, reader, serial);
+            terminal::grant(&mut system, keys, reader, keyboard, serial);
             let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
             assert_eq!(next, Some(3));
         }
@@ -3431,7 +3437,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                None,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
@@ -3489,7 +3495,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                None,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
@@ -3536,7 +3542,7 @@ mod tests {
         give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
         let claims = &mut pci::Claims::new(&[], Vec::new());
         let claimed = claim_probe(&mut platform, claims, &functions);
-        protect(&mut platform, claims, &[], claimed, None);
+        protect(&mut platform, claims, &[], claimed, (true, None));
         let scenarios = cfg!(feature = "scenarios");
         assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
     }
@@ -3626,7 +3632,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 Some((&probe, PROBE_REGISTERS)),
-                None,
+                (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3668,7 +3674,7 @@ mod tests {
             &mut pci::Claims::new(&[], Vec::new()),
             &[(1, process::Object::Console, disk)],
             Some((&probe, PROBE_REGISTERS)),
-            None,
+            (true, None),
         );
         assert!(platform.config[&command] & 4 != 0);
         assert!(platform.dma == DmaRules::WithoutIommu);
@@ -3699,7 +3705,7 @@ mod tests {
             };
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (isolated, _) = protect(&mut platform, claims, &hardware, None, None);
+            let (isolated, _) = protect(&mut platform, claims, &hardware, None, (true, None));
             assert_eq!(isolated, 0);
             assert!(
                 platform
@@ -3737,7 +3743,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                None,
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);

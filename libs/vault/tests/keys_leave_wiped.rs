@@ -10,8 +10,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use adkos_vault::KEY;
 use adkos_vault::keyring::Keyring;
+use adkos_vault::{KEY, Secret};
 
 /// Key bytes no other data in these tests holds.
 const MARKS: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6];
@@ -68,12 +68,12 @@ fn keys_that_leave_the_ring_leave_no_copy() {
     {
         let mut keys = Keyring::default();
         for (name, mark) in ["ana", "bo", "cy", "di", "ed", "fe"].into_iter().zip(MARKS) {
-            keys.unlock(name, [mark; KEY]).unwrap();
+            keys.unlock(name, &Secret::new([mark; KEY])).unwrap();
         }
         keys.lock("ana");
         keys.lock("bo");
         keys.forget("cy");
-        keys.unlock("di", [MARKS[3]; KEY]).unwrap();
+        keys.unlock("di", &Secret::new([MARKS[3]; KEY])).unwrap();
     }
     assert!(
         !LEFT_BEHIND.load(Ordering::SeqCst),

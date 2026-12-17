@@ -511,11 +511,12 @@ turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
 from the kernel's records and whether the TPM answered that the firmware
 started it. A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
-changes both sides: `adkos: iommu`, `adkos: interrupt remapping` and
-`adkos: dma only-in-test-mode`, read by field name and only in a log
+changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
+`adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
 holding `adkos: records version=1`, which the kernel writes as soon as it
 keeps the log and before any record. A log without that version has no
-records, and the verdict then counts the IOMMU as not started. These are settings the kernel reports, not proof that they protect:
+records, and the verdict then counts the IOMMU as not started and the TPM
+as missing; so does a last TPM line that does not read as a record. These are settings the kernel reports, not proof that they protect:
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
 installer refuses that mode on one that does, so a machine fits one mode
@@ -1189,12 +1190,19 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
-  access, so no process gets I/O privilege. `input` gets the PS/2 controller
-  (read and write) and, only where the serial port is a full console (see
-  [Serial console](#serial-console)), the serial port (read only, the
-  kernel still writes logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key to the shell as `key` events of
-  the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  access, so no process gets I/O privilege. `input` gets the PS/2
+  controller (read and write) and its interrupt line when the ACPI FADT
+  says the machine has one: its 8042 flag is set, or the FADT predates
+  ACPI 2.0 or is too short to hold the flag, or there is no FADT; a
+  hardware-reduced FADT has no legacy devices. Without one, the kernel logs
+  `adkos: no ps/2 controller` and `input` gets an empty range of ports in
+  its place. Only where the serial port is a full console (see
+  [Serial console](#serial-console)) does `input` also get the serial port
+  (read only, the kernel still writes logs there) and its line. `input`
+  sleeps until one of them interrupts, polling every 10 ms only for a port
+  whose line it did not get, translates PS/2 scancodes (set 1, US layout
+  with shift) and sends each key to the shell as `key` events of the
+  `input` protocol (`idl/input.adl`). The arrows, home, end and delete
   become the VT sequences a serial terminal sends for them, so the shell
   reads the keyboard and the serial port the same way.
 
@@ -2381,6 +2389,16 @@ each:
 - `net-udp-flood-per-second`: datagrams sent without waiting: how many come
   back (`echoed`) of how many leave the host (`sent`).
 
+`echo` writes until the connection takes nothing more, then waits for room
+with `writable` and its patience, so the stream is not tied to the timer;
+the release boot scenario that streams through it fails below 3.2 Mbit/s,
+twice the 1.6 Mbit/s an echo that slept until the next 10 ms tick after each
+segment reached on any machine. When a round of
+`echo` finds nothing to do it still sleeps 10 ms, since one call cannot yet
+wait for several sockets, and `net` keeps the CPU while frames keep coming,
+so a woken `echo` may wait for the next tick: both show in the 99th
+percentile of the round trips and in the flood, not in the stack.
+
 With `--peer <ip:port>` nothing is booted and the same measures run against
 any echo server that answers on UDP and TCP at that address. That is how
 another system is measured for comparison: start it in QEMU with the same
@@ -2416,7 +2434,9 @@ prints the records that come back, following [shell.md](shell.md).
   (`text=<text>`) or a directory (`kind=dir`), `set <file> text=<text>`
   writes, `mv <from> <to>` moves or renames, `cp <from> <to>` copies,
   `rm <path>` removes, and `> file` writes what `ls` or `get` shows to a
-  new file, or adds it with `--append` ([shell.md](shell.md#status)). The
+  new file, or adds it with `--append` ([shell.md](shell.md#status)).
+  `rm`, and `cp`, `mv` or `>` over a file, show the path and ask for `yes`
+  first, unless `--force`; `--dry` shows it and changes nothing. The
   first spelling, `/file` before the path, still runs with a note. `run` starts a program
   ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
