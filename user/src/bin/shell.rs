@@ -23,6 +23,7 @@ use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::Escaped;
+use adkos_shell::danger::{self, Care, Go, Level};
 use adkos_shell::files::{self, Action, Place};
 use adkos_shell::grammar::Save;
 use adkos_shell::system::{self, Query};
@@ -361,12 +362,14 @@ enum Failed {
     /// Showing the answer failed: too many records, a filter after `count`,
     /// or the console itself.
     Shown(adkos_shell::Error),
-    /// The file to write exists, and replacing it needs a confirmation.
+    /// The file to write appeared after the person was asked.
     Exists,
     IsDirectory,
     NotText,
     /// A path that grew past the service's limit.
     TooLong,
+    /// `mv` or `cp` onto the file itself.
+    Same,
     /// An answer to save that is larger than [`LARGEST`].
     TooLarge,
 }
@@ -381,11 +384,9 @@ fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
     match failure {
         Failed::Fault(fault) => file_fault(fault, console),
         Failed::Shown(error) => shown(Err(error), console),
-        Failed::Exists => writeln!(
-            console,
-            "error: the target exists; replacing a file is not built yet, so remove it first or add --append"
-        ),
+        Failed::Exists => writeln!(console, "error: the target exists"),
         Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
+        Failed::Same => writeln!(console, "error: the target is the file itself"),
         Failed::NotText => writeln!(
             console,
             "error: the file is not text; cp copies it as it is"
@@ -399,23 +400,48 @@ fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
     }
 }
 
-/// Writes `bytes` to the file `at`, after its end when `append`, creating
-/// it if needed; a file that exists is never replaced. A file it created
-/// is removed again when a write fails.
-fn store(at: &Place, bytes: &[u8], append: bool) -> Result<(), Failed> {
-    let path = at.as_str();
-    let (start, created) = match entry_of(at)? {
-        Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
-        Some(_) if !append => return Err(Failed::Exists),
-        Some((_, size)) => (size, false),
-        None => {
-            file::new(FILES, path, false)?;
-            (0, true)
+/// What [`store`] does with a file that exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Put {
+    /// Leaves it: the step fails.
+    New,
+    /// Writes after its end.
+    Append,
+    /// Removes it first; the person has confirmed.
+    Replace,
+}
+
+/// Writes `bytes` to the file `at`, creating it if needed, and does what
+/// `put` says with one that exists: a replaced file is written first under
+/// a name of its own beside it, so a write that fails leaves it as it was.
+fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
+    match (entry_of(at)?, put) {
+        (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
+        (Some(_), Put::New) => Err(Failed::Exists),
+        (Some((_, size)), Put::Append) => Ok(write_from(at.as_str(), size, bytes)?),
+        (Some(_), Put::Replace) => {
+            let fresh = beside(at)?;
+            write_new(&fresh, bytes)?;
+            file::remove(FILES, at.as_str())?;
+            Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
         }
-    };
-    let written = write_from(path, start, bytes);
-    if written.is_err() && created {
-        let _ = file::remove(FILES, path);
+        (None, _) => write_new(at, bytes),
+    }
+}
+
+/// The name a replacing write takes beside `at` until it is whole.
+fn beside(at: &Place) -> Result<Place, Failed> {
+    let name = format!(".{}.adkos-new", at.name());
+    at.parent().join(&name).map_err(|_| Failed::TooLong)
+}
+
+/// Creates the file `at` with `bytes`, and removes it again when a write
+/// fails.
+fn write_new(at: &Place, bytes: &[u8]) -> Result<(), Failed> {
+    file::new(FILES, at.as_str(), false)?;
+    let written = write_from(at.as_str(), 0, bytes);
+    if written.is_err() {
+        let _ = file::remove(FILES, at.as_str());
     }
     Ok(written?)
 }
@@ -438,28 +464,87 @@ fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
     asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
 }
 
-/// `mv`, which never replaces a file that exists.
-fn moved(asked: &files::Request<'_>) -> Result<(), Failed> {
-    move_to(&asked.at, &target(asked)?)
-}
-
-/// Moves `at` to the path `to`, unless something is there.
-fn move_to(at: &Place, to: &Place) -> Result<(), Failed> {
-    if entry_of(to)?.is_some() {
-        return Err(Failed::Exists);
+/// Moves `at` to the path `to`, replacing a file there only when `put`
+/// says so; a directory there is never replaced, and `at` must exist and
+/// be another file.
+fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
+    if at == to {
+        return Err(Failed::Same);
+    }
+    if entry_of(at)?.is_none() {
+        return Err(file::Fault::Failed(file::Failure::NotFound).into());
+    }
+    match entry_of(to)? {
+        None => {}
+        Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
+        Some(_) if put == Put::Replace => file::remove(FILES, to.as_str())?,
+        Some(_) => return Err(Failed::Exists),
     }
     Ok(file::rename(FILES, at.as_str(), to.as_str())?)
 }
 
-/// `cp` of one file, which never replaces a file that exists.
-fn copied(asked: &files::Request<'_>) -> Result<(), Failed> {
-    copy_to(&asked.at, &target(asked)?)
+/// Copies the file `at` to the path `to`, doing what `put` says with a
+/// file there.
+fn copy_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
+    if at == to {
+        return Err(Failed::Same);
+    }
+    let bytes = read(at.as_str(), b"")?;
+    store(to, &bytes, put)
 }
 
-/// Copies the file `at` to the path `to`, unless something is there.
-fn copy_to(at: &Place, to: &Place) -> Result<(), Failed> {
-    let bytes = read(at.as_str(), b"")?;
-    store(to, &bytes, false)
+/// Whether a step of `level` on `subject` goes ahead, as `care` and the
+/// person decide. `touched` shows what it touches before a question or
+/// after `--dry`; `question` is what the person confirms, as `remove it`.
+/// A step that cannot ask or record a `--force` does not go ahead.
+fn allowed(
+    care: Care,
+    level: Level,
+    (question, subject): (&str, &str),
+    console: &mut Console,
+    touched: impl FnOnce(&mut Console) -> fmt::Result,
+) -> Result<bool, fmt::Error> {
+    match danger::decide(level, care) {
+        Go::Ahead => Ok(true),
+        Go::Forced => {
+            let logged = log(format_args!(
+                "audit: --force: {question} without asking: {}",
+                Escaped(subject)
+            ));
+            if logged.is_err() {
+                writeln!(console, "error: --force could not be recorded")?;
+            }
+            Ok(logged.is_ok())
+        }
+        Go::Dry => {
+            touched(console)?;
+            writeln!(console, "--dry: nothing changed")?;
+            Ok(false)
+        }
+        Go::Ask => {
+            touched(console)?;
+            confirmed(question, console)
+        }
+    }
+}
+
+/// Asks `question` once the keys typed before it are dropped, and whether
+/// the person typed yes.
+fn confirmed(question: &str, console: &mut Console) -> Result<bool, fmt::Error> {
+    if input::drop_pending(INPUT).is_err() {
+        writeln!(
+            console,
+            "error: the keys typed before could not be dropped; nothing changed"
+        )?;
+        return Ok(false);
+    }
+    writeln!(console, "{question}? type yes")?;
+    let mut line = [0; LINE];
+    let yes = danger::confirms(ask_line(&mut line, true)?);
+    if !yes {
+        writeln!(console, "nothing changed")?;
+    }
+    Ok(yes)
 }
 
 /// Keeps what is written, up to [`LARGEST`] bytes, for `>`.
@@ -479,6 +564,7 @@ impl Write for Capped {
 /// it names, read from `here`.
 fn deliver(
     save: Option<Save<'_>>,
+    care: Care,
     here: &Place,
     console: &mut Console,
     answer: impl FnOnce(&mut dyn Write) -> Result<(), Failed>,
@@ -494,14 +580,38 @@ fn deliver(
         Err(error) => return writeln!(console, "error: {error}"),
     };
     let mut kept = Capped(String::new());
-    let stored = match answer(&mut kept) {
-        Ok(()) => store(&at, kept.0.as_bytes(), save.append),
+    let put = match answer(&mut kept) {
+        Ok(()) => put_of(&at, save.append),
         Err(Failed::Shown(adkos_shell::Error::Output)) => Err(Failed::TooLarge),
         Err(failure) => Err(failure),
     };
-    match stored {
+    let put = match put {
+        Ok(put) => put,
+        Err(failure) => return failed(failure, console),
+    };
+    let level = if put == Put::Replace {
+        Level::Destructive
+    } else {
+        Level::Normal
+    };
+    let show = |console: &mut Console| writeln!(console, "{}", Escaped(at.as_str()));
+    if !allowed(care, level, ("replace it", at.as_str()), console, show)? {
+        return Ok(());
+    }
+    match store(&at, kept.0.as_bytes(), put) {
         Ok(()) => writeln!(console, "ok"),
         Err(failure) => failed(failure, console),
+    }
+}
+
+/// What `>` does with the file `at`: adds to it after `--append`, replaces
+/// one that exists, else creates it. A directory is refused before asking.
+fn put_of(at: &Place, append: bool) -> Result<Put, Failed> {
+    match (entry_of(at)?, append) {
+        (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
+        (_, true) => Ok(Put::Append),
+        (Some(_), false) => Ok(Put::Replace),
+        (None, false) => Ok(Put::New),
     }
 }
 
@@ -523,21 +633,102 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
     if asked.pattern.is_some() {
         return on_pattern(asked, console);
     }
+    match asked.action {
+        Action::List | Action::Read => deliver(asked.save, asked.care, here, console, |out| {
+            answer_of(asked, out)
+        }),
+        Action::Enter => match is_directory(&asked.at) {
+            Ok(true) => {
+                *here = asked.at;
+                Ok(())
+            }
+            Ok(false) => writeln!(
+                console,
+                "error: {} is no directory",
+                Escaped(asked.at.as_str())
+            ),
+            Err(fault) => file_fault(fault, console),
+        },
+        _ => changed(asked, console),
+    }
+}
+
+/// `new`, `set`, `rm`, `mv` or `cp` on one file, once its level of danger
+/// lets it go ahead.
+fn changed(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
+    let step = match step_of(asked) {
+        Ok(step) => step,
+        Err(failure) => return failed(failure, console),
+    };
+    let subject = step.touched.as_str();
+    let show = |console: &mut Console| writeln!(console, "{}", Escaped(subject));
+    if !allowed(
+        asked.care,
+        step.level,
+        (step.question, subject),
+        console,
+        show,
+    )? {
+        return Ok(());
+    }
+    match change(asked, &step) {
+        Ok(()) => writeln!(console, "ok"),
+        Err(failure) => failed(failure, console),
+    }
+}
+
+/// A step on one file, as [`step_of`] finds it before anything changes.
+struct Step {
+    /// What the person confirms, when its level asks.
+    question: &'static str,
+    level: Level,
+    /// The path it changes: the target of `mv` and `cp`, else the file.
+    touched: Place,
+}
+
+/// The step `asked` takes on one file: `rm` is destructive, and so are
+/// `set`, `mv` and `cp` over a file that exists. A target that is the file
+/// itself or a directory is refused before asking.
+fn step_of(asked: &files::Request<'_>) -> Result<Step, Failed> {
+    let moves = matches!(asked.action, Action::Move | Action::Copy);
+    let touched = if moves { target(asked)? } else { asked.at };
+    let found = match asked.action {
+        Action::Remove => {
+            return Ok(Step {
+                question: "remove it",
+                level: Level::Destructive,
+                touched,
+            });
+        }
+        Action::Write { .. } | Action::Move | Action::Copy => entry_of(&touched)?,
+        _ => None,
+    };
+    match found {
+        _ if moves && touched == asked.at => Err(Failed::Same),
+        Some((file::Kind::Directory, _)) if moves => Err(Failed::IsDirectory),
+        Some(_) => Ok(Step {
+            question: "replace it",
+            level: Level::Destructive,
+            touched,
+        }),
+        None => Ok(Step {
+            question: "",
+            level: Level::Normal,
+            touched,
+        }),
+    }
+}
+
+/// Runs `step` on one file; `mv` and `cp` replace a file only when the
+/// step was destructive.
+fn change(asked: &files::Request<'_>, step: &Step) -> Result<(), Failed> {
     let path = asked.at.as_str();
-    let done = match asked.action {
-        Action::List | Action::Read => {
-            return deliver(asked.save, here, console, |out| answer_of(asked, out));
-        }
-        Action::Enter => {
-            return match is_directory(&asked.at) {
-                Ok(true) => {
-                    *here = asked.at;
-                    Ok(())
-                }
-                Ok(false) => writeln!(console, "error: {path} is no directory"),
-                Err(fault) => file_fault(fault, console),
-            };
-        }
+    let put = if step.level == Level::Normal {
+        Put::New
+    } else {
+        Put::Replace
+    };
+    match asked.action {
         Action::Create { directory, text } => file::new(FILES, path, directory)
             .and_then(|()| match text {
                 "" => Ok(()),
@@ -545,18 +736,15 @@ fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) 
             })
             .map_err(Failed::from),
         Action::Write { text } => file::set(FILES, path, text.as_bytes()).map_err(Failed::from),
-        Action::Move => moved(asked),
-        Action::Copy => copied(asked),
+        Action::Move => move_to(&asked.at, &step.touched, put),
+        Action::Copy => copy_to(&asked.at, &step.touched, put),
         Action::Remove => file::remove(FILES, path).map_err(Failed::from),
-    };
-    match done {
-        Ok(()) => writeln!(console, "ok"),
-        Err(failure) => failed(failure, console),
+        Action::List | Action::Read | Action::Enter => Ok(()),
     }
 }
 
 /// `rm`, `cp` or `mv` on every entry a pattern matches. It shows how many
-/// match and which, and `rm` asks before it removes them.
+/// match and which, then asks as their level of danger says.
 fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
     if !matches!(asked.action, Action::Remove | Action::Copy | Action::Move) {
         return writeln!(console, "error: this verb takes one file");
@@ -584,12 +772,17 @@ fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result 
         writeln!(console, "{}", Escaped(path_of(asked, name).as_str()))?;
     }
     writeln!(console, "{} match", names.len())?;
-    if !may_go_on(asked, console)? {
+    let Some(replaced) = pattern_may_go_on(asked, &names, console)? else {
         return Ok(());
-    }
+    };
     let mut done = 0_usize;
     for name in &names {
-        match each_of(asked, name) {
+        let put = if replaced.contains(name) {
+            Put::Replace
+        } else {
+            Put::New
+        };
+        match each_of(asked, name, put) {
             Ok(()) => done = done.saturating_add(1),
             Err(failure) => {
                 write!(console, "{}: ", Escaped(path_of(asked, name).as_str()))?;
@@ -600,30 +793,69 @@ fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result 
     writeln!(console, "done for {done} of {}", names.len())
 }
 
-/// Whether a pattern's verb may go on: `rm` once the person types yes,
-/// `cp` and `mv` when their target is a directory. Says why when not.
-fn may_go_on(asked: &files::Request<'_>, console: &mut Console) -> Result<bool, fmt::Error> {
+/// Whether a pattern's verb may go on, and, for `cp` and `mv`, the names
+/// whose file in the target it may replace: `rm` is destructive, and `cp`
+/// and `mv` are too when a match would replace a file. They need another
+/// directory as their target. Says why when they may not.
+fn pattern_may_go_on(
+    asked: &files::Request<'_>,
+    names: &[String],
+    console: &mut Console,
+) -> Result<Option<Vec<String>>, fmt::Error> {
+    let subject = format!("{}/{}", asked.at, asked.pattern.unwrap_or_default());
+    let question = (
+        if asked.action == Action::Remove {
+            "remove them"
+        } else {
+            "replace them"
+        },
+        subject.as_str(),
+    );
     if asked.action == Action::Remove {
-        writeln!(console, "remove them? type yes")?;
-        let mut line = [0; LINE];
-        let yes = ask_line(&mut line, true)? == "yes";
-        if !yes {
-            writeln!(console, "nothing removed")?;
-        }
-        return Ok(yes);
+        let go = allowed(
+            asked.care,
+            Level::Destructive,
+            question,
+            console,
+            |_| Ok(()),
+        )?;
+        return Ok(go.then(Vec::new));
     }
-    match is_directory(&asked.to) {
-        Ok(true) => Ok(true),
-        Ok(false) => {
-            writeln!(
-                console,
-                "error: {} is no directory",
-                Escaped(asked.to.as_str())
-            )?;
-            Ok(false)
-        }
-        Err(fault) => file_fault(fault, console).map(|()| false),
+    let to = Escaped(asked.to.as_str());
+    if asked.to == asked.at {
+        return writeln!(console, "error: {to} is where they are").map(|()| None);
     }
+    let replaced = match replaced_in(asked, names) {
+        Ok(Some(replaced)) => replaced,
+        Ok(None) => return writeln!(console, "error: {to} is no directory").map(|()| None),
+        Err(fault) => return file_fault(fault, console).map(|()| None),
+    };
+    let level = if replaced.is_empty() {
+        Level::Normal
+    } else {
+        writeln!(console, "{} of them replace a file in {to}", replaced.len())?;
+        Level::Destructive
+    };
+    let go = allowed(asked.care, level, question, console, |_| Ok(()))?;
+    Ok(go.then_some(replaced))
+}
+
+/// Which of `names` already name an entry of `asked.to`, or `None` when
+/// `asked.to` is no directory.
+fn replaced_in(
+    asked: &files::Request<'_>,
+    names: &[String],
+) -> Result<Option<Vec<String>>, file::Fault> {
+    if !is_directory(&asked.to)? {
+        return Ok(None);
+    }
+    let mut replaced = Vec::new();
+    each_entry(asked.to.as_str(), |entry| {
+        if names.iter().any(|name| name == entry.name.0) {
+            replaced.push(String::from(entry.name.0));
+        }
+    })?;
+    Ok(Some(replaced))
 }
 
 /// The names of the entries of `asked.at` its pattern matches, in the
@@ -649,13 +881,13 @@ fn path_of(asked: &files::Request<'_>, name: &str) -> Place {
 
 /// The pattern's verb on the one entry `name`, which [`matching`] found;
 /// `cp` and `mv` take it into their target, a directory.
-fn each_of(asked: &files::Request<'_>, name: &str) -> Result<(), Failed> {
+fn each_of(asked: &files::Request<'_>, name: &str, put: Put) -> Result<(), Failed> {
     let one = asked.on(name).ok_or(Failed::TooLong)?;
     let into = || asked.to.join(name).map_err(|_| Failed::TooLong);
     match one.action {
         Action::Remove => Ok(file::remove(FILES, one.at.as_str())?),
-        Action::Move => move_to(&one.at, &into()?),
-        Action::Copy => copy_to(&one.at, &into()?),
+        Action::Move => move_to(&one.at, &into()?, put),
+        Action::Copy => copy_to(&one.at, &into()?, put),
         _ => Err(Failed::Fault(file::Fault::Channel(Error::BadCall))),
     }
 }
@@ -1652,7 +1884,7 @@ fn ask_kernel(
         Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
-    deliver(asked.save(), here, console, |mut out| {
+    deliver(asked.save(), asked.care(), here, console, |mut out| {
         asked.answer(records, &mut out).map_err(Failed::Shown)
     })
 }
