@@ -1257,3 +1257,32 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn lend_request() {
+        wire::decodes_back!(LendRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn close_request() {
+        wire::decodes_back!(CloseRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn aim_response() {
+        wire::decodes_back!(AimResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn moved_event() {
+        wire::decodes_back!(MovedEvent, 32);
+    }
+}
