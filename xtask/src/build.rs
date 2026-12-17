@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 29] = [
+pub const HOST_PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -37,20 +37,20 @@ pub const HOST_PACKAGES: [&str; 29] = [
     "adkos-wire",
     "xtask",
 ];
-pub const TARGET_PACKAGES: [(&str, &str); 3] = [
+pub const TARGET_PACKAGES: &[(&str, &str)] = &[
     (LOADER.package, LOADER.target),
     (KERNEL.package, KERNEL.target),
     (USER_PACKAGE, KERNEL.target),
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 21] = [
+const USER_PROGRAMS: &[&str] = &[
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
     "files", "net", "echo", "xhci", "users", "shout", "fetch", "crowd", "stress", "selftest",
     "install",
 ];
 /// Programs only the boot scenarios run, left out of an image that ships.
-const SCENARIO_PROGRAMS: [&str; 3] = ["shout", "fetch", "crowd"];
+const SCENARIO_PROGRAMS: &[&str] = &["shout", "fetch", "crowd"];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo \
     --cfg chacha20_backend=\"soft\"";
 

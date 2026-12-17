@@ -262,7 +262,7 @@ pub struct Request<'a> {
 }
 
 /// The actions `do /user/<name> <action>` takes, by the word that names them.
-const ACTIONS: [(&str, Account); 7] = [
+const ACTIONS: &[(&str, Account)] = &[
     ("create", Account::Create),
     ("unlock", Account::Unlock),
     ("lock", Account::Lock),

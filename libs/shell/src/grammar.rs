@@ -40,7 +40,7 @@ pub enum Verb {
     Watch,
 }
 
-const VERBS: [(&str, Verb); 10] = [
+const VERBS: &[(&str, Verb)] = &[
     ("ls", Verb::Ls),
     ("get", Verb::Get),
     ("set", Verb::Set),
@@ -70,7 +70,7 @@ pub enum Action {
     Check,
 }
 
-const ACTIONS: [(&str, Action); 12] = [
+const ACTIONS: &[(&str, Action)] = &[
     ("start", Action::Start),
     ("stop", Action::Stop),
     ("restart", Action::Restart),
@@ -125,7 +125,7 @@ pub enum Kind {
 }
 
 /// Each kind's short word and long word.
-const KINDS: [(&str, &str, Kind); 10] = [
+const KINDS: &[(&str, &str, Kind)] = &[
     ("proc", "process", Kind::Proc),
     ("svc", "service", Kind::Svc),
     ("net", "network", Kind::Net),
@@ -163,7 +163,7 @@ pub enum Own {
     Edit,
 }
 
-const OWN: [(&str, Own); 3] = [
+const OWN: &[(&str, Own)] = &[
     ("help", Own::Help),
     ("grep", Own::Grep),
     ("edit", Own::Edit),
@@ -171,7 +171,7 @@ const OWN: [(&str, Own); 3] = [
 
 /// Words other shells use for something adkos spells differently, with the
 /// line to type here.
-const HABITS: [(&str, &str); 8] = [
+const HABITS: &[(&str, &str)] = &[
     ("find", "ls <dir> --deep | where name like <pattern>"),
     ("kill", "stop proc <id>"),
     ("df", "ls disk"),
@@ -187,7 +187,7 @@ const HABITS: [(&str, &str); 8] = [
 
 /// Words of the shell that start no command and name no program: the
 /// filters, the script keywords, `with` and the optional alias `cat`.
-const RESERVED: [&str; 12] = [
+const RESERVED: &[&str] = &[
     "where", "sort", "pick", "count", "first", "last", "params", "try", "else", "exit", "with",
     "cat",
 ];
@@ -278,7 +278,7 @@ impl<T: Copy, const N: usize> Default for Few<T, N> {
 pub struct Options(u8);
 
 /// Every option, by its word, in the order a line is written back.
-const OPTIONS: [(&str, u8); 8] = [
+const OPTIONS: &[(&str, u8)] = &[
     ("json", 1),
     ("all", 1 << 1),
     ("deep", 1 << 2),
@@ -293,19 +293,19 @@ impl Options {
     /// Whether the option written `--word` is set.
     #[must_use]
     pub fn has(self, word: &str) -> bool {
-        lookup(&OPTIONS, word).is_some_and(|bit| self.0 & bit != 0)
+        lookup(OPTIONS, word).is_some_and(|bit| self.0 & bit != 0)
     }
 
     /// Whether any option but `--word` is set.
     #[must_use]
     pub fn has_other_than(self, word: &str) -> bool {
-        let bit = lookup(&OPTIONS, word).unwrap_or(0);
+        let bit = lookup(OPTIONS, word).unwrap_or(0);
         self.0 & !bit != 0
     }
 
     /// Sets the option written `--word`, unless no option has that word.
     fn add(&mut self, word: &str) -> bool {
-        let bit = lookup(&OPTIONS, word);
+        let bit = lookup(OPTIONS, word);
         if let Some(bit) = bit {
             self.0 |= bit;
         }
@@ -335,7 +335,7 @@ pub enum Compare {
     Has,
 }
 
-const COMPARISONS: [(&str, Compare); 8] = [
+const COMPARISONS: &[(&str, Compare)] = &[
     ("=", Compare::Equal),
     ("!=", Compare::NotEqual),
     ("<", Compare::Less),
@@ -486,7 +486,7 @@ impl Display for Error<'_> {
             Self::TooMany(word) => write!(f, "too many parts at {word}"),
             Self::NoKind(word) => {
                 let kind =
-                    lookup(&ACTIONS, word).map_or("svc", |action| kind_word(action.example_kind()));
+                    lookup(ACTIONS, word).map_or("svc", |action| kind_word(action.example_kind()));
                 write!(
                     f,
                     "{word} needs its kind, as {word} {kind} <name>; type help {word}"
@@ -559,7 +559,7 @@ fn token(word: &str, open: bool) -> Result<Token<'_>, Error<'_>> {
         .split('"')
         .step_by(2)
         .any(|part| part.contains(['|', '>']));
-    if outside_quotes && lookup(&COMPARISONS, word).is_none() {
+    if outside_quotes && lookup(COMPARISONS, word).is_none() {
         return Err(Error::Glued(word));
     }
     if word.contains('"') && !quotes_whole(word) {
@@ -651,19 +651,19 @@ fn is_program(word: &str) -> bool {
 }
 
 fn head(word: &str) -> Result<Head<'_>, Error<'_>> {
-    if let Some(verb) = lookup(&VERBS, word) {
+    if let Some(verb) = lookup(VERBS, word) {
         return Ok(Head::Verb(verb));
     }
-    if let Some(action) = lookup(&ACTIONS, word) {
+    if let Some(action) = lookup(ACTIONS, word) {
         return Ok(Head::Action(action));
     }
-    if let Some(own) = lookup(&OWN, word) {
+    if let Some(own) = lookup(OWN, word) {
         return Ok(Head::Own(own));
     }
     if let Some(kind) = kind(word) {
         return Ok(Head::Kind(kind));
     }
-    if let Some(instead) = lookup(&HABITS, word) {
+    if let Some(instead) = lookup(HABITS, word) {
         return Err(Error::Habit {
             typed: word,
             instead,
@@ -821,7 +821,7 @@ impl<'a> Line<'a> {
         }
         if let Head::Action(action) = self.head {
             let Some(kind) = action.only_kind() else {
-                return Err(Error::NoKind(word_of(&ACTIONS, action)));
+                return Err(Error::NoKind(word_of(ACTIONS, action)));
             };
             let mut words = Words::new();
             push_system_word(&mut words, word, text)?;
@@ -909,9 +909,9 @@ impl<'a> Line<'a> {
             Head::Verb(verb) => self
                 .object
                 .is_none()
-                .then_some(Error::NoObject(word_of(&VERBS, verb))),
+                .then_some(Error::NoObject(word_of(VERBS, verb))),
             Head::Action(action) => self.object.is_none().then(|| {
-                let word = word_of(&ACTIONS, action);
+                let word = word_of(ACTIONS, action);
                 match action.only_kind() {
                     Some(_) => Error::NoObject(word),
                     None => Error::NoKind(word),
@@ -978,9 +978,9 @@ fn symbol_word(token: Token<'_>) -> &str {
 
 fn head_word(head: Head<'_>) -> &str {
     match head {
-        Head::Verb(verb) => word_of(&VERBS, verb),
-        Head::Action(action) => word_of(&ACTIONS, action),
-        Head::Own(own) => word_of(&OWN, own),
+        Head::Verb(verb) => word_of(VERBS, verb),
+        Head::Action(action) => word_of(ACTIONS, action),
+        Head::Own(own) => word_of(OWN, own),
         Head::Kind(kind) => kind_word(kind),
         Head::Program(name) => name,
     }
@@ -1036,7 +1036,7 @@ fn read_filter(words: Words<'_>) -> Result<Filter<'_>, Error<'_>> {
             };
             Filter::Where {
                 field: filter_name(field)?,
-                compare: lookup(&COMPARISONS, compare).ok_or(Error::BadFilter(compare))?,
+                compare: lookup(COMPARISONS, compare).ok_or(Error::BadFilter(compare))?,
                 value: text(value)?,
             }
         }
@@ -1162,7 +1162,7 @@ impl Display for Filter<'_> {
                 compare,
                 value,
             } => {
-                write!(f, "where {field} {} ", word_of(&COMPARISONS, compare))?;
+                write!(f, "where {field} {} ", word_of(COMPARISONS, compare))?;
                 write_word(f, value, false)
             }
             Self::Sort { field, descending } => {

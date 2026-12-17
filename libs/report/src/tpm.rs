@@ -8,7 +8,7 @@
 use alloc::string::String;
 
 /// The keys of the TPM section.
-pub const TPM_KEYS: [&str; 17] = [
+pub const TPM_KEYS: &[&str] = &[
     "interface",
     "unreachable",
     "started",

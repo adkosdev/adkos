@@ -23,7 +23,7 @@ const PLANNED_IN_FOUNDATIONS: &str = "(planned";
 const NOT_TESTED: &str = "Not tested:";
 const ROADMAP: &str = "(roadmap.md#";
 const DEBT: &str = "(debt.md#";
-const TEST_ATTRIBUTES: [&str; 2] = ["#[test]", "#[kani::proof]"];
+const TEST_ATTRIBUTES: &[&str] = &["#[test]", "#[kani::proof]"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {

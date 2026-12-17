@@ -8,7 +8,7 @@ use crate::build;
 
 /// Each permission beyond `contents: read`: the workflow, the permission and
 /// why it needs it.
-const EXTRA_PERMISSIONS: [(&str, &str, &str); 3] = [
+const EXTRA_PERMISSIONS: &[(&str, &str, &str)] = &[
     (
         "ci-fast.yml",
         "issues: read",
@@ -202,7 +202,7 @@ fn every_workflow_only_reads_the_code_unless_listed() {
             );
         }
     }
-    for (name, permission, _) in EXTRA_PERMISSIONS {
+    for &(name, permission, _) in EXTRA_PERMISSIONS {
         let still_used = workflows
             .iter()
             .any(|(each, text)| each == name && permissions(text).contains(&permission.to_owned()));

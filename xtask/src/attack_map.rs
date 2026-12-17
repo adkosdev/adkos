@@ -20,13 +20,13 @@ use crate::{Result, guarantees, power_cuts, size};
 
 const NAMING: &str = "docs/naming.md";
 const MUTANTS: &str = ".cargo/mutants.toml";
-const ROOTS: [&str; 4] = ["boot/src", "core/src", "kernel/src", "user/src"];
+const ROOTS: &[&str] = &["boot/src", "core/src", "kernel/src", "user/src"];
 const LIBS: &str = "libs";
 /// Crates whose tests may attack code of another crate.
-const SHARED_TEST_CRATES: [&str; 2] = ["fuzz", "loom"];
+const SHARED_TEST_CRATES: &[&str] = &["fuzz", "loom"];
 /// Names whose use shows that a file reads what another program, a disk or
 /// a device wrote.
-const OUTSIDE_INPUT: [&str; 11] = [
+const OUTSIDE_INPUT: &[&str] = &[
     "adkos_wire",
     "adkos_serve",
     "adkos_protocols",
@@ -40,7 +40,7 @@ const OUTSIDE_INPUT: [&str; 11] = [
     "adkos_iommu",
 ];
 /// The queues whose rows may own a pending attack.
-const QUEUES: [&str; 5] = ["COB-", "AUD-", "LF-", "PRE-", "FR-"];
+const QUEUES: &[&str] = &["COB-", "AUD-", "LF-", "PRE-", "FR-"];
 
 /// How a file or a format meets hostile input.
 #[derive(Clone, Debug, PartialEq, Eq)]

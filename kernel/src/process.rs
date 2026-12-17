@@ -108,7 +108,7 @@ pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
         pressure::NONE
     }
 }
-const RUNNABLE: [&str; 5] = ["hello", "fault", "shout", "fetch", "crowd"];
+const RUNNABLE: &[&str] = &["hello", "fault", "shout", "fetch", "crowd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {

@@ -4,7 +4,7 @@
 //! Attack: none, assertions a program makes on its own state
 
 /// The checks a boot with the `selftest` option reports, in order.
-pub const EXPECTED: [&str; 6] = [
+pub const EXPECTED: &[&str] = &[
     "page-tables",
     "memory",
     "heap",
