@@ -357,7 +357,9 @@ The destructors (`.fini_array`), which never run, are discarded. At boot
 map it read only through the image, with CR0.WP on so the kernel cannot write
 it there either; the physical window still maps the same frames writable, a
 row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor.
+tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+stays with its holder: an attempt that fails to take it, such as the boot
+screen's, which never waits, leaves it held.
 
 ## Boot information (`libs/bootinfo`)
 

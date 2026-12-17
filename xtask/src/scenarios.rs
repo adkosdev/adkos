@@ -3306,10 +3306,12 @@ fn layouts(esp: &Path) -> Result<[String; 3]> {
 
 /// The kernel's own checks of its page tables: a process space adds and
 /// removes tables and gives every frame back, a system call refuses to copy
-/// through a device page, and KASLR left the relocated data read only.
+/// through a device page, KASLR left the relocated data read only, and a
+/// lock another attempt failed to take is still held.
 fn checks_kernel_page_tables(session: &mut Session) -> Result {
     session.expect("adkos: check page-tables ok")?;
     session.expect("adkos: check relocations read-only ok")?;
+    session.expect("adkos: check locks ok")?;
     Ok(())
 }
 
