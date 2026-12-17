@@ -105,8 +105,8 @@ const LEDGER: [(&str, usize, &str); 35] = [
     ),
     (
         "libs/heap/src/lib.rs",
-        7,
-        "libs/heap/src/tests.rs::large_runs_split_and_come_back",
+        9,
+        "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
     (
         "user/src/lib.rs",
