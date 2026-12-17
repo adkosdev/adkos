@@ -14,6 +14,7 @@ mod build_time;
 mod chaos;
 mod fail_open;
 mod fat;
+mod fuzz;
 mod guarantees;
 mod hidden_chars;
 mod idl;
@@ -38,8 +39,6 @@ mod workflows;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 use build::Profile;
 
@@ -162,7 +161,7 @@ commands:
 const NIGHTLY_STAGES: &[nightly::Stage] = &[
     nightly::Stage {
         name: "fuzz",
-        run: || fuzz(600),
+        run: || fuzz::run_all(fuzz::NIGHTLY_SECONDS),
         details: fuzz_figures,
     },
     nightly::Stage {
@@ -275,8 +274,8 @@ fn execute(args: &[String]) -> Result {
         Some("miri") => miri::miri(shard),
         Some("miri-times") => miri::write_times(options),
         Some("coverage") => coverage(),
-        Some("fuzz") => fuzz(60),
-        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
+        Some("fuzz") => fuzz::run_all(60),
+        Some("fuzz-short") => fuzz::run_all(fuzz::SHORT_SECONDS),
         Some("mutants") => mutants(),
         Some("loom") => loom(),
         Some("timing") => timing(),
@@ -294,7 +293,7 @@ fn execute(args: &[String]) -> Result {
             miri::miri(None)?;
             loom()?;
             timing()?;
-            fuzz(SHORT_FUZZ_SECONDS)?;
+            fuzz::run_all(fuzz::SHORT_SECONDS)?;
             verify(&[])
         }
         Some("nightly") => nightly::run(NIGHTLY_STAGES),
@@ -736,117 +735,6 @@ fn coverage() -> Result {
     })
 }
 
-/// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
-/// target, sorted by name. A new target needs no list to edit.
-fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
-    let mut targets = Vec::new();
-    for entry in std::fs::read_dir(fuzz.join("fuzz_targets"))? {
-        let path = entry?.path();
-        if !path.is_file() || path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
-        }
-        let name = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .filter(|name| !name.starts_with('.'))
-            .ok_or_else(|| format!("{} is not a fuzz target name", path.display()))?;
-        targets.push(name.to_owned());
-    }
-    targets.sort_unstable();
-    Ok(targets)
-}
-
-/// The toolchain's host triple. cargo-fuzz defaults to the triple it was
-/// built for, which is musl for prebuilt binaries, and the sanitizer cannot
-/// link against static musl.
-fn host_triple(toolchain: &str) -> Result<String> {
-    let output = Command::new("rustup")
-        .args(["run", toolchain, "rustc", "-vV"])
-        .output()?;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(str::to_owned)
-        .ok_or_else(|| format!("rustc on {toolchain} reports no host triple").into())
-}
-
-/// How long ci-full fuzzes each target.
-const SHORT_FUZZ_SECONDS: u32 = 10;
-
-/// Fuzzes every target for `seconds`, as many at a time as the machine has
-/// CPUs, since a libFuzzer run uses one. The targets are built first, in one
-/// cargo run, so that no job waits for another's build. Crashes land in
-/// `fuzz/artifacts/<target>/`.
-fn fuzz(seconds: u32) -> Result {
-    let toolchain = nightly_toolchain();
-    let host = host_triple(&toolchain)?;
-    let targets = fuzz_targets(&build::workspace().join("fuzz"))?;
-    run(nightly_cargo(&toolchain).args(["fuzz", "build", "--target", &host]))
-        .map_err(|error| with_fuzz_hint(error.as_ref(), &toolchain))?;
-    let next = AtomicUsize::new(0);
-    let workers = thread::available_parallelism().map_or(1, usize::from);
-    let failures: Vec<String> = thread::scope(|scope| {
-        let jobs: Vec<_> = (0..workers.min(targets.len()))
-            .map(|_| scope.spawn(|| fuzz_targets_from(&targets, &next, &toolchain, &host, seconds)))
-            .collect();
-        jobs.into_iter().filter_map(failure_of).collect()
-    });
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
-}
-
-/// What went wrong in a finished fuzz job, if anything.
-fn failure_of(job: thread::ScopedJoinHandle<Result>) -> Option<String> {
-    match job.join() {
-        Ok(outcome) => outcome.err().map(|error| error.to_string()),
-        Err(_) => Some("a fuzz job panicked".to_owned()),
-    }
-}
-
-/// Takes targets from the shared list until none is left or one of its own
-/// fails; the other jobs go on with the rest.
-fn fuzz_targets_from(
-    targets: &[String],
-    next: &AtomicUsize,
-    toolchain: &str,
-    host: &str,
-    seconds: u32,
-) -> Result {
-    while let Some(target) = targets.get(next.fetch_add(1, Ordering::Relaxed)) {
-        let mut fuzz = nightly_cargo(toolchain);
-        fuzz.args(["fuzz", "run", "--target", host, target])
-            .args(inputs(target)?)
-            .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
-        run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
-    }
-    Ok(())
-}
-
-/// `error` with what fuzzing needs installed, in case a tool is missing.
-fn with_fuzz_hint(error: &dyn Error, toolchain: &str) -> String {
-    format!(
-        "{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}"
-    )
-}
-
-/// The input folders of `target`: the corpus that grows, which libFuzzer
-/// writes to and the CI caches, then the hand-made seeds and the saved
-/// regressions in the repository, which every run replays first.
-fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
-    let fuzz = build::workspace().join("fuzz");
-    let corpus = fuzz.join("corpus").join(target);
-    std::fs::create_dir_all(&corpus)?;
-    let kept = ["seeds", "regressions"].map(|kind| fuzz.join(kind).join(target));
-    Ok([corpus]
-        .into_iter()
-        .chain(kept.into_iter().filter(|folder| folder.is_dir()))
-        .collect())
-}
-
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
 const PUBLIC_API: [(&str, &str); 2] = [
@@ -983,7 +871,7 @@ fn mutants_output() -> std::path::PathBuf {
 /// What the fuzz targets hold after a run, for the nightly report.
 fn fuzz_figures() -> String {
     let fuzz = build::workspace().join("fuzz");
-    let targets = fuzz_targets(&fuzz).unwrap_or_default();
+    let targets = fuzz::targets(&fuzz).unwrap_or_default();
     nightly::figures::fuzz(&fuzz, &targets)
 }
 
@@ -1195,7 +1083,7 @@ mod tests {
     #[test]
     fn every_fuzz_target_has_seeds_and_kept_inputs_name_a_target() -> Result {
         let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
-        let targets = super::fuzz_targets(&fuzz)?;
+        let targets = super::fuzz::targets(&fuzz)?;
         assert!(!targets.is_empty(), "fuzz/fuzz_targets has no targets");
         for target in &targets {
             let seeds = std::fs::read_dir(fuzz.join("seeds").join(target))?;
@@ -1226,7 +1114,7 @@ mod tests {
             .skip(1)
             .map(|bin| (quoted_value(bin, "name"), quoted_value(bin, "path")))
             .collect();
-        let expected: Vec<(String, String)> = super::fuzz_targets(&fuzz)?
+        let expected: Vec<(String, String)> = super::fuzz::targets(&fuzz)?
             .into_iter()
             .map(|target| (target.clone(), format!("fuzz_targets/{target}.rs")))
             .collect();

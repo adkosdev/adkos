@@ -1,3 +1,5 @@
+//! Coverage: at least 814 code edges
+//!
 //! A run of file requests built by the IDL's generated code, from the users
 //! service or the shell, answered by the code `files` runs over an `adkfs`
 //! volume in memory. Every answer must encode, the private tree must stay

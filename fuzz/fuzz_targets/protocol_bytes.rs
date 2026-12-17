@@ -1,3 +1,5 @@
+//! Coverage: at least 521 code edges
+//!
 //! Any bytes as the body of a request or an event of any protocol, at levels
 //! 0 to 3, the way a hostile peer sends them: whatever the code the IDL
 //! generates decodes must encode back to exactly the same header, bytes and

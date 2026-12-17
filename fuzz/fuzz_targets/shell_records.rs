@@ -1,3 +1,5 @@
+//! Coverage: at least 569 code edges
+//!
 //! A pipeline on its first line and records on the rest: the filters never
 //! panic, keep only records they were given, and write each on one line.
 #![no_main]

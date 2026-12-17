@@ -1,3 +1,5 @@
+//! Coverage: at least 852 code edges
+//!
 //! Any text as a shell line: parsing never panics, and a line that parses
 //! reads back the same from its canonical form. The unit parsers get the
 //! same text. A line on `proc`, `sys` or `dev` asks the kernel only for a

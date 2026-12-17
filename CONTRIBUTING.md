@@ -48,7 +48,10 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   the power-cut test are written with the first line of the piece, not
   after it. A new parser of untrusted input brings its fuzz target in
   `fuzz/fuzz_targets/`, its `[[bin]]` in `fuzz/Cargo.toml` in name order,
-  and some seeds in `fuzz/seeds/<target>/`; `cargo xtask fuzz` finds the
+  some seeds in `fuzz/seeds/<target>/`, and a `//! Coverage: at least <n>
+  code edges` line in the target, about 95 % of the `INITED cov:` number of
+  `cargo fuzz run <target> fuzz/seeds/<target> fuzz/regressions/<target> -- -runs=0`
+  (leaving out a folder that does not exist); `cargo xtask fuzz` finds the
   target on its own;
   a crash the fuzzer finds is minimized (`cargo fuzz tmin`) and saved in
   `fuzz/regressions/<target>/` by the pull request that fixes it.

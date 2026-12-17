@@ -1,3 +1,5 @@
+//! Coverage: at least 601 code edges
+//!
 //! Socket requests built by the IDL's generated code, from four owners with
 //! the limits `net` grants, answered by the code `net` runs over a stack
 //! with a lease, between frames from the network and the passing of time.

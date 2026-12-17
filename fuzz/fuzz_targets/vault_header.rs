@@ -1,3 +1,5 @@
+//! Coverage: at least 514 code edges
+//!
 //! The header area of an encrypted disk, as an evil maid may leave it: the
 //! fuzzer's bytes are read as the disk's first sectors, as a volume header,
 //! and as changes to a real header authenticated under a known key. The

@@ -1,3 +1,4 @@
+//! Coverage: at least 403 code edges
 //! The partition table of a hostile disk or USB stick. The fuzzer's bytes
 //! lay out both headers and their entries, which are sealed with valid
 //! checksums so the reader gets past them, then flip bytes anywhere on the

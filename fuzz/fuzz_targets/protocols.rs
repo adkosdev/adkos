@@ -1,3 +1,5 @@
+//! Coverage: at least 578 code edges
+//!
 //! Every request and event of every protocol, built from the input by the
 //! code the IDL generates, at levels 0 to 2: each must encode, decode back
 //! and encode again to the same bytes and handles.

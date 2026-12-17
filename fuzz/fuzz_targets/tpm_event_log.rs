@@ -1,3 +1,5 @@
+//! Coverage: at least 687 code edges
+//!
 //! A hostile TPM event log, as the loader copies it from firmware: anyone
 //! who can write the disk or run code before the loader can change it. The
 //! fuzzer's bytes go to every reader of the log, with the `db`, `KEK` and

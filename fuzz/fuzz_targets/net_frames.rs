@@ -1,3 +1,5 @@
+//! Coverage: at least 94 code edges
+//!
 //! A run of Ethernet frames, each prefixed by a two-byte length, fed to one
 //! network stack with a bound port, so state carries from frame to frame.
 #![no_main]

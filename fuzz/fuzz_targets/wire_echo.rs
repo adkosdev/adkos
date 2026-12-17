@@ -1,3 +1,5 @@
+//! Coverage: at least 115 code edges
+//!
 //! Any bytes as an echo request with up to three handles, at levels 0 to 3:
 //! whatever decodes must encode back to exactly the same bytes and handles.
 #![no_main]

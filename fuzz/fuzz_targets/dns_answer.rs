@@ -1,3 +1,5 @@
+//! Coverage: at least 122 code edges
+//!
 //! Any answer records after a valid header and question, so the fuzzer
 //! reaches the record walk instead of stopping at the id and question checks.
 //! The first three bytes pick the flags' low byte and the answer count.

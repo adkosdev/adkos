@@ -1,3 +1,4 @@
+//! Coverage: at least 572 code edges
 //! The keys of the users service and its sealed items, driven by the
 //! fuzzer's bytes as a run of unlocks, locks, removals, writes, reads and
 //! changes to the stored files. Nothing may panic, no more accounts than the

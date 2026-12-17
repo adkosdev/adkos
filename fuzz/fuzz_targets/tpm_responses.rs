@@ -1,3 +1,5 @@
+//! Coverage: at least 910 code edges
+//!
 //! What a fake TPM, or a device on the TPM's bus, answers: the fuzzer's bytes
 //! go to every reader of a response (the endorsement key certificate's
 //! among them) and of a sealed blob, and as changes to

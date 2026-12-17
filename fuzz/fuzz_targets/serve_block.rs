@@ -1,3 +1,5 @@
+//! Coverage: at least 185 code edges
+//!
 //! A run of block requests built by the IDL's generated code, answered by the
 //! drivers' shared code over a disk in memory, some on the lane and some with
 //! a lent page. Reads must give back what writes left, the disk must refuse

@@ -1,3 +1,5 @@
+//! Coverage: at least 350 code edges
+//!
 //! A hostile PCI configuration space: any number of functions, each dword with
 //! any value and any writable bits, as a PCIe or Thunderbolt device chooses.
 //! The kernel scans it, sizes every BAR, walks the MSI and MSI-X capabilities

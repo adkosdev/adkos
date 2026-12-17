@@ -1,3 +1,5 @@
+//! Coverage: at least 136 code edges
+//!
 //! What a hostile USB device (BadUSB) answers the `xhci` driver: its
 //! configuration descriptors, a hub descriptor, the head of its device
 //! descriptor, a bulk-only status wrapper and a READ CAPACITY answer. Every
