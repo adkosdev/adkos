@@ -92,9 +92,15 @@ fn ci_files() -> Vec<(String, String)> {
     found
 }
 
+/// Words that may come before a command on its line.
+const COMMAND_PREFIXES: &[&str] = &[
+    "sudo", "if", "then", "else", "while", "until", "do", "!", "exec", "env", "time",
+];
+
 /// The lines of `text` that start a download without `retry.sh`. A command
-/// is each part of a line between `&&`, `||` and `;`, after `run:`, `sudo`
-/// and variable assignments; a curl that retries every error itself passes.
+/// is each part of a line between `&`, `|`, `;`, `(` and a backquote, after
+/// `run:`, the words in `COMMAND_PREFIXES` and variable assignments; a curl
+/// that retries every error itself passes.
 fn downloads_without_retry(text: &str) -> Vec<usize> {
     let mut found = Vec::new();
     for (at, line) in text.lines().enumerate() {
@@ -102,12 +108,15 @@ fn downloads_without_retry(text: &str) -> Vec<usize> {
         if line.starts_with('#') {
             continue;
         }
-        let unretried = line.split(['&', '|', ';']).map(command).any(|command| {
-            DOWNLOADS
-                .iter()
-                .any(|download| starts_command(command, download))
-                && !(command.starts_with("curl") && command.contains("--retry-all-errors"))
-        });
+        let unretried = line
+            .split(['&', '|', ';', '(', '`'])
+            .map(command)
+            .any(|command| {
+                DOWNLOADS
+                    .iter()
+                    .any(|download| starts_command(command, download))
+                    && !(command.starts_with("curl") && command.contains("--retry-all-errors"))
+            });
         if unretried {
             found.push(at + 1);
         }
@@ -115,7 +124,7 @@ fn downloads_without_retry(text: &str) -> Vec<usize> {
     found
 }
 
-/// The command in `part`, without a leading `- run:`, `sudo` or `NAME=value`.
+/// The command in `part`, without a leading `- run:`, prefix word or `NAME=value`.
 fn command(part: &str) -> &str {
     let mut rest = part.trim();
     for prefix in ["- run:", "run:"] {
@@ -126,7 +135,7 @@ fn command(part: &str) -> &str {
         let assignment = first.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
-        if first != "sudo" && !assignment {
+        if !COMMAND_PREFIXES.contains(&first) && !assignment {
             return rest;
         }
         rest = rest[first.len()..].trim_start();
@@ -167,8 +176,16 @@ fn downloads_without_retry_are_found() {
   .github/scripts/offline.sh curl -sS https://crates.io
   cargo fetcher; wget x
   echo curling
+  for w in a b; do cargo fetch; done
+  if ! curl -sf x; then :; fi
+  base=$(git fetch origin main)
+  env A=1 rustup target add x
+  echo \"$(dirname \"$0\")/retry.sh\" cargo fetch
 ";
-    assert_eq!(downloads_without_retry(text), [1, 2, 4, 6, 8, 10]);
+    assert_eq!(
+        downloads_without_retry(text),
+        [1, 2, 4, 6, 8, 10, 12, 13, 14, 15]
+    );
 }
 
 fn file_name(path: &Path) -> String {
