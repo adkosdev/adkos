@@ -1,13 +1,13 @@
 //! Attack: none, orders threads by the kernel's own state
 //!
-//! Size: at most 336 code lines
+//! Size: at most 348 code lines
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::{null_mut, with_exposed_provenance_mut};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Work;
 
@@ -20,6 +20,11 @@ const STACKS_END: u64 = 0xffff_f000_0000_0000;
 const STACKS_SLIDE: u64 = (STACKS_END - STACKS_START) / 2;
 const STACK_PAGES: u64 = 24 * crate::STACK_SCALE as u64;
 const TABLE_RESERVE: u64 = 3;
+
+/// Whether a wake that moves a blocked thread to the ready queue is
+/// timed until a CPU runs it, which a `selftest` boot turns on for its
+/// report.
+pub static TIMING: AtomicBool = AtomicBool::new(false);
 
 mod halted;
 
@@ -70,7 +75,9 @@ static STACKS: SpinLock<Stacks> = SpinLock::new(Stacks {
 });
 
 struct Queue {
-    ready: VecDeque<*mut Thread>,
+    /// Threads ready to run, each with when a timed wake put it here and
+    /// on which CPU.
+    ready: VecDeque<(*mut Thread, Option<(u64, usize)>)>,
     blocked: BTreeMap<u32, (*mut Thread, u64)>,
     tokens: BTreeSet<u32>,
 }
@@ -152,7 +159,7 @@ pub fn spawn(work: Work) -> bool {
         .copy_from_slice(&frame);
         (*thread).rsp = rsp;
     }
-    QUEUE.lock().ready.push_back(thread);
+    QUEUE.lock().ready.push_back((thread, None));
     kick_halted();
     true
 }
@@ -234,9 +241,9 @@ fn wait_for_work() {
 }
 
 /// Called as a system call returns to its thread, with whether it woke a
-/// thread or left it a token. Most programs that wake a thread wait soon
-/// after, and this CPU then runs the woken one, so a halted CPU is kicked
-/// only at the `KICK_AT_RETURN`th return.
+/// thread or left it a token. Most programs that wake a thread wait soon after, and this
+/// CPU then runs the woken one, so a halted CPU is kicked only at the
+/// `KICK_AT_RETURN`th return.
 pub fn returning(woke: bool) {
     // SAFETY: interrupts are disabled and only this CPU touches its entry.
     let returns = unsafe { &mut (*this_cpu()).returns_since_wake };
@@ -281,7 +288,12 @@ pub fn block(id: u32, deadline: u64) {
 pub fn wake(id: u32) {
     let mut queue = QUEUE.lock();
     match queue.blocked.remove(&id) {
-        Some((thread, _)) => queue.ready.push_back(thread),
+        Some((thread, _)) => {
+            let woken = TIMING
+                .load(Ordering::Relaxed)
+                .then(|| (arch::timestamp(), arch::cpu()));
+            queue.ready.push_back((thread, woken));
+        }
         None => {
             queue.tokens.insert(id);
         }
@@ -297,7 +309,7 @@ pub fn expire(now: u64) {
         .map(|(&id, _)| id)
     {
         if let Some((thread, _)) = queue.blocked.remove(&id) {
-            queue.ready.push_back(thread);
+            queue.ready.push_back((thread, None));
         }
     }
 }
@@ -345,7 +357,13 @@ fn schedule(after: After) {
         kick_other();
     }
     let next = match popped {
-        Some(next) => next,
+        Some((next, woken)) => {
+            if let Some((woken_at, woken_on)) = woken {
+                let cycles = arch::timestamp().saturating_sub(woken_at);
+                crate::user::count_wake(cycles, woken_on == arch::cpu());
+            }
+            next
+        }
         None if matches!(after, After::Exit | After::Block(..)) => home,
         None => return,
     };
@@ -379,14 +397,14 @@ fn finish() {
     };
     let requeued = match after {
         After::Requeue => {
-            QUEUE.lock().ready.push_back(previous);
+            QUEUE.lock().ready.push_back((previous, None));
             true
         }
         After::Block(id, deadline) => {
             let mut queue = QUEUE.lock();
             let woken = queue.tokens.remove(&id);
             if woken {
-                queue.ready.push_back(previous);
+                queue.ready.push_back((previous, None));
             } else {
                 queue.blocked.insert(id, (previous, deadline));
             }
