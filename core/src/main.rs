@@ -1,5 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 602 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -13,6 +15,7 @@
 extern crate alloc;
 
 mod arch;
+mod console;
 mod entropy;
 mod heap;
 mod iommu;
@@ -31,7 +34,6 @@ use core::fmt::{self, Write};
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use adkos_acpi::spcr::{Uart, UartRegisters};
 use adkos_acpi::{PhysicalMemory, Topology, smbios};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::Message;
@@ -39,9 +41,7 @@ use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::tsc::LogLine;
-use adkos_kernel::{
-    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, SerialPort, Work,
-};
+use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -256,19 +256,13 @@ impl Platform for Machine {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
-        if let Some(UartRegisters::Memory { address, stride }) =
-            CONSOLE.lock().map(|uart| uart.registers)
-        {
-            ranges.push((address, u64::from(stride).saturating_mul(8)));
-        }
+        ranges.extend(console::registers());
         ranges
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
         let mut ports = CHIPSET_PORTS.lock().to_vec();
-        if let Some(UartRegisters::Ports(base)) = CONSOLE.lock().map(|uart| uart.registers) {
-            ports.push((base, CONSOLE_PORTS));
-        }
+        ports.extend(console::ports());
         ports
     }
 
@@ -313,10 +307,6 @@ static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 /// The chipset's power management, timer and event ports the FADT lists.
 static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
-/// The I/O ports of a 16550, which no driver may be granted while it is the console.
-const CONSOLE_PORTS: u16 = 8;
-/// The console UART, if one answered.
-static CONSOLE: sync::SpinLock<Option<Uart>> = sync::SpinLock::new(None);
 
 fn place_registers(random: Option<u64>) {
     let start =
@@ -355,55 +345,6 @@ impl PhysicalMemory for Firmware<'_> {
                 unsafe { core::slice::from_raw_parts(pointer, len) }
             })
     }
-}
-
-/// Uses the UART the SPCR table names as the console when its registers lie on no memory, or
-/// the scenario fallback; returns the UART the table named and the one that answered.
-fn start_console(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
-    let memory = slice::<MemoryRegion>(info.memory_map);
-    let firmware = Firmware {
-        physical_offset: info.physical_offset,
-        memory,
-    };
-    let named = adkos_acpi::spcr::console_uart(&firmware, info.acpi_rsdp)
-        .ok()
-        .flatten();
-    let usable = named.filter(|uart| !on_memory(memory, uart.registers));
-    let used = Serial::start(usable, info.physical_offset);
-    *CONSOLE.lock() = used;
-    (named, used)
-}
-
-/// Whether memory-mapped registers overlap memory the map lists as anything but reserved, such
-/// as RAM or the kernel's image.
-fn on_memory(memory: &[MemoryRegion], registers: UartRegisters) -> bool {
-    let UartRegisters::Memory { address, stride } = registers else {
-        return false;
-    };
-    let end = address.saturating_add(u64::from(stride).saturating_mul(8));
-    memory.iter().any(|region| {
-        let reserved = matches!(
-            region.kind,
-            adkos_bootinfo::MemoryKind::Reserved | adkos_bootinfo::MemoryKind::AcpiNonVolatile
-        );
-        region.start < end && address < region.end() && !reserved
-    })
-}
-
-/// Logs the console UART: where it is and where it came from, or why there is none.
-fn log_console(machine: &mut Machine, (named, used): (Option<Uart>, Option<Uart>)) {
-    let from = if named.is_some() { "spcr" } else { "scenario" };
-    let _ = match used.map(|uart| uart.registers) {
-        Some(UartRegisters::Ports(port)) => {
-            writeln!(machine, "adkos: console uart ports={port:#x} from={from}")
-        }
-        Some(UartRegisters::Memory { address, stride }) => writeln!(
-            machine,
-            "adkos: console uart memory={address:#x} stride={stride} from={from}"
-        ),
-        None if named.is_some() => writeln!(machine, "adkos: console uart refused from=spcr"),
-        None => writeln!(machine, "adkos: console uart none"),
-    };
 }
 
 /// Logs the CPU protections and the speculation mitigations in force.
@@ -497,16 +438,12 @@ fn discover(
     let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
-    let timer = arch::start_timer(
-        machine.physical_offset,
-        TIMER_HZ,
-        pm_timer,
-        info.counter_hz(),
-    )
-    .inspect_err(|reason| {
-        let _ = writeln!(machine, "adkos: no timer: {reason}");
-    })
-    .ok()?;
+    let counter_hz = info.counter_hz();
+    let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
+        .inspect_err(|reason| {
+            let _ = writeln!(machine, "adkos: no timer: {reason}");
+        })
+        .ok()?;
     let _ = writeln!(machine, "adkos: tsc {}", LogLine(timer.counter));
     let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
@@ -561,14 +498,7 @@ fn boot<'a>(
         loader: info.loader().map(slice::<u8>).unwrap_or_default(),
         install_image: info.install_image(),
         install_mode: info.mode(),
-        serial: CONSOLE.lock().and_then(|uart| match uart {
-            Uart {
-                registers: UartRegisters::Ports(base),
-                line: Some(line),
-                ..
-            } => Some(SerialPort { base, line }),
-            _ => None,
-        }),
+        serial: console::serial_port(),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,
@@ -652,7 +582,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
-    let console = start_console(info);
+    let console = console::start(info);
     heap::place(entropy::layout_word());
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
@@ -700,7 +630,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         }
     }
     log::start(command_line);
-    log_console(&mut machine, console);
+    console::log(&mut machine, console);
     log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         log_barrier_costs(&mut machine);

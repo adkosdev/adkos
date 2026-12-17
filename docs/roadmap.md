@@ -147,8 +147,8 @@ would otherwise have to do twice:
   checked against the HPET instead of the loader's measure across UEFI `Stall`,
   whose accuracy is the firmware's.
 - Every architecture prepared: the memory map constants and the DMA barriers
-  moved into each architecture's layer, `riscv64` added to the portable lint
-  beside `aarch64`, and [architecture](architecture.md) updated. The layer
+  moved into each architecture's layer, and [architecture](architecture.md)
+  updated (the portable lint already builds for `riscv64` beside `aarch64`). The layer
   becomes a trait set, written into
   [architecture](architecture.md#hardware-model-generic-parts) (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt

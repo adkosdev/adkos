@@ -3,6 +3,8 @@
 //!
 //! Attack: none, mixes processor and TPM entropy into a generator; parses
 //! nothing
+//!
+//! Size: at most 128 code lines
 
 use adkos_sign::Sha512;
 use chacha20::ChaCha20Rng;
