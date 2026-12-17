@@ -61,6 +61,10 @@ const fn fix(miss: Miss) -> (&'static str, &'static str) {
             "the firmware did not start the TPM: update the firmware, or turn the TPM off and on again",
         ),
         Miss::TpmSilent => ("tpm", "the TPM did not answer: update the firmware"),
+        Miss::TpmUnproven => (
+            "tpm",
+            "the TPM may be a chip and shows no certificate its maker signs: see ek-chain",
+        ),
     }
 }
 

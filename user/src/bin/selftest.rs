@@ -105,7 +105,11 @@ fn main(argument: u64) -> u64 {
         ),
     );
     let (mut tpm, pcrs) = read_tpm(tpm_argument, reports.end, event_log);
-    let verdict = adkos_report::verdict(&String::from_utf8_lossy(&log), tpm_started(&tpm));
+    let verdict = adkos_report::verdict(
+        &String::from_utf8_lossy(&log),
+        tpm_started(&tpm),
+        tpm_proven(tpm_argument, &tpm),
+    );
     show_verdict(screen, &verdict);
     show(screen, "saving the report");
     let quiet = quiet_log();
@@ -213,6 +217,16 @@ fn summary(
 fn tpm_started(fields: &[(&'static str, String)]) -> Option<bool> {
     let started = fields.iter().find(|(key, _)| *key == "started")?;
     Some(started.1 == "yes")
+}
+
+/// Whether the TPM proved it is genuine, with an EK certificate that
+/// chains to its maker's CA through proved code, or needs not, being
+/// inside the processor ([`tpm::may_be_a_chip`]).
+fn tpm_proven(argument: u64, fields: &[(&'static str, String)]) -> bool {
+    let proven = fields
+        .iter()
+        .any(|(key, value)| *key == "ek-chain" && value == "proven");
+    proven || !tpm::may_be_a_chip(argument)
 }
 
 /// Shows whether the machine meets the minimums of each install mode, and
