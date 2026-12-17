@@ -4,13 +4,14 @@
 //! for parallel runners. The parts are cut by the time each test took
 //! (`xtask/miri-times.txt`), so that every runner ends at about the same
 //! time; a test the file does not list counts as `DEFAULT_SECONDS`. Each
-//! shard starts its listed tests longest first.
+//! shard starts its listed tests longest first. `--since <rev>` keeps only
+//! the packages the changes since `rev` reach.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run};
+use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
@@ -52,6 +53,26 @@ const LISTED_SECONDS: f64 = 30.0;
 
 const TIMES: &str = "xtask/miri-times.txt";
 
+/// How many times its listed time a slow test may take before it fails,
+/// for runners slower than the slowest one measured.
+const LIMIT_FACTOR: u64 = 3;
+
+/// The minutes any test may take, as `.config/nextest.toml` sets them.
+const DEFAULT_LIMIT_MINUTES: u64 = 5;
+
+/// The most minutes a test may take: below the Miri job's own limit, less
+/// the time it spends setting up and building, so a test that hangs always
+/// fails with its name before the job is cancelled.
+const MAX_LIMIT_MINUTES: u64 = 30;
+
+/// The minutes the Miri job of ci-full may take, as the workflow sets them.
+const JOB_MINUTES: u64 = 45;
+
+const _: () = assert!(
+    MAX_LIMIT_MINUTES + 10 <= JOB_MINUTES,
+    "leave the Miri job ten minutes to build"
+);
+
 /// A test as cargo-nextest names it: its binary id and its name.
 type Test = (String, String);
 
@@ -63,52 +84,91 @@ pub struct Shard {
 }
 
 impl Shard {
-    pub fn parse(args: &[String]) -> Result<Option<Self>> {
-        let [flag, value] = args else {
-            return match args {
-                [] => Ok(None),
-                _ => Err(format!("miri takes only --shard <n>/<count>\n\n{USAGE}").into()),
-            };
-        };
+    fn parse(value: &str) -> Result<Self> {
         let parsed = value
             .split_once('/')
             .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
         match parsed {
-            Some((index, count)) if flag == "--shard" && index < count => {
-                Ok(Some(Self { index, count }))
-            }
-            _ => {
-                Err(format!("bad shard {flag} {value}: want --shard <n>/<count>, n < count").into())
+            Some((index, count)) if index < count => Ok(Self { index, count }),
+            _ => Err(format!("bad shard {value}: want --shard <n>/<count>, n < count").into()),
+        }
+    }
+}
+
+/// The options of `cargo xtask miri`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    shard: Option<Shard>,
+    since: Option<String>,
+}
+
+impl Options {
+    pub fn parse(args: &[String]) -> Result<Self> {
+        let mut options = Self::default();
+        for pair in args.chunks(2) {
+            match pair {
+                [flag, value] if flag == "--shard" && options.shard.is_none() => {
+                    options.shard = Some(Shard::parse(value)?);
+                }
+                [flag, value] if flag == "--since" && options.since.is_none() => {
+                    options.since = Some(value.clone());
+                }
+                _ => {
+                    return Err(format!(
+                        "miri takes only --shard <n>/<count> and --since <rev>\n\n{USAGE}"
+                    )
+                    .into());
+                }
             }
         }
+        Ok(options)
     }
 }
 
 /// Runs the Miri tests, or this shard's part of them. cargo-nextest runs no
 /// doc tests, so the first shard runs those with Cargo.
-pub fn miri(shard: Option<Shard>) -> Result {
+pub fn miri(options: &Options) -> Result {
+    let selected = match &options.since {
+        Some(since) => touched::packages(since, &PACKAGES)?,
+        None => PACKAGES.to_vec(),
+    };
+    if selected.is_empty() {
+        println!("miri: no change reaches a package with Miri tests");
+        return Ok(());
+    }
+    println!("miri: {}", selected.join(" "));
     let toolchain = nightly_toolchain();
-    let packages: Vec<&str> = PACKAGES
+    let packages: Vec<&str> = selected
         .iter()
-        .flat_map(|package| ["--package", package])
+        .flat_map(|package| ["--package", *package])
         .collect();
     let mut tests = nightly_cargo(&toolchain);
     tests
         .args(["miri", "nextest", "run", "--no-fail-fast"])
         .args(&packages);
-    if let Some(shard) = shard {
-        let times = read_times(&read(&build::workspace().join(TIMES))?)?;
-        let parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
-        let part = &parts[shard.index];
-        if part.is_empty() {
-            return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
+    let times = read_times(&read(&build::workspace().join(TIMES))?)?;
+    let part = match options.shard {
+        Some(shard) => {
+            let mut parts = split(listed_tests(&toolchain, &packages)?, &times, shard.count);
+            let part = parts.swap_remove(shard.index);
+            if part.is_empty() {
+                let message = format!("shard {} of {} holds no test", shard.index, shard.count);
+                if options.since.is_none() || shard.index == 0 {
+                    return Err(message.into());
+                }
+                println!("miri: {message}");
+                return Ok(());
+            }
+            tests.args(["--filterset", &filterset(&part)]);
+            part
         }
-        tests.args(["--filterset", &filterset(part)]);
-        let config = build::target_directory().join(format!("nextest-miri-{}.toml", shard.index));
-        let base = read(&build::workspace().join(".config/nextest.toml"))?;
-        std::fs::write(&config, priorities(part, &times) + &base)?;
-        tests.arg("--config-file").arg(config);
-    }
+        None => listed_tests(&toolchain, &packages)?,
+    };
+    let index = options.shard.map_or(0, |shard| shard.index);
+    let config = build::target_directory().join(format!("nextest-miri-{index}.toml"));
+    let base = read(&build::workspace().join(".config/nextest.toml"))?;
+    std::fs::write(&config, overrides(&part, &times) + &base)?;
+    tests.arg("--config-file").arg(config);
     let status = tests.status()?;
     let tested = if status.success() {
         Ok(())
@@ -118,12 +178,22 @@ pub fn miri(shard: Option<Shard>) -> Result {
         )
         .into())
     };
-    if shard.is_some_and(|shard| shard.index > 0) {
+    if options.shard.is_some_and(|shard| shard.index > 0) {
         return tested;
     }
     let mut doc_tests = nightly_cargo(&toolchain);
     doc_tests.args(["miri", "test", "--doc"]).args(&packages);
     tested.and(run(&mut doc_tests))
+}
+
+/// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
+/// the changes since `rev` reach, on one line, empty if none.
+pub fn print_reached(args: &[String]) -> Result {
+    let [since] = args else {
+        return Err(format!("miri-packages takes one revision\n\n{USAGE}").into());
+    };
+    println!("{}", touched::packages(since, &PACKAGES)?.join(" "));
+    Ok(())
 }
 
 /// The tests cargo-nextest would run under Miri, without the ignored ones.
@@ -203,10 +273,13 @@ fn split(mut tests: Vec<Test>, times: &BTreeMap<Test, u32>, count: usize) -> Vec
     parts.into_iter().map(|(_, part)| part).collect()
 }
 
-/// cargo-nextest overrides that start the listed tests of `part` longest
-/// first, ahead of the others: priority 100 for the longest, down to 51,
-/// above the 50 that `.config/nextest.toml` gives the slow packages.
-fn priorities(part: &[Test], times: &BTreeMap<Test, u32>) -> String {
+/// cargo-nextest overrides for the listed tests of `part`: they start
+/// longest first, ahead of the others (priority 100 for the longest, down to
+/// 51, above the 50 that `.config/nextest.toml` gives the slow packages), and
+/// each may run `LIMIT_FACTOR` times its listed time, at least
+/// `DEFAULT_LIMIT_MINUTES` and at most `MAX_LIMIT_MINUTES`, before it fails
+/// with its name.
+fn overrides(part: &[Test], times: &BTreeMap<Test, u32>) -> String {
     let Some(longest) = part.iter().filter_map(|test| times.get(test)).max() else {
         return String::new();
     };
@@ -214,9 +287,12 @@ fn priorities(part: &[Test], times: &BTreeMap<Test, u32>) -> String {
     for test @ (binary, name) in part {
         if let Some(seconds) = times.get(test) {
             let priority = 50 + (u64::from(*seconds) * 50 / u64::from(*longest)).max(1);
+            let minutes = (u64::from(*seconds) * LIMIT_FACTOR)
+                .div_ceil(60)
+                .clamp(DEFAULT_LIMIT_MINUTES, MAX_LIMIT_MINUTES);
             let _ = writeln!(
                 overrides,
-                "[[profile.default-miri.overrides]]\nfilter = \"binary_id(={binary}) & test(={name})\"\npriority = {priority}\n"
+                "[[profile.default-miri.overrides]]\nfilter = \"binary_id(={binary}) & test(={name})\"\npriority = {priority}\nslow-timeout = {{ period = \"60s\", terminate-after = {minutes} }}\n"
             );
         }
     }
@@ -346,11 +422,21 @@ mod tests {
     }
 
     #[test]
-    fn shards_parse() -> Result {
-        assert_eq!(Shard::parse(&[])?, None);
+    fn options_parse() -> Result {
+        assert_eq!(Options::parse(&[])?, Options::default());
         assert_eq!(
-            Shard::parse(&options("--shard 5/6"))?,
-            Some(Shard { index: 5, count: 6 })
+            Options::parse(&options("--shard 5/6"))?,
+            Options {
+                shard: Some(Shard { index: 5, count: 6 }),
+                since: None
+            }
+        );
+        assert_eq!(
+            Options::parse(&options("--since HEAD^1 --shard 0/2"))?,
+            Options {
+                shard: Some(Shard { index: 0, count: 2 }),
+                since: Some("HEAD^1".into())
+            }
         );
         for bad in [
             "--shard",
@@ -360,9 +446,12 @@ mod tests {
             "--shard -1/6",
             "--part 0/2",
             "--shard 0/2 x",
+            "--shard 0/2 --shard 1/2",
+            "--since",
+            "--since a --since b",
             "--release",
         ] {
-            assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
+            assert!(Options::parse(&options(bad)).is_err(), "{bad}");
         }
         Ok(())
     }
@@ -392,6 +481,34 @@ mod tests {
     }
 
     #[test]
+    fn the_default_limit_is_the_one_nextest_reads() -> Result {
+        let config = read(&build::workspace().join(".config/nextest.toml"))?;
+        let (_, profile) = config
+            .split_once("[profile.default-miri]\n")
+            .ok_or("no [profile.default-miri] table")?;
+        let limit = format!(
+            "slow-timeout = {{ period = \"60s\", terminate-after = {DEFAULT_LIMIT_MINUTES} }}"
+        );
+        assert!(
+            profile.starts_with(&limit),
+            "[profile.default-miri] must start with {limit}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_test_limit_ends_before_the_job_limit() -> Result {
+        let workflow = read(&build::workspace().join(".github/workflows/ci-full.yml"))?;
+        let (_, job) = workflow.split_once("\n  miri:\n").ok_or("no miri job")?;
+        let minutes = job
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
+            .ok_or("the miri job sets no timeout")?;
+        assert_eq!(minutes.parse::<u64>()?, JOB_MINUTES);
+        Ok(())
+    }
+
+    #[test]
     fn a_filterset_names_each_test_in_its_binary() {
         let tests = [
             test("adkos-fs", "tests::a"),
@@ -406,15 +523,17 @@ mod tests {
     }
 
     #[test]
-    fn listed_tests_start_longest_first() {
+    fn listed_tests_start_longest_first_and_get_a_limit_from_their_time() {
         let part = [test("b", "long"), test("b", "short"), test("b", "unlisted")];
         let times = [(test("b", "long"), 600), (test("b", "short"), 3)].into();
         assert_eq!(
-            priorities(&part, &times),
-            "[[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=long)\"\npriority = 100\n\n\
-             [[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=short)\"\npriority = 51\n\n"
+            overrides(&part, &times),
+            "[[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=long)\"\npriority = 100\n\
+             slow-timeout = { period = \"60s\", terminate-after = 30 }\n\n\
+             [[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=short)\"\npriority = 51\n\
+             slow-timeout = { period = \"60s\", terminate-after = 5 }\n\n"
         );
-        assert_eq!(priorities(&part[2..], &times), "");
+        assert_eq!(overrides(&part[2..], &times), "");
     }
 
     #[test]

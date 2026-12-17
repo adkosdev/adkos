@@ -20,7 +20,7 @@ to a disk time out.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | the tests of the contribution gate, the sign-off check on pull requests, `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request (boot scenarios, short fuzzing and mutants of the changed lines only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | ~5 min on a pull request, ~25 min in the queue |
+| `ci-full` | every pull request (boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages its changes reach), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners, each with a sixth of the test time | 5 to 30 min on a pull request, by the packages it reaches; ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 | `dependencies` | every Monday at 04:41 UTC | `cargo xtask outdated`: fails when a crates.io crate that a package of the system uses as a normal dependency has had a newer stable release for more than 30 days | seconds |
 | `contribution-gate` | every 15 minutes | `.github/scripts/contribution-gate.mjs` over the open pull requests | seconds |
@@ -34,11 +34,18 @@ check, already done on the pull request, and `ci-full` runs every job but
 Markdown-only change.
 
 On pull requests, `ci-full` runs only the boot scenarios, the short fuzz and
-the mutants of the changed lines (see below),
-and neither when the pull request changes only Markdown files (`*.md`); lint
-and host tests are `ci-fast`'s. The short fuzz builds every fuzz target, so a
-change that breaks one shows on its pull request; there it starts from an
-empty corpus. The scenarios under KASAN, coverage, Miri, Loom, timing and Kani
+the mutants of the changed lines (see below) and Miri, and none of them when
+the pull request changes only Markdown files (`*.md`); lint and host tests
+are `ci-fast`'s. The short fuzz builds every fuzz target, so a change that
+breaks one shows on its pull request; there it starts from an empty corpus.
+Miri runs the packages whose files the pull request changes and every
+package that depends on them (`cargo xtask miri --since`), or all of them
+when it changes a file every build reads, such as `Cargo.lock`. A first job
+lists those packages (`cargo xtask miri-packages`), and the Miri runners
+start only when it finds some; a shard left with no test still lists the
+tests before it stops. Undefined behaviour or a test too slow for Miri then
+shows on the pull request instead of failing its queue entry and every entry
+behind it. The scenarios under KASAN, coverage, the full Miri, Loom, timing and Kani
 run once, in the merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
 and a full `ci-full` takes about 20 of them, so running it on every push of
@@ -72,7 +79,11 @@ gives the longest test to the runner with the least time so far, using the
 times in `xtask/miri-times.txt` and 4 seconds for a test not listed there.
 Every Miri job uploads its cargo-nextest JUnit report (`miri-junit-<n>`);
 `cargo xtask miri-times <junit.xml>...` rewrites the file from them when the
-runners drift apart.
+runners drift apart. A cargo-nextest test fails with its name once it passes its limit: five
+minutes, or three times its listed time for a test the file lists, never
+more than 30 minutes, so one test that hangs under Miri cannot use up its
+runner's 45-minute job. A new test that needs more than five minutes under
+Miri gets its line in `xtask/miri-times.txt` in the same pull request.
 
 Kani runs on three runners, each proving a few crates one after another;
 the crates are grouped so that each runner takes about the same time. It

@@ -313,6 +313,30 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        NOW => {
+            wire::arbitrary::reply_again::<NowResponse>(header, body, handles, level, bytes, sent)
+        }
+        SET => {
+            wire::arbitrary::reply_again::<SetResponse>(header, body, handles, level, bytes, sent)
+        }
+        _ => None,
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -491,5 +515,40 @@ mod tests {
             ChangedEvent::default().with_nanoseconds(<u64>::default()),
             ChangedEvent::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn now_request() {
+        wire::decodes_back!(NowRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn now_response() {
+        wire::decodes_back!(NowResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_request() {
+        wire::decodes_back!(SetRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn changed_event() {
+        wire::decodes_back!(ChangedEvent, 32);
     }
 }

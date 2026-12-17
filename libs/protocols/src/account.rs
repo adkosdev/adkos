@@ -1816,6 +1816,72 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     }
 }
 
+/// Decodes `body` as the reply to the call `header` names and encodes the
+/// value or error code again into `bytes` and `sent`; `None` when
+/// `body` is no such reply. Fuzz targets check that the second encoding
+/// is the first.
+#[cfg(feature = "arbitrary")]
+pub fn reply_again(
+    header: &wire::Header,
+    body: &[u8],
+    handles: &[u64],
+    level: u32,
+    bytes: &mut [u8],
+    sent: &mut [u64],
+) -> Option<Result<(usize, usize), wire::Error>> {
+    match header.method {
+        CREATE => wire::arbitrary::reply_again::<CreateResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        UNLOCK => wire::arbitrary::reply_again::<UnlockResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        GET => {
+            wire::arbitrary::reply_again::<GetResponse>(header, body, handles, level, bytes, sent)
+        }
+        SET => {
+            wire::arbitrary::reply_again::<SetResponse>(header, body, handles, level, bytes, sent)
+        }
+        PASSWORD => wire::arbitrary::reply_again::<PasswordResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        REMOVE => wire::arbitrary::reply_again::<RemoveResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        ERASE => {
+            wire::arbitrary::reply_again::<EraseResponse>(header, body, handles, level, bytes, sent)
+        }
+        KEEP => {
+            wire::arbitrary::reply_again::<KeepResponse>(header, body, handles, level, bytes, sent)
+        }
+        RECOVER => wire::arbitrary::reply_again::<RecoverResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        WRITE => {
+            wire::arbitrary::reply_again::<WriteResponse>(header, body, handles, level, bytes, sent)
+        }
+        DISK => {
+            wire::arbitrary::reply_again::<DiskResponse>(header, body, handles, level, bytes, sent)
+        }
+        SETUP => {
+            wire::arbitrary::reply_again::<SetupResponse>(header, body, handles, level, bytes, sent)
+        }
+        START => {
+            wire::arbitrary::reply_again::<StartResponse>(header, body, handles, level, bytes, sent)
+        }
+        RESEAL => wire::arbitrary::reply_again::<ResealResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        CLAIM => {
+            wire::arbitrary::reply_again::<ClaimResponse>(header, body, handles, level, bytes, sent)
+        }
+        RENEW_RECOVERY => wire::arbitrary::reply_again::<RenewRecoveryResponse>(
+            header, body, handles, level, bytes, sent,
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2115,5 +2181,82 @@ mod tests {
             RenewRecoveryResponse::default().with_recovery(<wire::Text<'_, MAX_CODE>>::default()),
             RenewRecoveryResponse::default()
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn unlock_response() {
+        wire::decodes_back!(UnlockResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn get_response() {
+        wire::decodes_back!(GetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn set_response() {
+        wire::decodes_back!(SetResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn password_response() {
+        wire::decodes_back!(PasswordResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn remove_response() {
+        wire::decodes_back!(RemoveResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn erase_response() {
+        wire::decodes_back!(EraseResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn keep_response() {
+        wire::decodes_back!(KeepResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn recover_response() {
+        wire::decodes_back!(RecoverResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn write_response() {
+        wire::decodes_back!(WriteResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn disk_request() {
+        wire::decodes_back!(DiskRequest, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn disk_response() {
+        wire::decodes_back!(DiskResponse, 32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn start_response() {
+        wire::decodes_back!(StartResponse, 32);
     }
 }
