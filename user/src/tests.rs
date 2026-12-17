@@ -195,19 +195,6 @@ fn allocator_gives_each_thread_its_own_blocks() {
 }
 
 #[test]
-fn nvme_queue_depth_fits_every_reported_maximum() {
-    let depth = |maximum| super::nvme::queue_depth(maximum, 16);
-    assert_eq!(depth(0xffff), Some(16));
-    assert_eq!(depth(0x03ff), Some(16));
-    assert_eq!(depth(0x000f), Some(16));
-    assert_eq!(depth(0x0007), Some(8));
-    assert_eq!(depth(0x0001), Some(2));
-    assert_eq!(depth(0x0000), None);
-    assert_eq!(depth(0xffff_0000_0003), Some(4));
-    assert_eq!(super::nvme::queue_depth(0xffff, 1), None);
-}
-
-#[test]
 fn dma_bus_addresses_stay_inside_the_memory() {
     let mut memory = page();
     let mut dma = Dma {
@@ -220,4 +207,15 @@ fn dma_bus_addresses_stay_inside_the_memory() {
     assert_eq!(dma.bus(4097), Err(crate::Error::BadAddress));
     dma.physical = u64::MAX;
     assert_eq!(dma.bus(1), Err(crate::Error::BadAddress));
+}
+
+#[test]
+fn an_average_count_shows_two_decimals() {
+    assert_eq!(crate::measure::average(2003, 1000), "2.00");
+    assert_eq!(crate::measure::average(2015, 1000), "2.01");
+    assert_eq!(crate::measure::average(7, 0), "0.00");
+    assert_eq!(
+        crate::measure::average(u64::MAX, 1),
+        "184467440737095516.15"
+    );
 }

@@ -241,6 +241,30 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
     assert_eq!(pm_timer(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
+#[test]
+fn the_fadt_says_whether_there_is_a_keyboard_controller() {
+    let with = |revision: u8, boot_flags: u16, flags: u32| {
+        let mut bytes = fadt(0, None, flags);
+        bytes[FADT_REVISION] = revision;
+        bytes[BOOT_FLAGS..][..2].copy_from_slice(&boot_flags.to_le_bytes());
+        checksum(&mut bytes, 9);
+        keyboard_controller(&with_fadt(bytes), RSDP)
+    };
+    assert_eq!(with(3, KEYBOARD_CONTROLLER, 0), Ok(true));
+    assert_eq!(with(6, 0, 0), Ok(false));
+    assert_eq!(with(3, 0, 0), Ok(false));
+    assert_eq!(with(2, 0, 0), Ok(true));
+    assert_eq!(with(6, KEYBOARD_CONTROLLER, HARDWARE_REDUCED), Ok(false));
+    assert_eq!(
+        keyboard_controller(&machine(2, standard_madt()), RSDP),
+        Ok(true)
+    );
+    let mut short = sdt(*b"FACP", &[0; BOOT_FLAGS - HEADER]);
+    short[FADT_REVISION] = 6;
+    checksum(&mut short, 9);
+    assert_eq!(keyboard_controller(&with_fadt(short), RSDP), Ok(true));
+}
+
 fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
     let len = scopes.iter().fold(16, |len: usize, scope| {
         len.checked_add(scope.len()).unwrap()
@@ -379,6 +403,8 @@ fn finds_fifo_crb_and_acpi_started_tpms_and_ignores_other_interfaces() {
         found(0xfed4_0040, TpmInterface::AcpiStart)
     );
     assert_eq!(with(tpm2(15, 0x7fff_0040)), Ok(None));
+    assert_eq!(with(tpm2(0, 0xfed4_0040)), Ok(None));
+    assert_eq!(with(tpm2(11, 0xfed4_0040)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
@@ -805,4 +831,89 @@ fn reserved_regions_list_their_range_and_devices() {
         reserved_regions(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
     );
+}
+
+#[test]
+fn ecam_addresses_cover_only_the_region_buses_and_aligned_dwords() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let base = 0xb000_0000;
+    let full = region(base, 0, 0xff);
+    assert_eq!(full.config_address(0x0000, 0), Some(base));
+    assert_eq!(
+        full.config_address(0x0219, 0x104),
+        Some(base + (2 << 20) + (3 << 15) + (1 << 12) + 0x104)
+    );
+    assert_eq!(region(base, 0, 0x3f).config_address(0x4000, 0), None);
+    assert_eq!(region(base, 1, 0x3f).config_address(0x00f8, 0), None);
+    assert_eq!(full.config_address(0x0100, 0x1000), None);
+    assert_eq!(full.config_address(0x0100, 0x102), None);
+    assert_eq!(region(u64::MAX, 0, 0xff).config_address(0x0100, 0), None);
+}
+
+#[test]
+fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
+    let limit = 1 << 32;
+    let region = |segment, first_bus, last_bus| Ecam {
+        base: 0xb000_0000,
+        segment,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(regions.is_empty());
+    assert!(regions.add(region(0, 0x80, 0xff), limit));
+    assert!(!regions.is_empty());
+    assert!(regions.add(region(0, 0, 0x7f), limit));
+    assert_eq!(regions.config_address(0x00a0, 0), Some(0xb00a_0000));
+    assert_eq!(regions.config_address(0x8000, 4), Some(0xb800_0004));
+    assert!(
+        !regions.add(region(0, 0x70, 0x90), limit),
+        "overlapping buses"
+    );
+    assert!(!regions.add(region(1, 0, 0), limit), "another segment");
+    assert_eq!(
+        regions.ranges().collect::<Vec<_>>(),
+        [(0xb000_0000, 0x1000_0000), (0xb000_0000, 0x0800_0000)]
+    );
+}
+
+#[test]
+fn segment_zero_refuses_misplaced_and_extra_regions() {
+    let region = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let mut regions = SegmentZero::default();
+    assert!(
+        !regions.add(region(0xb000_0004, 0, 0), u64::MAX),
+        "unaligned base"
+    );
+    assert!(
+        !regions.add(region(0xb000_0000, 1, 0), u64::MAX),
+        "buses out of order"
+    );
+    assert!(
+        !regions.add(region(0xfff0_0000, 0, 1), 1 << 32),
+        "past the limit"
+    );
+    assert!(
+        !regions.add(region(u64::MAX - 0xf_ffff, 0, 0xff), u64::MAX),
+        "overflow"
+    );
+    for bus in (0..=u8::MAX).take(MAX_SEGMENT_ZERO_REGIONS) {
+        assert!(regions.add(region(0xb000_0000, bus, bus), u64::MAX));
+    }
+    assert!(
+        !regions.add(region(0xb000_0000, 0xf0, 0xff), u64::MAX),
+        "no room"
+    );
+    assert!(regions.config_address(0x0700, 0).is_some());
+    assert_eq!(regions.config_address(0x0800, 0), None);
 }

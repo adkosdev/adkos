@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 //! What a machine needs to sign its own loader for UEFI Secure Boot and
 //! enroll its own key, with the private key kept in the TPM: the
 //! Authenticode hash of a PE32+ image ([`authenticode_sha256`]), the key's

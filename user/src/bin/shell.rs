@@ -1,6 +1,11 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
+#![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![allow(
+    clippy::disallowed_types,
+    reason = "moving its secrets to adkos_crypto::Secret"
+)]
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -17,6 +22,12 @@ use adkos_protocols::file::Request as FileRequest;
 use adkos_protocols::install;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
+use adkos_shell::Escaped;
+use adkos_shell::danger::{self, Care, Go, Level};
+use adkos_shell::files::{self, Action, Place};
+use adkos_shell::grammar::Save;
+use adkos_shell::system::{self, Query};
+use adkos_shell::users;
 use adkos_shell::{
     Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
     checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
@@ -40,10 +51,14 @@ const USERS: u64 = 6;
 const SELFTEST: u64 = 7;
 const SCREEN: u64 = 8;
 const LINE: usize = MAX_LINE;
+const _: () = assert!(users::MAX_NAME == adkos_protocols::account::MAX_NAME);
 const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
+/// The most entries of one directory the shell reads, for `ls` and `cd`.
+const MAX_LISTED: u32 = 4096;
+const _: () = assert!(files::MAX_PATH == file::MAX_PATH);
 const SECTOR: u64 = adkos_protocols::block::SECTOR as u64;
 
 /// A buffer for a line typed at a secret prompt, wiped when dropped.
@@ -209,6 +224,9 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
             "no-iommu mode, not secure: any device or its driver can reach all memory"
         )?;
     }
+    if input::drop_pending(INPUT).is_err() {
+        return writeln!(console, "error: the keys typed before could not be dropped");
+    }
     writeln!(
         console,
         "this erases {} ({size} bytes); to go on, type {what}:",
@@ -266,27 +284,7 @@ fn ask_install(
 fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
     let mut records = String::new();
     match command.verb {
-        Verb::Help | Verb::Ls => {
-            let mut start = 0;
-            loop {
-                let more = file::list(FILES, path, start, |entry| {
-                    let kind = if entry.kind == file::Kind::Directory {
-                        "dir"
-                    } else {
-                        "file"
-                    };
-                    let _ = writeln!(
-                        records,
-                        "name={} kind={kind} size={}",
-                        entry.name.0, entry.size
-                    );
-                    start = start.saturating_add(1);
-                })?;
-                if !more {
-                    break;
-                }
-            }
-        }
+        Verb::Help | Verb::Ls => records = listing(path)?,
         Verb::Get => {
             let bytes = read(path, b"")?;
             records = String::from_utf8(bytes).unwrap_or_default();
@@ -297,6 +295,615 @@ fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
         Verb::Move => file::rename(FILES, path, command.text())?,
     }
     Ok(records)
+}
+
+/// The records of the entries of `path`, `name kind size`, or of the file
+/// itself.
+fn listing(path: &str) -> Result<String, file::Fault> {
+    let mut records = String::new();
+    each_entry(path, |entry| {
+        let kind = if entry.kind == file::Kind::Directory {
+            "dir"
+        } else {
+            "file"
+        };
+        let _ = writeln!(
+            records,
+            "name={} kind={kind} size={}",
+            entry.name.0, entry.size
+        );
+    })?;
+    Ok(records)
+}
+
+/// Calls `each` with every entry of `path`, page after page, up to
+/// [`MAX_LISTED`] of them. A page that says more follow but holds no
+/// entry is a bad answer, so a listing always ends.
+fn each_entry(path: &str, mut each: impl FnMut(&file::Entry<'_>)) -> Result<(), file::Fault> {
+    let mut start: u32 = 0;
+    loop {
+        let before = start;
+        let more = file::list(FILES, path, start, |entry| {
+            each(entry);
+            start = start.saturating_add(1);
+        })?;
+        if !more {
+            return Ok(());
+        }
+        if start == before {
+            return Err(file::Fault::Channel(Error::BadCall));
+        }
+        if start > MAX_LISTED {
+            return Err(file::Fault::Channel(Error::NoMemory));
+        }
+    }
+}
+
+/// The kind and size of the entry at `at`, from its parent's listing, or
+/// `None` when there is none; the root is a directory.
+fn entry_of(at: &Place) -> Result<Option<(file::Kind, u64)>, file::Fault> {
+    if at.is_root() {
+        return Ok(Some((file::Kind::Directory, 0)));
+    }
+    let mut found = None;
+    each_entry(at.parent().as_str(), |entry| {
+        if entry.name.0 == at.name() {
+            found = Some((entry.kind, entry.size));
+        }
+    })?;
+    Ok(found)
+}
+
+/// Whether `at` is a directory: the root, or an entry of its parent of
+/// that kind.
+fn is_directory(at: &Place) -> Result<bool, file::Fault> {
+    Ok(matches!(entry_of(at)?, Some((file::Kind::Directory, _))))
+}
+
+/// Why a file step did not finish.
+#[derive(Clone, Copy)]
+enum Failed {
+    Fault(file::Fault),
+    /// Showing the answer failed: too many records, a filter after `count`,
+    /// or the console itself.
+    Shown(adkos_shell::Error),
+    /// The file to write appeared after the person was asked.
+    Exists,
+    IsDirectory,
+    NotText,
+    /// A path that grew past the service's limit.
+    TooLong,
+    /// `mv` or `cp` onto the file itself.
+    Same,
+    /// An answer to save that is larger than [`LARGEST`].
+    TooLarge,
+}
+
+impl From<file::Fault> for Failed {
+    fn from(fault: file::Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+fn failed(failure: Failed, console: &mut Console) -> fmt::Result {
+    match failure {
+        Failed::Fault(fault) => file_fault(fault, console),
+        Failed::Shown(error) => shown(Err(error), console),
+        Failed::Exists => writeln!(console, "error: the target exists"),
+        Failed::IsDirectory => writeln!(console, "error: the target is a directory"),
+        Failed::Same => writeln!(console, "error: the target is the file itself"),
+        Failed::NotText => writeln!(
+            console,
+            "error: the file is not text; cp copies it as it is"
+        ),
+        Failed::TooLong => writeln!(
+            console,
+            "error: the path is longer than {} bytes",
+            files::MAX_PATH
+        ),
+        Failed::TooLarge => writeln!(console, "error: the answer is larger than {LARGEST} bytes"),
+    }
+}
+
+/// What [`store`] does with a file that exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Put {
+    /// Leaves it: the step fails.
+    New,
+    /// Writes after its end.
+    Append,
+    /// Removes it first; the person has confirmed.
+    Replace,
+}
+
+/// Writes `bytes` to the file `at`, creating it if needed, and does what
+/// `put` says with one that exists: a replaced file is written first under
+/// a name of its own beside it, so a write that fails leaves it as it was.
+fn store(at: &Place, bytes: &[u8], put: Put) -> Result<(), Failed> {
+    match (entry_of(at)?, put) {
+        (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
+        (Some(_), Put::New) => Err(Failed::Exists),
+        (Some((_, size)), Put::Append) => Ok(write_from(at.as_str(), size, bytes)?),
+        (Some(_), Put::Replace) => {
+            let fresh = beside(at)?;
+            write_new(&fresh, bytes)?;
+            file::remove(FILES, at.as_str())?;
+            Ok(file::rename(FILES, fresh.as_str(), at.as_str())?)
+        }
+        (None, _) => write_new(at, bytes),
+    }
+}
+
+/// The name a replacing write takes beside `at` until it is whole.
+fn beside(at: &Place) -> Result<Place, Failed> {
+    let name = format!(".{}.adkos-new", at.name());
+    at.parent().join(&name).map_err(|_| Failed::TooLong)
+}
+
+/// Creates the file `at` with `bytes`, and removes it again when a write
+/// fails.
+fn write_new(at: &Place, bytes: &[u8]) -> Result<(), Failed> {
+    file::new(FILES, at.as_str(), false)?;
+    let written = write_from(at.as_str(), 0, bytes);
+    if written.is_err() {
+        let _ = file::remove(FILES, at.as_str());
+    }
+    Ok(written?)
+}
+
+/// Writes `bytes` to the file at `path` from `offset`, a chunk a message.
+fn write_from(path: &str, mut offset: u64, bytes: &[u8]) -> Result<(), file::Fault> {
+    for chunk in bytes.chunks(file::MAX_DATA) {
+        file::write(FILES, path, offset, chunk)?;
+        offset = offset.saturating_add(chunk.len() as u64);
+    }
+    Ok(())
+}
+
+/// Where `mv` or `cp` takes `asked.at`: into `asked.to` when that is a
+/// directory, else `asked.to` itself.
+fn target(asked: &files::Request<'_>) -> Result<Place, Failed> {
+    if !is_directory(&asked.to)? {
+        return Ok(asked.to);
+    }
+    asked.to.join(asked.at.name()).map_err(|_| Failed::TooLong)
+}
+
+/// Moves `at` to the path `to`, replacing a file there only when `put`
+/// says so; a directory there is never replaced, and `at` must exist and
+/// be another file.
+fn move_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
+    if at == to {
+        return Err(Failed::Same);
+    }
+    if entry_of(at)?.is_none() {
+        return Err(file::Fault::Failed(file::Failure::NotFound).into());
+    }
+    match entry_of(to)? {
+        None => {}
+        Some((file::Kind::Directory, _)) => return Err(Failed::IsDirectory),
+        Some(_) if put == Put::Replace => file::remove(FILES, to.as_str())?,
+        Some(_) => return Err(Failed::Exists),
+    }
+    Ok(file::rename(FILES, at.as_str(), to.as_str())?)
+}
+
+/// Copies the file `at` to the path `to`, doing what `put` says with a
+/// file there.
+fn copy_to(at: &Place, to: &Place, put: Put) -> Result<(), Failed> {
+    if at == to {
+        return Err(Failed::Same);
+    }
+    let bytes = read(at.as_str(), b"")?;
+    store(to, &bytes, put)
+}
+
+/// Whether a step of `level` on `subject` goes ahead, as `care` and the
+/// person decide. `touched` shows what it touches before a question or
+/// after `--dry`; `question` is what the person confirms, as `remove it`.
+/// A step that cannot ask or record a `--force` does not go ahead.
+fn allowed(
+    care: Care,
+    level: Level,
+    (question, subject): (&str, &str),
+    console: &mut Console,
+    touched: impl FnOnce(&mut Console) -> fmt::Result,
+) -> Result<bool, fmt::Error> {
+    match danger::decide(level, care) {
+        Go::Ahead => Ok(true),
+        Go::Forced => {
+            let logged = log(format_args!(
+                "audit: --force: {question} without asking: {}",
+                Escaped(subject)
+            ));
+            if logged.is_err() {
+                writeln!(console, "error: --force could not be recorded")?;
+            }
+            Ok(logged.is_ok())
+        }
+        Go::Dry => {
+            touched(console)?;
+            writeln!(console, "--dry: nothing changed")?;
+            Ok(false)
+        }
+        Go::Ask => {
+            touched(console)?;
+            confirmed(question, console)
+        }
+    }
+}
+
+/// Asks `question` once the keys typed before it are dropped, and whether
+/// the person typed yes.
+fn confirmed(question: &str, console: &mut Console) -> Result<bool, fmt::Error> {
+    if input::drop_pending(INPUT).is_err() {
+        writeln!(
+            console,
+            "error: the keys typed before could not be dropped; nothing changed"
+        )?;
+        return Ok(false);
+    }
+    writeln!(console, "{question}? type yes")?;
+    let mut line = [0; LINE];
+    let yes = danger::confirms(ask_line(&mut line, true)?);
+    if !yes {
+        writeln!(console, "nothing changed")?;
+    }
+    Ok(yes)
+}
+
+/// Keeps what is written, up to [`LARGEST`] bytes, for `>`.
+struct Capped(String);
+
+impl Write for Capped {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.0.len().saturating_add(text.len()) > LARGEST {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
+
+/// Writes what `answer` gives to the console, or, after `>`, to the file
+/// it names, read from `here`.
+fn deliver(
+    save: Option<Save<'_>>,
+    care: Care,
+    here: &Place,
+    console: &mut Console,
+    answer: impl FnOnce(&mut dyn Write) -> Result<(), Failed>,
+) -> fmt::Result {
+    let Some(save) = save else {
+        return match answer(console) {
+            Ok(()) => Ok(()),
+            Err(failure) => failed(failure, console),
+        };
+    };
+    let at = match files::resolve(here, save.path) {
+        Ok(at) => at,
+        Err(error) => return writeln!(console, "error: {error}"),
+    };
+    let mut kept = Capped(String::new());
+    let put = match answer(&mut kept) {
+        Ok(()) => put_of(&at, save.append),
+        Err(Failed::Shown(adkos_shell::Error::Output)) => Err(Failed::TooLarge),
+        Err(failure) => Err(failure),
+    };
+    let put = match put {
+        Ok(put) => put,
+        Err(failure) => return failed(failure, console),
+    };
+    let level = if put == Put::Replace {
+        Level::Destructive
+    } else {
+        Level::Normal
+    };
+    let show = |console: &mut Console| writeln!(console, "{}", Escaped(at.as_str()));
+    if !allowed(care, level, ("replace it", at.as_str()), console, show)? {
+        return Ok(());
+    }
+    match store(&at, kept.0.as_bytes(), put) {
+        Ok(()) => writeln!(console, "ok"),
+        Err(failure) => failed(failure, console),
+    }
+}
+
+/// What `>` does with the file `at`: adds to it after `--append`, replaces
+/// one that exists, else creates it. A directory is refused before asking.
+fn put_of(at: &Place, append: bool) -> Result<Put, Failed> {
+    match (entry_of(at)?, append) {
+        (Some((file::Kind::Directory, _)), _) => Err(Failed::IsDirectory),
+        (_, true) => Ok(Put::Append),
+        (Some(_), false) => Ok(Put::Replace),
+        (None, false) => Ok(Put::New),
+    }
+}
+
+/// What `ls` or `get` on a file gives: its listing through the filters, or
+/// its text.
+fn answer_of(asked: &files::Request<'_>, mut out: &mut dyn Write) -> Result<(), Failed> {
+    let path = asked.at.as_str();
+    if asked.action == Action::List {
+        let records = listing(path)?;
+        return adkos_shell::show(&records, asked.filters.iter(), asked.form, &mut out)
+            .map_err(Failed::Shown);
+    }
+    let text = String::from_utf8(read(path, b"")?).map_err(|_| Failed::NotText)?;
+    adkos_shell::write_text(&text, &mut out).map_err(|_| Failed::Shown(adkos_shell::Error::Output))
+}
+
+/// Runs a line on a file in the grammar from the current directory
+/// `here`, which `cd` changes.
+fn on_file(asked: &files::Request<'_>, here: &mut Place, console: &mut Console) -> fmt::Result {
+    if asked.pattern.is_some() {
+        return on_pattern(asked, console);
+    }
+    match asked.action {
+        Action::List | Action::Read => deliver(asked.save, asked.care, here, console, |out| {
+            answer_of(asked, out)
+        }),
+        Action::Enter => match is_directory(&asked.at) {
+            Ok(true) => {
+                *here = asked.at;
+                Ok(())
+            }
+            Ok(false) => writeln!(
+                console,
+                "error: {} is no directory",
+                Escaped(asked.at.as_str())
+            ),
+            Err(fault) => file_fault(fault, console),
+        },
+        _ => changed(asked, console),
+    }
+}
+
+/// `new`, `set`, `rm`, `mv` or `cp` on one file, once its level of danger
+/// lets it go ahead.
+fn changed(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
+    let step = match step_of(asked) {
+        Ok(step) => step,
+        Err(failure) => return failed(failure, console),
+    };
+    let subject = step.touched.as_str();
+    let show = |console: &mut Console| writeln!(console, "{}", Escaped(subject));
+    if !allowed(
+        asked.care,
+        step.level,
+        (step.question, subject),
+        console,
+        show,
+    )? {
+        return Ok(());
+    }
+    match change(asked, &step) {
+        Ok(()) => writeln!(console, "ok"),
+        Err(failure) => failed(failure, console),
+    }
+}
+
+/// A step on one file, as [`step_of`] finds it before anything changes.
+struct Step {
+    /// What the person confirms, when its level asks.
+    question: &'static str,
+    level: Level,
+    /// The path it changes: the target of `mv` and `cp`, else the file.
+    touched: Place,
+}
+
+/// The step `asked` takes on one file: `rm` is destructive, and so are
+/// `set`, `mv` and `cp` over a file that exists. A target that is the file
+/// itself or a directory is refused before asking.
+fn step_of(asked: &files::Request<'_>) -> Result<Step, Failed> {
+    let moves = matches!(asked.action, Action::Move | Action::Copy);
+    let touched = if moves { target(asked)? } else { asked.at };
+    let found = match asked.action {
+        Action::Remove => {
+            return Ok(Step {
+                question: "remove it",
+                level: Level::Destructive,
+                touched,
+            });
+        }
+        Action::Write { .. } | Action::Move | Action::Copy => entry_of(&touched)?,
+        _ => None,
+    };
+    match found {
+        _ if moves && touched == asked.at => Err(Failed::Same),
+        Some((file::Kind::Directory, _)) if moves => Err(Failed::IsDirectory),
+        Some(_) => Ok(Step {
+            question: "replace it",
+            level: Level::Destructive,
+            touched,
+        }),
+        None => Ok(Step {
+            question: "",
+            level: Level::Normal,
+            touched,
+        }),
+    }
+}
+
+/// Runs `step` on one file; `mv` and `cp` replace a file only when the
+/// step was destructive.
+fn change(asked: &files::Request<'_>, step: &Step) -> Result<(), Failed> {
+    let path = asked.at.as_str();
+    let put = if step.level == Level::Normal {
+        Put::New
+    } else {
+        Put::Replace
+    };
+    match asked.action {
+        Action::Create { directory, text } => file::new(FILES, path, directory)
+            .and_then(|()| match text {
+                "" => Ok(()),
+                text => file::set(FILES, path, text.as_bytes()),
+            })
+            .map_err(Failed::from),
+        Action::Write { text } => file::set(FILES, path, text.as_bytes()).map_err(Failed::from),
+        Action::Move => move_to(&asked.at, &step.touched, put),
+        Action::Copy => copy_to(&asked.at, &step.touched, put),
+        Action::Remove => file::remove(FILES, path).map_err(Failed::from),
+        Action::List | Action::Read | Action::Enter => Ok(()),
+    }
+}
+
+/// `rm`, `cp` or `mv` on every entry a pattern matches. It shows how many
+/// match and which, then asks as their level of danger says.
+fn on_pattern(asked: &files::Request<'_>, console: &mut Console) -> fmt::Result {
+    if !matches!(asked.action, Action::Remove | Action::Copy | Action::Move) {
+        return writeln!(console, "error: this verb takes one file");
+    }
+    let (names, skipped) = match matching(asked) {
+        Ok(found) => found,
+        Err(fault) => return file_fault(fault, console),
+    };
+    let at = Escaped(asked.at.as_str());
+    match (names.len(), skipped) {
+        (0, 0) => return writeln!(console, "error: nothing in {at} matches"),
+        (0, _) => {
+            return writeln!(
+                console,
+                "error: in {at} only names that cannot be acted on match"
+            );
+        }
+        (_, 0) => {}
+        (_, skipped) => writeln!(
+            console,
+            "{skipped} skipped: not one name, or a path too long"
+        )?,
+    }
+    for name in &names {
+        writeln!(console, "{}", Escaped(path_of(asked, name).as_str()))?;
+    }
+    writeln!(console, "{} match", names.len())?;
+    let Some(replaced) = pattern_may_go_on(asked, &names, console)? else {
+        return Ok(());
+    };
+    let mut done = 0_usize;
+    for name in &names {
+        let put = if replaced.contains(name) {
+            Put::Replace
+        } else {
+            Put::New
+        };
+        match each_of(asked, name, put) {
+            Ok(()) => done = done.saturating_add(1),
+            Err(failure) => {
+                write!(console, "{}: ", Escaped(path_of(asked, name).as_str()))?;
+                failed(failure, console)?;
+            }
+        }
+    }
+    writeln!(console, "done for {done} of {}", names.len())
+}
+
+/// Whether a pattern's verb may go on, and, for `cp` and `mv`, the names
+/// whose file in the target it may replace: `rm` is destructive, and `cp`
+/// and `mv` are too when a match would replace a file. They need another
+/// directory as their target. Says why when they may not.
+fn pattern_may_go_on(
+    asked: &files::Request<'_>,
+    names: &[String],
+    console: &mut Console,
+) -> Result<Option<Vec<String>>, fmt::Error> {
+    let subject = format!("{}/{}", asked.at, asked.pattern.unwrap_or_default());
+    let question = (
+        if asked.action == Action::Remove {
+            "remove them"
+        } else {
+            "replace them"
+        },
+        subject.as_str(),
+    );
+    if asked.action == Action::Remove {
+        let go = allowed(
+            asked.care,
+            Level::Destructive,
+            question,
+            console,
+            |_| Ok(()),
+        )?;
+        return Ok(go.then(Vec::new));
+    }
+    let to = Escaped(asked.to.as_str());
+    if asked.to == asked.at {
+        return writeln!(console, "error: {to} is where they are").map(|()| None);
+    }
+    let replaced = match replaced_in(asked, names) {
+        Ok(Some(replaced)) => replaced,
+        Ok(None) => return writeln!(console, "error: {to} is no directory").map(|()| None),
+        Err(fault) => return file_fault(fault, console).map(|()| None),
+    };
+    let level = if replaced.is_empty() {
+        Level::Normal
+    } else {
+        writeln!(console, "{} of them replace a file in {to}", replaced.len())?;
+        Level::Destructive
+    };
+    let go = allowed(asked.care, level, question, console, |_| Ok(()))?;
+    Ok(go.then_some(replaced))
+}
+
+/// Which of `names` already name an entry of `asked.to`, or `None` when
+/// `asked.to` is no directory.
+fn replaced_in(
+    asked: &files::Request<'_>,
+    names: &[String],
+) -> Result<Option<Vec<String>>, file::Fault> {
+    if !is_directory(&asked.to)? {
+        return Ok(None);
+    }
+    let mut replaced = Vec::new();
+    each_entry(asked.to.as_str(), |entry| {
+        if names.iter().any(|name| name == entry.name.0) {
+            replaced.push(String::from(entry.name.0));
+        }
+    })?;
+    Ok(Some(replaced))
+}
+
+/// The names of the entries of `asked.at` its pattern matches, in the
+/// order the files service lists them, and how many matched but cannot be
+/// acted on: not one plain name, or a path longer than the service takes.
+fn matching(asked: &files::Request<'_>) -> Result<(Vec<String>, usize), file::Fault> {
+    let (mut names, mut skipped) = (Vec::new(), 0_usize);
+    each_entry(asked.at.as_str(), |entry| {
+        let name = entry.name.0;
+        match (asked.matches(name), asked.on(name)) {
+            (false, _) => {}
+            (true, Some(_)) => names.push(String::from(name)),
+            (true, None) => skipped = skipped.saturating_add(1),
+        }
+    })?;
+    Ok((names, skipped))
+}
+
+/// The path of `name`, an entry [`matching`] found in `asked.at`.
+fn path_of(asked: &files::Request<'_>, name: &str) -> Place {
+    asked.on(name).map_or(asked.at, |one| one.at)
+}
+
+/// The pattern's verb on the one entry `name`, which [`matching`] found;
+/// `cp` and `mv` take it into their target, a directory.
+fn each_of(asked: &files::Request<'_>, name: &str, put: Put) -> Result<(), Failed> {
+    let one = asked.on(name).ok_or(Failed::TooLong)?;
+    let into = || asked.to.join(name).map_err(|_| Failed::TooLong);
+    match one.action {
+        Action::Remove => Ok(file::remove(FILES, one.at.as_str())?),
+        Action::Move => move_to(&one.at, &into()?, put),
+        Action::Copy => copy_to(&one.at, &into()?, put),
+        _ => Err(Failed::Fault(file::Fault::Channel(Error::BadCall))),
+    }
+}
+
+fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
+    match fault {
+        file::Fault::Failed(failure) => writeln!(console, "error: {failure:?}"),
+        file::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
+        file::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+    }
 }
 
 /// The whole of a file, `suffix` added to its path, up to [`LARGEST`] bytes.
@@ -839,13 +1446,46 @@ impl Unlocked {
     }
 }
 
+/// Whether the person confirms removing the account `name` for good, by
+/// typing its name back; `--dry` only shows it, and `--force` does not
+/// skip the question.
+fn removal_confirmed(name: &str, care: Care, console: &mut Console) -> Result<bool, fmt::Error> {
+    if danger::decide(Level::Irreversible, care) == Go::Dry {
+        writeln!(console, "user {}", Escaped(name))?;
+        writeln!(console, "--dry: nothing changed")?;
+        return Ok(false);
+    }
+    if input::drop_pending(INPUT).is_err() {
+        writeln!(
+            console,
+            "error: the keys typed before could not be dropped; nothing changed"
+        )?;
+        return Ok(false);
+    }
+    writeln!(
+        console,
+        "removing {} cannot be undone; type its name to go on:",
+        Escaped(name)
+    )?;
+    let mut line = [0; LINE];
+    let typed = ask_line(&mut line, true)? == name;
+    if !typed {
+        writeln!(console, "nothing changed")?;
+    }
+    Ok(typed)
+}
+
 fn user(
     request: &Request<'_>,
+    care: Care,
     session: &mut Unlocked,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
     let name = request.name;
+    if request.action == Account::Remove && !removal_confirmed(name, care, console)? {
+        return Ok(());
+    }
     let channel = if is_item(request.action) {
         match session.of(name) {
             Some(handle) => handle,
@@ -1171,16 +1811,39 @@ fn reseal_disk(console: &mut Console) -> fmt::Result {
     }
 }
 
-fn execute(
+/// Runs `line` when it is on an account, in the grammar or the first
+/// spelling, which ends with a note of the line to type instead.
+fn on_account(
     line: &str,
     session: &mut Unlocked,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
-) -> fmt::Result {
-    match account(line) {
-        Some(Ok(request)) => return user(&request, session, reply, console),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+) -> Option<fmt::Result> {
+    match users::ask(line) {
+        Some(Ok(asked)) => return Some(user(&asked.request, asked.care, session, reply, console)),
+        Some(Err(refused)) => return Some(writeln!(console, "error: {refused}")),
         None => {}
+    }
+    Some(match account(line)? {
+        Ok(request) => user(&request, Care::default(), session, reply, console).and_then(|()| {
+            match users::old_form(line) {
+                Some(instead) => writeln!(console, "{instead}"),
+                None => Ok(()),
+            }
+        }),
+        Err(error) => writeln!(console, "error: {error:?}"),
+    })
+}
+
+fn execute(
+    line: &str,
+    here: &mut Place,
+    session: &mut Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    if let Some(done) = on_account(line, session, reply, console) {
+        return done;
     }
     match connection(line) {
         Some(Ok((peer, text))) => {
@@ -1220,6 +1883,27 @@ fn execute(
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
+    if let Some(asked) = system::ask(line) {
+        return match asked {
+            Ok(asked) => ask_kernel(&asked, here, reply, console),
+            Err(error) => writeln!(console, "error: {error}"),
+        };
+    }
+    if let Some(asked) = files::ask(line, here) {
+        return match asked {
+            Ok(asked) => on_file(&asked, here, console),
+            Err(error) => writeln!(console, "error: {error}"),
+        };
+    }
+    if let Some(instead) = system::old_form(line) {
+        writeln!(console, "note: type {instead}; the form with / goes away")?;
+    }
+    if let Some(instead) = files::old_form(line) {
+        writeln!(
+            console,
+            "note: type {instead}; the form with /file goes away"
+        )?;
+    }
     let command = match Command::parse(line) {
         Ok(command) => command,
         Err(error) => return writeln!(console, "error: {error:?}"),
@@ -1227,9 +1911,7 @@ fn execute(
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
         Some(path) => match files(&command, path) {
             Ok(records) => records,
-            Err(file::Fault::Failed(failure)) => return writeln!(console, "error: {failure:?}"),
-            Err(file::Fault::Status(code)) => return writeln!(console, "error: status {code:#x}"),
-            Err(file::Fault::Channel(error)) => return writeln!(console, "error: {error:?}"),
+            Err(fault) => return file_fault(fault, console),
         },
         None if command.lists_disks() => match disks() {
             Ok(records) => records,
@@ -1247,7 +1929,30 @@ fn execute(
             .lines()
             .try_for_each(|line| writeln!(console, "{line}"));
     }
-    match command.render(records, console) {
+    shown(command.render(records, console), console)
+}
+
+/// Runs `ls`, `get` or `help` on `proc`, `sys` or `dev` through the
+/// namespace handle.
+fn ask_kernel(
+    asked: &Query<'_>,
+    here: &Place,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let path = format!("{}", asked.path());
+    let records = match query(NAMESPACE, &path, reply) {
+        Ok(records) => core::str::from_utf8(records).unwrap_or_default(),
+        Err(error) => return writeln!(console, "error: {error:?}"),
+    };
+    deliver(asked.save(), asked.care(), here, console, |mut out| {
+        asked.answer(records, &mut out).map_err(Failed::Shown)
+    })
+}
+
+/// Passes on a failure to write to the console, and writes any other.
+fn shown(result: Result<(), adkos_shell::Error>, console: &mut Console) -> fmt::Result {
+    match result {
         Ok(()) => Ok(()),
         Err(adkos_shell::Error::Output) => Err(fmt::Error),
         Err(error) => writeln!(console, "error: {error:?}"),
@@ -1277,6 +1982,7 @@ fn main(mode: u64) -> u64 {
     }
     let mut reply = [0; MAX_MESSAGE];
     let mut session = Unlocked::default();
+    let mut here = Place::root();
     let mut editor = Editor::new();
     let mut line = [0; LINE];
     loop {
@@ -1295,7 +2001,7 @@ fn main(mode: u64) -> u64 {
         editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
         let executed = text.trim().is_empty()
             || log(format_args!("> {echo}"))
-                .and_then(|()| execute(text, &mut session, &mut reply, &mut console))
+                .and_then(|()| execute(text, &mut here, &mut session, &mut reply, &mut console))
                 .is_ok();
         line.zeroize();
         reply.zeroize();

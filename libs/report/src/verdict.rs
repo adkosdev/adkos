@@ -1,8 +1,7 @@
 //! Whether the machine meets the minimums of the `strict` install mode and
 //! of `no-iommu`, as the installer checks them, and the devices that
-//! `strict` leaves without DMA, from the kernel's own lines in a boot log and
-//! what the TPM answered. Lines that programs wrote are never read, since
-//! they start with `adkos: process`. Two minimums never reach a verdict: the
+//! `strict` leaves without DMA, from the kernel's records in a boot log (see
+//! [`records`]) and what the TPM answered. Two minimums never reach a verdict: the
 //! loader refuses a CPU without no-execute pages, and the kernel stops
 //! before any program runs on a CPU whose microcode leaves it open.
 //!
@@ -14,6 +13,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use crate::records::{self, DmaOnlyInTestMode, Function, Iommu, Remapping, Tpm, TpmInterface};
 
 mod text;
 
@@ -38,7 +39,7 @@ pub(crate) enum Miss {
 
 /// What the boot shows about the install modes.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Verdict<'a> {
+pub(crate) struct Verdict {
     pub strict: bool,
     pub no_iommu: bool,
     /// The IOMMU's miss, then the TPM's.
@@ -46,7 +47,7 @@ pub(crate) struct Verdict<'a> {
     /// The devices only test mode gave DMA, as they share an IOMMU group,
     /// so `strict` leaves them without it; listed only when the IOMMU
     /// misses nothing.
-    pub dma_refused: Vec<&'a str>,
+    pub dma_refused: Vec<Function>,
 }
 
 /// The verdict for the boot `log`, with `tpm_started` the TPM's answer to
@@ -60,12 +61,15 @@ pub fn verdict(log: &str, tpm_started: Option<bool>) -> Vec<(&'static str, Strin
 }
 
 /// Decides the verdict. `no-iommu` needs a machine whose firmware lists no
-/// IOMMU, as the installer refuses it on one that does.
-pub(crate) fn decide(log: &str, tpm_started: Option<bool>) -> Verdict<'_> {
-    let iommu = kernel_line(log, "adkos: iommu units=");
-    let listed = iommu.is_none_or(|line| !line.starts_with("0 "));
-    let active = iommu.is_some_and(|line| has(line, "active=yes"));
-    let remapping = kernel_line(log, "adkos: interrupt remapping=") == Some("yes");
+/// IOMMU, as the installer refuses it on one that does. Without the IOMMU
+/// record, the IOMMU counts as listed but not started, so `strict` fails
+/// and `no-iommu` is not offered: the verdict fails closed.
+pub(crate) fn decide(log: &str, tpm_started: Option<bool>) -> Verdict {
+    let (listed, active) = match records::first::<Iommu>(log) {
+        Some(iommu) => (iommu.units != 0, iommu.active),
+        None => (true, false),
+    };
+    let remapping = records::first::<Remapping>(log).is_some_and(|record| record.on);
     let iommu_miss = match (listed, active, remapping) {
         (false, _, _) => Some(Miss::NoIommu),
         (true, false, _) => Some(Miss::IommuStopped),
@@ -74,8 +78,8 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>) -> Verdict<'_> {
     };
     let tpm_miss = tpm_miss(log, tpm_started);
     let dma_refused = if iommu_miss.is_none() {
-        log.lines()
-            .filter_map(|line| line.strip_prefix("adkos: dma only in test mode for "))
+        records::all::<DmaOnlyInTestMode>(log)
+            .map(|record| record.device)
             .collect()
     } else {
         Vec::new()
@@ -91,20 +95,11 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>) -> Verdict<'_> {
 /// What the machine misses for its TPM: an interface the kernel kept, which
 /// answered that the firmware started it.
 fn tpm_miss(log: &str, started: Option<bool>) -> Option<Miss> {
-    match (crate::tpm_interface(log).as_deref(), started) {
-        (None | Some("none"), _) => Some(Miss::NoTpm),
-        (_, Some(true)) => None,
-        (_, Some(false)) => Some(Miss::TpmNotStarted),
-        (_, None) => Some(Miss::TpmSilent),
+    let kept = records::last::<Tpm>(log).is_some_and(|tpm| tpm.interface != TpmInterface::None);
+    match (kept, started) {
+        (false, _) => Some(Miss::NoTpm),
+        (true, Some(true)) => None,
+        (true, Some(false)) => Some(Miss::TpmNotStarted),
+        (true, None) => Some(Miss::TpmSilent),
     }
-}
-
-/// Whether `line` has the space-separated word `word`.
-fn has(line: &str, word: &str) -> bool {
-    line.split(' ').any(|found| found == word)
-}
-
-/// What follows `prefix` on the first line of `log` that starts with it.
-fn kernel_line<'a>(log: &'a str, prefix: &str) -> Option<&'a str> {
-    log.lines().find_map(|line| line.strip_prefix(prefix))
 }
