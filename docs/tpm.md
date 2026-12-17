@@ -195,7 +195,8 @@ closes in item 11 in two steps:
    that name can. When the credential comes back different or the TPM
    refuses, nothing is sealed: `users unavailable reason=tpm not genuine`.
    A TPM that will not create the EK cannot be checked, so the seal goes
-   on with `users tpm unverified reason=no endorsement key`; a device that
+   on with `users tpm unverified chip=maybe reason=no endorsement key`
+   (`chip=no` for a firmware TPM, see step 2); a device that
    refuses the EK on purpose gains only what it has today.
    The Secure Boot key and the seal are then made only under a primary of
    the proved name. This is done for every TPM, CRB ones too.
@@ -206,7 +207,16 @@ closes in item 11 in two steps:
    (`Tpm::prove_with_endorsement`), with the certificate read from the TPM's
    NV index (the commands and the reading in pieces are built, in
    `adkos_tpm::certificate`; the check is not); it comes with remote
-   attestation, which also needs it, and firmware TPMs, which have no bus, can then be told apart. A device can
+   attestation, which also needs it. Only a TPM that may be a chip of its
+   own needs the certificate (`adkos_user::tpm::may_be_a_chip`): the
+   firmware's ACPI table, which a device on the bus cannot change, names
+   the interface; a FIFO is always a chip, a CRB with a start register may
+   be one (Intel's firmware TPM uses it, and so may a chip on SPI), and only
+   a CRB the firmware starts through ACPI, as AMD's firmware TPMs are, is
+   inside the processor. Intel's firmware TPMs from the 11th generation on
+   carry their certificate, under Intel's on-die CA; older ones, with no
+   certificate in the TPM, are left to test mode until the chipset can show
+   that the TPM is Intel's own ([debt](debt.md)). A device can
    also refuse to make the EK, which today only gives a warning (step 1);
    once the certificate is checked, a discrete TPM that makes no EK is
    refused instead, so that refusing it cannot skip the check.

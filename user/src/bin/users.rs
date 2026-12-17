@@ -122,6 +122,9 @@ const TPM_HANDLES: tpm::Handles = tpm::Handles {
 /// persistent already, which it tries once.
 struct Tpm {
     device: tpm::Tpm,
+    /// What the kernel said of the TPM: its interface, from which
+    /// [`tpm::may_be_a_chip`] tells whether it may sit on a bus.
+    argument: u64,
     persist_tried: bool,
 }
 
@@ -189,6 +192,7 @@ impl Tpm {
     fn open(argument: u64) -> Result<Self, Failure> {
         tpm::Tpm::open(argument, TPM_HANDLES).map(|device| Self {
             device,
+            argument,
             persist_tried: false,
         })
     }
@@ -390,7 +394,11 @@ impl Tpm {
         let primary = self.primary(profile)?;
         let mut proved = self.prove_with_endorsement(&primary);
         if proved == Err(NO_ENDORSEMENT_KEY) {
-            report("users tpm unverified reason=no endorsement key");
+            report(if tpm::may_be_a_chip(self.argument) {
+                "users tpm unverified chip=maybe reason=no endorsement key"
+            } else {
+                "users tpm unverified chip=no reason=no endorsement key"
+            });
             proved = Ok(());
         }
         let _ = self.call(&adkos_tpm::flush(primary.handle));

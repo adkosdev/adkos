@@ -352,6 +352,19 @@ pub const fn handle_count(argument: u64) -> u64 {
     }
 }
 
+/// Whether the TPM `argument` describes may be a chip of its own, on a bus
+/// a device can be clipped onto, so that only its manufacturer's
+/// certificate shows it is a real TPM. The kernel takes the interface from
+/// the firmware's ACPI table, which a device on that bus cannot change. A
+/// FIFO is always a chip of its own. A CRB with a start register may be one:
+/// Intel's firmware TPM uses it, but so may a chip on SPI. Only a CRB that
+/// the firmware starts through ACPI, as AMD's firmware TPMs are, is inside
+/// the processor; an unknown argument counts as a chip.
+#[must_use]
+pub const fn may_be_a_chip(argument: u64) -> bool {
+    argument & INTERFACE_BITS != ACPI_STARTED_TPM
+}
+
 /// Whether a CRB gave us locality 0, from its locality state and status
 /// registers: the status register's granted bit, or the state register
 /// valid with locality 0 assigned and active, which is all some firmware
@@ -372,7 +385,17 @@ fn crb_locality(state: u32, status: u32) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::crb_locality;
+    use super::{ACPI_STARTED_TPM, CONTROL_SHIFT, CRB_TPM, FIFO_TPM, crb_locality, may_be_a_chip};
+
+    #[test]
+    fn only_a_crb_started_through_acpi_is_inside_the_processor() {
+        let control = 0x40 << CONTROL_SHIFT;
+        assert!(may_be_a_chip(FIFO_TPM));
+        assert!(may_be_a_chip(CRB_TPM | control));
+        assert!(!may_be_a_chip(ACPI_STARTED_TPM | control));
+        assert!(may_be_a_chip(0));
+        assert!(may_be_a_chip(9));
+    }
 
     #[test]
     fn takes_locality_from_either_register() {
