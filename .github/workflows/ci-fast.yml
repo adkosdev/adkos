@@ -57,12 +57,13 @@ jobs:
           save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-vet,cargo-semver-checks
       # Everything is downloaded first, running no crate's code; the steps
-      # that compile then run with no network, and no step after them runs
-      # with the network on what they could have written, except the public
-      # API check on pull requests, which compiles with the network anyway.
-      # See docs/dependencies.md (Building offline).
+      # that compile then run with no network, with .git, the toolchains and
+      # the crates read-only. The later steps with the network, the public
+      # API check, which compiles with the network anyway, and the lock's age
+      # check, which reads the lock files, still start from target/. See
+      # docs/dependencies.md (Building offline).
       - name: fetch the crates and the advisory database
-        run: .github/scripts/fetch.sh
+        run: .github/scripts/fetch.sh advisories
       # The vet also runs from an empty crate cache, so a step that relies on
       # a warm cache fails on the pull request, not in the merge queue. See
       # docs/FOUNDATIONS.md (Tools).
