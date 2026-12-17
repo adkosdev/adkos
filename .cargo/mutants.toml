@@ -35,6 +35,10 @@ exclude_globs = [
 # entry is checked again.
 # Harness first, then equivalent mutants.
 exclude_re = [
+    # hid: a hub's translator joins its slot (bits 7:0) and port (bits 11:8),
+    # and a route adds a port in the 4 bits past the deepest hub, which are
+    # still 0; disjoint bits join the same with | or ^.
+    "^libs/hid/src/xhci\\.rs:\\d+:\\d+: replace \\| with \\^ in Place::below$",
     # disk: the low and high bits of FLBAS's format index share no bit, so
     # joining them with | or ^ gives the same index.
     "^libs/disk/src/nvme\\.rs:\\d+:\\d+: replace \\| with \\^ in namespace_sectors$",

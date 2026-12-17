@@ -182,3 +182,10 @@ path = "fuzz_targets/wire_echo.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xhci_controller"
+path = "fuzz_targets/xhci_controller.rs"
+test = false
+doc = false
+bench = false
