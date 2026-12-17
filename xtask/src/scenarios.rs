@@ -2341,7 +2341,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     for byte in record.get_mut(integrity).ok_or("short writer key")? {
         *byte ^= 0x5a;
     }
-    let slots = volume::encode(&key, &records).ok_or("cannot encode the volume slots")?;
+    let slots = volume::encode(key.expose(), &records).ok_or("cannot encode the volume slots")?;
     Ok(volume::pack(sealer, blob, &slots).ok_or("volume header too large")?)
 }
 

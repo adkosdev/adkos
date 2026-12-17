@@ -22,7 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use adkos_crypto::Cost;
+use adkos_crypto::{Cost, Secret};
 
 use crate::attempts::{self, Attempts};
 use crate::{Key, WRAP_RANDOM};
@@ -182,7 +182,7 @@ pub fn check(
     clock: impl Fn() -> u64,
     attempt: Attempt<'_>,
     cost: Cost,
-) -> Result<Key, Failure> {
+) -> Result<Secret<Key>, Failure> {
     let Attempt {
         name,
         record,
