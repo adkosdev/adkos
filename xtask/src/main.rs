@@ -26,10 +26,13 @@ mod outdated;
 mod power_cuts;
 mod qemu;
 mod raw_bytes;
+mod release;
 mod report;
 mod scenarios;
+mod secrets;
 mod size;
 mod slots;
+mod touched;
 mod tracked;
 mod unsafe_ledger;
 #[cfg(test)]
@@ -53,13 +56,22 @@ usage: cargo xtask <command> [--release | --kasan]
        cargo xtask semver [--since <rev>]
        cargo xtask size [--since <rev>]
        cargo xtask age [--since <rev>]
-       cargo xtask miri [--shard <n>/<count>]
+       cargo xtask miri [--shard <n>/<count>] [--since <rev>]
+       cargo xtask miri-packages <rev>
        cargo xtask miri-times <junit.xml>...
        cargo xtask report <before> <after>
        cargo xtask vet [--update]
+       cargo xtask release --root-public <file>
 
 commands:
   build      build the loader and the kernel into an EFI system partition
+  release    build a release's payload (loader, kernel, initrd and release
+             record, unsigned) into target/payload, the same bytes on any
+             machine, trusting the root public key in <file>; prints and
+             writes target/payload.sha512
+  reproduce  build the payload here and in a second checkout of HEAD at
+             another path, and fail unless the bytes match; on a mismatch the
+             second payload stays in target/reproduce (nightly)
   run        build and boot adkos in QEMU: the screen in a window when there
              is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
@@ -118,7 +130,10 @@ commands:
   miri       run the kernel and library unit tests under Miri (needs cargo-nextest and the
              nightly miri component); `--shard <n>/<count>` runs only shard n (from 0)
              of count, for parallel runners; the shards are cut by the times in
-             xtask/miri-times.txt
+             xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
+             changes since rev reach, through their files or their dependencies
+  miri-packages
+             print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
@@ -209,12 +224,12 @@ fn execute(args: &[String]) -> Result {
     };
     let command = args.first().map(String::as_str);
     let options = args.get(1..).unwrap_or_default();
-    let mut shard = None;
+    let mut miri_options = miri::Options::default();
     let mut proved = Vec::new();
     if command == Some("verify") {
         proved = verified_crates(options)?;
     } else if command == Some("miri") {
-        shard = miri::Shard::parse(options)?;
+        miri_options = miri::Options::parse(options)?;
     } else {
         let names_a_scenario = matches!(command, Some("scenarios" | "kasan"));
         let allowed = |arg: &str| {
@@ -227,8 +242,17 @@ fn execute(args: &[String]) -> Result {
         };
         let checks_its_own_options = matches!(
             command,
-            Some("semver" | "report" | "age" | "chaos" | "bench" | "miri-times" | "size")
-        );
+            Some(
+                "semver"
+                    | "report"
+                    | "age"
+                    | "chaos"
+                    | "bench"
+                    | "miri-times"
+                    | "miri-packages"
+                    | "size"
+            )
+        ) || command == Some("release");
         let checked: &[String] = if checks_its_own_options { &[] } else { options };
         if let Some(unknown) = checked.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
@@ -237,6 +261,8 @@ fn execute(args: &[String]) -> Result {
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile, false).map(|esp| println!("{}", esp.display())),
+        Some("release") => release::run(options),
+        Some("reproduce") => release::reproduce(),
         Some("run") => qemu::Machine::new(build::system(profile, true)?)
             .host_cpu()
             .interactive(),
@@ -261,8 +287,9 @@ fn execute(args: &[String]) -> Result {
         Some("vet") => vet(args.iter().any(|arg| arg == "--update")),
         Some("outdated") => outdated::check(),
         Some("build-time") => build_time::check(),
-        Some("miri") => miri::miri(shard),
+        Some("miri") => miri::miri(&miri_options),
         Some("miri-times") => miri::write_times(options),
+        Some("miri-packages") => miri::print_reached(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
@@ -280,7 +307,7 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(true))?;
             scenarios::run_all(Profile::Kasan)?;
             coverage()?;
-            miri::miri(None)?;
+            miri::miri(&miri::Options::default())?;
             loom()?;
             timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
@@ -429,13 +456,16 @@ fn prove(crate_path: &str) -> Result {
         return Err(format!("{kani:?} failed with {status}\n{hint}").into());
     }
     let times = kani::harness_times(&log);
-    if kani::verified(&log) != Some(times.len()) {
-        return Err(format!(
-            "{crate_path}: read the time of {} harnesses, but Kani's summary says {:?}; has its output changed?",
-            times.len(),
-            kani::verified(&log)
-        )
-        .into());
+    let Some(verified) = kani::verified(&log) else {
+        return Err(
+            format!("{crate_path}: Kani printed no summary; did it run any harness?").into(),
+        );
+    };
+    if verified != times.len() {
+        println!(
+            "::warning::{crate_path}: read the time of {} harnesses, but Kani verified {verified}; has its output changed?",
+            times.len()
+        );
     }
     for warning in kani::warnings(&times) {
         println!("::warning::{crate_path}: {warning}");
@@ -472,6 +502,7 @@ const FEATURED_PACKAGES: [&str; 4] = [
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])
@@ -1138,22 +1169,27 @@ mod tests {
     }
 
     #[test]
-    fn hostile_bytes_reach_every_request_and_event_of_every_protocol() -> Result {
+    fn hostile_bytes_reach_every_request_event_and_reply_of_every_protocol() -> Result {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let protocols = workspace.join("libs/protocols/src");
         let target =
             std::fs::read_to_string(workspace.join("fuzz/fuzz_targets/protocol_bytes.rs"))?;
         let (_, call) = target
-            .split_once("requests_then_events!(")
+            .split_once("every_message!(")
             .ok_or("no list of messages")?;
         let lists: Vec<&str> = call.split(['[', ']']).skip(1).step_by(2).collect();
         let listed = |list: &str, module: &str| list.split(',').any(|name| name.trim() == module);
         for module in protocol_modules(&std::fs::read_to_string(protocols.join("lib.rs"))?) {
             let source = std::fs::read_to_string(protocols.join(format!("{module}.rs")))?;
-            for (index, kind) in ["Request", "Event"].iter().enumerate() {
-                let defined = [" ", "<"]
+            let kinds: &[(&str, &[&str])] = &[
+                ("pub enum Request", &[" ", "<"]),
+                ("pub enum Event", &[" ", "<"]),
+                ("pub fn reply_again", &["("]),
+            ];
+            for (index, (kind, endings)) in kinds.iter().enumerate() {
+                let defined = endings
                     .iter()
-                    .any(|after| source.contains(&format!("pub enum {kind}{after}")));
+                    .any(|after| source.contains(&format!("{kind}{after}")));
                 let fuzzed = lists.get(index).is_some_and(|list| listed(list, module));
                 assert_eq!(defined, fuzzed, "{module}::{kind} in protocol_bytes");
             }

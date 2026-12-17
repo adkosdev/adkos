@@ -560,6 +560,15 @@ the shared check once instead of every scenario.
   `libs/hid/src/proofs.rs::hostile_storage_never_gets_the_control_endpoint_or_empty_packets`,
   `libs/hid/src/tests.rs::a_keyboard_endpoint_is_never_the_control_endpoint_or_empty`,
   `fuzz usb_descriptors`.
+- Whatever a hostile xHCI controller or hub reports never moves the
+  driver's ring offsets out of their ring, never completes a wait with an
+  event of another endpoint, never routes a device past five hubs or out of
+  its four bits of the route string, and never loops through the
+  controller's capability list:
+  `libs/hid/src/xhci/tests.rs::only_the_wanted_endpoint_completes_a_transfer`,
+  `libs/hid/src/xhci/tests.rs::a_route_holds_each_hub_port_and_stops_at_five_hubs`,
+  `libs/hid/src/xhci/tests.rs::the_legacy_capability_is_found_and_a_loop_ends`,
+  `fuzz xhci_controller`.
 - Whatever a hostile NVMe controller or SATA disk reports never panics the
   readers of `nvme` and `ahci`: queues get 2 to 16 entries whatever the
   controller's maximum, including 0xffff, a command completes only in its
@@ -578,6 +587,19 @@ the shared check once instead of every scenario.
   accepted without it or after a change:
   `libs/tpm/src/proofs.rs::the_declared_size_is_checked_before_use`,
   `fuzz tpm_responses`.
+- A firmware memory map with overlapping, repeated, touching or unaligned
+  descriptors, or ones that run past the end of the address space, never
+  makes reserved or loader memory free: the kernel's map has no overlaps and
+  leaves none of the kernel's own pages free or reclaimable, and its frame
+  allocator never hands out a frame twice, below 1 MiB, inside its own free
+  map or in memory any descriptor reserves:
+  `libs/bootinfo/src/lib.rs::overlapping_regions_give_the_shared_pages_to_the_one_that_is_not_free`,
+  `libs/bootinfo/src/lib.rs::the_kernel_map_has_no_overlaps_and_keeps_the_kernel_pages`,
+  `libs/bootinfo/src/lib.rs::kernel_pages_the_firmware_also_calls_acpi_reclaimable_stay_the_kernels`,
+  `libs/bootinfo/src/lib.rs::unaligned_regions_round_so_that_usable_memory_never_grows`,
+  `libs/bootinfo/src/lib.rs::regions_that_run_past_the_end_of_the_address_space_stop_before_the_last_page`,
+  `libs/bootinfo/src/lib.rs::a_large_group_of_overlaps_becomes_one_region_of_the_least_free_kind`,
+  `fuzz boot_handoff`.
 - A hostile disk's or USB stick's partition table never panics its reader,
   every partition it lists lies inside the disk and outside both tables, and
   changing a partition's attributes writes only table blocks and reads back:
@@ -587,11 +609,11 @@ the shared check once instead of every scenario.
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
-- Any bytes a peer sends as a request or an event of any protocol never
-  panic the decoders the IDL generates, and whatever they accept encodes
-  back to the same bytes and handles:
+- Any bytes a peer sends as a request, an event or a reply of any protocol
+  never panic the decoders the IDL generates, and whatever they accept
+  encodes back to the same bytes and handles:
   `fuzz protocol_bytes`,
-  `xtask/src/main.rs::hostile_bytes_reach_every_request_and_event_of_every_protocol`.
+  `xtask/src/main.rs::hostile_bytes_reach_every_request_event_and_reply_of_every_protocol`.
 - Whatever a hostile disk's partition table claims, a table copy the reader
   keeps has both copies of its entries and both headers outside the usable
   blocks, so writing a partition never overwrites a table and repairing a

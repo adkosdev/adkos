@@ -203,7 +203,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing and mutants of the changed lines | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
@@ -249,8 +249,8 @@ licence and the [NOTICE](NOTICE) file, which names the author and the sponsors
 who make the project possible, and mark the files they change. The licence
 grants no rights to the name "adkos" (section 6).
 
-The crates for developers, `adkos-abi`, `adkos-wire` and `adkos-protocols`, are
-under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
+The crates for developers, `adkos-abi`, `adkos-bytes`, `adkos-wire` and
+`adkos-protocols`, are under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) or [LICENSE](LICENSE)), as
 is usual for Rust crates, so programs built on them can take either licence.
 
 The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,

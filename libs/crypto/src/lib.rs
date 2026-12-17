@@ -26,6 +26,7 @@ mod aes;
 mod argon2;
 mod blake2b;
 mod p256;
+mod secret;
 mod sha256;
 
 pub use adkos_sign::sha384;
@@ -33,6 +34,7 @@ pub use aes::{Aes128, Aes256, Xts};
 pub use argon2::{Cost, argon2id};
 pub use blake2b::blake2b;
 pub use p256::{p256_public, p256_shared};
+pub use secret::Secret;
 pub use sha256::{Sha256, sha256};
 
 pub const KEY: usize = 32;
@@ -81,8 +83,8 @@ fn with_joined(parts: &[&[u8]], use_data: impl FnOnce(&[u8])) {
 /// long: one block of expansion, on the HMAC above.
 #[must_use]
 pub fn derive(secret: &[u8], salt: &[u8], info: &[u8]) -> [u8; 64] {
-    let key = hmac(salt, &[secret]);
-    hmac(&key, &[info, &[1]])
+    let key = Secret::new(hmac(salt, &[secret]));
+    hmac(key.expose(), &[info, &[1]])
 }
 
 fn counter(key: &[u8; KEY], nonce: &[u8; 16], data: &mut [u8]) {

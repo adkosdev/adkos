@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 604 code lines
+//! Size: at most 607 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -40,6 +40,7 @@ use adkos_kernel::pci::Config;
 use adkos_kernel::process::System;
 use adkos_kernel::tpm::{self, Tpm};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
+use adkos_report::records;
 use arch::{Serial, halt};
 
 /// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
@@ -409,21 +410,22 @@ fn discover(
         Ok(None) => Err(tpm::Missing::NoTable),
         Err(_) => Err(tpm::Missing::Unreadable),
     };
-    let _ = writeln!(machine, "adkos: tpm {}", tpm::Status(&tpm));
+    let _ = writeln!(machine, "{}", tpm::Line(&tpm));
     let (units, started) = arch::start_iommus(&firmware, rsdp, memory);
     let remapped =
         arch::start_interrupt_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
     let translating = iommu::found_translating();
     let blocking = iommu::block(framebuffer);
     let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
-    let answer = |yes: bool| if yes { "yes" } else { "no" };
-    let _ = writeln!(
-        machine,
-        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={} translating={translating}",
-        answer(started > 0),
-        answer(pre_boot)
-    );
-    let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
+    let iommu = records::Iommu {
+        units,
+        active: started > 0,
+        blocking,
+        pre_boot,
+        translating,
+    };
+    let _ = writeln!(machine, "{iommu}");
+    let _ = writeln!(machine, "{}", records::Remapping { on: remapped });
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
     let counter_hz = info.counter_hz();
@@ -487,8 +489,8 @@ fn boot<'a>(
         clock: info.clock(),
         release: info.release(),
         secure_boot: info.secure_boot(),
-        event_log: info.event_log().map(slice::<u8>).unwrap_or_default(),
-        loader: info.loader().map(slice::<u8>).unwrap_or_default(),
+        event_log: info.event_log().map_or_default(slice::<u8>),
+        loader: info.loader().map_or_default(slice::<u8>),
         install_image: info.install_image(),
         install_mode: info.mode(),
         initrd: slice::<u8>(info.initrd),
@@ -623,6 +625,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         }
     }
     log::start(command_line);
+    let _ = writeln!(machine, "{}", records::Version);
     let _ = write!(machine, "adkos: protections");
     for (name, enabled) in arch::protections() {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });

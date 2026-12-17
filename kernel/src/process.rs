@@ -751,8 +751,7 @@ impl System {
     pub fn held(&self, id: u32) -> Vec<Object> {
         self.processes
             .get(&id)
-            .map(|process| process.handles.objects().collect())
-            .unwrap_or_default()
+            .map_or_default(|process| process.handles.objects().collect())
     }
 
     #[must_use]
@@ -896,6 +895,7 @@ impl System {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "a message may hold a secret")]
 fn read_message(
     call: &mut Call<'_, impl UserAccess>,
     address: u64,
