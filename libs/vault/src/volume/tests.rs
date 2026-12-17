@@ -412,3 +412,12 @@ fn the_mode_record_is_authenticated_and_strict_when_absent() {
     forged[at] ^= 1;
     assert_eq!(authentic_mode(&forged, &KEY), None);
 }
+
+#[test]
+fn each_volume_key_gives_its_own_block_seal_key() {
+    let seal = |byte| *block_seal_key(&[byte; crate::KEY]).expose();
+    assert_eq!(seal(1), seal(1));
+    assert_ne!(seal(1), seal(2));
+    assert_ne!(seal(1), [0; BLOCK_SEAL_KEY]);
+    assert_ne!(seal(1), [1; BLOCK_SEAL_KEY]);
+}
