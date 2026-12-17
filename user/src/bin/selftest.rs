@@ -328,17 +328,21 @@ fn measure() -> Fields {
     fields
 }
 
-/// Times [`UNLOCKS`] unlocks of a record wrapped here, at the cost a real
-/// account uses: Argon2id over the password, then the key unwrap. It reads
-/// no account and keeps no key.
+/// Times [`UNLOCKS`] key unwraps as an account unlock does them, at the
+/// cost a real account uses (Argon2id over the password, then the unwrap),
+/// of a throwaway record wrapped here: no account is read. Nothing when the
+/// memory Argon2id needs is not there or an unwrap fails.
 fn unlock() -> Option<measure::Spread> {
     use adkos_vault::{COST, KEY, WRAP_RANDOM};
     let (name, password, machine) = ("selftest", b"selftest", [0; 32]);
     let record = adkos_vault::wrap(name, password, &machine, &[0; WRAP_RANDOM], &[0; KEY], COST)?;
-    measure::cycles_of(UNLOCKS, || {
+    let mut unlocked = true;
+    let spread = measure::cycles_of(UNLOCKS, || {
         let (password, record) = core::hint::black_box((password, &record));
-        core::hint::black_box(adkos_vault::unlock(name, password, &machine, record, COST));
-    })
+        let key = adkos_vault::unlock(name, password, &machine, record, COST);
+        unlocked &= core::hint::black_box(key).is_some();
+    })?;
+    unlocked.then_some(spread)
 }
 
 /// Adds each PCI function the kernel lists in `log` with its driver, the

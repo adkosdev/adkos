@@ -577,9 +577,11 @@ counter; left out on an architecture without one): the counter's rate against th
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
 `syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
-and an account unlock, timed 10 times in the same form (`unlock-ns`): Argon2id
-over a password at the cost a real account uses, then the key unwrap, on a
-record `selftest` wraps itself, so no account is read and no key kept.
+and the key unwrap of an account unlock, timed 10 times in the same form
+(`unlock-ns`): Argon2id over a password at the cost a real account uses,
+then the unwrap, on a throwaway record `selftest` wraps itself, so no
+account is read; each try also takes and gives back Argon2id's memory, and
+the field is left out when that memory is not there.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
