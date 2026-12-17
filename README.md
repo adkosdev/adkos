@@ -182,7 +182,14 @@ cargo xtask bench net                      # measure the network against the sys
 
 A boot of `chaos` that fails keeps what it printed in
 `target/chaos/failed-seed-<seed>.txt`. The files stay until they are removed,
-so a loop of runs keeps every failure it met.
+so a loop of runs keeps every failure it met. A wait for the machine's output
+that runs out says whether QEMU runs it, where its first CPU is and how often
+it was reset. The firmware's time does not count in a boot's: the boot's time
+starts again when the firmware starts the loader. Before that, a wait goes on
+while the firmware keeps writing its variable store, for up to five minutes
+from the first wait it holds up, and the firmware gets its time once more when
+it stops: after a reset in the middle of a variable write OVMF rewrites the
+whole store, which takes minutes on QEMU's emulated flash when the host is busy.
 
 Add `--release` to `build`, `run`, `test`, `chaos` or `bench` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
