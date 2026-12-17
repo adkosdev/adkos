@@ -1300,3 +1300,20 @@ fn an_orphan_whose_chain_loops_is_corrupt_at_mount() {
     let result = receiver.recv_timeout(std::time::Duration::from_secs(10));
     assert_eq!(result, Ok(Err(Error::Corrupt)));
 }
+
+#[test]
+fn journal_checksum_is_the_crc32_of_the_descriptor_then_the_blocks() {
+    let descriptor: Vec<u8> = (0..=255u8)
+        .cycle()
+        .step_by(7)
+        .take(super::DESCRIPTOR)
+        .collect();
+    let mut block = [0x77; BLOCK];
+    for (byte, value) in block[256..].iter_mut().zip(0..=255u8) {
+        *byte = value;
+    }
+    assert_eq!(
+        super::journal::checksum(&descriptor, [&[0x77; BLOCK], &block].into_iter()),
+        0x975d_76cc
+    );
+}

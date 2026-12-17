@@ -591,17 +591,10 @@ pub fn start(slots: &mut [Slot]) -> Option<usize> {
     Some(chosen)
 }
 
+/// The CRC-32 (IEEE 802.3) that the UEFI specification uses in GPT.
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    crc32_of(bytes)
-}
-
-fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
-    !bytes.into_iter().fold(u32::MAX, |crc, byte| {
-        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
-        })
-    })
+    crc32fast::hash(bytes)
 }
 
 /// The CRC of the first `size` bytes of a header block, taken with its own
@@ -609,7 +602,7 @@ fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
 fn header_crc(block: &[u8; BLOCK], size: usize) -> u32 {
     let mut copy = *block;
     copy[16..20].fill(0);
-    crc32_of(copy.iter().take(size))
+    crc32(copy.get(..size).unwrap_or(&copy))
 }
 
 /// Copies the start of `from` over the start of `to`, as far as the shorter

@@ -13,6 +13,7 @@
 //! added to it. Test and proof modules are left out only when their parent
 //! declares them under `cfg(test)` or `cfg(kani)`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -307,18 +308,21 @@ pub fn check(workspace: &Path) -> Result {
     }
 }
 
-/// Code lines per answer and the share that is attacked.
+/// Code lines per answer, the share that is attacked, and what each queue
+/// row still owes, so that the nightly report shows each row's gap shrink.
 pub fn report(workspace: &Path) -> Result {
     let tree = Tree::read(workspace)?;
-    let (mut attacked, mut closed, mut pending) = (0, 0, 0);
+    let (mut attacked, mut closed) = (0, 0);
     for (_, source) in &tree.sources {
         let lines = size::code_lines(source);
         match written_answer(source) {
             Ok(Some(Attacked(_))) => attacked += lines,
             Ok(Some(NoOutsideInput(_))) => closed += lines,
-            Ok(Some(Pending(..)) | None) | Err(_) => pending += lines,
+            Ok(Some(Pending(..)) | None) | Err(_) => {}
         }
     }
+    let rows = pending_by_row(&tree.sources);
+    let pending: usize = rows.values().map(|gap| gap.lines).sum();
     let exposed = attacked + pending;
     println!("attacked          {attacked:>6} lines");
     println!("no outside input  {closed:>6} lines");
@@ -327,7 +331,40 @@ pub fn report(workspace: &Path) -> Result {
         "attacked share    {:>5.1} % of the code that reads outside input",
         percent(attacked, exposed)
     );
+    println!("pending by row:");
+    for (row, gap) in rows {
+        println!("  {row:<20}{:>4} files {:>6} lines", gap.files, gap.lines);
+    }
     Ok(())
+}
+
+/// Where files that state no queue row are counted.
+const NO_READABLE_ANSWER: &str = "no readable answer";
+
+/// What one queue row still owes: the files that wait for its attack and
+/// their code lines.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Gap {
+    files: usize,
+    lines: usize,
+}
+
+/// The gap of each row that `sources` name in a pending answer, by row; a
+/// file with no answer, or with one that cannot be read, counts under
+/// `no readable answer`.
+fn pending_by_row(sources: &[(String, String)]) -> BTreeMap<String, Gap> {
+    let mut rows = BTreeMap::<String, Gap>::new();
+    for (_, source) in sources {
+        let row = match written_answer(source) {
+            Ok(Some(Pending(row, _))) => row,
+            Ok(None) | Err(_) => NO_READABLE_ANSWER.to_owned(),
+            Ok(Some(Attacked(_) | NoOutsideInput(_))) => continue,
+        };
+        let gap = rows.entry(row).or_default();
+        gap.files += 1;
+        gap.lines += size::code_lines(source);
+    }
+    rows
 }
 
 #[expect(
@@ -631,6 +668,32 @@ mod tests {
         let formats = [("fmt-1", attacked(&["fuzz a"]))];
         let problems = problems(&tree, &formats, &["libs/a/src/b.rs"], &only_fuzz_a);
         assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn pending_files_are_counted_under_their_row() {
+        let sources: Vec<(String, String)> = [
+            ("a.rs", "//! Attack: pending COB-2, fuzz it\nfn a() {}\n"),
+            (
+                "b.rs",
+                "//! Attack: pending COB-2, fuzz it\nfn b() {}\nfn c() {}\n",
+            ),
+            ("c.rs", "//! Attack: pending PRE-2, generated\nfn d() {}\n"),
+            ("d.rs", "//! Attack: `fuzz a`\nfn e() {}\n"),
+            ("e.rs", "//! Attack: none, reads nothing\nfn f() {}\n"),
+            ("f.rs", "fn g() {}\n"),
+            ("g.rs", "//! Attack: pending COB-2\nfn h() {}\n"),
+        ]
+        .iter()
+        .map(|(path, source)| ((*path).to_owned(), (*source).to_owned()))
+        .collect();
+        let gap = |files, lines| Gap { files, lines };
+        let expected = BTreeMap::from([
+            ("COB-2".to_owned(), gap(2, 3)),
+            ("PRE-2".to_owned(), gap(1, 1)),
+            (NO_READABLE_ANSWER.to_owned(), gap(2, 2)),
+        ]);
+        assert_eq!(pending_by_row(&sources), expected);
     }
 
     #[test]
