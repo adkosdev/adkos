@@ -1,6 +1,6 @@
 //! Attack: pending AUD-4, the boot split from the self-test, then host tests
 //!
-//! Size: at most 1494 code lines
+//! Size: at most 1498 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]

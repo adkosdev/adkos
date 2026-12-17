@@ -1,6 +1,6 @@
 //! Attack: none, the kernel's own allocator, fed only by kernel code
 //!
-//! Size: at most 118 code lines
+//! Size: at most 134 code lines
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
