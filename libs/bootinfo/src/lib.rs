@@ -33,6 +33,9 @@ const COUNTER_VERSION: u32 = 13;
 pub const STRICT: u32 = 0;
 /// [`BootInfo::mode`] of a machine installed without an IOMMU.
 pub const NO_IOMMU: u32 = 1;
+/// [`BootInfo::mode`] of a machine installed with an IOMMU and a TPM that
+/// may be a chip of its own and cannot prove it is genuine.
+pub const UNPROVEN_TPM: u32 = 2;
 /// The largest TPM event log the loader copies and the kernel accepts:
 /// firmware usually reserves 64 KiB for it.
 pub const MAX_EVENT_LOG: usize = 1 << 20;
@@ -80,7 +83,8 @@ pub struct BootInfo {
     /// no data partition. See [`Self::install_image`].
     pub install_image: u32,
     /// [`NO_IOMMU`] when the disk booted was installed in the `no-iommu`
-    /// mode, [`STRICT`] in the `strict` one. See [`Self::mode`].
+    /// mode, [`UNPROVEN_TPM`] in the `unproven-tpm` one, [`STRICT`] in the
+    /// `strict` one. See [`Self::mode`].
     pub mode: u32,
     /// Ticks per second of the CPU's free-running counter (the TSC on
     /// `x86_64`), as the loader measured it across the firmware's `Stall`
@@ -186,7 +190,7 @@ impl BootInfo {
             return Some(STRICT);
         }
         match self.mode {
-            STRICT | NO_IOMMU => Some(self.mode),
+            STRICT | NO_IOMMU | UNPROVEN_TPM => Some(self.mode),
             _ => None,
         }
     }
@@ -1264,7 +1268,9 @@ mod tests {
         assert_eq!(info.mode(), Some(STRICT));
         info.mode = NO_IOMMU;
         assert_eq!(info.mode(), Some(NO_IOMMU));
-        info.mode = 2;
+        info.mode = UNPROVEN_TPM;
+        assert_eq!(info.mode(), Some(UNPROVEN_TPM));
+        info.mode = 3;
         assert_eq!(info.mode(), None);
         info.version = MODE_VERSION - 1;
         assert_eq!(info.mode(), Some(STRICT));

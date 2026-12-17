@@ -3,8 +3,8 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Echo, Error, HELP, Host, Install, Launch, Names, Request, Verb, account,
-    checks_the_machine, connection, install, launch, machine_problem, names,
+    Account, Command, Echo, Error, HELP, Host, Install, InstallMode, Launch, Names, Request, Verb,
+    account, checks_the_machine, connection, install, launch, machine_problem, names,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -416,18 +416,27 @@ fn install_disk_takes_a_name_and_flags() {
     let plain = Install {
         disk: "nvme0",
         dry: false,
-        no_iommu: false,
+        mode: InstallMode::Strict,
     };
     assert_eq!(install("install disk nvme0"), Some(Ok(plain)));
     assert_eq!(install("install disk nvme0 --force"), Some(Ok(plain)));
     let dry = Install { dry: true, ..plain };
     assert_eq!(install("install disk nvme0 --dry"), Some(Ok(dry)));
-    let no_iommu = Install {
-        no_iommu: true,
-        ..plain
-    };
-    assert_eq!(install("install disk nvme0 --no-iommu"), Some(Ok(no_iommu)));
+    for (flag, mode) in [
+        ("--no-iommu", InstallMode::NoIommu),
+        ("--unproven-tpm", InstallMode::UnprovenTpm),
+    ] {
+        let line = std::format!("install disk nvme0 {flag} --dry");
+        let asked = Install {
+            mode,
+            dry: true,
+            ..plain
+        };
+        assert_eq!(install(&line), Some(Ok(asked)));
+    }
     for wrong in [
+        "install disk nvme0 --no-iommu --unproven-tpm",
+        "install disk nvme0 --unproven-tpm --unproven-tpm",
         "install",
         "install disk",
         "install nvme0",
@@ -444,19 +453,26 @@ fn the_machine_check_asks_for_a_tpm_and_an_iommu_that_remaps_or_none_for_no_iomm
     assert!(checks_the_machine(" check  sys "));
     assert!(!checks_the_machine("check sys now"));
     let ready = "name=mem free=1\nname=machine tpm=yes iommu=yes remapping=yes\n";
-    assert_eq!(machine_problem(ready, false), None);
-    assert!(machine_problem(ready, true).is_some_and(|text| text.contains("has an IOMMU")));
+    let (strict, no_iommu, unproven) = (
+        InstallMode::Strict,
+        InstallMode::NoIommu,
+        InstallMode::UnprovenTpm,
+    );
+    assert_eq!(machine_problem(ready, strict), None);
+    assert_eq!(machine_problem(ready, unproven), None);
+    assert!(machine_problem(ready, no_iommu).is_some_and(|text| text.contains("has an IOMMU")));
     let none = "name=machine tpm=yes iommu=no remapping=no";
-    assert_eq!(machine_problem(none, true), None);
-    assert!(machine_problem(none, false).is_some_and(|text| text.contains("--no-iommu")));
+    assert_eq!(machine_problem(none, no_iommu), None);
+    for mode in [strict, unproven] {
+        assert!(machine_problem(none, mode).is_some_and(|text| text.contains("--no-iommu")));
+    }
     let unmapped = "name=machine tpm=yes iommu=yes remapping=no";
-    assert!(machine_problem(unmapped, false).is_some());
-    assert!(machine_problem(unmapped, true).is_some());
     let no_tpm = "name=machine tpm=no iommu=yes remapping=yes";
-    for no_iommu in [false, true] {
-        assert!(machine_problem(no_tpm, no_iommu).is_some_and(|text| text.contains("TPM")));
-        assert!(machine_problem("name=machines tpm=yes", no_iommu).is_some());
-        assert!(machine_problem("", no_iommu).is_some());
+    for mode in [strict, no_iommu, unproven] {
+        assert!(machine_problem(unmapped, mode).is_some());
+        assert!(machine_problem(no_tpm, mode).is_some_and(|text| text.contains("TPM")));
+        assert!(machine_problem("name=machines tpm=yes", mode).is_some());
+        assert!(machine_problem("", mode).is_some());
     }
 }
 

@@ -112,6 +112,7 @@ pub const fn mode(asked: adkos_protocols::install::Mode) -> Option<Mode> {
     match asked {
         adkos_protocols::install::Mode::Strict => Some(Mode::Strict),
         adkos_protocols::install::Mode::NoIommu => Some(Mode::NoIommu),
+        adkos_protocols::install::Mode::UnprovenTpm => Some(Mode::UnprovenTpm),
         _ => None,
     }
 }

@@ -448,12 +448,12 @@ pub fn issuer_text(name: &str) -> String {
 
 /// The code that may check the chain of a TPM's EK certificate in `mode`:
 /// only proved code in `strict`, and also code not proved yet in
-/// `no-iommu`, which gives what security it can.
+/// `no-iommu` and `unproven-tpm`, which give what security they can.
 #[must_use]
 pub const fn certificate_checks(mode: Mode) -> Checks {
     match mode {
         Mode::Strict => Checks::Proven,
-        Mode::NoIommu => Checks::AlsoUnproven,
+        Mode::NoIommu | Mode::UnprovenTpm => Checks::AlsoUnproven,
     }
 }
 
@@ -476,8 +476,8 @@ pub const fn refusal_reason(refused: Refusal) -> Failure {
 /// may be a chip of its own ([`may_be_a_chip`]), anything less refuses in
 /// `strict` with its reason (`Err`), since a device on the TPM's bus could
 /// be answering for it, and seals with that reason as a warning in
-/// `no-iommu` (`Ok(Some)`). A firmware TPM, with no bus to answer for it
-/// on, only warns.
+/// `no-iommu` and `unproven-tpm` (`Ok(Some)`). A firmware TPM, with no bus
+/// to answer for it on, only warns.
 pub const fn verdict(
     may_be_a_chip: bool,
     mode: Mode,
@@ -490,7 +490,7 @@ pub const fn verdict(
     };
     match (may_be_a_chip, mode) {
         (true, Mode::Strict) => Err(reason),
-        (true, Mode::NoIommu) | (false, _) => Ok(Some(reason)),
+        (true, Mode::NoIommu | Mode::UnprovenTpm) | (false, _) => Ok(Some(reason)),
     }
 }
 
@@ -570,17 +570,19 @@ mod tests {
     }
 
     #[test]
-    fn no_iommu_seals_with_a_warning_without_a_proven_certificate() {
-        assert_eq!(verdict(true, Mode::NoIommu, Ok(Proof::Proven)), Ok(None));
-        assert_eq!(
-            verdict(true, Mode::NoIommu, Ok(Proof::Unproven)),
-            Ok(Some("unproven signature"))
-        );
-        assert_eq!(
-            verdict(true, Mode::NoIommu, Err("no endorsement key")),
-            Ok(Some("no endorsement key"))
-        );
-        assert_eq!(certificate_checks(Mode::NoIommu), Checks::AlsoUnproven);
+    fn the_modes_besides_strict_seal_with_a_warning_without_a_proven_certificate() {
+        for mode in [Mode::NoIommu, Mode::UnprovenTpm] {
+            assert_eq!(verdict(true, mode, Ok(Proof::Proven)), Ok(None));
+            assert_eq!(
+                verdict(true, mode, Ok(Proof::Unproven)),
+                Ok(Some("unproven signature"))
+            );
+            assert_eq!(
+                verdict(true, mode, Err("no endorsement key")),
+                Ok(Some("no endorsement key"))
+            );
+            assert_eq!(certificate_checks(mode), Checks::AlsoUnproven);
+        }
     }
 
     #[test]

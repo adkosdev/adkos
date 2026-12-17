@@ -347,13 +347,17 @@ pub enum Mode {
 /// Warns that a boot in test mode, of a disk installed in an unknown mode,
 /// or with DMA without an IOMMU is not a normal one. A disk installed in
 /// `no-iommu` mode and an install image get DMA without an IOMMU, on a
-/// machine that has none.
+/// machine that has none. A disk installed in `unproven-tpm` mode keeps
+/// every DMA rule of `strict` and is warned about its TPM.
 fn apply_mode(platform: &mut impl Platform, mode: Mode, install_mode: Option<u32>) -> fmt::Result {
     if mode == Mode::SelfTest {
         writeln!(platform, "{TEST_MODE_WARNING}")?;
     }
     if install_mode.is_none() {
         writeln!(platform, "{UNKNOWN_MODE_WARNING}")?;
+    }
+    if install_mode == Some(adkos_bootinfo::UNPROVEN_TPM) {
+        writeln!(platform, "{UNPROVEN_TPM_WARNING}")?;
     }
     let no_iommu = install_mode == Some(adkos_bootinfo::NO_IOMMU);
     let install_without_iommu = mode == Mode::Install && !platform.iommu().0;
@@ -614,6 +618,10 @@ disks and accounts stay closed";
 /// and of an install image on a machine without an IOMMU.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
+/// Shown at the start of every boot of a disk installed in `unproven-tpm`
+/// mode.
+const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM did not \
+prove it is genuine, so a device on its bus could have read the disk's secret at install";
 /// Shown at the start of a boot whose disk names an unknown install mode.
 const UNKNOWN_MODE_WARNING: &str = "adkos: unknown install mode: disks and accounts stay closed";
 /// The boot option that starts `echo` on TCP and UDP port 7 when there is a
@@ -2419,8 +2427,9 @@ mod tests {
     fn an_unknown_install_mode_keeps_the_disk_and_the_accounts_closed() {
         assert_eq!(mode("", false, None), Mode::Closed);
         assert_eq!(mode("selftest", false, None), Mode::SelfTest);
-        let no_iommu = Some(adkos_bootinfo::NO_IOMMU);
-        assert_eq!(mode("", false, no_iommu), Mode::Normal);
+        for known in [adkos_bootinfo::NO_IOMMU, adkos_bootinfo::UNPROVEN_TPM] {
+            assert_eq!(mode("", false, Some(known)), Mode::Normal);
+        }
         let started = services(&[], false, false, Mode::Closed);
         assert_eq!(started, [(INPUT, "input"), (SHELL, "shell")]);
         let mut system = process::System::new();
@@ -3448,6 +3457,12 @@ mod tests {
         let mut platform = FakePlatform::new();
         apply_mode(&mut platform, Mode::Normal, Some(adkos_bootinfo::STRICT)).unwrap();
         assert!(platform.dma == DmaRules::Strict && platform.console.is_empty());
+        let mut platform = FakePlatform::new();
+        let unproven = Some(adkos_bootinfo::UNPROVEN_TPM);
+        apply_mode(&mut platform, Mode::Normal, unproven).unwrap();
+        assert!(platform.dma == DmaRules::Strict);
+        assert!(platform.console.contains(UNPROVEN_TPM_WARNING));
+        assert!(!platform.console.contains(NO_IOMMU_WARNING));
         apply_mode(&mut platform, Mode::Normal, None).unwrap();
         assert!(platform.console.contains(UNKNOWN_MODE_WARNING));
     }

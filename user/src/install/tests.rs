@@ -116,3 +116,16 @@ fn two_disks_holding_the_booted_slot_give_no_image() {
     assert_eq!(sole([Some(1), None, Some(2)]), None);
     assert_eq!(sole::<u8>([None, None]), None);
 }
+
+#[test]
+fn every_mode_asked_is_installed_as_itself() {
+    use adkos_protocols::install::Mode as Asked;
+    for (asked, mode) in [
+        (Asked::Strict, Mode::Strict),
+        (Asked::NoIommu, Mode::NoIommu),
+        (Asked::UnprovenTpm, Mode::UnprovenTpm),
+    ] {
+        assert_eq!(super::mode(asked), Some(mode));
+        assert_eq!(asked.value(), mode.value());
+    }
+}

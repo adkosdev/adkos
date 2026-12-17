@@ -28,8 +28,8 @@ use adkos_shell::files::{self, Action, Place};
 use adkos_shell::grammar::Save;
 use adkos_shell::system::{self, Query};
 use adkos_shell::{
-    Account, Command, Echo, Host, Install, Launch, Names, Peer, Request, Verb, account,
-    checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
+    Account, Command, Echo, Host, Install, InstallMode, Launch, Names, Peer, Request, Verb,
+    account, checks_the_machine, connection, disk_record, install, launch, machine_problem, names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -186,7 +186,7 @@ fn machine(reply: &mut [u8; MAX_MESSAGE]) -> Result<&str, Error> {
 /// installs.
 fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     let mut reply = [0; MAX_MESSAGE];
-    match machine(&mut reply).map(|records| machine_problem(records, request.no_iommu)) {
+    match machine(&mut reply).map(|records| machine_problem(records, request.mode)) {
         Ok(None) => {}
         Ok(Some(problem)) => return writeln!(console, "error: {problem}"),
         Err(error) => return writeln!(console, "error: {error:?}"),
@@ -216,11 +216,8 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
         (true, true) => "its name",
     };
     let size = disk.sectors.saturating_mul(SECTOR);
-    if request.no_iommu {
-        writeln!(
-            console,
-            "no-iommu mode, not secure: any device or its driver can reach all memory"
-        )?;
+    if let Some(warning) = mode_warning(request.mode) {
+        writeln!(console, "{warning}")?;
     }
     writeln!(
         console,
@@ -235,6 +232,21 @@ fn install_disk(request: &Install<'_>, console: &mut Console) -> fmt::Result {
     }
 }
 
+/// What the person reads before confirming an install in `mode`, which is
+/// not fully secure, or `None` for `strict`.
+const fn mode_warning(mode: InstallMode) -> Option<&'static str> {
+    match mode {
+        InstallMode::Strict => None,
+        InstallMode::NoIommu => {
+            Some("no-iommu mode, not secure: any device or its driver can reach all memory")
+        }
+        InstallMode::UnprovenTpm => Some(
+            "unproven-tpm mode, not fully secure: if the TPM is a chip and not your \
+processor's own, a device on its bus could read the disk's secret now",
+        ),
+    }
+}
+
 /// Asks `install` to install as `request` says once `confirmation` names
 /// the disk, or without one only for the partitions it would write, and
 /// shows those.
@@ -243,10 +255,10 @@ fn ask_install(
     confirmation: Option<&str>,
     console: &mut Console,
 ) -> Result<(), protocol::Fault<install::Failure>> {
-    let mode = if request.no_iommu {
-        install::Mode::NoIommu
-    } else {
-        install::Mode::Strict
+    let mode = match request.mode {
+        InstallMode::Strict => install::Mode::Strict,
+        InstallMode::NoIommu => install::Mode::NoIommu,
+        InstallMode::UnprovenTpm => install::Mode::UnprovenTpm,
     };
     let call = install::Request::Install(
         install::InstallRequest::default()
@@ -1806,7 +1818,7 @@ fn execute(
         None => {}
     }
     if checks_the_machine(line) {
-        return match machine(reply).map(|records| machine_problem(records, false)) {
+        return match machine(reply).map(|records| machine_problem(records, InstallMode::Strict)) {
             Ok(None) => writeln!(console, "the machine can be installed on"),
             Ok(Some(problem)) => writeln!(console, "error: {problem}"),
             Err(error) => writeln!(console, "error: {error:?}"),

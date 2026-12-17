@@ -232,7 +232,7 @@ fn tpm_proven(argument: u64, fields: &[(&'static str, String)]) -> bool {
 /// Shows whether the machine meets the minimums of each install mode, and
 /// how to fix each one it misses.
 fn show_verdict(screen: u64, verdict: &[(&'static str, String)]) {
-    let is_mode = |key: &str| key == "strict" || key == "no-iommu";
+    let is_mode = |key: &str| ["strict", "no-iommu", "unproven-tpm"].contains(&key);
     let modes: Vec<String> = verdict
         .iter()
         .filter(|(key, _)| is_mode(key))

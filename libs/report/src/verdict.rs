@@ -45,6 +45,7 @@ pub(crate) enum Miss {
 pub(crate) struct Verdict {
     pub strict: bool,
     pub no_iommu: bool,
+    pub unproven_tpm: bool,
     /// The IOMMU's miss, then the TPM's.
     pub misses: Vec<Miss>,
     /// The devices only test mode gave DMA, as they share an IOMMU group,
@@ -57,7 +58,8 @@ pub(crate) struct Verdict {
 /// whether the firmware started it (`None` when it gave none) and
 /// `tpm_proven` whether it proved it is genuine or needs not, being inside
 /// the processor, as a
-/// report's `[verdict]` fields: `strict` and `no-iommu` as `yes` or `no`,
+/// report's `[verdict]` fields: `strict`, `no-iommu` and `unproven-tpm` as
+/// `yes` or `no`,
 /// then each minimum missed with its fix, then, when the IOMMU misses none,
 /// under `dma-refused` the devices whose drivers cannot start in `strict`.
 #[must_use]
@@ -73,8 +75,9 @@ pub fn verdict(
 /// IOMMU, as the installer refuses it on one that does. Without the IOMMU
 /// record, the IOMMU counts as listed but not started, so `strict` fails
 /// and `no-iommu` is not offered: the verdict fails closed. A TPM that may
-/// be a chip and is not proven fails only `strict`, as `no-iommu` seals
-/// with it and says so.
+/// be a chip and is not proven fails only `strict`, as the other modes seal
+/// with it and say so; `unproven-tpm` needs what `strict` needs of the
+/// IOMMU.
 pub(crate) fn decide(log: &str, tpm_started: Option<bool>, tpm_proven: bool) -> Verdict {
     let (listed, active) = match records::first::<Iommu>(log) {
         Some(iommu) => (iommu.units != 0, iommu.active),
@@ -95,9 +98,11 @@ pub(crate) fn decide(log: &str, tpm_started: Option<bool>, tpm_proven: bool) -> 
     } else {
         Vec::new()
     };
+    let tpm_unproven_at_most = tpm_miss.is_none_or(|miss| miss == Miss::TpmUnproven);
     Verdict {
         strict: iommu_miss.is_none() && tpm_miss.is_none(),
-        no_iommu: !listed && tpm_miss.is_none_or(|miss| miss == Miss::TpmUnproven),
+        no_iommu: !listed && tpm_unproven_at_most,
+        unproven_tpm: iommu_miss.is_none() && tpm_unproven_at_most,
         misses: iommu_miss.into_iter().chain(tpm_miss).collect(),
         dma_refused,
     }
