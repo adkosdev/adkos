@@ -365,7 +365,9 @@ The destructors (`.fini_array`), which never run, are discarded. At boot
 map it read only through the image, with CR0.WP on so the kernel cannot write
 it there either; the physical window still maps the same frames writable, a
 row of [Known debt](debt.md#known-debt). No address is printed: the scenarios read the window's place from the page
-tables through the QEMU monitor.
+tables through the QEMU monitor. Then `adkos: check locks ok` says a kernel lock
+stays with its holder: an attempt that fails to take it, such as the boot
+screen's, which never waits, leaves it held.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -462,7 +464,7 @@ normal boot would refuse. The `saves_the_report_without_an_iommu_in_test_mode` s
 QEMU without an IOMMU and expects that line and the report saved.
 
 Each check the boot runs reports one line, `adkos: check <name> ok
-<details>` or `adkos: check <name> failed: <error>`: `page-tables`,
+<details>` or `adkos: check <name> failed: <error>`: `page-tables`, `locks`,
 `memory`, `heap`, `threads`, `user-mode` and, with `selftest` or a taken
 `stress`, `stress`. `adkos_user::checks::parse` reads them.
 
@@ -584,7 +586,12 @@ the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`.
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+and the key unwrap of an account unlock, timed 10 times in the same form
+(`unlock-ns`): Argon2id over a password at the cost a real account uses,
+then the unwrap, on a throwaway record `selftest` wraps itself, so no
+account is read; each try also takes and gives back Argon2id's memory, and
+the field is left out when that memory is not there.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
