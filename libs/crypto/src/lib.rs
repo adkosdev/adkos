@@ -27,6 +27,7 @@ mod argon2;
 mod blake2b;
 mod p256;
 mod sha256;
+pub mod unproven;
 pub mod verify;
 
 pub use adkos_sign::sha384;

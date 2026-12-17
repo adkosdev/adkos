@@ -61,6 +61,11 @@ allow-wildcard-paths = true
 skip = [
     { crate = "syn@2.0.119", reason = "curve25519-dalek-derive needs syn 2, libcrux-macros syn 3" },
     { crate = "cpufeatures@0.2.17", reason = "curve25519-dalek needs 0.2, chacha20 0.3; neither compiles its detection on the portable backends" },
+    { crate = "digest@0.10.7", reason = "ed25519-dalek 2 needs digest 0.10, p384 and p521 0.14 need 0.11" },
+    { crate = "block-buffer@0.10.4", reason = "pulled by digest 0.10 for ed25519-dalek 2" },
+    { crate = "crypto-common@0.1.7", reason = "pulled by digest 0.10 for ed25519-dalek 2" },
+    { crate = "sha2@0.10.9", reason = "ed25519-dalek 2 needs sha2 0.10, p384 and p521 0.14 need 0.11" },
+    { crate = "signature@2.2.0", reason = "ed25519 2 needs signature 2, ecdsa 0.17 needs 3" },
 ]
 
 [sources]
