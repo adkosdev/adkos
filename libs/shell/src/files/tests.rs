@@ -1,9 +1,10 @@
 extern crate std;
 
 use std::string::{String, ToString};
+use std::vec::Vec;
 
 use super::{Action, MAX_PATH, Place, Refused, Request, ask, old_form, request};
-use crate::grammar::{Line, Verb};
+use crate::grammar::{Compare, Filter, Line, Verb};
 
 fn place(path: &str) -> Place {
     Place::root()
@@ -165,10 +166,19 @@ fn a_line_files_cannot_take_says_what_to_type() {
         ("cd a > b", Refused::NotHere("> after this verb")),
         ("ls a --deep > b", Refused::NotHere("an --option")),
         ("set a.txt", Refused::NoText),
-        ("rm *.log", Refused::Pattern("*.log")),
-        ("cp a.txt *.bak", Refused::Pattern("*.bak")),
-        ("mv a.txt \"*\"", Refused::Pattern("*")),
-        ("ls > *.log", Refused::Pattern("*.log")),
+        ("get *.log", Refused::OneFile("*.log")),
+        ("cd lo*", Refused::OneFile("lo*")),
+        ("new *.txt", Refused::OneFile("*.txt")),
+        ("set *.txt text=a", Refused::OneFile("*.txt")),
+        ("rm logs*/a.log", Refused::Pattern("logs*/a.log")),
+        ("rm logs/*/", Refused::Pattern("logs/*/")),
+        ("cp a.txt *.bak", Refused::OneFile("*.bak")),
+        ("mv a.txt \"*\"", Refused::OneFile("*")),
+        ("ls > *.log", Refused::OneFile("*.log")),
+        (
+            "ls *.log | sort name | first 1 | last 1 | count | sort name | first 1 | last 1 | count",
+            Refused::TooManyFilters,
+        ),
         ("ls ~", Refused::Home),
         ("get ~/notes", Refused::Home),
         ("mv a ~/b", Refused::Home),
@@ -314,4 +324,63 @@ fn a_place_knows_its_name_and_its_parent() {
         let at = place(path);
         assert_eq!((at.name(), at.parent().as_str()), (name, parent), "{path}");
     }
+}
+
+#[test]
+fn a_pattern_names_a_directory_and_the_names_it_matches() {
+    for (line, here, at, pattern) in [
+        ("rm *.log", "/srv", "/srv", "*.log"),
+        ("rm logs/*.log", "/srv", "/srv/logs", "*.log"),
+        ("rm /*", "/srv", "/", "*"),
+        ("mv ../a* /b", "/srv/x", "/srv", "a*"),
+        ("cp *.conf /backup", "/etc", "/etc", "*.conf"),
+    ] {
+        let asked = ran(line, here);
+        assert_eq!(
+            (asked.at.as_str(), asked.pattern),
+            (at, Some(pattern)),
+            "{line}"
+        );
+    }
+    let asked = ran("rm *.log", "/");
+    assert!(asked.matches("a.log") && asked.matches(".log"));
+    assert!(!asked.matches("a.log.gz") && !asked.matches("a.txt"));
+    assert!(!ran("rm a.log", "/").matches("a.log"));
+    assert_eq!(
+        asked.on("a.log").map(|one| (one.at, one.pattern)),
+        Some((place("/a.log"), None))
+    );
+    for name in ["", ".", "..", "a/b", "../x"] {
+        assert_eq!(asked.on(name), None, "{name:?}");
+    }
+    let long = "a".repeat(MAX_PATH);
+    assert_eq!(asked.on(&long), None);
+}
+
+#[test]
+fn ls_with_a_pattern_filters_by_name_first() {
+    let asked = ran("ls logs/*.log | count", "/");
+    assert_eq!((asked.at.as_str(), asked.pattern), ("/logs", None));
+    let filters: Vec<_> = asked.filters.iter().collect();
+    assert_eq!(
+        filters,
+        [
+            Filter::Where {
+                field: "name",
+                compare: Compare::Like,
+                value: "*.log"
+            },
+            Filter::Count
+        ]
+    );
+}
+
+#[test]
+fn a_pattern_matches_in_linear_time_at_absurd_sizes() {
+    let asked = ran("rm *a*b*", "/");
+    let name = "a".repeat(1_000_000);
+    assert!(!asked.matches(&name));
+    let mut both = name.clone();
+    both.push('b');
+    assert!(asked.matches(&both));
 }

@@ -3,7 +3,8 @@
 //! per core. `--shard <n>/<count>` runs one of `count` parts of the tests
 //! for parallel runners. The parts are cut by the time each test took
 //! (`xtask/miri-times.txt`), so that every runner ends at about the same
-//! time; a test the file does not list counts as `DEFAULT_SECONDS`.
+//! time; a test the file does not list counts as `DEFAULT_SECONDS`. Each
+//! shard starts its listed tests longest first.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -13,12 +14,13 @@ use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run};
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const PACKAGES: [&str; 25] = [
+const PACKAGES: [&str; 26] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-console",
     "adkos-crypto",
+    "adkos-disk",
     "adkos-elf",
     "adkos-fs",
     "adkos-heap",
@@ -102,6 +104,10 @@ pub fn miri(shard: Option<Shard>) -> Result {
             return Err(format!("shard {} of {} holds no test", shard.index, shard.count).into());
         }
         tests.args(["--filterset", &filterset(part)]);
+        let config = build::target_directory().join(format!("nextest-miri-{}.toml", shard.index));
+        let base = read(&build::workspace().join(".config/nextest.toml"))?;
+        std::fs::write(&config, priorities(part, &times) + &base)?;
+        tests.arg("--config-file").arg(config);
     }
     let status = tests.status()?;
     let tested = if status.success() {
@@ -195,6 +201,26 @@ fn split(mut tests: Vec<Test>, times: &BTreeMap<Test, u32>, count: usize) -> Vec
         }
     }
     parts.into_iter().map(|(_, part)| part).collect()
+}
+
+/// cargo-nextest overrides that start the listed tests of `part` longest
+/// first, ahead of the others: priority 100 for the longest, down to 51,
+/// above the 50 that `.config/nextest.toml` gives the slow packages.
+fn priorities(part: &[Test], times: &BTreeMap<Test, u32>) -> String {
+    let Some(longest) = part.iter().filter_map(|test| times.get(test)).max() else {
+        return String::new();
+    };
+    let mut overrides = String::new();
+    for test @ (binary, name) in part {
+        if let Some(seconds) = times.get(test) {
+            let priority = 50 + (u64::from(*seconds) * 50 / u64::from(*longest)).max(1);
+            let _ = writeln!(
+                overrides,
+                "[[profile.default-miri.overrides]]\nfilter = \"binary_id(={binary}) & test(={name})\"\npriority = {priority}\n"
+            );
+        }
+    }
+    overrides
 }
 
 /// A cargo-nextest filterset that selects exactly these tests.
@@ -377,6 +403,18 @@ mod tests {
             "(binary_id(=adkos-crypto::timing) & (test(=c))) | (binary_id(=adkos-fs) & (test(=tests::a) | test(=tests::b)))"
         );
         assert_eq!(filterset(&[]), "none()");
+    }
+
+    #[test]
+    fn listed_tests_start_longest_first() {
+        let part = [test("b", "long"), test("b", "short"), test("b", "unlisted")];
+        let times = [(test("b", "long"), 600), (test("b", "short"), 3)].into();
+        assert_eq!(
+            priorities(&part, &times),
+            "[[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=long)\"\npriority = 100\n\n\
+             [[profile.default-miri.overrides]]\nfilter = \"binary_id(=b) & test(=short)\"\npriority = 51\n\n"
+        );
+        assert_eq!(priorities(&part[2..], &times), "");
     }
 
     #[test]

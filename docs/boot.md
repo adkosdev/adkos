@@ -1433,7 +1433,14 @@ claim it as a BAR.
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. `identity`, asked on the channel
+  and move each request in one command. What their controllers and disks
+  report is read in `libs/disk`, tested and fuzzed on the host: `nvme`
+  takes a namespace only in an LBA format it lists with 512-byte sectors
+  and no metadata (formats past 16 included), and `ahci` a disk only with
+  48-bit addresses, since it sends only 48-bit commands, 512-byte logical
+  sectors and no more sectors than ATA allows, so every sector number fits
+  the 48 bits a command carries.
+  `identity`, asked on the channel
   and never on the lane, answers the model and serial number each driver
   read once at start: `nvme` from the Identify Controller data, `ahci` from
   `IDENTIFY DEVICE` on the first port whose link is up and whose device
@@ -2139,6 +2146,13 @@ key, wraps it under that password and a new recovery key, removes the
 `pending` record and unlocks. The shell prints that recovery key once, to
 the user alone, so the owner who created the account can neither open it
 nor read what it seals, and the one-use code opens nothing afterwards.
+Each of the three records that wrap an account's key (`key`, `recovery`,
+`pending`) starts with a format version byte (1), and its wrapping key is
+derived from the account's name and the record's kind
+(`<name>/<kind>/1`), so a copy of one record put in place of another, or
+under another account, opens nothing; a record of another version or size,
+as a cut write leaves it, answers `tampered` before any password is tried
+and counts no attempt (`adkos_vault::account`).
 `recover` uses the recovery key to set a new password. Every boot scenario without a TPM that mounts the scratch disk types its
 password and
 expects `users ok tpm=no`; the
