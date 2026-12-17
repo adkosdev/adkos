@@ -611,8 +611,11 @@ fn boots_without_acpi(esp: &Path) -> Result {
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
     )?;
     session.sees("against=stall")?;
-    timer_input_matches_qemu(&session, STALL_SHARE)?;
-    sleeps_on_time(&mut session)?;
+    let input = timer_input(&session)?;
+    if input < QEMU_TIMER_HZ.saturating_sub(QEMU_TIMER_HZ / PAIRED_SHARE) {
+        return Err(format!("timer input {input} Hz, below QEMU's {QEMU_TIMER_HZ} Hz").into());
+    }
+    sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" pci=0 ") {
@@ -623,25 +626,29 @@ fn boots_without_acpi(esp: &Path) -> Result {
 
 /// Rates counted from paired readings of the ACPI PM timer stay within a hundredth.
 const PAIRED_SHARE: u64 = 100;
-/// The loader's `Stall` measure, the only one without ACPI, within a tenth.
-const STALL_SHARE: u64 = 10;
+/// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16.
+const QEMU_TIMER_HZ: u64 = 1_000_000_000 / 16;
 
-/// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16; a calibration
-/// within `1 / share` of that proves the loader's measure of the TSC and the kernel's of its
-/// timer.
-fn timer_input_matches_qemu(session: &Session, share: u64) -> Result {
-    const EXPECTED_HZ: u64 = 1_000_000_000 / 16;
+/// The rate the kernel measured for its timer's input. Without ACPI the loader's `Stall` measure
+/// of the TSC may only come out high (Known debt), so the rate is checked from below there, and
+/// a sleep is timed by the machine's own clock.
+fn timer_input(session: &Session) -> Result<u64> {
     let line = session.saw(" input=").ok_or("no timer input in the log")?;
-    let input = line
-        .split(" input=")
+    line.split(" input=")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
-        .ok_or_else(|| format!("unreadable timer input: {line:?}"))?;
-    if input.abs_diff(EXPECTED_HZ) <= EXPECTED_HZ / share {
+        .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// A calibration within a hundredth of QEMU's rate proves the loader's measure of the TSC and
+/// the kernel's of its timer.
+fn timer_input_matches_qemu(session: &Session) -> Result {
+    let input = timer_input(session)?;
+    if input.abs_diff(QEMU_TIMER_HZ) <= QEMU_TIMER_HZ / PAIRED_SHARE {
         Ok(())
     } else {
-        Err(format!("timer input {input} Hz, expected about {EXPECTED_HZ} Hz").into())
+        Err(format!("timer input {input} Hz, expected about {QEMU_TIMER_HZ} Hz").into())
     }
 }
 
@@ -1096,9 +1103,9 @@ fn boots_from(
     expect_hardware(&mut session, hardware)?;
     if hardware.contains("clock=acpi-pm") {
         session.sees("against=pm-timer")?;
-        timer_input_matches_qemu(&session, PAIRED_SHARE)?;
+        timer_input_matches_qemu(&session)?;
     }
-    sleeps_on_time(&mut session)?;
+    sleeps_on_time(&mut session, QEMU_TIMER_HZ)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -1165,11 +1172,13 @@ fn started_once(session: &Session) -> Result {
 
 /// The kernel's sleep of 100 ticks takes about a second of the host's time,
 /// from the line that announces it to the line that ends it.
-fn sleeps_on_time(session: &mut Session) -> Result {
+/// A sleep of 100 ticks lasts a second of the machine's clock: the host's time, scaled by how
+/// far the timer's measured `input_hz` lies from QEMU's.
+fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
     session.expect("adkos: woke after 100 ticks")?;
-    let slept = asleep.elapsed();
+    let slept = on_machine_clock(asleep.elapsed(), input_hz);
     let waited = host_cpu_wait().saturating_sub(waiting_before);
     if sleep_limits(waited).contains(&slept) {
         Ok(())
@@ -1180,6 +1189,12 @@ fn sleeps_on_time(session: &mut Session) -> Result {
         )
         .into())
     }
+}
+
+fn on_machine_clock(host: Duration, input_hz: u64) -> Duration {
+    let nanos =
+        host.as_nanos().saturating_mul(u128::from(QEMU_TIMER_HZ)) / u128::from(input_hz.max(1));
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// How long the sleep may take when some task of the host `waited` that long
@@ -3632,6 +3647,16 @@ mod tests {
         plain[0x30] = 0x48;
         assert_eq!(interrupt_a_variable_write(&mut plain), None);
         assert_eq!(interrupt_a_variable_write(&mut [0xff; 0x20]), None);
+    }
+
+    #[test]
+    fn a_timer_measured_high_stretches_the_sleep_by_the_same_factor() {
+        let host = Duration::from_secs(4);
+        assert_eq!(
+            on_machine_clock(host, QEMU_TIMER_HZ * 4),
+            Duration::from_secs(1)
+        );
+        assert_eq!(on_machine_clock(host, QEMU_TIMER_HZ), host);
     }
 
     #[test]

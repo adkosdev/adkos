@@ -1,7 +1,10 @@
 //! The rate of a counter measured against a reference clock, from readings of the two taken in
 //! pairs. A CPU that pauses while it measures, as a virtual CPU does when its host runs
-//! something else, lets both run on, so the pause cancels out instead of adding to one side;
-//! only a pause inside a pair could skew it, and such a pair is read again.
+//! something else, lets both run on, so the pause cancels out instead of adding to one side.
+//! Of several pairs the narrowest counts, so a pause inside one is dropped, and the measured
+//! span grows with the narrowest pair, so a slow reference, such as a port a hypervisor
+//! emulates, adds no more than a thousandth. A pause longer than the reference takes to wrap
+//! (4.7 s for a 24-bit PM timer) is not caught.
 //!
 //! Attack: none, measures the machine's own counters before any program runs
 
@@ -14,30 +17,51 @@ pub struct Pair {
     pub reference: u64,
 }
 
-/// How many pairs [`read_pair`] reads at most before it gives up.
-pub const PAIR_TRIES: u32 = 1000;
+/// How many pairs [`read_pair`] reads, of which it keeps the narrowest.
+pub const PAIR_TRIES: u32 = 16;
 
-/// The most a pair's reference readings may lie apart, as a share of the measured span: a
-/// thousandth, so a pair adds at most 0.1 % to the rate.
+/// The span to measure over, as a multiple of the narrowest pair's width: a pair then adds at
+/// most a thousandth to the rate.
 pub const PAIR_SHARE: u64 = 1000;
 
-/// Reads `counter` between two readings of `reference`, whose width `mask` gives, and keeps the
-/// first pair whose two reference readings lie at most `gap` ticks apart.
+/// Reads `counter` between two readings of `reference`, whose width `mask` gives, several times,
+/// and returns the pair whose reference readings lay closest, with how far apart they lay.
 pub fn read_pair(
     mut counter: impl FnMut() -> u64,
     mut reference: impl FnMut() -> u64,
     mask: u64,
-    gap: u64,
-) -> Option<Pair> {
-    (0..PAIR_TRIES).find_map(|_| {
+) -> (Pair, u64) {
+    let mut narrowest = (
+        Pair {
+            counter: 0,
+            reference: 0,
+        },
+        u64::MAX,
+    );
+    for _ in 0..PAIR_TRIES {
         let before = reference();
         let reading = counter();
-        let after = reference();
-        (after.wrapping_sub(before) & mask <= gap).then_some(Pair {
-            counter: reading,
-            reference: before,
-        })
-    })
+        let width = reference().wrapping_sub(before) & mask;
+        if width < narrowest.1 {
+            narrowest = (
+                Pair {
+                    counter: reading,
+                    reference: before,
+                },
+                width,
+            );
+        }
+    }
+    narrowest
+}
+
+/// The span to measure over: at least `least` reference ticks, and enough that a pair of
+/// `width` adds at most a thousandth, but never more than `most`.
+#[must_use]
+pub fn span(least: u64, width: u64, most: u64) -> u64 {
+    width
+        .saturating_mul(PAIR_SHARE)
+        .clamp(least, most.max(least))
 }
 
 /// Counter ticks per second from `start` to `end`, for a reference of `reference_hz` ticks per
@@ -103,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn rereads_a_pair_the_cpu_paused_inside() {
+    fn keeps_the_pair_no_pause_split() {
         let clock = Cell::new(0_u64);
         let pauses = Cell::new(2_u32);
         let reference = || {
@@ -118,18 +142,15 @@ mod tests {
             }
             clock.get()
         };
-        let pair = read_pair(counter, reference, u64::MAX, 4).expect("a quiet pair");
-        assert_eq!(pauses.get(), 0);
+        let (pair, width) = read_pair(counter, reference, u64::MAX);
+        assert_eq!(width, 1);
         assert_eq!(pair.counter, pair.reference + 1);
     }
 
     #[test]
-    fn gives_up_when_every_pair_is_paused() {
-        let clock = Cell::new(0_u64);
-        let reference = || {
-            clock.set(clock.get() + 100);
-            clock.get()
-        };
-        assert_eq!(read_pair(|| 0, reference, u64::MAX, 4), None);
+    fn grows_the_span_with_a_slow_reference() {
+        assert_eq!(span(35_795, 4, 3_579_545), 35_795);
+        assert_eq!(span(35_795, 100, 3_579_545), 100_000);
+        assert_eq!(span(35_795, u64::MAX, 3_579_545), 3_579_545);
     }
 }

@@ -82,9 +82,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
    `clock=tsc`. Both rates come from readings of the two clocks taken in
    pairs (`adkos_bootinfo::rate`): a pause of a virtual CPU while it measures
-   lets both run on and cancels out, and a pair the pause split is read again.
+   lets both run on and cancels out, of 16 pairs the narrowest counts, so a
+   pause inside one is dropped, and the span grows with that pair's width.
    The loader measures the TSC before ExitBootServices the same way against
-   the ACPI PM timer for a hundredth of a second, or, without one, across three
+   the ACPI PM timer for at least a hundredth of a second, or, without one, across three
    5 ms waits of the firmware's `Stall` service, keeping the shortest, since
    `Stall` may wait longer but never shorter; it prints `counter hz=N
    against=pm-timer` or `against=stall`. A pause at either end of every wait

@@ -1,6 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 301 code lines
+//! Size: at most 302 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -293,21 +293,23 @@ fn calibrate_with_counter(counter_hz: u64) -> Option<u32> {
 }
 
 /// Counts the timer's input against `reference`, which ticks `reference_hz` times a second and
-/// wraps at `mask`, for a hundredth of a second, from readings taken in pairs.
+/// wraps at `mask`, from readings taken in pairs, for at least a hundredth of a second and longer
+/// when the reference is slow to read ([`rate::span`]).
 fn measure(mut reference: impl FnMut() -> u64, reference_hz: u64, mask: u64) -> Option<u32> {
-    let span = reference_hz.checked_div(u64::from(CALIBRATION_HZ))?;
-    let gap = (span / rate::PAIR_SHARE).max(1);
+    let least = reference_hz.checked_div(u64::from(CALIBRATION_HZ))?;
     let counted = || u64::from(u32::MAX.saturating_sub(read(CURRENT_COUNT)));
     write(INITIAL_COUNT, u32::MAX);
-    let pairs = rate::read_pair(counted, &mut reference, mask, gap).and_then(|start| {
-        while reference().wrapping_sub(start.reference) & mask < span && read(CURRENT_COUNT) != 0 {
-            core::hint::spin_loop();
-        }
-        Some((start, rate::read_pair(counted, &mut reference, mask, gap)?))
-    });
+    let (start, width) = rate::read_pair(counted, &mut reference, mask);
+    let span = rate::span(least, width, reference_hz.min(mask));
+    while reference().wrapping_sub(start.reference) & mask < span && read(CURRENT_COUNT) != 0 {
+        core::hint::spin_loop();
+    }
+    let (end, _) = rate::read_pair(counted, &mut reference, mask);
     let ran_out = read(CURRENT_COUNT) == 0;
     write(INITIAL_COUNT, 0);
-    let (start, end) = pairs.filter(|_| !ran_out)?;
+    if ran_out {
+        return None;
+    }
     let per_second = rate::per_second(start, end, reference_hz, mask)?;
     let per_calibration = per_second.checked_div(u64::from(CALIBRATION_HZ))?;
     u32::try_from(per_calibration)

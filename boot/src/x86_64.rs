@@ -1,9 +1,22 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 
+use adkos_acpi::PmTimer;
+use adkos_bootinfo::rate;
+
 use crate::uefi::Status;
 
 /// Where the firmware finds the loader on x86-64: the removable-media path.
 pub const LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+const PM_FREQUENCY: u64 = 3_579_545;
+const PM_NARROW_MASK: u64 = 0x00ff_ffff;
+/// Reads of a PM timer that must show it moved: far more than one tick takes.
+const PM_STUCK_READS: u32 = 100_000;
+/// The least span counted against the PM timer: a hundredth of a second.
+const PM_LEAST_SPAN: u64 = PM_FREQUENCY / 100;
+/// The most reads per PM tick the span may take, far more than a timer that runs needs, so one
+/// that stops part way falls back within seconds.
+const PM_READS_PER_TICK: u64 = 100;
 
 pub type Table = [u64; 512];
 
@@ -170,10 +183,28 @@ pub fn counter() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
-/// A 32-bit read of the I/O port `port`, such as the ACPI PM timer's.
-pub fn read_port(port: u16) -> u32 {
+/// The counter's ticks per second, counted against the ACPI PM timer from readings taken in
+/// pairs ([`rate`]), or `None` when the timer does not move or gives no rate.
+pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
+    let mask = if timer.wide {
+        u64::from(u32::MAX)
+    } else {
+        PM_NARROW_MASK
+    };
+    let mut reference = || u64::from(read_pm_timer(timer.port));
+    let first = reference();
+    (0..PM_STUCK_READS).find(|_| reference() != first)?;
+    let (start, width) = rate::read_pair(counter, &mut reference, mask);
+    let span = rate::span(PM_LEAST_SPAN, width, PM_FREQUENCY);
+    (0..span.saturating_mul(PM_READS_PER_TICK))
+        .find(|_| reference().wrapping_sub(start.reference) & mask >= span)?;
+    let (end, _) = rate::read_pair(counter, &mut reference, mask);
+    rate::per_second(start, end, PM_FREQUENCY, mask).filter(|&hz| hz > 0)
+}
+
+fn read_pm_timer(port: u16) -> u32 {
     let value: u32;
-    // SAFETY: callers only read ports the ACPI tables name, and a read of an absent port returns all ones.
+    // SAFETY: the port is the PM timer the ACPI FADT names; reading it changes nothing, and an absent port reads all ones.
     unsafe {
         core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
     }
