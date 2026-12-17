@@ -612,8 +612,10 @@ fn boots_without_acpi(esp: &Path) -> Result {
     )?;
     session.sees("against=stall")?;
     let input = timer_input(&session)?;
-    if input < QEMU_TIMER_HZ.saturating_sub(QEMU_TIMER_HZ / PAIRED_SHARE) {
-        return Err(format!("timer input {input} Hz, below QEMU's {QEMU_TIMER_HZ} Hz").into());
+    let plausible = QEMU_TIMER_HZ.saturating_sub(QEMU_TIMER_HZ / PAIRED_SHARE)
+        ..=QEMU_TIMER_HZ.saturating_mul(STALL_MOST_STRETCH);
+    if !plausible.contains(&input) {
+        return Err(format!("timer input {input} Hz, outside {plausible:?}").into());
     }
     sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
@@ -624,8 +626,12 @@ fn boots_without_acpi(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// Rates counted from paired readings of the ACPI PM timer stay within a hundredth.
+/// Rates counted from paired readings stay within a hundredth, and a `Stall` measure never comes
+/// out more than a hundredth low.
 const PAIRED_SHARE: u64 = 100;
+/// How many times too high a `Stall` measure may come out on a loaded host: the most seen is
+/// 4.4, and a mistake of units in the loader or the kernel lands far beyond.
+const STALL_MOST_STRETCH: u64 = 10;
 /// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16.
 const QEMU_TIMER_HZ: u64 = 1_000_000_000 / 16;
 
@@ -641,8 +647,8 @@ fn timer_input(session: &Session) -> Result<u64> {
         .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
 }
 
-/// A calibration within a hundredth of QEMU's rate proves the loader's measure of the TSC and
-/// the kernel's of its timer.
+/// A calibration within a hundredth of QEMU's rate proves the kernel's measure of its timer
+/// against the PM timer.
 fn timer_input_matches_qemu(session: &Session) -> Result {
     let input = timer_input(session)?;
     if input.abs_diff(QEMU_TIMER_HZ) <= QEMU_TIMER_HZ / PAIRED_SHARE {
@@ -1170,10 +1176,9 @@ fn started_once(session: &Session) -> Result {
     }
 }
 
-/// The kernel's sleep of 100 ticks takes about a second of the host's time,
-/// from the line that announces it to the line that ends it.
-/// A sleep of 100 ticks lasts a second of the machine's clock: the host's time, scaled by how
-/// far the timer's measured `input_hz` lies from QEMU's.
+/// The kernel's sleep of 100 ticks, from the line that announces it to the line that ends it,
+/// lasts a second of the machine's clock: the host's time, scaled by how far the timer's
+/// measured `input_hz` lies from QEMU's.
 fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());

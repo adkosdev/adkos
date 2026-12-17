@@ -1,6 +1,6 @@
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 302 code lines
+//! Size: at most 304 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -41,6 +41,7 @@ const DELIVERY_PENDING: u32 = 1 << 12;
 pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
+const MASKED: u32 = 1 << 16;
 const PERIODIC: u32 = 1 << 17;
 const DIVIDE_BY_16: u32 = 0b11;
 const CALIBRATION_HZ: u32 = 100;
@@ -160,6 +161,7 @@ pub fn start_local_timer() {
 fn prepare() {
     write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
     write(DIVIDE, DIVIDE_BY_16);
+    write(TIMER, MASKED);
 }
 
 fn start_periodic() {
@@ -300,7 +302,7 @@ fn measure(mut reference: impl FnMut() -> u64, reference_hz: u64, mask: u64) -> 
     let counted = || u64::from(u32::MAX.saturating_sub(read(CURRENT_COUNT)));
     write(INITIAL_COUNT, u32::MAX);
     let (start, width) = rate::read_pair(counted, &mut reference, mask);
-    let span = rate::span(least, width, reference_hz.min(mask));
+    let span = rate::span(least, width, reference_hz.min(mask / 2));
     while reference().wrapping_sub(start.reference) & mask < span && read(CURRENT_COUNT) != 0 {
         core::hint::spin_loop();
     }

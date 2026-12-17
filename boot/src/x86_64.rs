@@ -14,9 +14,11 @@ const PM_NARROW_MASK: u64 = 0x00ff_ffff;
 const PM_STUCK_READS: u32 = 100_000;
 /// The least span counted against the PM timer: a hundredth of a second.
 const PM_LEAST_SPAN: u64 = PM_FREQUENCY / 100;
-/// The most reads per PM tick the span may take, far more than a timer that runs needs, so one
-/// that stops part way falls back within seconds.
-const PM_READS_PER_TICK: u64 = 100;
+/// The longest: a tenth of a second.
+const PM_MOST_SPAN: u64 = PM_FREQUENCY / 10;
+/// How many times the reads a span takes may be spent on it, so a timer that stops part way
+/// falls back within seconds however slow it is to read.
+const PM_READS_SPARE: u64 = 100;
 
 pub type Table = [u64; 512];
 
@@ -195,8 +197,13 @@ pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
     let first = reference();
     (0..PM_STUCK_READS).find(|_| reference() != first)?;
     let (start, width) = rate::read_pair(counter, &mut reference, mask);
-    let span = rate::span(PM_LEAST_SPAN, width, PM_FREQUENCY);
-    (0..span.saturating_mul(PM_READS_PER_TICK))
+    let span = rate::span(PM_LEAST_SPAN, width, PM_MOST_SPAN);
+    let expected_reads = span
+        .checked_div(width)
+        .unwrap_or(span)
+        .saturating_add(1)
+        .saturating_mul(2);
+    (0..expected_reads.saturating_mul(PM_READS_SPARE))
         .find(|_| reference().wrapping_sub(start.reference) & mask >= span)?;
     let (end, _) = rate::read_pair(counter, &mut reference, mask);
     rate::per_second(start, end, PM_FREQUENCY, mask).filter(|&hz| hz > 0)
@@ -204,7 +211,7 @@ pub fn counter_hz_against_pm_timer(timer: PmTimer) -> Option<u64> {
 
 fn read_pm_timer(port: u16) -> u32 {
     let value: u32;
-    // SAFETY: the port is the PM timer the ACPI FADT names; reading it changes nothing, and an absent port reads all ones.
+    // SAFETY: the PM timer port from the FADT; a read changes nothing, an absent port reads ones.
     unsafe {
         core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
     }

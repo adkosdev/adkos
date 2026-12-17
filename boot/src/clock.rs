@@ -1,9 +1,9 @@
 //! Measures the CPU's free-running counter, so that the kernel can time itself on a machine
 //! without an ACPI timer and without the legacy PIT.
 //!
-//! With an ACPI PM timer it counts against it from readings taken in pairs
-//! ([`adkos_bootinfo::rate`], in the architecture's layer), so a virtual CPU its host pauses
-//! measures the same as one that runs. Without one it times three 5 ms waits of the firmware's `Stall` service and keeps the
+//! With an ACPI PM timer it counts against it in the architecture's layer, from readings taken
+//! in pairs ([`adkos_bootinfo::rate`]), so a virtual CPU its host pauses measures the same as
+//! one that runs. Without one it times three 5 ms waits of the firmware's `Stall` service and keeps the
 //! shortest: `Stall` may wait longer than asked but never shorter, yet a pause at either end of
 //! every wait still makes the rate too high (see Known debt).
 //!

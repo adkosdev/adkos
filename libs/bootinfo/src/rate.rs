@@ -3,7 +3,8 @@
 //! something else, lets both run on, so the pause cancels out instead of adding to one side.
 //! Of several pairs the narrowest counts, so a pause inside one is dropped, and the measured
 //! span grows with the narrowest pair, so a slow reference, such as a port a hypervisor
-//! emulates, adds no more than a thousandth. A pause longer than the reference takes to wrap
+//! emulates, adds about two thousandths at most, one at each end, unless the span reaches its
+//! longest. A pause longer than the reference takes to wrap
 //! (4.7 s for a 24-bit PM timer) is not caught.
 //!
 //! Attack: none, measures the machine's own counters before any program runs
@@ -20,8 +21,8 @@ pub struct Pair {
 /// How many pairs [`read_pair`] reads, of which it keeps the narrowest.
 pub const PAIR_TRIES: u32 = 16;
 
-/// The span to measure over, as a multiple of the narrowest pair's width: a pair then adds at
-/// most a thousandth to the rate.
+/// The span to measure over, as a multiple of the narrowest pair's width: each of the two pairs
+/// then adds at most a thousandth to the rate.
 pub const PAIR_SHARE: u64 = 1000;
 
 /// Reads `counter` between two readings of `reference`, whose width `mask` gives, several times,
@@ -31,32 +32,29 @@ pub fn read_pair(
     mut reference: impl FnMut() -> u64,
     mask: u64,
 ) -> (Pair, u64) {
-    let mut narrowest = (
-        Pair {
-            counter: 0,
-            reference: 0,
-        },
-        u64::MAX,
-    );
-    for _ in 0..PAIR_TRIES {
+    let mut read_one = || {
         let before = reference();
         let reading = counter();
         let width = reference().wrapping_sub(before) & mask;
-        if width < narrowest.1 {
-            narrowest = (
-                Pair {
-                    counter: reading,
-                    reference: before,
-                },
-                width,
-            );
+        let pair = Pair {
+            counter: reading,
+            reference: before,
+        };
+        (pair, width)
+    };
+    let mut narrowest = read_one();
+    for _ in 1..PAIR_TRIES {
+        let next = read_one();
+        if next.1 < narrowest.1 {
+            narrowest = next;
         }
     }
     narrowest
 }
 
 /// The span to measure over: at least `least` reference ticks, and enough that a pair of
-/// `width` adds at most a thousandth, but never more than `most`.
+/// `width` adds at most a thousandth, but never more than `most`, which callers keep within
+/// half the reference's wrap so that a late look cannot wrap past it.
 #[must_use]
 pub fn span(least: u64, width: u64, most: u64) -> u64 {
     width
