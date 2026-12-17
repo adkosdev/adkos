@@ -5,11 +5,17 @@ use std::vec::Vec;
 use super::*;
 
 /// The functions under test, with their secrets shown so tests can compare them.
-fn open(header: &[u8], factor: Factor, secret: &[u8], machine: &[u8], cost: Cost) -> Option<Key> {
+fn open_shown(
+    header: &[u8],
+    factor: Factor,
+    secret: &[u8],
+    machine: &[u8],
+    cost: Cost,
+) -> Option<Key> {
     super::open(header, factor, secret, machine, cost).map(|key| *key.expose())
 }
 
-fn code_text(code: &[u8; super::CODE]) -> [u8; CODE_TEXT] {
+fn code_text_shown(code: &[u8; super::CODE]) -> [u8; CODE_TEXT] {
     *super::code_text(code).expose()
 }
 
@@ -31,25 +37,37 @@ fn desktop() -> Vec<u8> {
 #[test]
 fn the_pin_slot_needs_both_the_pin_and_the_tpm() {
     let header = desktop();
-    assert_eq!(open(&header, Factor::TpmPin, PIN, &TPM, CHEAP), Some(KEY));
     assert_eq!(
-        open(&header, Factor::TpmPin, b"pin4adkoz", &TPM, CHEAP),
+        open_shown(&header, Factor::TpmPin, PIN, &TPM, CHEAP),
+        Some(KEY)
+    );
+    assert_eq!(
+        open_shown(&header, Factor::TpmPin, b"pin4adkoz", &TPM, CHEAP),
         None
     );
-    assert_eq!(open(&header, Factor::TpmPin, PIN, &[4; 32], CHEAP), None);
-    assert_eq!(open(&header, Factor::TpmPin, PIN, &[], CHEAP), None);
-    assert_eq!(open(&header, Factor::Pin, PIN, &[], CHEAP), None);
+    assert_eq!(
+        open_shown(&header, Factor::TpmPin, PIN, &[4; 32], CHEAP),
+        None
+    );
+    assert_eq!(open_shown(&header, Factor::TpmPin, PIN, &[], CHEAP), None);
+    assert_eq!(open_shown(&header, Factor::Pin, PIN, &[], CHEAP), None);
 }
 
 #[test]
 fn the_recovery_code_opens_without_the_tpm() {
     let header = desktop();
-    assert_eq!(open(&header, Factor::Recovery, CODE, &[], CHEAP), Some(KEY));
     assert_eq!(
-        open(&header, Factor::Recovery, CODE, &[9; 32], CHEAP),
+        open_shown(&header, Factor::Recovery, CODE, &[], CHEAP),
         Some(KEY)
     );
-    assert_eq!(open(&header, Factor::Recovery, PIN, &TPM, CHEAP), None);
+    assert_eq!(
+        open_shown(&header, Factor::Recovery, CODE, &[9; 32], CHEAP),
+        Some(KEY)
+    );
+    assert_eq!(
+        open_shown(&header, Factor::Recovery, PIN, &TPM, CHEAP),
+        None
+    );
 }
 
 #[test]
@@ -62,8 +80,11 @@ fn no_slot_opens_with_the_tpm_alone_or_a_weak_pin() {
     assert!(slot(Factor::Pin, b"abc1234", &[], &random, &KEY, CHEAP).is_none());
     let pin = slot(Factor::Pin, PIN, &TPM, &random, &KEY, CHEAP).unwrap();
     let header = encode(&KEY, &[pin]).unwrap();
-    assert_eq!(open(&header, Factor::Pin, PIN, &[], CHEAP), Some(KEY));
-    assert_eq!(open(&header, Factor::TpmNetwork, b"", &TPM, CHEAP), None);
+    assert_eq!(open_shown(&header, Factor::Pin, PIN, &[], CHEAP), Some(KEY));
+    assert_eq!(
+        open_shown(&header, Factor::TpmNetwork, b"", &TPM, CHEAP),
+        None
+    );
 }
 
 #[test]
@@ -73,18 +94,21 @@ fn a_changed_header_opens_nothing() {
         let mut changed = header.clone();
         changed[at] ^= 1;
         assert_eq!(
-            open(&changed, Factor::Recovery, CODE, &[], CHEAP),
+            open_shown(&changed, Factor::Recovery, CODE, &[], CHEAP),
             None,
             "byte {at}"
         );
     }
     let mut longer = header.clone();
     longer.push(0);
-    assert_eq!(open(&longer, Factor::Recovery, CODE, &[], CHEAP), None);
+    assert_eq!(
+        open_shown(&longer, Factor::Recovery, CODE, &[], CHEAP),
+        None
+    );
     let other = [8; crate::KEY];
     let pin = slot(Factor::TpmPin, PIN, &TPM, &[1; WRAP_RANDOM], &KEY, CHEAP).unwrap();
     let swapped = encode(&other, &[pin]).unwrap();
-    assert_eq!(open(&swapped, Factor::TpmPin, PIN, &TPM, CHEAP), None);
+    assert_eq!(open_shown(&swapped, Factor::TpmPin, PIN, &TPM, CHEAP), None);
 }
 
 #[test]
@@ -96,7 +120,10 @@ fn unknown_or_reserved_slots_are_skipped() {
     let code = slot(Factor::Recovery, CODE, &[], &[2; WRAP_RANDOM], &KEY, CHEAP).unwrap();
     let mixed = encode(&KEY, &[network, future, code]).unwrap();
     assert_eq!(factors(&mixed), [Factor::Recovery]);
-    assert_eq!(open(&mixed, Factor::Recovery, CODE, &[], CHEAP), Some(KEY));
+    assert_eq!(
+        open_shown(&mixed, Factor::Recovery, CODE, &[], CHEAP),
+        Some(KEY)
+    );
     assert!(factors(&mixed[..mixed.len() - 1]).is_empty());
     assert!(factors(&mixed[1..]).is_empty());
     assert!(encode(&KEY, &[]).is_none());
@@ -111,7 +138,7 @@ fn sample_code() -> [u8; super::CODE] {
 #[test]
 fn codes_show_checked_groups_and_parse_back() {
     let code = sample_code();
-    let text = code_text(&code);
+    let text = code_text_shown(&code);
     assert_eq!(text.len(), 79);
     let groups: Vec<&[u8]> = text.split(|&byte| byte == b'-').collect();
     assert_eq!(groups.len(), 8);
@@ -120,7 +147,7 @@ fn codes_show_checked_groups_and_parse_back() {
     assert_eq!(parse_code(&text), Some(code));
     assert_eq!(parse_code(&text.to_ascii_uppercase()), Some(code));
     assert_eq!(
-        parse_code(&code_text(&[0; super::CODE])),
+        parse_code(&code_text_shown(&[0; super::CODE])),
         Some([0; super::CODE])
     );
     assert_eq!(parse_code(&text[..78]), None);
@@ -135,7 +162,7 @@ fn codes_show_checked_groups_and_parse_back() {
 
 #[test]
 fn a_typo_in_any_group_is_caught() {
-    let text = code_text(&sample_code());
+    let text = code_text_shown(&sample_code());
     for at in (0..text.len()).filter(|&at| text[at] != b'-') {
         for digit in b"0123456789abcdef"
             .iter()
@@ -170,7 +197,7 @@ fn headers_pack_the_sealer_and_its_blob_before_the_slots() {
     assert_eq!(bare[0], 0);
     assert_eq!(unpack(&bare), Some((Sealer::None, &[][..], &slots[..])));
     assert_eq!(
-        open(unpack(&bare).unwrap().2, Factor::Recovery, CODE, &[], CHEAP),
+        open_shown(unpack(&bare).unwrap().2, Factor::Recovery, CODE, &[], CHEAP),
         Some(KEY)
     );
     assert!(pack(Sealer::Tpm2, &[0; MAX_HEADER], &[]).is_none());
@@ -247,11 +274,16 @@ fn the_disk_password_proves_the_owner_only_with_its_tpm() {
 fn the_recovery_code_proves_the_owner() {
     let code = sample_code();
     let header = volume(Factor::TpmPin, PIN, &code);
-    assert!(proves_owner(&header, &code_text(&code), Some(&TPM), CHEAP));
-    assert!(proves_owner(&header, &code_text(&code), None, CHEAP));
+    assert!(proves_owner(
+        &header,
+        &code_text_shown(&code),
+        Some(&TPM),
+        CHEAP
+    ));
+    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP));
     assert!(!proves_owner(
         &header,
-        &code_text(&[9; super::CODE]),
+        &code_text_shown(&[9; super::CODE]),
         Some(&TPM),
         CHEAP
     ));
@@ -259,10 +291,13 @@ fn the_recovery_code_proves_the_owner() {
 
 #[test]
 fn a_servers_disk_secret_does_not_prove_the_owner() {
-    let secret = code_text(&[0x5a; super::CODE]);
+    let secret = code_text_shown(&[0x5a; super::CODE]);
     let code = sample_code();
     let header = volume(Factor::Pin, &secret, &code);
-    assert_eq!(open(&header, Factor::Pin, &secret, &[], CHEAP), Some(KEY));
+    assert_eq!(
+        open_shown(&header, Factor::Pin, &secret, &[], CHEAP),
+        Some(KEY)
+    );
     assert!(!proves_owner(&header, &secret, None, CHEAP));
     assert!(!proves_owner(
         &header,
@@ -270,7 +305,7 @@ fn a_servers_disk_secret_does_not_prove_the_owner() {
         None,
         CHEAP
     ));
-    assert!(proves_owner(&header, &code_text(&code), None, CHEAP));
+    assert!(proves_owner(&header, &code_text_shown(&code), None, CHEAP));
     let with_tpm = volume(Factor::TpmPin, &secret, &code);
     assert!(!proves_owner(&with_tpm, &secret, Some(&TPM), CHEAP));
 }
@@ -293,7 +328,7 @@ fn the_boot_record_is_authenticated_with_the_header() {
     assert_eq!(authentic_boot(&header, &KEY), Some(&b"\x00\x0bdigest"[..]));
     assert_eq!(authentic_boot(&header, &[9; crate::KEY]), None);
     assert_eq!(factors(&header), [Factor::Recovery]);
-    assert!(open(&header, Factor::Recovery, &[3; super::CODE], &[], CHEAP).is_some());
+    assert!(open_shown(&header, Factor::Recovery, &[3; super::CODE], &[], CHEAP).is_some());
     let mut forged = header.clone();
     let at = forged.len() - TAG - 1;
     forged[at] ^= 1;

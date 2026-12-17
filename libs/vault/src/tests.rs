@@ -1,15 +1,21 @@
 use super::*;
 
 /// The functions under test, with their secrets shown so tests can compare them.
-fn unlock(name: &str, password: &[u8], machine: &[u8], record: &[u8], cost: Cost) -> Option<Key> {
+fn unlock_shown(
+    name: &str,
+    password: &[u8],
+    machine: &[u8],
+    record: &[u8],
+    cost: Cost,
+) -> Option<Key> {
     super::unlock(name, password, machine, record, cost).map(|key| *key.expose())
 }
 
-fn class_key(user: &Key, class: u8) -> Key {
+fn class_key_shown(user: &Key, class: u8) -> Key {
     *super::class_key(user, class).expose()
 }
 
-fn recovery_code(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
+fn recovery_code_shown(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
     *super::recovery_code(random).expose()
 }
 
@@ -30,24 +36,39 @@ fn the_user_key_needs_the_password_the_machine_secret_and_the_name() {
     let record = wrap("ana", b"secret", &MACHINE, &random(1), &key, CHEAP).unwrap();
     let changed = wrap("ana", b"new one", &MACHINE, &random(2), &key, CHEAP).unwrap();
     assert_eq!(
-        unlock("ana", b"new one", &MACHINE, &changed, CHEAP),
+        unlock_shown("ana", b"new one", &MACHINE, &changed, CHEAP),
         Some(key)
     );
-    assert_eq!(unlock("ana", b"secret", &MACHINE, &changed, CHEAP), None);
     assert_eq!(
-        unlock("ana", b"secret", &MACHINE, &record, CHEAP),
+        unlock_shown("ana", b"secret", &MACHINE, &changed, CHEAP),
+        None
+    );
+    assert_eq!(
+        unlock_shown("ana", b"secret", &MACHINE, &record, CHEAP),
         Some(key)
     );
-    assert_eq!(unlock("ana", b"secreT", &MACHINE, &record, CHEAP), None);
-    assert_eq!(unlock("ana", b"secret", &[4; 32], &record, CHEAP), None);
-    assert_eq!(unlock("bob", b"secret", &MACHINE, &record, CHEAP), None);
     assert_eq!(
-        unlock("ana", b"secret", &MACHINE, &record[1..], CHEAP),
+        unlock_shown("ana", b"secreT", &MACHINE, &record, CHEAP),
+        None
+    );
+    assert_eq!(
+        unlock_shown("ana", b"secret", &[4; 32], &record, CHEAP),
+        None
+    );
+    assert_eq!(
+        unlock_shown("bob", b"secret", &MACHINE, &record, CHEAP),
+        None
+    );
+    assert_eq!(
+        unlock_shown("ana", b"secret", &MACHINE, &record[1..], CHEAP),
         None
     );
     let mut tampered = record;
     tampered[SALT + NONCE] ^= 1;
-    assert_eq!(unlock("ana", b"secret", &MACHINE, &tampered, CHEAP), None);
+    assert_eq!(
+        unlock_shown("ana", b"secret", &MACHINE, &tampered, CHEAP),
+        None
+    );
     assert!(
         !record
             .windows(8)
@@ -80,8 +101,8 @@ fn files_have_their_own_key_and_detect_tampering_or_renaming() {
 fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
     let user = random::<KEY>(9);
     let (unlocked, kept) = (
-        class_key(&user, UNLOCKED),
-        class_key(&user, AFTER_FIRST_UNLOCK),
+        class_key_shown(&user, UNLOCKED),
+        class_key_shown(&user, AFTER_FIRST_UNLOCK),
     );
     assert_ne!(unlocked, kept);
     assert_ne!(unlocked, user);
@@ -91,7 +112,7 @@ fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
         open_file(&kept, "notes", &sealed).as_deref(),
         Some(&b"sync token"[..])
     );
-    let code = recovery_code(&[0xab; RECOVERY]);
+    let code = recovery_code_shown(&[0xab; RECOVERY]);
     assert_eq!(&code[..10], b"abab-abab-");
     assert_eq!(code.len(), 49);
     assert!(

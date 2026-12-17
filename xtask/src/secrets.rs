@@ -18,12 +18,11 @@ const THIS_CHECK: &str = "xtask/src/secrets.rs";
 const GROUP_CHECK: &str = "xtask/src/raw_bytes.rs";
 
 /// Files still holding a secret in `Zeroizing`, each allowing the lint once.
-/// The kernel's is a message copy it wipes but never reads as a secret.
-const NOT_YET_MOVED: [&str; 3] = [
-    "kernel/src/process.rs",
-    "user/src/bin/shell.rs",
-    "user/src/bin/users.rs",
-];
+const NOT_YET_MOVED: [&str; 2] = ["user/src/bin/shell.rs", "user/src/bin/users.rs"];
+
+/// Files that keep `Zeroizing` for good, each allowing the lint once: the
+/// kernel's message copies, which it wipes but never reads as secrets.
+const KEPT: [&str; 1] = ["kernel/src/process.rs"];
 
 /// Every directory clippy lints with the workspace's `clippy.toml`.
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "xtask"];
@@ -42,6 +41,11 @@ pub fn check(workspace: &Path) -> Result {
             if !keeps_the_rule(&path, &fs::read_to_string(&file)?) {
                 wrong.push(path);
             }
+        }
+    }
+    for file in lint_settings(workspace)? {
+        if fs::read_to_string(workspace.join(&file))?.contains(LINT) {
+            wrong.push(format!("{file} (turns the lint off for a whole crate)"));
         }
     }
     for file in NOT_YET_MOVED {
@@ -64,8 +68,34 @@ fn keeps_the_rule(path: &str, source: &str) -> bool {
     if path == THIS_CHECK || path == GROUP_CHECK {
         return true;
     }
-    let allowed = usize::from(NOT_YET_MOVED.contains(&path));
+    let allowed = usize::from(NOT_YET_MOVED.contains(&path) || KEPT.contains(&path));
     source.matches(LINT).count() == allowed && !allows_a_group(source)
+}
+
+/// The files that can set lint levels for whole crates: every `Cargo.toml`
+/// and Cargo's own configuration.
+fn lint_settings(workspace: &Path) -> Result<Vec<String>> {
+    let mut files = vec![
+        String::from("Cargo.toml"),
+        String::from(".cargo/config.toml"),
+    ];
+    for root in SOURCE_ROOTS {
+        manifests(&workspace.join(root), workspace, &mut files)?;
+    }
+    files.retain(|file| workspace.join(file).exists());
+    Ok(files)
+}
+
+fn manifests(directory: &Path, workspace: &Path, found: &mut Vec<String>) -> Result {
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() && !path.ends_with("target") {
+            manifests(&path, workspace, found)?;
+        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            found.push(path.strip_prefix(workspace)?.to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

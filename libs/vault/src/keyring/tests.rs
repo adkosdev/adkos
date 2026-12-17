@@ -15,7 +15,7 @@ fn class_key_of(keys: &Keyring, name: &str, class: u8) -> Result<Key, Failure> {
     keys.class_key(name, class).map(|key| *key.expose())
 }
 
-fn class_key(user: &Key, class: u8) -> Key {
+fn class_key_shown(user: &Key, class: u8) -> Key {
     *crate::class_key(user, class).expose()
 }
 
@@ -26,11 +26,11 @@ fn an_unlocked_account_answers_both_class_keys() {
     assert_eq!(keys.key("ana"), Ok(&key(1)));
     assert_eq!(
         class_key_of(&keys, "ana", UNLOCKED),
-        Ok(class_key(&key(1), UNLOCKED))
+        Ok(class_key_shown(&key(1), UNLOCKED))
     );
     assert_eq!(
         class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK),
-        Ok(class_key(&key(1), AFTER_FIRST_UNLOCK))
+        Ok(class_key_shown(&key(1), AFTER_FIRST_UNLOCK))
     );
     assert_eq!(keys.key("bo"), Err(LOCKED));
 }
@@ -69,7 +69,7 @@ fn unlocking_again_replaces_both_keys() {
     assert_eq!(keys.key("ana"), Ok(&key(2)));
     assert_eq!(
         class_key_of(&keys, "ana", AFTER_FIRST_UNLOCK),
-        Ok(class_key(&key(2), AFTER_FIRST_UNLOCK))
+        Ok(class_key_shown(&key(2), AFTER_FIRST_UNLOCK))
     );
 }
 

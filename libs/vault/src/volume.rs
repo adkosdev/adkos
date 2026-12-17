@@ -447,13 +447,12 @@ pub fn code_text(code: &[u8; CODE]) -> Secret<[u8; CODE_TEXT]> {
     let mut text = Secret::new([b'-'; CODE_TEXT]);
     let groups = text.expose_mut().chunks_mut(GROUP_DIGITS + 2);
     for (places, bytes) in groups.zip(code.as_chunks::<{ CODE / GROUPS }>().0) {
-        let wiped = Secret::new(
-            bytes
-                .iter()
-                .flat_map(|byte| [byte >> 4, byte & 0xf])
-                .collect::<Vec<u8>>(),
-        );
-        let digits = wiped.expose();
+        let mut held = Secret::new([0; GROUP_DIGITS]);
+        let nibbles = bytes.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
+        for (digit, nibble) in held.expose_mut().iter_mut().zip(nibbles) {
+            *digit = nibble;
+        }
+        let digits = held.expose();
         let shown = digits.iter().copied().chain([check_digit(digits)]);
         for (place, digit) in places.iter_mut().zip(shown) {
             *place = super::hex(digit);

@@ -238,5 +238,4 @@ fn a_secret_keeps_its_value_until_dropped() {
     let mut secret = Secret::new([1u8; 4]);
     secret.expose_mut()[0] = 9;
     assert_eq!(secret.expose(), &[9, 1, 1, 1]);
-    assert_eq!(Secret::<[u8; 2]>::default().expose(), &[0, 0]);
 }

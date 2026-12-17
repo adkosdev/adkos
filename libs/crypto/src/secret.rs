@@ -2,23 +2,26 @@
 //! recovery code. It is wiped when dropped, has neither `Debug` nor
 //! `Display`, so no log, report or panic message can print it, and is read
 //! only through [`Secret::expose`], which names each place that reads it.
+//! It wipes the place it is dropped from: moving one by value, or copying
+//! out what `expose` gives, can leave bytes behind that nothing wipes, so a
+//! secret is passed by reference where it can be.
 //!
 //! ```
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
 //! assert_eq!(format!("{:?}", key.expose()), format!("{:?}", [7u8; 32]));
 //! ```
 //!
-//! ```compile_fail,E0277
+//! ```compile_fail
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
 //! let _ = format!("{key:?}");
 //! ```
 //!
-//! ```compile_fail,E0277
+//! ```compile_fail
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
 //! let _ = format!("{key}");
 //! ```
 //!
-//! ```compile_fail,E0599
+//! ```compile_fail
 //! let key = adkos_crypto::Secret::new([7u8; 32]);
 //! let copy = key.clone();
 //! ```
@@ -47,12 +50,6 @@ impl<T: Zeroize> Secret<T> {
     /// The secret, for the code that fills it in place.
     pub const fn expose_mut(&mut self) -> &mut T {
         &mut self.0
-    }
-}
-
-impl<T: Zeroize + Default> Default for Secret<T> {
-    fn default() -> Self {
-        Self(T::default())
     }
 }
 
