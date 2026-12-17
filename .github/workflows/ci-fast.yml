@@ -62,7 +62,7 @@ jobs:
       # API check on pull requests, which compiles with the network anyway.
       # See docs/dependencies.md (Building offline).
       - name: fetch the crates and the advisory database
-        run: .github/scripts/fetch.sh
+        run: .github/scripts/fetch.sh advisories
       # The vet also runs from an empty crate cache, so a step that relies on
       # a warm cache fails on the pull request, not in the merge queue. See
       # docs/FOUNDATIONS.md (Tools).

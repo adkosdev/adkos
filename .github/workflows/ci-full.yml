@@ -76,7 +76,7 @@ jobs:
         with:
           cache-key: ci-full-checks
           save-cache: ${{ env.SAVE_CACHE }}
-      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/fetch.sh advisories
       - run: .github/scripts/offline.sh cargo xtask ci-fast
 
   scenarios:
@@ -99,8 +99,9 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           qemu: "true"
           tools: ""
+      - run: .github/scripts/fetch.sh
       # A missing tool fails here instead of skipping its scenarios.
-      - run: cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
+      - run: .github/scripts/offline.sh cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
         env:
           ADKOS_REQUIRE_TOOLS: "1"
       # The test mode report of the boot, to compare with `cargo xtask report`.
@@ -146,7 +147,8 @@ jobs:
           cache-key: ci-full-coverage
           save-cache: ${{ env.SAVE_CACHE }}
           tools: cargo-llvm-cov
-      - run: cargo xtask coverage
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask coverage
 
   miri:
     name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -194,7 +196,8 @@ jobs:
           cache-key: ci-full-loom
           save-cache: ${{ env.SAVE_CACHE }}
           tools: ""
-      - run: cargo xtask loom
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask loom
 
   # Timing runs in full at night and by hand. In the merge queue it runs only
   # when the queued change touches what the timed primitives are built from:
@@ -234,7 +237,9 @@ jobs:
       - if: steps.inputs.outputs.crypto == 'true'
         run: grep -m1 'model name' /proc/cpuinfo
       - if: steps.inputs.outputs.crypto == 'true'
-        run: cargo xtask timing
+        run: .github/scripts/fetch.sh
+      - if: steps.inputs.outputs.crypto == 'true'
+        run: .github/scripts/offline.sh cargo xtask timing
 
   fuzz:
     needs: changes
@@ -257,7 +262,8 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - run: cargo xtask fuzz-short
+      - run: .github/scripts/fetch.sh
+      - run: .github/scripts/offline.sh cargo xtask fuzz-short
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
@@ -308,8 +314,10 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           tools: cargo-mutants
       - if: steps.diff.outputs.rust == 'true'
+        run: .github/scripts/fetch.sh
+      - if: steps.diff.outputs.rust == 'true'
         run: >-
-          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff"
+          .github/scripts/offline.sh cargo mutants --in-diff "$RUNNER_TEMP/changes.diff"
           --file 'kernel/src/**/*.rs' --file 'libs/**/*.rs'
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
