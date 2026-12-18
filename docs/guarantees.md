@@ -34,6 +34,9 @@ the shared check once instead of every scenario.
   `scenario refuses_a_cpu_without_no_execute`.
 - A program image with a segment both writable and executable is refused:
   `libs/elf/src/tests.rs::rejects_segments_that_are_both_writable_and_executable`.
+- A program image with more than 64 program headers is refused, so checking
+  its segments and relocations takes time linear in its size:
+  `libs/elf/src/tests.rs::accepts_exactly_the_bound_of_program_headers`.
 - A program that writes to its own code is killed with a page fault:
   `xtask/src/scenarios.rs::boots_with`,
   `kernel/src/lib.rs::user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts`.
@@ -67,8 +70,10 @@ the shared check once instead of every scenario.
   `adkos: check relocations read-only ok` in `xtask/src/scenarios.rs::boots_with`.
 - A failed attempt to take a kernel lock without waiting leaves it with its
   holder, so two CPUs never change what it guards at once:
-  `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`, and
-  `checks=7` in `scenario shows_every_check_in_selftest`.
+  `adkos: check locks ok` in `xtask/src/scenarios.rs::boots_from`,
+  `checks=7` in `scenario shows_every_check_in_selftest`, and the Loom
+  models of `loom/src/lock_tests.rs`, which also check that the next holder
+  sees what the last one wrote and that interrupts come back as they were.
 
 ## Process and device isolation
 
@@ -98,6 +103,16 @@ the shared check once instead of every scenario.
   `kernel/src/process/tests.rs::a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels`,
   `kernel/src/process/tests.rs::a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room`,
   `kernel/src/process/tests.rs::a_sender_out_of_quota_is_pushed_back_on_every_channel`.
+- Two program lifecycles give back what they take: after 16 warm-up rounds
+  and 72 more of a file written by the shell and mapped into `shout`, and a
+  directory made and removed, every process left holds the handles it held
+  before them, and the kernel's free memory is within 1 KiB per round of it,
+  so a page kept per round fails (network programs are not covered: QEMU's
+  card reaches the network only in test mode, which opens no disk):
+  `scenario gives_back_what_every_lifecycle_takes`. The file system's page
+  cache and its cache of verified tree nodes are each allocated once at
+  mount, and rewriting files and making and removing directories allocates
+  nothing that stays: `libs/fs/tests/cache_memory.rs::the_caches_never_grow_after_mount`.
 - No ambient authority: a program gets only the handles it is given, a bad
   handle, address or call is an error, and devices are reached only through
   their rights:

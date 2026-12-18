@@ -80,6 +80,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "forgets_what_was_typed_as_a_secret",
         forgets_what_was_typed_as_a_secret,
     ),
+    (
+        "gives_back_what_every_lifecycle_takes",
+        gives_back_what_every_lifecycle_takes,
+    ),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
         if qemu::version().is_some_and(|version| version < (10, 1)) {
             return skip(
@@ -347,12 +351,22 @@ const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
-/// How long the right password is left alone between two tries after too
-/// many wrong ones.
-const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
-/// How many tries the right password gets after too many wrong ones: the
-/// wait is a second of the machine's clock, and this is twenty of the host's.
-const LOCKOUT_TRIES: u32 = 40;
+/// How long the right password is left alone after too many wrong ones: half
+/// again the machine's wait of a second, most of it with QEMU stopped.
+const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
+const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
+/// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
+/// is held: the shell's heap and the file system's largest transaction reach
+/// their size within them.
+const LIFECYCLE_WARM_ROUNDS: u32 = 16;
+/// Rounds it counts after that: more than the 64 mappings a process may hold
+/// at once, so a mapping `files` kept would also run out.
+const LIFECYCLE_ROUNDS: u32 = 72;
+/// The time each round adds to the session.
+const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
+/// The free memory the counted rounds may still take: a quarter of a page
+/// each, so a page kept by each round fails.
+const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -615,8 +629,14 @@ fn boots_without_acpi(esp: &Path) -> Result {
         &mut session,
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
     )?;
-    timer_input_matches_qemu(&session)?;
-    sleeps_on_time(&mut session)?;
+    session.sees("against=stall")?;
+    let input = timer_input(&session)?;
+    let plausible = QEMU_TIMER_HZ.saturating_sub(QEMU_TIMER_HZ / PAIRED_SHARE)
+        ..=QEMU_TIMER_HZ.saturating_mul(STALL_MOST_STRETCH);
+    if !plausible.contains(&input) {
+        return Err(format!("timer input {input} Hz, outside {plausible:?}").into());
+    }
+    sleeps_on_time(&mut session, input)?;
     session.expect("adkos: check user-mode ok processes=7")?;
     let started = session.expect("adkos: drivers started ")?;
     if !started.contains(" pci=0 ") {
@@ -625,21 +645,35 @@ fn boots_without_acpi(esp: &Path) -> Result {
     session.reject("panic")
 }
 
-/// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16; a calibration
-/// within a tenth of that proves the loader's measure of the TSC.
-fn timer_input_matches_qemu(session: &Session) -> Result {
-    const EXPECTED_HZ: u64 = 1_000_000_000 / 16;
+/// Rates counted from paired readings stay within a hundredth, and a `Stall` measure never comes
+/// out more than a hundredth low.
+const PAIRED_SHARE: u64 = 100;
+/// How many times too high a `Stall` measure may come out on a loaded host: the most seen is
+/// 4.4, and a mistake of units in the loader or the kernel lands far beyond.
+const STALL_MOST_STRETCH: u64 = 10;
+/// QEMU's local APIC timer counts at 1 GHz, which the kernel divides by 16.
+const QEMU_TIMER_HZ: u64 = 1_000_000_000 / 16;
+
+/// The rate the kernel measured for its timer's input. Without ACPI the loader's `Stall` measure
+/// of the TSC may only come out high (Known debt), so the rate is checked from below there, and
+/// a sleep is timed by the machine's own clock.
+fn timer_input(session: &Session) -> Result<u64> {
     let line = session.saw(" input=").ok_or("no timer input in the log")?;
-    let input = line
-        .split(" input=")
+    line.split(" input=")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|hz| hz.parse::<u64>().ok())
-        .ok_or_else(|| format!("unreadable timer input: {line:?}"))?;
-    if input.abs_diff(EXPECTED_HZ) <= EXPECTED_HZ / 10 {
+        .ok_or_else(|| format!("unreadable timer input: {line:?}").into())
+}
+
+/// A calibration within a hundredth of QEMU's rate proves the kernel's measure of its timer
+/// against the PM timer.
+fn timer_input_matches_qemu(session: &Session) -> Result {
+    let input = timer_input(session)?;
+    if input.abs_diff(QEMU_TIMER_HZ) <= QEMU_TIMER_HZ / PAIRED_SHARE {
         Ok(())
     } else {
-        Err(format!("timer input {input} Hz, expected about {EXPECTED_HZ} Hz").into())
+        Err(format!("timer input {input} Hz, expected about {QEMU_TIMER_HZ} Hz").into())
     }
 }
 
@@ -1016,12 +1050,12 @@ fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
 
 /// What the volume holds of each file, as `ls` sizes it and `get` prints it.
 fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
-    session.type_serial("ls /\r")?;
+    session.type_serial("ls / --json\r")?;
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    session.type_serial("get sys release\r")?;
-    session.expect("says name=release keys=")?;
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":")?;
     let said: Vec<&str> = session
         .saw_all(SHELL_SAYS)
         .filter_map(|line| line.split_once(SHELL_SAYS))
@@ -1036,11 +1070,13 @@ fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
         .collect()
 }
 
-/// The size `ls` gave for the file `name`, among the lines the shell `said`.
+/// The size `ls --json` gave for the file `name`, among the lines the shell
+/// `said`.
 fn listed_size(said: &[&str], name: &str) -> Option<usize> {
-    let listed = format!("name={name} kind=file size=");
+    let listed = format!("{{\"name\":\"{name}\",\"kind\":\"file\",\"size\":\"");
     said.iter()
         .find_map(|said| said.strip_prefix(&listed))
+        .and_then(|rest| rest.split('"').next())
         .and_then(|size| size.parse().ok())
 }
 
@@ -1092,7 +1128,11 @@ fn boots_from(
     session.expect("adkos: check memory ok")?;
     session.expect("adkos: check heap ok")?;
     expect_hardware(&mut session, hardware)?;
-    sleeps_on_time(&mut session)?;
+    if hardware.contains("clock=acpi-pm") {
+        session.sees("against=pm-timer")?;
+        timer_input_matches_qemu(&session)?;
+    }
+    sleeps_on_time(&mut session, QEMU_TIMER_HZ)?;
     let online = hardware
         .split("online=")
         .nth(1)
@@ -1157,14 +1197,18 @@ fn started_once(session: &Session) -> Result {
     }
 }
 
-/// The kernel's sleep of 100 ticks takes about a second of the host's time,
-/// from the line that announces it to the line that ends it.
-fn sleeps_on_time(session: &mut Session) -> Result {
-    session.expect("adkos: sleeping 100 ticks")?;
+/// The kernel's sleep of a second on its own clock, from the line that announces it to the line
+/// that ends it, lasts a second of the machine's clock: the host's time, scaled by how far the
+/// timer's measured `input_hz`, measured against the same clock, lies from QEMU's.
+fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
+    session.expect("adkos: sleeping 1000 ms")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
-    session.expect("adkos: woke after 100 ticks")?;
-    let slept = asleep.elapsed();
+    let woke = session.expect("adkos: woke after ")?;
+    let slept = on_machine_clock(asleep.elapsed(), input_hz);
     let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if !woke_after_the_sleep(&woke) {
+        return Err(format!("the kernel woke before its sleep ended: {woke:?}").into());
+    }
     if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
@@ -1174,6 +1218,22 @@ fn sleeps_on_time(session: &mut Session) -> Result {
         )
         .into())
     }
+}
+
+/// Whether the line `adkos: woke after <n> ms` says the sleep lasted its
+/// second at least: the clock may pass it while the machine waits for its
+/// next interrupt.
+fn woke_after_the_sleep(line: &str) -> bool {
+    line.rsplit_once("woke after ")
+        .and_then(|(_, rest)| rest.strip_suffix(" ms"))
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .is_some_and(|ms| ms >= 1000)
+}
+
+fn on_machine_clock(host: Duration, input_hz: u64) -> Duration {
+    let nanos =
+        host.as_nanos().saturating_mul(u128::from(QEMU_TIMER_HZ)) / u128::from(input_hz.max(1));
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// How long the sleep may take when some task of the host `waited` that long
@@ -1282,17 +1342,18 @@ fn uses_the_console(session: &mut Session) -> Result {
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
-        "id=18",
-        "id=14",
-        "id=10",
-        "id=9",
-        "id=8",
+        "id",
+        "18",
+        "14",
+        "10",
+        "9",
+        "8",
         "> help dev",
         "fields: name kind base count",
         "> get dev display width",
         width.as_str(),
         "> ls /net",
-        "error: NotFound",
+        "error: the kernel has no such record; ls proc, ls sys and ls dev show what it has",
         "> rm /",
         "error: the root cannot be moved or removed",
         "> new notes kind=dir",
@@ -1303,10 +1364,11 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> get a.txt",
         "hola adkos",
         "> ls",
-        "name=a.txt kind=file size=10",
+        "name   kind  size",
+        "a.txt  file  10",
         "> cd ..",
         "> rm notes",
-        "error: NotEmpty",
+        "error: the directory is not empty; rm what it holds first",
         "> rm notes/a.txt",
         "ok",
         "> new more kind=dir",
@@ -1314,13 +1376,14 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> rm more",
         "ok",
         "> ls | pick name",
-        "name=bin",
-        "name=users",
-        "name=notes",
+        "name",
+        "bin",
+        "users",
+        "notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..7] {
+    for line in &lines[1..8] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
@@ -1330,7 +1393,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
-    for line in &lines[7..] {
+    for line in &lines[8..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
@@ -1346,17 +1409,17 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run fault 1",
         "process 9 says killed page-fault",
         "process 9 says > run net",
-        "process 9 says error: NotFound",
+        "process 9 says error: no program of that name may be run from the boot archive",
         "process 9 says > run fault x",
-        "process 9 says error: BadArguments",
+        "process 9 says error: the line does not follow its command's form; type run <program>",
         "process 9 says > run /bin/hello",
         "says hello from user mode",
         "process 9 says exited code=0",
         "process 9 says > run /bin/bad",
         "adkos: audit process 9 loaded an unsigned program",
-        "process 9 says error: AccessDenied",
+        "process 9 says error: the program's signature does not verify",
         "process 9 says > run /bin/none",
-        "process 9 says error: NotFound",
+        "process 9 says error: no such file or directory",
     ] {
         session.expect(line)?;
     }
@@ -1389,8 +1452,8 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says HOLA",
-        "process 9 says error: Denied",
-        "process 9 says error: NotFound",
+        "process 9 says error: that place is kept by the users service; the shell cannot reach it",
+        "process 9 says error: no such file or directory; ls shows what is there",
     ] {
         session.expect(line)?;
     }
@@ -1410,15 +1473,15 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     for line in [
         "process 9 says > ls proc | first 1 > procs.txt",
         "process 9 says ok",
-        "process 9 says id=",
+        "process 9 says id ",
         "process 9 says ok",
         "process 9 says /again.txt",
         "process 9 says --dry: nothing changed",
         "process 9 says ok",
-        "process 9 says name=again.txt kind=file",
+        "process 9 says again.txt  file",
         "process 9 says ok",
         "process 9 says ok",
-        "process 9 says name=procs.txt",
+        "process 9 says procs.txt",
     ] {
         session.expect(line)?;
     }
@@ -1443,7 +1506,7 @@ fn asks_before_destroying(session: &mut Session) -> Result {
         "mv procs.txt .\rset procs.txt text=x --dry\r",
     ))?;
     for line in [
-        "process 9 says id=",
+        "process 9 says id ",
         "process 9 says ok",
         "process 9 says count=0",
         "process 9 says error: the target is the file itself",
@@ -1451,6 +1514,19 @@ fn asks_before_destroying(session: &mut Session) -> Result {
         "process 9 says --dry: nothing changed",
     ] {
         session.expect(line)?;
+    }
+    session.type_serial("help\rhelp user\rhelp user ana hunter2\r")?;
+    for line in [
+        "rm <path>: removes a file, an empty directory, or what a * pattern matches (destructive)",
+        "process 9 says levels: normal runs at once",
+        "rm user <name>: removes it; type its name back to confirm (irreversible)",
+        "process 9 says > help user ana",
+        "process 9 says error: help takes nothing more",
+    ] {
+        session.expect(line)?;
+    }
+    if session.saw("hunter2").is_some() {
+        return Err("a word after the name in help user reached the log".into());
     }
     Ok(())
 }
@@ -1496,7 +1572,7 @@ fn acts_on_patterns(session: &mut Session) -> Result {
         "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
     ))?;
     for line in [
-        "process 9 says name=c.txt",
+        "process 9 says c.txt",
         "process 9 says count=2",
         "process 9 says error: nothing in /logs matches",
         "process 9 says error: /logs/c.txt is no directory",
@@ -1546,42 +1622,86 @@ fn no_echo(session: &Session) -> Result {
     Ok(())
 }
 
-/// The CPUs settle: within a few windows of 2 seconds, one is at least
-/// `MIN_IDLE_PERCENT` idle. Several windows, because the display may still be
+/// The CPUs settle: within a few windows of 2 seconds, they are at least
+/// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
+/// stretches with a loaded host, so there the busy ticks need only stay under
+/// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
+/// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
-    session.type_serial("get sys release\r")?;
-    session.expect("says name=release keys=1 floor=0")?;
-    session.type_serial("get sys secureboot\r")?;
-    session.expect("says name=secureboot enabled=0 setup=")?;
-    let mut usage = || -> Result<(u64, u64)> {
-        session.type_serial("get sys cpu\r")?;
-        let line = session.expect("says name=cpu busy=")?;
-        let mut fields = line
-            .split(' ')
-            .filter_map(|field| field.split_once('='))
-            .filter_map(|(_, value)| value.trim().parse::<u64>().ok());
-        match (fields.next(), fields.next()) {
-            (Some(busy), Some(idle)) => Ok((busy, idle)),
-            _ => Err(format!("unreadable cpu line {line:?}").into()),
-        }
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":\"1\",\"floor\":\"0\"}")?;
+    session.type_serial("get sys secureboot --json\r")?;
+    session.expect("says {\"name\":\"secureboot\",\"enabled\":\"0\",\"setup\":")?;
+    let emulated = !qemu::has_kvm();
+    let mut usage = || -> Result<CpuUsage> {
+        session.type_serial("get sys cpu --json\r")?;
+        let line = session.expect("says {\"name\":\"cpu\",\"busy\":")?;
+        CpuUsage::parse(&line).ok_or_else(|| format!("unreadable cpu line {line:?}").into())
     };
-    let (mut busy, mut idle) = usage()?;
+    let mut before = usage()?;
     let mut windows = Vec::new();
     for _ in 0..IDLE_WINDOWS {
         std::thread::sleep(Duration::from_secs(2));
-        let (later_busy, later_idle) = usage()?;
-        let window = (later_busy - busy, later_idle - idle);
-        if window.1 * 100 >= (window.0 + window.1) * MIN_IDLE_PERCENT {
+        let after = usage()?;
+        let window = after.since(&before);
+        if window.settled(emulated) {
             if !windows.is_empty() {
                 println!("cpus idle after busy windows {windows:?}");
             }
             return Ok(());
         }
         windows.push(window);
-        (busy, idle) = (later_busy, later_idle);
+        before = after;
     }
-    Err(format!("cpus stayed busy: (busy, idle) ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+}
+
+/// Busy and idle ticks of the CPUs that tick, and how many they are.
+#[derive(Debug, PartialEq, Eq)]
+struct CpuUsage {
+    busy: u64,
+    idle: u64,
+    cpus: u64,
+}
+
+impl CpuUsage {
+    /// Reads `{"name":"cpu","busy":"B","idle":"I","cpus":"N"}`.
+    fn parse(line: &str) -> Option<Self> {
+        let field = |name: &str| {
+            line.split_once(&format!("\"{name}\":\""))?
+                .1
+                .split('"')
+                .next()?
+                .parse()
+                .ok()
+        };
+        Some(Self {
+            busy: field("busy")?,
+            idle: field("idle")?,
+            cpus: field("cpus")?,
+        })
+    }
+
+    /// The ticks counted after `before`.
+    fn since(&self, before: &Self) -> Self {
+        Self {
+            busy: self.busy.saturating_sub(before.busy),
+            idle: self.idle.saturating_sub(before.idle),
+            cpus: self.cpus,
+        }
+    }
+
+    /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
+    /// under emulation busy for less than three quarters of one CPU.
+    fn settled(&self, emulated: bool) -> bool {
+        let ticks = self.busy + self.idle;
+        if emulated {
+            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+        } else {
+            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+        }
+    }
 }
 
 /// Streams `STREAM_BYTES` through the echo and back. In release, the echo
@@ -1652,7 +1772,7 @@ fn connects_out(session: &mut Session) -> Result {
         return Err(format!("the guest sent {asked:?}").into());
     }
     session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
-    session.sees("adkos: process 9 says error: PeerClosed")?;
+    session.sees("adkos: process 9 says error: the peer closed the connection")?;
     Ok(())
 }
 
@@ -1726,7 +1846,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
-        "process 9 says error: NotFound",
+        "process 9 says error: the name has no address",
         "process 9 says hello hola",
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
@@ -1897,8 +2017,10 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees(NO_IOMMU_WARNING)?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("ls sys machine\r")?;
-    session.sees("adkos: process 9 says name=machine tpm=yes iommu=no remapping=no")?;
+    session.type_serial("ls sys machine --json\r")?;
+    session.sees(
+        "adkos: process 9 says {\"name\":\"machine\",\"tpm\":\"yes\",\"iommu\":\"no\",\"remapping\":\"no\"",
+    )?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
@@ -1908,7 +2030,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     session
         .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
-    session.sees("adkos: process 9 says error: Failed(Own)")?;
+    session.sees("adkos: process 9 says error: that is the install image's own disk")?;
     session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
     session.sees("adkos: process 9 says kind=data first=")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
@@ -1917,7 +2039,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
         "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
-    session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
+    session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect("adkos: process 9 says this erases virtio0")?;
@@ -2110,6 +2232,7 @@ fn summarizes_this_boot(report: &str) -> bool {
         && field("cpu", "protections").is_some_and(|protections| protections.contains("nx"))
         && field("timing", "drivers-ms").is_some()
         && field("timing", "syscall-ns").is_some_and(ten_repetitions)
+        && field("timing", "unlock-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-rtt-ns").is_some_and(ten_repetitions)
         && field("timing", "ipc-ping-entries").is_some_and(entered)
         && field("timing", "ipc-pong-entries").is_some_and(entered)
@@ -2569,23 +2692,21 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     unlocks_once_the_wait_ends(session)
 }
 
-/// Asks with ana's right password until it is taken. The machine says when
-/// the wait is over; a pause of a fixed length on the host's clock does not,
-/// on a host too busy to let the machine run.
+/// The right password for ana is taken once the wait is over on the host's
+/// clock, even when the host ran other work instead of the machine for most of
+/// it: the machine's clock counts that time too, not only the timer interrupts
+/// it got.
 fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
-    for _ in 0..LOCKOUT_TRIES {
-        thread::sleep(LOCKOUT_PAUSE);
-        session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
-        session.expect("adkos: process 9 says password for ana:")?;
-        let answer = session.expect("adkos: process 9 says ")?;
-        if answer.ends_with("says unlocked ana") {
-            return Ok(());
-        }
-        if !answer.ends_with("says error: too many attempts, wait") {
-            return Err(format!("the right password after the wait got: {answer}").into());
-        }
+    session.freeze(LOCKOUT_FROZEN)?;
+    thread::sleep(LOCKOUT_RUNNING);
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says password for ana:")?;
+    let answer = session.expect("adkos: process 9 says ")?;
+    if answer.ends_with("says unlocked ana") {
+        Ok(())
+    } else {
+        Err(format!("the right password after the wait got: {answer}").into())
     }
-    Err("the wait after three wrong passwords did not end".into())
 }
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
@@ -2721,9 +2842,9 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /user/ana/notes",
         "top secret",
         "> get /users/ana/key",
-        "error: Denied",
+        "error: that place is kept by the users service; the shell cannot reach it",
         "> ls / | pick name",
-        "name=users",
+        "users",
     ] {
         session.expect(&says(line))?;
     }
@@ -3190,7 +3311,9 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
-    session.expect("adkos: process 9 says error: Full")?;
+    session.expect(
+        "adkos: process 9 says error: no room is left on the volume or in that directory",
+    )?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
@@ -3541,6 +3664,82 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
     left.into_iter().collect()
 }
 
+/// Two lifecycles repeated: a file written and mapped into `shout`, and a
+/// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
+/// [`LIFECYCLE_ROUNDS`] more, `ls /proc` lists the same processes with the
+/// same handles, and free memory is within [`LIFECYCLE_SLACK_KIB`], so a
+/// handle, page or fixed table slot that a round keeps fails here. The
+/// network's programs are left out: QEMU's card reaches the network only in
+/// test mode, which opens no disk (see Known debt on legacy virtio).
+fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.allow(LIFECYCLE_ROUND_TIME * (LIFECYCLE_WARM_ROUNDS + LIFECYCLE_ROUNDS));
+    for round in 1..=LIFECYCLE_WARM_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("warm round {round}: {error}"))?;
+    }
+    let before = held(&mut session)?;
+    for round in 1..=LIFECYCLE_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("round {round}: {error}"))?;
+    }
+    let after = held(&mut session)?;
+    for bad in ["panic", "process 9 says error", "process 9 says killed"] {
+        session.reject(bad)?;
+    }
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
+        return Err(format!(
+            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, before them {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// One round of [`gives_back_what_every_lifecycle_takes`].
+fn lives_once(session: &mut Session) -> Result {
+    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("says shout mapped a copy of its file")?;
+    session.expect("process 9 says exited code=0")?;
+    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says ok")?;
+    session.reject("process 9 says error")
+}
+
+/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// kernel's free memory in KiB.
+fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
+    session.type_serial("ls /proc\rget /sys/mem\r")?;
+    session.expect("process 9 says > ls /proc")?;
+    let mut processes = Vec::new();
+    loop {
+        let line = session.expect("process 9 says ")?;
+        if let Some(free) = line.split("name=mem free=").nth(1) {
+            let free = free
+                .trim()
+                .parse()
+                .map_err(|_| format!("unreadable memory line {line:?}"))?;
+            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
+                return Err(format!("ls /proc listed {processes:?}").into());
+            }
+            return Ok((processes, free));
+        }
+        if line.contains(" handles=") {
+            processes.push(line);
+        }
+    }
+}
+
 /// The first word of `line` that starts with `name`.
 fn field(line: &str, name: &str) -> Result<String> {
     line.split_whitespace()
@@ -3560,6 +3759,55 @@ fn available_kib(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
+        let usage = |line| CpuUsage::parse(line).unwrap();
+        let before = usage(
+            "adkos: process 9 says {\"name\":\"cpu\",\"busy\":\"10\",\"idle\":\"10\",\"cpus\":\"2\"}",
+        );
+        assert_eq!(before.cpus, 2);
+        let loaded = usage("{\"name\":\"cpu\",\"busy\":\"60\",\"idle\":\"300\",\"cpus\":\"2\"}")
+            .since(&before);
+        assert_eq!(
+            loaded,
+            CpuUsage {
+                busy: 50,
+                idle: 290,
+                cpus: 2
+            }
+        );
+        assert!(loaded.settled(true));
+        assert!(!loaded.settled(false));
+        let quiet = usage("{\"name\":\"cpu\",\"busy\":\"20\",\"idle\":\"200\",\"cpus\":\"2\"}")
+            .since(&before);
+        assert!(quiet.settled(false));
+        assert_eq!(
+            CpuUsage::parse("{\"name\":\"cpu\",\"busy\":\"1\",\"idle\":\"2\"}"),
+            None
+        );
+        assert_eq!(
+            CpuUsage::parse("{\"name\":\"cpu\",\"busy\":\"1\",\"idle\":\"2\",\"cpus\":\"\"}"),
+            None
+        );
+        assert!(
+            !usage("{\"name\":\"cpu\",\"busy\":\"0\",\"idle\":\"9\",\"cpus\":\"0\"}").settled(true)
+        );
+    }
+
+    #[test]
+    fn a_busy_loop_that_moves_between_cpus_does_not_settle() {
+        let spinning = |line| CpuUsage::parse(line).unwrap().settled(true);
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"200\",\"idle\":\"200\",\"cpus\":\"2\"}"
+        ));
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"210\",\"idle\":\"590\",\"cpus\":\"4\"}"
+        ));
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"200\",\"idle\":\"0\",\"cpus\":\"1\"}"
+        ));
+    }
 
     #[test]
     fn a_stream_rate_is_in_kilobits_per_second() {
@@ -3622,14 +3870,14 @@ mod tests {
     #[test]
     fn reads_what_the_shell_said_of_each_file() {
         let said = [
-            "> ls /",
-            "name=cut-10 kind=file size=4",
-            "name=cut-1 kind=file size=0",
+            "> ls / --json",
+            "{\"name\":\"cut-10\",\"kind\":\"file\",\"size\":\"4\"},",
+            "{\"name\":\"cut-1\",\"kind\":\"file\",\"size\":\"0\"}",
             "> get /cut-1",
             "> get /cut-10",
             "text",
             "> get /cut-2",
-            "error: NotFound",
+            "error: no such file or directory; ls shows what is there",
         ];
         assert_eq!(listed_size(&said, "cut-1"), Some(0));
         assert_eq!(listed_size(&said, "cut-10"), Some(4));
@@ -3665,6 +3913,16 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_measured_high_stretches_the_sleep_by_the_same_factor() {
+        let host = Duration::from_secs(4);
+        assert_eq!(
+            on_machine_clock(host, QEMU_TIMER_HZ * 4),
+            Duration::from_secs(1)
+        );
+        assert_eq!(on_machine_clock(host, QEMU_TIMER_HZ), host);
+    }
+
+    #[test]
     fn a_busy_host_raises_the_limit_of_the_sleep_only_so_far() {
         let seconds = Duration::from_secs;
         let on_time = |slept, waited| sleep_limits(seconds(waited)).contains(&seconds(slept));
@@ -3673,6 +3931,21 @@ mod tests {
         assert!(on_time(4, 2));
         assert!(!on_time(10, 10));
         assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_sleep_may_end_after_its_second_but_not_before() {
+        for woke in ["adkos: woke after 1000 ms", "adkos: woke after 1013 ms"] {
+            assert!(woke_after_the_sleep(woke), "{woke}");
+        }
+        for woke in [
+            "adkos: woke after 999 ms",
+            "adkos: woke after 100 ticks",
+            "adkos: woke after ms",
+            "adkos: woke after -1 ms",
+        ] {
+            assert!(!woke_after_the_sleep(woke), "{woke}");
+        }
     }
 
     #[test]

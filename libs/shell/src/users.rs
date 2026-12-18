@@ -78,7 +78,7 @@ impl Display for Refused {
 #[must_use]
 pub fn ask(text: &str) -> Option<Result<Asked<'_>, Refused>> {
     let mut words = text.split_whitespace();
-    let first = words.next()?;
+    let first = words.next().filter(|&first| first != "help")?;
     if words.next() != Some(Kind::User.word()) {
         return None;
     }
