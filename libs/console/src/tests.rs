@@ -397,15 +397,32 @@ fn a_scroll_draws_only_the_cells_that_change() {
 }
 
 #[test]
+fn a_full_height_grid_scrolls_inside_its_rows() {
+    let rows = super::MAX_ROWS;
+    let mut grid = Grid::new(2, rows);
+    let mut screen = Cells::new(2, rows);
+    for _ in 0..=rows {
+        grid.write(b"x\n", &mut screen);
+    }
+    assert_eq!(grid.cell(0, rows - 1), Cell::blank());
+    assert_eq!(grid.cell(0, rows - 2).glyph, glyph('x'));
+}
+
+#[test]
 fn a_glyph_row_picks_the_shade_of_each_pixel() {
     let shades: super::Shades = core::array::from_fn(|level| u32::try_from(level).unwrap() * 10);
+    let mut full_ink = false;
     for scale in [0, 1, 2] {
-        let mut pixels = [u32::MAX; 2 * WIDTH];
-        let y = 9 * scale.max(1);
-        super::glyph_row(glyph('A'), scale, y, &shades, &mut pixels);
-        for (x, &pixel) in pixels.iter().enumerate() {
-            assert_eq!(pixel, u32::from(coverage(glyph('A'), scale, x, y)) * 10);
+        for y in 0..HEIGHT * scale.max(1) {
+            let mut pixels = [u32::MAX; 2 * WIDTH];
+            super::glyph_row(glyph('A'), scale, y, &shades, &mut pixels);
+            for (x, &pixel) in pixels.iter().enumerate() {
+                let level = coverage(glyph('A'), scale, x, y);
+                full_ink |= level == LEVELS;
+                assert_eq!(pixel, u32::from(level) * 10);
+            }
         }
     }
+    assert!(full_ink, "no pixel reached the last shade");
     super::glyph_row(glyph('A'), 1, 0, &shades, &mut []);
 }
