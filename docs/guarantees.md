@@ -623,6 +623,13 @@ the shared check once instead of every scenario.
   every partition it lists lies inside the disk and outside both tables, and
   changing a partition's attributes writes only table blocks and reads back:
   `fuzz gpt_table`.
+- A hostile UEFI device path makes the loader read only node headers,
+  reached node by node from the start and none starting past 4 KiB; a
+  length it takes ends at an end node; and the disk it takes as the one it
+  was started from is the longest whose path is a strict prefix of the
+  partition's:
+  `libs/gpt/src/tests.rs::a_device_path_may_reach_but_not_pass_the_bound`,
+  `fuzz device_path`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash
   is the one measured, and a key taken from it is refused under any PCR 7

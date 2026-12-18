@@ -209,7 +209,6 @@ const STARTING_PENDING: &[&str] = &[
     "libs/crypto/src/p256.rs",
     "libs/crypto/src/sha256.rs",
     "libs/fs/src/seal.rs",
-    "libs/gpt/src/device_path.rs",
     "libs/gpt/src/installed.rs",
     "libs/iommu/src/amd.rs",
     "libs/iommu/src/amd/format.rs",
