@@ -83,9 +83,10 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
 
 - **Negotiation.** The first message on a channel is the control method
   `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`,
-  then an optional name of at most 96 bytes, see Identifiers). This layout
-  never changes: anything a later client needs to say first is another
-  control method.
+  then a presence byte, 0 or 1, and when it is 1 the name of a third-party
+  protocol as `string<96>`, see Identifiers). This layout is fixed at the
+  first public release and never changes after it: anything a later client
+  needs to say first is another control method.
   The server answers with the highest level both support (one `u32`), or with
   error `0xFFFF_0002`. Both ends then use that level for the life of the
   channel. A client that sends no `hello` speaks the protocol's first level.

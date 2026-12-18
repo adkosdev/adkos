@@ -165,6 +165,7 @@ fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         };
         if named.len() > MAX_PROTOCOL_NAME
+            || parts[0] == "adkos"
             || !(3..=5).contains(&parts.len())
             || !parts.iter().all(part)
         {
@@ -172,7 +173,8 @@ fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
                 at,
                 format!(
                     "{named:?} must be a reverse domain like a capsule's: 3 to 5 parts of \
-                     lowercase letters, digits and `_`, at most {MAX_PROTOCOL_NAME} bytes"
+                     lowercase letters, digits and `_`, not under the reserved `adkos`, at most \
+                     {MAX_PROTOCOL_NAME} bytes"
                 ),
             ));
         }
@@ -199,6 +201,9 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
     identity(protocol, testing)?;
     let mut context = Context::default();
     let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
+    if protocol.named.is_some() {
+        names.insert("NAME".to_owned());
+    }
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
     let mut unique = |at: Position, name: &str| {
@@ -356,7 +361,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// Constants every generated module already has.
-const GENERATED_CONSTANTS: [&str; 3] = ["PROTOCOL", "NAME", "SINCE"];
+const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
 
 /// Prelude names the generated code relies on, and `Self`.
 const RESERVED_NAMES: [&str; 8] = [

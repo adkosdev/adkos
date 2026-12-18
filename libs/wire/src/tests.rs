@@ -281,7 +281,7 @@ fn the_first_request_fixes_the_level_of_a_channel() {
         session.accept(control::HELLO, &bytes[..len], LEVELS),
         Accepted::Hello(Err(status::LATE_HELLO))
     );
-    assert_eq!(session.speak(1), 3);
+    assert_eq!(session.speak(Speaks::levels(1, 1)), Some(3));
 
     let mut silent = Session::default();
     assert_eq!(silent.accept(7, &[], LEVELS), Accepted::Serve(1));
@@ -289,7 +289,7 @@ fn the_first_request_fixes_the_level_of_a_channel() {
         silent.accept(control::HELLO, &bytes[..len], LEVELS),
         Accepted::Hello(Err(status::LATE_HELLO))
     );
-    assert_eq!(silent.speak(2), 1);
+    assert_eq!(silent.speak(Speaks::levels(2, 2)), Some(1));
 
     let mut failed = Session::default();
     let (far, far_len) = hello(6, 9);
@@ -327,6 +327,7 @@ fn a_named_protocol_serves_only_after_a_hello_with_its_name() {
     let wrong = Accepted::Hello(Err(status::WRONG_PROTOCOL));
 
     let mut session = Session::default();
+    assert_eq!(session.speak(greeter), None);
     assert_eq!(session.accept(7, &[], greeter), wrong);
     for name in [
         None,
@@ -345,6 +346,7 @@ fn a_named_protocol_serves_only_after_a_hello_with_its_name() {
         Accepted::Hello(Ok(Welcome { level: 1 }))
     );
     assert_eq!(session.accept(7, &[], greeter), Accepted::Serve(1));
+    assert_eq!(session.speak(greeter), Some(1));
 
     let mut registry = Session::default();
     assert_eq!(

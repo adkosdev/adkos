@@ -205,6 +205,7 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
         "dev.adkos.greeter.",
         "dev.adkos.gr-eeter",
         "a.b.c.d.e.f",
+        "adkos.system.greeter",
         "dev.adkos.gr eeter",
         "",
         &long,
@@ -224,7 +225,13 @@ fn third_party_protocols_go_by_a_reverse_domain_name() {
         error("protocol greeter = greeter @since(1) {}")
             .ends_with("expected a number or a quoted name, found `greeter`")
     );
-    assert!(error(&wrap("const NAME = 1;")).ends_with("NAME is declared twice"));
+    let clash = "protocol greeter = \"dev.adkos.greeter\" @since(1) { const NAME = 1; }";
+    let got = compile(clash, "test", true)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(got.ends_with("NAME is declared twice"), "{got}");
+    assert!(compile(&wrap("@1 name();"), "test", false).is_ok());
 }
 
 #[test]

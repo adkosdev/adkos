@@ -472,7 +472,7 @@ impl Server {
         };
         let channel = self.peer.channel;
         let level = if carried {
-            Some(self.session.speak(SINCE))
+            self.session.speak(protocol::Speaks::levels(SINCE, SINCE))
         } else {
             protocol::accept(
                 channel,

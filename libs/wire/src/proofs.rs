@@ -82,5 +82,8 @@ fn a_channel_level_never_changes_once_fixed() {
             assert_eq!(answer, Err(super::status::LATE_HELLO));
         }
     }
-    assert_eq!(session.speak(kani::any()), fixed);
+    assert_eq!(
+        session.speak(super::control::Speaks::levels(kani::any(), kani::any())),
+        Some(fixed)
+    );
 }

@@ -13,7 +13,7 @@
 //! The code that the IDL generator writes into `libs/protocols` is built on
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 //!
-//! Attack: `fuzz protocols`, `fuzz wire_echo`, `mutants libs/wire/src/lib.rs`,
+//! Attack: `fuzz protocols`, `fuzz wire_echo`, `fuzz wire_hello`, `mutants libs/wire/src/lib.rs`,
 //! `libs/wire/src/proofs.rs::hostile_bytes_never_break_the_decoder`
 #![no_std]
 #![forbid(unsafe_code)]
@@ -175,8 +175,9 @@ pub mod control {
     pub const HELLO: u32 = super::CONTROL;
 
     /// The levels a client speaks, both included, and on a channel of a
-    /// third-party protocol its name. Its layout never changes: what comes
-    /// later is another control method.
+    /// third-party protocol its name. Its layout is fixed at the first public
+    /// release and never changes after it: what comes later is another
+    /// control method.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Hello<'a> {
         pub min: u32,
@@ -232,7 +233,9 @@ pub mod control {
     /// What a server does with a request, as [`Session::accept`] decides.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Accepted {
-        /// Answer the `hello` with this level or error code.
+        /// Answer the request with this level or error code: a `hello`, or
+        /// on a third-party protocol a request that came before its `hello`
+        /// (`WRONG_PROTOCOL`).
         Hello(Result<Welcome, u32>),
         /// Serve the request at this level.
         Serve(u32),
@@ -243,10 +246,10 @@ pub mod control {
         /// server that speaks `speaks`.
         pub fn accept(&mut self, method: u32, body: &[u8], speaks: Speaks<'_>) -> Accepted {
             if method != HELLO {
-                return match (self.level, speaks.name) {
-                    (None, Some(_)) => Accepted::Hello(Err(status::WRONG_PROTOCOL)),
-                    _ => Accepted::Serve(self.speak(speaks.min)),
-                };
+                return self.speak(speaks).map_or(
+                    Accepted::Hello(Err(status::WRONG_PROTOCOL)),
+                    Accepted::Serve,
+                );
             }
             if self.level.is_some() {
                 return Accepted::Hello(Err(status::LATE_HELLO));
@@ -265,9 +268,14 @@ pub mod control {
             Accepted::Hello(agreed)
         }
 
-        /// The channel's level, fixing it at `min` if no request came yet.
-        pub fn speak(&mut self, min: u32) -> u32 {
-            *self.level.get_or_insert(min)
+        /// The channel's level, fixing it at the lowest level of `speaks` if
+        /// no request came yet, or `None` on a third-party protocol before a
+        /// `hello` with its name.
+        pub fn speak(&mut self, speaks: Speaks<'_>) -> Option<u32> {
+            if self.level.is_none() && speaks.name.is_some() {
+                return None;
+            }
+            Some(*self.level.get_or_insert(speaks.min))
         }
     }
 
