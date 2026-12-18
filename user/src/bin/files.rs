@@ -1,7 +1,7 @@
 //! Attack: pending COB-3, logic moved to libraries with host tests, fuzz and
 //! mutants
 
-#![allow(
+#![expect(
     clippy::let_underscore_must_use,
     reason = "each discarded result is still to get its own reason"
 )]

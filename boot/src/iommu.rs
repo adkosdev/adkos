@@ -63,36 +63,27 @@ impl Takeover {
             });
         let tables = Tables;
         let mut regions = Vec::new();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a missing or damaged table lists no regions, so every device stays blocked"
-        )]
-        let _ = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
+        let read = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
             if region.segment == 0 {
                 regions.extend(reserved(pci, &region, |range| covers(&kept, range)));
             }
         });
+        say_unreadable(firmware, "dmar reserved regions", read);
         let mut units = Vec::new();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a missing or damaged table prepares no unit here; the kernel reads it again and records what it finds"
-        )]
-        let _ = adkos_acpi::remapping(&tables, rsdp, |unit| {
+        let read = adkos_acpi::remapping(&tables, rsdp, |unit| {
             let graphics =
                 framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
             if unit.segment == 0 && !graphics {
                 units.extend(build(firmware, unit.base, &regions));
             }
         });
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a missing or damaged table prepares no unit here; the kernel reads it again and records what it finds"
-        )]
-        let _ = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
+        say_unreadable(firmware, "dmar", read);
+        let read = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
             if unit.segment == 0 {
                 units.extend(build_amd(firmware, unit.base));
             }
         });
+        say_unreadable(firmware, "ivrs", read);
         Self { units }
     }
 
@@ -111,7 +102,7 @@ impl Takeover {
             };
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "a unit that does not answer is left for the kernel"
+                reason = "a unit that does not answer is left running or off as it stands, for the kernel to take over"
             )]
             let _ = match engine {
                 Engine::Intel(mut iommu) => iommu.enable(unit),
@@ -295,4 +286,13 @@ impl Hardware for Unit<'_> {
 fn read_volatile<T>(address: u64) -> T {
     // SAFETY: the firmware maps the unit's registers and the loader's table pages at their own address, and only the loader drives the unit now.
     unsafe { core::ptr::with_exposed_provenance::<T>(address as usize).read_volatile() }
+}
+
+/// Says on the console that `table` could not be read. The units before
+/// the damage are still prepared; the kernel reads the table again and
+/// records what it finds.
+fn say_unreadable(firmware: &Firmware, table: &str, read: Result<bool, adkos_acpi::Error>) {
+    if let Err(error) = read {
+        say!(firmware, "adkos-boot: {table} unreadable ({error:?})");
+    }
 }

@@ -4,7 +4,7 @@
     clippy::disallowed_types,
     reason = "moving its secrets to adkos_crypto::Secret"
 )]
-#![allow(
+#![expect(
     clippy::let_underscore_must_use,
     reason = "each discarded result is still to get its own reason"
 )]

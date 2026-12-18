@@ -5,9 +5,9 @@
     clippy::arithmetic_side_effects,
     reason = "host build tool that reads only the repository"
 )]
-#![allow(
+#![expect(
     clippy::let_underscore_must_use,
-    reason = "host build tool: its writes go to strings, and removing scratch files or stopping a QEMU it started is best effort"
+    reason = "host build tool: it writes to strings, cleans up and stops QEMU on a best-effort basis, and checks what a dropped read or write meant at the next step"
 )]
 
 mod age;
