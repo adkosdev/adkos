@@ -3,14 +3,21 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 21;
+pub const VERSION: u64 = 22;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_MESSAGE: usize = 4096;
-pub const NO_HANDLE: u64 = u64::MAX;
+/// Stands where a handle may be absent. It lies just below the error
+/// range, so that it is never taken for an error, and no handle ever has
+/// this value.
+pub const NO_HANDLE: u64 = ERROR_CODES.wrapping_add(1).wrapping_neg();
+/// Results from `ERROR_CODES.wrapping_neg()` to `u64::MAX` (−4095 to −1) are
+/// always errors: no call returns a value there, and a code a program does
+/// not know is still an error, [`Error::Unknown`], never a value.
+pub const ERROR_CODES: u64 = 4095;
 pub const MAX_IMAGE: u64 = 1 << 20;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
@@ -82,23 +89,40 @@ pub mod rights {
     pub const ALL: u64 = 31;
 }
 
+/// Why a call failed. A call returns the error as `-code`, a `u64` in the
+/// error range (see [`ERROR_CODES`]). Codes are only added, and a code
+/// never changes its meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u64)]
 pub enum Error {
+    /// The call number, an argument or a reserved field is not valid.
     BadCall = 1,
+    /// The handle is not one the caller holds.
     BadHandle = 2,
+    /// The handle lacks a right the call needs.
     AccessDenied = 3,
+    /// An address or length lies outside the caller's memory.
     BadAddress = 4,
+    /// The call would have to wait, and the caller asked not to.
     WouldBlock = 5,
+    /// The other end of the channel is closed.
     PeerClosed = 6,
+    /// The handle names an object of another kind.
     WrongObject = 7,
+    /// A quota or the system's memory is used up.
     NoMemory = 8,
+    /// What was asked for does not exist.
     NotFound = 9,
+    /// The time limit passed first.
     TimedOut = 10,
+    /// A code in the error range that this build does not know, from a
+    /// newer kernel. The kernel never returns it.
+    Unknown = ERROR_CODES,
 }
 
 impl Error {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::BadCall,
         Self::BadHandle,
         Self::AccessDenied,
@@ -109,6 +133,7 @@ impl Error {
         Self::NoMemory,
         Self::NotFound,
         Self::TimedOut,
+        Self::Unknown,
     ];
 
     #[must_use]
@@ -116,10 +141,33 @@ impl Error {
         (self as u64).wrapping_neg()
     }
 
+    /// A call's result as its value, or the error it carries.
     pub fn decode(value: u64) -> Result<u64, Self> {
-        match Self::ALL.iter().find(|error| error.code() == value) {
-            Some(&error) => Err(error),
-            None => Ok(value),
+        if value < ERROR_CODES.wrapping_neg() {
+            return Ok(value);
+        }
+        Err(Self::ALL
+            .into_iter()
+            .find(|error| error.code() == value)
+            .unwrap_or(Self::Unknown))
+    }
+
+    /// What a caller can do about the error, for a person or a tool that
+    /// reads it.
+    #[must_use]
+    pub const fn advice(self) -> &'static str {
+        match self {
+            Self::BadCall => "check the call's number and arguments, and leave unused ones zero",
+            Self::BadHandle => "use a handle this process holds and has not closed",
+            Self::AccessDenied => "ask for a handle with the right the call needs",
+            Self::BadAddress => "pass memory the process owns, with a length that fits in it",
+            Self::WouldBlock => "wait for the handle to be ready, then try again",
+            Self::PeerClosed => "open a new channel; the other end is gone",
+            Self::WrongObject => "pass a handle to the kind of object the call takes",
+            Self::NoMemory => "free memory or handles, or ask for a larger quota",
+            Self::NotFound => "check the name or index asked for",
+            Self::TimedOut => "try again with a longer time limit",
+            Self::Unknown => "update the program: the system is newer than it",
         }
     }
 }
