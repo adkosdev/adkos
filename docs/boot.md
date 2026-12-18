@@ -398,7 +398,7 @@ All addresses are virtual, inside the physical memory window.
 | `secure_boot`, `event_log` | From version 9: the firmware's Secure Boot state and a copy of the TPM event log |
 | `loader` | From version 10: the loader the release signature covers |
 | `install_image` | From version 11: 1 when the slot booted lies on a disk without a data partition, which starts install mode (see [boot options](#boot-options)); any other value, or an older version, means no |
-| `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one ([modes](installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
+| `mode` | From version 12: 0 when the disk booted was installed in the `strict` mode, 1 in the `no-iommu` one, 2 in the `unproven-tpm` one ([modes](installer.md#modes)); any other value is a mode the kernel does not know, with which it starts neither `files` nor `users`; an older version means `strict` |
 | `counter_hz` | From version 13: ticks per second of the TSC the loader measured across `Stall`, or 0 when it could not; 0 or an older version means unknown |
 
 From version 6 the structure only grows at its end: a kernel accepts any
@@ -512,14 +512,14 @@ build), `arch`, `mode`, and `machine`, `board`, `cpu`, `firmware-clock` and
 them, never from a line a program wrote. `[checks]` gives each check as
 `ok`, `failed` or `missing`, and `[totals]` gives `checks`, `failed` and
 `time-ms`. `[verdict]` says whether the machine meets the
-[minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode and of `no-iommu`
-(`strict=yes|no`, `no-iommu=yes|no`), then each one it misses, keyed
+[minimums](FOUNDATIONS.md#hardware-target) of the `strict` install mode, of `no-iommu` and of
+`unproven-tpm` (`strict=yes|no`, `no-iommu=yes|no`, `unproven-tpm=yes|no`), then each one it misses, keyed
 `iommu`, `interrupt-remapping` or `tpm`, with how to fix it, such as
 turning the IOMMU on in the firmware settings (`adkos_report::verdict`),
 from the kernel's records, whether the TPM answered that the firmware
 started it, and whether a TPM that may be a chip of its own showed
 `ek-chain=proven`: one that did not fails `strict` only, under `tpm`, as
-`no-iommu` seals with it and says so ([TPM hardening](tpm.md)). A record (`adkos_report::records`) is a kernel line that the
+`no-iommu` and `unproven-tpm` seal with it and say so ([TPM hardening](tpm.md)). A record (`adkos_report::records`) is a kernel line that the
 kernel writes and the report reads through the same type, so rewording it
 changes both sides: `adkos: iommu`, `adkos: interrupt remapping`,
 `adkos: tpm` and `adkos: dma only-in-test-mode`, read by field name and only in a log
@@ -529,8 +529,9 @@ records, and the verdict then counts the IOMMU as not started and the TPM
 as missing; so does a last TPM line that does not read as a record. These are settings the kernel reports, not proof that they protect:
 `strict=yes` says the machine meets the minimums, and `[proofs]` says what
 this boot showed. `no-iommu` needs a machine whose firmware lists no IOMMU, since the
-installer refuses that mode on one that does, so a machine fits one mode
-at most. When the IOMMU misses nothing, `dma-refused` then names the
+installer refuses that mode on one that does, and `unproven-tpm` needs
+what `strict` needs of the IOMMU, so a machine that fits `strict` also
+fits `unproven-tpm`, which it never needs, and never fits `no-iommu`. When the IOMMU misses nothing, `dma-refused` then names the
 devices that only test mode gave DMA, as the IOMMU cannot hold them
 apart (a group the hardware cannot split, or a legacy virtio device that
 bypasses it): `strict` keeps the machine safe by leaving them without
@@ -666,7 +667,7 @@ certificate chains to the manufacturers' CAs, checked as `users` checks
 it but against the key the certificate names, since test mode makes no
 EK, so it shows the chain, not that this TPM holds the key
 (`ek-chain=proven` when `strict` takes it, `unproven` when only
-`no-iommu` does, or why neither does, such as `no certificate`,
+`no-iommu` and `unproven-tpm` do, or why neither does, such as `no certificate`,
 `certificate unreadable` or `certificate untrusted`, and `unread` when
 the TPM did not answer; `adkos_user::tpm::chain_report`), with the name
 of the CA that issued it (`ek-issuer`) when it is not proven, so a CA the
@@ -1840,8 +1841,8 @@ bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
 storage primary as a keyed-hash object whose only authorization is a
 `PolicyPCR` on PCRs 4, 7 and 12 at their values when sealed, PCR 14 as the
 loader will measure the release index, PCR 13 at its reset value or, on a
-disk installed in the `no-iommu` mode, as the loader leaves it with that
-mode's mark alone (computed, never read back; see
+disk installed in another mode, `no-iommu` or `unproven-tpm`, as the
+loader leaves it with that mode's mark alone (computed, never read back; see
 [modes](installer.md#modes)), and PCR 15 at its reset value, then `PolicyNV` on the release index and `PolicyAuthValue`. The firmware measures every UEFI application it
 starts into PCR 4 before running it, so the seal holds only for the loader
 that made it: any other system, booted from the ESP or a USB stick, has its
@@ -1860,10 +1861,11 @@ is answered the same way as one with options.
 It extends PCR 13 with `adkos install image` too when the slot it boots lies
 on a disk without a data partition (`install image measured into pcr 13`),
 so install mode never runs with the secret's PCRs, even on an installed disk
-whose data partition entry was removed, and with `adkos-mode-no-iommu` on a
-disk installed in that mode (`mode no-iommu measured into pcr 13`; see
-[modes](installer.md#modes)), so a `strict` disk's secret is never released
-to it. A data partition naming no known mode stops
+whose data partition entry was removed, and with `adkos-mode-no-iommu` or
+`adkos-mode-unproven-tpm` on a disk installed in that mode (`mode no-iommu
+measured into pcr 13`, `mode unproven-tpm measured into pcr 13`; see
+[modes](installer.md#modes)), so a disk's secret is never released to
+another mode. A data partition naming no known mode stops
 the boot.
 The loader also extends PCR 14 with the TPM's release index (see
 [signed images](#signed-images)). The seal binds PCR 14 as the loader will
@@ -2475,7 +2477,9 @@ prints the records that come back, following [shell.md](shell.md).
 - **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
   below them (`/proc/9`, `/sys/mem`, `/sys/release`, `/sys/secureboot`, `/sys/tpm`, `/dev/display`;
   `/sys/machine` says whether the machine has the TPM and the IOMMU the
-  base requires: `name=machine tpm=yes iommu=yes remapping=yes`). The answer is text, one
+  base requires, and the install mode the loader named, as its value in
+  the boot information: `name=machine tpm=yes iommu=yes remapping=yes
+  mode=0`). The answer is text, one
   record per line and `field=value` pairs separated by spaces, at most 4 KiB,
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".

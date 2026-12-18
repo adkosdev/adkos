@@ -222,7 +222,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
             measure_mark(&firmware, b"adkos install image", "install image")?;
         }
         if let Some(mark) = verified.mode.mark() {
-            measure_mark(&firmware, mark, "mode no-iommu")?;
+            measure_mark(&firmware, mark, mark_label(verified.mode))?;
         }
         handoff::prepare(&firmware, &kernel, command_line, &verified)
     });
@@ -349,10 +349,20 @@ fn measure_options(firmware: &Firmware, command_line: &[u8]) -> Result<(), BootE
     Ok(())
 }
 
+/// How the boot messages name the mark of `mode`; `strict` has none.
+const fn mark_label(mode: adkos_gpt::installed::Mode) -> &'static str {
+    use adkos_gpt::installed::Mode;
+    match mode {
+        Mode::Strict => "mode strict",
+        Mode::NoIommu => "mode no-iommu",
+        Mode::UnprovenTpm => "mode unproven-tpm",
+    }
+}
+
 /// Extends PCR 13 with `event`, which marks a boot the TPM keeps the
 /// machine secret of a `strict` installed disk from, as from a boot with
 /// options: an install image, also an installed disk whose data partition
-/// was removed, or the `no-iommu` mode. A refused measurement stops the
+/// was removed, or any mode but `strict`. A refused measurement stops the
 /// boot.
 fn measure_mark(firmware: &Firmware, event: &[u8], what: &'static str) -> Result<(), BootError> {
     let measured = firmware

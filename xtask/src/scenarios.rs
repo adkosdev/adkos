@@ -2044,7 +2044,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
 /// PCR 13 and `install` runs in place of `files` and `users`, its disks
 /// driven with DMA after the kernel warns of it: no disk is opened, and the shell is ready without one.
 /// `sys/machine` says the machine has a TPM and no IOMMU, so `check sys`
-/// and `install disk` in `strict` mode stop, and say to install with
+/// and `install disk` in `strict` and `unproven-tpm` modes stop, and say to install with
 /// `--no-iommu`. `ls disk`
 /// lists both disks, the install image's own the one holding the slot the
 /// loader booted, each serial number cut to the end that tells it from the
@@ -2079,9 +2079,11 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
     session.sees("adkos: process 9 says name=virtio0 size=1073741824 serial=et01 own=no model=")?;
-    session.type_serial("check sys\rinstall disk virtio0\r")?;
-    session.sees("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
-    session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
+    session
+        .type_serial("check sys\rinstall disk virtio0\rinstall disk virtio0 --unproven-tpm\r")?;
+    for _ in 0..3 {
+        session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
+    }
     session
         .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
     session.sees("adkos: process 9 says error: that is the install image's own disk")?;
@@ -2200,7 +2202,7 @@ fn shows_every_check_in_selftest(esp: &Path) -> Result {
     session.sees("adkos: time drivers ms=")?;
     session.sees("adkos: process 19 says selftest time ms=")?;
     session.sees("adkos: process 19 says selftest done checks=7 failed=0")?;
-    session.sees("adkos: process 19 says verdict strict=no no-iommu=no")?;
+    session.sees("adkos: process 19 says verdict strict=no no-iommu=no unproven-tpm=no")?;
     session.sees(&format!(
         "adkos: process 26 says xhci reports zone sectors={}",
         REPORTS_ZONE.end - REPORTS_ZONE.start
@@ -2474,7 +2476,7 @@ fn reads_the_tpm_in_test_mode(esp: &Path) -> Result {
     }
     fs::write(esp.join(COMMAND_LINE_PATH), "selftest\n")?;
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
-    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no")?;
+    session.expect("adkos: process 19 says verdict strict=yes no-iommu=no unproven-tpm=yes")?;
     session.expect("adkos: process 19 says [tpm]")?;
     for line in [
         "interface=crb",
@@ -2818,7 +2820,11 @@ fn renews_the_recovery_key(session: &mut Session, old: &str) -> Result {
 /// In `strict`, a TPM that may be a chip of its own is refused before the
 /// first seal when it holds no certificate for its endorsement key, or one
 /// from a CA nobody trusts, as a device on its bus answering for the TPM
-/// could: the disk is not set up.
+/// could: the disk is not set up. Once the disk's data partition says
+/// `unproven-tpm`, the loader measures that mode, the kernel warns of it
+/// and the same TPM seals the disk, with a warning that it is unproven;
+/// once it says `strict` again, the password is refused, as with boot
+/// options.
 fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm or swtpm_setup is not installed");
@@ -2841,7 +2847,32 @@ fn refuses_a_tpm_chip_without_its_certificate(esp: &Path) -> Result {
         session.reject("users sealed")?;
         session.reject("created ana")?;
     }
-    Ok(())
+    let machine = || {
+        Machine::new(esp.to_path_buf())
+            .tpm()
+            .certified_by(Some(Issuer::Stranger))
+            .kept_disk()
+    };
+    let disk = machine().disk();
+    slots::set_mode(&disk, adkos_gpt::installed::Mode::UnprovenTpm)?;
+    let mut session = machine().boot()?;
+    session.sees("adkos-boot: mode unproven-tpm measured into pcr 13")?;
+    session.sees(UNPROVEN_TPM_WARNING)?;
+    session.reject(NO_IOMMU_WARNING)?;
+    sets_up_the_disk(&mut session)?;
+    session.sees(
+        "adkos: process 18 says users tpm unverified chip=maybe reason=certificate untrusted",
+    )?;
+    session.sees("adkos: process 18 says users sealed bank=")?;
+    drop(session);
+    slots::set_mode(&disk, adkos_gpt::installed::Mode::Strict)?;
+    let mut session = machine().boot()?;
+    session.reject("measured into pcr 13")?;
+    opens_the_disk(&mut session, DISK_PASSWORD)?;
+    session.expect(
+        "adkos: process 9 says error: boot options keep the tpm secret: remove them or type the recovery code",
+    )?;
+    session.reject("users sealed")
 }
 
 /// The code a line that starts with `prefix` shows, of `len` characters.
@@ -3051,6 +3082,10 @@ fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
 /// What the kernel shows on every boot of a disk installed in `no-iommu` mode.
 const NO_IOMMU_WARNING: &str =
     "adkos: no-iommu mode, not secure: any device or its driver can reach all memory";
+/// What the kernel says at every boot of a disk installed in `unproven-tpm`
+/// mode.
+const UNPROVEN_TPM_WARNING: &str = "adkos: unproven-tpm mode, not fully secure: the TPM need not \
+prove it is genuine, so a device on its bus could have read the disk's secret at install";
 /// What the shell asks when the TPM changed and the disk can be sealed again.
 const RESEAL_PROMPT: &str = "adkos: process 9 says tpm changed: type the disk recovery code; each user then needs their recovery key";
 

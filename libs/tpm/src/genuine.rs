@@ -10,7 +10,7 @@
 //! SHA-256 or SHA-384. A CA whose key is on P-384 or P-521 has no proved
 //! code to check it yet: [`Checks::Proven`] takes only the signatures of
 //! [`crate::manufacturers`]' roots on its own CAs, which its tests check,
-//! and [`Checks::AlsoUnproven`], for the `no-iommu` mode, checks any with
+//! and [`Checks::AlsoUnproven`], for the other modes, checks any with
 //! [`adkos_crypto::unproven`] and says so. A root named in
 //! `PrintableString` also links to a CA that names it in `UTF8String`.
 //!
@@ -60,7 +60,7 @@ pub enum Checks {
     /// Only proved code, as the `strict` mode requires.
     Proven,
     /// Proved code, and for what it cannot check, code that is not proved
-    /// yet, as the `no-iommu` mode allows.
+    /// yet, as the `no-iommu` and `unproven-tpm` modes allow.
     AlsoUnproven,
 }
 

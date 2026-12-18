@@ -165,13 +165,27 @@ pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
 
 /// `install disk <name>`, which installs adkos on that disk once the person
 /// confirms it, or with `--dry` shows what it would write. `--force` is
-/// accepted and skips nothing: the step is irreversible. `--no-iommu`
-/// installs in the mode for machines without an IOMMU, which is not secure.
+/// accepted and skips nothing: the step is irreversible. `--no-iommu` and
+/// `--unproven-tpm` choose the install modes that are not fully secure
+/// ([`InstallMode`]); naming both, or one twice, is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Install<'a> {
     pub disk: &'a str,
     pub dry: bool,
-    pub no_iommu: bool,
+    pub mode: InstallMode,
+}
+
+/// The install mode `install disk` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMode {
+    /// Every device behind an IOMMU and a TPM proved genuine: the default.
+    Strict,
+    /// For machines without an IOMMU: not secure against a device or its
+    /// driver.
+    NoIommu,
+    /// With an IOMMU and a TPM that may be a chip of its own and cannot
+    /// prove it is genuine.
+    UnprovenTpm,
 }
 
 #[must_use]
@@ -183,23 +197,27 @@ pub fn install(line: &str) -> Option<Result<Install<'_>, Error>> {
     let (Some("disk"), Some(disk)) = (words.next(), words.next()) else {
         return Some(Err(Error::BadArguments));
     };
-    let (mut dry, mut no_iommu) = (false, false);
+    let (mut dry, mut mode) = (false, InstallMode::Strict);
     for flag in words {
-        match flag {
-            "--dry" => dry = true,
-            "--no-iommu" => no_iommu = true,
-            "--force" => {}
+        let asked = match flag {
+            "--dry" => {
+                dry = true;
+                continue;
+            }
+            "--force" => continue,
+            "--no-iommu" => InstallMode::NoIommu,
+            "--unproven-tpm" => InstallMode::UnprovenTpm,
             _ => return Some(Err(Error::BadArguments)),
+        };
+        if mode != InstallMode::Strict {
+            return Some(Err(Error::BadArguments));
         }
+        mode = asked;
     }
     if disk.starts_with('-') {
         return Some(Err(Error::BadArguments));
     }
-    Some(Ok(Install {
-        disk,
-        dry,
-        no_iommu,
-    }))
+    Some(Ok(Install { disk, dry, mode }))
 }
 
 /// Whether `line` is `check sys`, which says whether adkos can be installed
@@ -210,10 +228,11 @@ pub fn checks_the_machine(line: &str) -> bool {
 }
 
 /// What stops an install on the machine that `records`, the answer to
-/// `sys/machine`, describes, and how to fix it: in `strict` mode, or in
-/// `no-iommu` mode if `no_iommu`. `None` when nothing does.
+/// `sys/machine`, describes, in `mode`, and how to fix it. `None` when
+/// nothing does. `no-iommu` is only for a machine without an IOMMU; the
+/// other modes need one that remaps interrupts.
 #[must_use]
-pub fn machine_problem(records: &str, no_iommu: bool) -> Option<&'static str> {
+pub fn machine_problem(records: &str, mode: InstallMode) -> Option<&'static str> {
     let Some(machine) = records
         .lines()
         .find(|line| line.split(' ').next() == Some("name=machine"))
@@ -221,6 +240,7 @@ pub fn machine_problem(records: &str, no_iommu: bool) -> Option<&'static str> {
         return Some("the kernel does not say what the machine has");
     };
     let has = |field: &str| machine.split(' ').any(|pair| pair == field);
+    let no_iommu = mode == InstallMode::NoIommu;
     if !has("tpm=yes") {
         Some("no TPM 2.0: turn it on in the firmware setup, often called TPM, PTT or fTPM")
     } else if no_iommu && has("iommu=yes") {

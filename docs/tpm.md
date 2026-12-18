@@ -212,8 +212,8 @@ closes in item 11 in two steps:
    In `strict`, a TPM that may be a chip of its own and makes no EK, holds
    no certificate or fails the check is refused before anything is sealed:
    `users tpm refused chip=maybe reason=<why>`, then
-   `users unavailable reason=tpm unproven`; in `no-iommu` it is sealed
-   with `users tpm unverified chip=maybe reason=<why>`
+   `users unavailable reason=tpm unproven`; in `no-iommu` and
+   `unproven-tpm` it is sealed with `users tpm unverified chip=maybe reason=<why>`
    (`adkos_user::tpm::verdict`). Only the certificate of the ECC P-256
    EK is read, at index `0x01c0000a`, and anything after its DER in the
    index is dropped ([debt](debt.md)). The boot scenarios' TPMs carry a
@@ -234,7 +234,7 @@ closes in item 11 in two steps:
    on P-256 and RSA with PKCS #1 v1.5 over SHA-256 or SHA-384 are checked
    with proved code. A CA on P-384 or P-521, as most manufacturers' ECC
    roots are, has no proved or audited check yet: `strict` refuses it, and
-   `no-iommu` checks it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
+   `no-iommu` and `unproven-tpm` check it with RustCrypto's `p384` and `p521`, over SHA-384, or for P-521 also SHA-512, as manufacturers pair them, and says so
    (`Proof::Unproven`), until proved code covers these curves
    ([dependencies](dependencies.md), [debt](debt.md)). Remote attestation
    will need the same check. Only a TPM that may be a chip of its
@@ -248,8 +248,9 @@ closes in item 11 in two steps:
    from the 11th generation on carry their certificate, under Intel's
    on-die CA. Older ones, with no certificate in the TPM, are left out of
    the `strict` mode until the chipset can show that the TPM is Intel's
-   own ([debt](debt.md)); the `no-iommu` mode, which gives what security it
-   can, seals with them and says the TPM is unproven
+   own ([debt](debt.md)); the `unproven-tpm` mode, for machines with an
+   IOMMU, and the `no-iommu` mode, for those without, give what security
+   they can: they seal with them and say the TPM is unproven
    ([modes](installer.md#modes)). A TPM that may be a chip and refuses to
    make the EK is refused too, so that refusing it cannot skip the check.
 
