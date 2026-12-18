@@ -3,6 +3,8 @@
 //! `aarch64`) and keeps the counts since the clock started; the conversion is the same.
 //!
 //! Attack: none, arithmetic on a rate the loader measured and counts the CPU gives
+//!
+//! Size: at most 25 code lines
 
 use core::ops::RangeInclusive;
 

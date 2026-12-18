@@ -4,6 +4,8 @@
 //!
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
+//!
+//! Size: at most 48 code lines
 
 use adkos_acpi::{Ecam, SegmentZero};
 use adkos_bootinfo::{MemoryKind, MemoryRegion};

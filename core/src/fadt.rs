@@ -3,6 +3,8 @@
 //! keyboard controller.
 //!
 //! Attack: none, keeps what `adkos_acpi` parsed and attacks there
+//!
+//! Size: at most 30 code lines
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};

@@ -3,6 +3,8 @@
 //!
 //! Attack: none, grants fixed port ranges and reads only a firmware flag the
 //! loader already parsed
+//!
+//! Size: at most 60 code lines
 
 use crate::{INPUT, Platform, SHELL, process};
 

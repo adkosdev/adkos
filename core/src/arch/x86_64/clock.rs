@@ -7,6 +7,8 @@
 //!
 //! Attack: none, reads the CPU's own counter at a rate the loader measured; nothing outside the
 //! kernel reaches it
+//!
+//! Size: at most 37 code lines
 
 use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicU64, Ordering};
