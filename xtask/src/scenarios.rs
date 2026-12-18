@@ -1011,9 +1011,8 @@ pub fn survives_a_cut_while_it_recovers(
 /// Writes every cut file, cuts the power once the shell finished them, and
 /// flips `flips` bits of the encrypted volume between that boot and the
 /// next, in sectors the volume had written, as a disk whose cells rot does;
-/// `seed` picks them. The next boot opens the disk and either refuses the
-/// volume or mounts it; then each file reads back whole or the shell says
-/// it could not read it, never with other content, and nothing faults.
+/// `seed` picks them. The next boot reads what [`reads_whole_or_refused`]
+/// requires; a failure names the bits flipped.
 pub fn survives_rotten_bits(machine: Machine, flips: usize, seed: u64) -> Result {
     let (mut session, _) = writes_up_to(machine.clone(), CUT_FILES - 1)?;
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
@@ -1021,6 +1020,15 @@ pub fn survives_rotten_bits(machine: Machine, flips: usize, seed: u64) -> Result
     cut_the_power(&mut session)?;
     drop(session);
     let rotten = rot(&machine.disk(), flips, seed)?;
+    reads_whole_or_refused(machine)
+        .map_err(|error| format!("after flipping the bits at {rotten:?}: {error}").into())
+}
+
+/// Boots from the disk a previous boot left and opens it, whether the
+/// volume then mounts or is refused: each cut file reads back as its whole
+/// text alone or as one error line, never as other content, neither the
+/// shell nor `files` is killed, and nothing faults.
+fn reads_whole_or_refused(machine: Machine) -> Result {
     let mut session = machine.kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
@@ -1036,23 +1044,26 @@ pub fn survives_rotten_bits(machine: Machine, flips: usize, seed: u64) -> Result
         .collect();
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
-        let echo = format!("> get /{name}");
-        let answer = said
-            .iter()
-            .position(|said| *said == echo)
-            .and_then(|asked| said.get(asked + 1));
-        match answer {
-            Some(answer) if *answer == text || answer.starts_with("error: ") => {}
-            _ => {
-                return Err(format!(
-                    "{name} came back as {answer:?} after flipping bits {rotten:?}: the shell said {said:?}"
-                )
-                .into());
-            }
+        let answer = only_answer(&said, &format!("> get /{name}"));
+        if !answer.is_some_and(|answer| answer == text || answer.starts_with("error: ")) {
+            return Err(format!("{name} came back as {answer:?}: the shell said {said:?}").into());
         }
+    }
+    for service in ["adkos: process 9 killed", "adkos: process 14 killed"] {
+        session.reject(service)?;
     }
     session.reject("panic")?;
     session.reject("exception")
+}
+
+/// The line the shell `said` after `echo`, when the echo of the next
+/// command follows it, so that no second line of output hides behind it.
+fn only_answer<'a>(said: &[&'a str], echo: &str) -> Option<&'a str> {
+    let asked = said.iter().position(|said| *said == echo)?;
+    match said.get(asked + 1..asked + 3)? {
+        [answer, next] if next.starts_with("> ") => Some(answer),
+        _ => None,
+    }
 }
 
 /// Flips `flips` bits of the disk image at `path`, in sectors of the
@@ -1062,7 +1073,9 @@ fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
     const SECTOR: usize = adkos_fs::BLOCK;
     let mut image = fs::read(path)?;
     let written: Vec<usize> = image
-        .chunks(SECTOR)
+        .as_chunks::<SECTOR>()
+        .0
+        .iter()
         .enumerate()
         .skip(adkos_vault::area::SECTORS)
         .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))

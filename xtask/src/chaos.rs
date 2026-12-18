@@ -76,9 +76,9 @@ const LATEST_CUT_MS: u64 = 100;
 /// boot took from its password to its mount: a recovery may take longer
 /// than a mount after a clean stop.
 const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
-/// The bits that rot in the volume between two boots are a power of two
-/// below this one: from one bit, which most often hits a block no file
-/// uses, to enough that the volume no longer mounts.
+/// How many powers of two the bits that rot in the volume between two boots
+/// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
+/// block no file uses, to enough that the volume no longer mounts.
 const ROTTEN_BITS_POWERS: u64 = 12;
 /// The longest a machine stops while it writes, in seconds.
 const LONGEST_FREEZE_SECONDS: u64 = 30;
