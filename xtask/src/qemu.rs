@@ -5,6 +5,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -1143,20 +1145,48 @@ impl Session {
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
     /// instead; the machine's counters keep counting the host's time.
     pub fn freeze(&self, pause: Duration) -> Result {
-        let id = self.child.id().to_string();
-        let signal = |name: &str| -> Result {
-            if Command::new("kill").args([name, &id]).status()?.success() {
-                Ok(())
-            } else {
-                Err(format!("kill {name} {id} failed").into())
+        freeze(self.child.id(), pause)
+    }
+
+    /// Lets QEMU run only `running` out of every `stopped` and `running`,
+    /// until the returned guard is dropped: a host that gives the machine a
+    /// fraction of a core, while its clocks keep counting the host's time.
+    pub fn starve(&self, stopped: Duration, running: Duration) -> Starved {
+        let id = self.child.id();
+        let done = Arc::new(AtomicBool::new(false));
+        let ends = Arc::clone(&done);
+        let starver = thread::spawn(move || {
+            while !ends.load(Ordering::Relaxed) && freeze(id, stopped).is_ok() {
+                thread::sleep(running);
             }
-        };
-        let stopped = signal("-STOP");
-        if stopped.is_ok() {
-            thread::sleep(pause);
+        });
+        Starved {
+            done,
+            starver: Some(starver),
         }
-        let continued = signal("-CONT");
-        stopped.and(continued)
+    }
+
+    /// How long each CPU of the guest has run on the host and waited there
+    /// for a core, as the host's scheduler counts them for the QEMU thread
+    /// that runs it under KVM: the guest's own work, apart from the time the
+    /// host gave to others.
+    pub fn cpu_threads(&self) -> Result<Vec<CpuThread>> {
+        let mut threads = Vec::new();
+        for task in fs::read_dir(format!("/proc/{}/task", self.child.id()))? {
+            let task = task?.path();
+            let name = fs::read_to_string(task.join("comm"))?;
+            if !(name.starts_with("CPU ") && name.trim_end().ends_with("/KVM")) {
+                continue;
+            }
+            let times = fs::read_to_string(task.join("schedstat"))?;
+            let thread = CpuThread::parse(&task, &times)
+                .ok_or_else(|| format!("unreadable schedstat {times:?} of {}", task.display()))?;
+            threads.push(thread);
+        }
+        if threads.is_empty() {
+            return Err("QEMU runs no thread named CPU <n>/KVM".into());
+        }
+        Ok(threads)
     }
 
     /// The host port whose datagrams reach the guest's UDP port 7.
@@ -1545,11 +1575,88 @@ fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     body
 }
 
+/// Stops the process `id` for `pause`, then lets it run again.
+fn freeze(id: u32, pause: Duration) -> Result {
+    let id = id.to_string();
+    let signal = |name: &str| -> Result {
+        if Command::new("kill").args([name, &id]).status()?.success() {
+            Ok(())
+        } else {
+            Err(format!("kill {name} {id} failed").into())
+        }
+    };
+    let stopped = signal("-STOP");
+    if stopped.is_ok() {
+        thread::sleep(pause);
+    }
+    let continued = signal("-CONT");
+    stopped.and(continued)
+}
+
+/// A machine that [`Session::starve`] keeps short of the host's time; it
+/// runs freely again once this is dropped.
+#[derive(Debug)]
+pub struct Starved {
+    done: Arc<AtomicBool>,
+    starver: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Starved {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(starver) = self.starver.take() {
+            let _ = starver.join();
+        }
+    }
+}
+
+/// The times the host's scheduler counted for the thread of one guest CPU.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CpuThread {
+    /// The thread's directory under `/proc`, which names it.
+    pub task: PathBuf,
+    /// How long it ran on a host core.
+    pub ran: Duration,
+    /// How long it was ready to run and waited for one.
+    pub waited: Duration,
+}
+
+impl CpuThread {
+    /// Reads a `schedstat` file: nanoseconds run, nanoseconds waited, and
+    /// the number of times it ran.
+    fn parse(task: &Path, schedstat: &str) -> Option<Self> {
+        let mut fields = schedstat.split_whitespace().map(str::parse::<u64>);
+        let (Some(Ok(ran)), Some(Ok(waited))) = (fields.next(), fields.next()) else {
+            return None;
+        };
+        Some(Self {
+            task: task.to_path_buf(),
+            ran: Duration::from_nanos(ran),
+            waited: Duration::from_nanos(waited),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    #[test]
+    fn a_cpu_thread_reads_its_run_and_wait_from_schedstat() {
+        let task = Path::new("/proc/1/task/2");
+        assert_eq!(
+            CpuThread::parse(task, "1500000 250 12\n"),
+            Some(CpuThread {
+                task: task.to_path_buf(),
+                ran: Duration::from_micros(1500),
+                waited: Duration::from_nanos(250),
+            })
+        );
+        assert_eq!(CpuThread::parse(task, "1500000\n"), None);
+        assert_eq!(CpuThread::parse(task, "-1 2 3"), None);
+    }
 
     #[test]
     fn reads_the_ports_qemu_picked() {
