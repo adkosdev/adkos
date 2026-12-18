@@ -338,3 +338,43 @@ fn every_file_failure_says_what_to_do() {
         "no room is left on the volume or in that directory; rm what you no longer need"
     );
 }
+
+#[test]
+fn every_network_fault_says_what_happened() {
+    use crate::protocol::Fault;
+    use crate::socket::explain;
+    use adkos_protocols::socket::Failure;
+    let all = [
+        Fault::Failed(Failure::Refused),
+        Fault::Failed(Failure::Closed),
+        Fault::Failed(Failure::Unreachable),
+        Fault::Failed(Failure::NotFound),
+        Fault::Failed(Failure::TimedOut),
+        Fault::Status(u32::MAX),
+        Fault::Channel(crate::Error::PeerClosed),
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&fault| explain(fault)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert!(explain(Fault::Failed(Failure::NotFound)).contains("/net/dns"));
+}
+
+#[test]
+fn every_launch_failure_says_what_happened() {
+    use crate::{Error, unstarted};
+    let all = [
+        Error::NotFound,
+        Error::AccessDenied,
+        Error::NoMemory,
+        Error::BadCall,
+        Error::PeerClosed,
+    ];
+    let texts: Vec<&str> = all.iter().map(|&error| unstarted(error)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(unstarted(Error::BadAddress), unstarted(Error::WrongObject));
+}
