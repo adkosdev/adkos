@@ -1478,6 +1478,19 @@ fn asks_before_destroying(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    session.type_serial("help\rhelp user\rhelp user ana hunter2\r")?;
+    for line in [
+        "rm <path>: removes a file, an empty directory, or what a * pattern matches (destructive)",
+        "process 9 says levels: normal runs at once",
+        "rm user <name>: removes it; type its name back to confirm (irreversible)",
+        "process 9 says > help user ana",
+        "process 9 says error: help takes nothing more",
+    ] {
+        session.expect(line)?;
+    }
+    if session.saw("hunter2").is_some() {
+        return Err("a word after the name in help user reached the log".into());
+    }
     Ok(())
 }
 
