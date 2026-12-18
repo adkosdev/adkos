@@ -477,7 +477,7 @@ fn show_runs_the_filters_and_escapes_the_records() {
         "name=a kind=file size=10\nname=b kind=dir size=0\nname=c\u{1b}[2J kind=file size=2\n";
     assert_eq!(
         shown(dir, "ls | where kind = file | pick name").unwrap(),
-        "name=a\nname=c\\u{1b}[2J\n"
+        "name\na\nc\\u{1b}[2J\n"
     );
     assert_eq!(shown(dir, "ls | count").unwrap(), "count=3\n");
     assert_eq!(
