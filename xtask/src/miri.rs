@@ -49,7 +49,7 @@ const PACKAGES: &[&str] = &[
 /// or a network peer may write. `big_endian` runs their tests on a
 /// big-endian target. `adkos-fs`, `adkos-gpt`, `adkos-tpm` and `adkos-vault`
 /// are left out: their tests take far too long under Miri for one job.
-const BIG_ENDIAN_PACKAGES: [&str; 10] = [
+const BIG_ENDIAN_PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bytes",
@@ -214,7 +214,7 @@ pub fn miri(options: &Options) -> Result {
 pub fn big_endian(args: &[String]) -> Result {
     let selected = match args {
         [] => BIG_ENDIAN_PACKAGES.to_vec(),
-        [flag, since] if flag == "--since" => touched::packages(since, &BIG_ENDIAN_PACKAGES)?,
+        [flag, since] if flag == "--since" => touched::packages(since, BIG_ENDIAN_PACKAGES)?,
         _ => return Err(format!("big-endian takes only --since <rev>\n\n{USAGE}").into()),
     };
     if selected.is_empty() {
