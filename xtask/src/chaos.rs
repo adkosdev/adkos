@@ -25,8 +25,10 @@
 //!   echoes what it sent while the cable was out or ends with an error,
 //!   never hangs;
 //! - the TPM lost 0 to 8 seconds after the first user's passwords are
-//!   typed: the shell still answers and nothing faults, and the next boot,
-//!   with the TPM back, makes the disk anew or opens the one it sealed.
+//!   typed: the shell still answers, nothing faults and no process is
+//!   killed or restarted, and the next boot, with the TPM back, makes the
+//!   disk anew or opens the one it sealed, and uses the TPM again; a debug
+//!   build boots this kind with at least 256 MiB, which its line shows.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -129,8 +131,7 @@ enum Interruption {
     DiskError(bool, bool, u64),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
-    /// The TPM stops answering this long after the first user's passwords
-    /// are typed.
+    /// The TPM fails this long after the first user's passwords are typed.
     TpmLost(Duration),
 }
 
@@ -201,6 +202,20 @@ impl Draw {
             cpu: pick(&CPU_MODELS, &mut state),
             interruption: Interruption::draw(&mut state),
         }
+    }
+
+    /// The draw as a boot of `profile` runs it. A boot that loses the TPM
+    /// starts from an installed disk's slot; a debug image, whose kernel
+    /// keeps its debug information, is about 40 MiB, and the loader cannot
+    /// read it into the memory the firmware leaves free on a machine of
+    /// 128 MiB, so a debug boot gets at least [`DEBUG_INSTALLED_MIB`], and
+    /// its line says so. A release image fits in 128 MiB.
+    fn for_profile(mut self, profile: Profile) -> Self {
+        let lost = matches!(self.interruption, Some(Interruption::TpmLost(_)));
+        if lost && matches!(profile, Profile::Debug) {
+            self.memory_mib = self.memory_mib.max(DEBUG_INSTALLED_MIB);
+        }
+        self
     }
 
     fn machine(&self, esp: PathBuf) -> Machine {
@@ -385,7 +400,7 @@ enum End {
 
 /// Boots the machine `seed` draws and prints how it ended.
 fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
-    let draw = Draw::from_seed(seed);
+    let draw = Draw::from_seed(seed).for_profile(profile);
     let result = scenarios::prepare(esp, &format!("chaos-{worker}")).and_then(|copy| {
         let machine = draw.machine(copy);
         match draw.interruption {
@@ -405,7 +420,7 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
                 scenarios::reconnects_after_the_link_drops(machine, down)
             }
             Some(Interruption::TpmLost(after)) => {
-                scenarios::survives_losing_the_tpm(installable(machine, &draw, profile), after)
+                scenarios::survives_losing_the_tpm(machine, after)
             }
             Some(Interruption::DiskError(write, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, write, once, pick)
@@ -442,19 +457,6 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             );
             End::Failed
         }
-    }
-}
-
-/// The machine a boot from an installed disk's slot needs: a debug image,
-/// whose kernel keeps its debug information, is about 40 MiB, and the
-/// loader cannot read it into the memory the firmware leaves free on a
-/// machine of 128 MiB, so a debug boot gets at least
-/// [`DEBUG_INSTALLED_MIB`]. A release image fits in 128 MiB.
-fn installable(machine: Machine, draw: &Draw, profile: Profile) -> Machine {
-    if matches!(profile, Profile::Debug) {
-        machine.memory(draw.memory_mib.max(DEBUG_INSTALLED_MIB))
-    } else {
-        machine
     }
 }
 
@@ -499,6 +501,21 @@ mod tests {
             std::fs::read_to_string(&file).ok().as_deref(),
             Some("what the boot printed\n")
         );
+    }
+
+    #[test]
+    fn a_debug_boot_that_loses_the_tpm_gets_and_shows_more_memory() {
+        let draw = (0..1000)
+            .map(Draw::from_seed)
+            .find(|draw| {
+                draw.memory_mib < DEBUG_INSTALLED_MIB
+                    && matches!(draw.interruption, Some(Interruption::TpmLost(_)))
+            })
+            .expect("a draw that loses the TPM on a small machine");
+        assert_eq!(draw.for_profile(Profile::Release), draw);
+        let debug = draw.for_profile(Profile::Debug);
+        assert_eq!(debug.memory_mib, DEBUG_INSTALLED_MIB);
+        assert!(debug.to_string().contains(" memory=256 "));
     }
 
     #[test]

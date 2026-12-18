@@ -1204,8 +1204,8 @@ impl Session {
         stopped.and(continued)
     }
 
-    /// Ends the machine's TPM as a chip that stops answering would: swtpm is
-    /// killed and the machine runs on without it.
+    /// Breaks the machine's TPM: swtpm is killed, the machine runs on, and
+    /// QEMU fails every later TPM command.
     pub fn pull_the_tpm(&mut self) -> Result {
         let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
         tpm.kill()?;
