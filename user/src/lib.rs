@@ -35,7 +35,7 @@ pub use adkos_abi::{
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-pub use arch::{NAME as ARCH, privileged, read_counter, read_kernel, write_code};
+pub use arch::{NAME as ARCH, barrier, privileged, read_counter, read_kernel, write_code};
 
 #[macro_export]
 macro_rules! entry {
@@ -726,10 +726,6 @@ unsafe impl<S: adkos_heap::Source> core::alloc::GlobalAlloc for Global<S> {
 #[cfg(not(test))]
 #[global_allocator]
 static HEAP: Global<Kernel> = Global::new(Kernel);
-
-pub fn barrier() {
-    core::sync::atomic::fence(Ordering::SeqCst);
-}
 
 #[derive(Debug)]
 pub struct Framebuffer {
