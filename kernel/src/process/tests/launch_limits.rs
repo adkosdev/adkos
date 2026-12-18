@@ -103,14 +103,14 @@ fn launch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, tries: 
     let (mut messages_out, mut programs_out) = (0, 0);
     let mut children = 0_usize;
     for _ in 0..tries {
-        let parent = &system.processes[&A];
+        let parent = &system.processes[A];
         let (messages, programs) = (parent.messages, parent.programs);
         let spare = parent.handles.spare().saturating_sub(GRANTED) as u64;
         if Error::decode(spawn(system, user, launcher, (0x2000, 5))).is_err() {
             continue;
         }
         let id = system.launched.keys().copied().max().unwrap();
-        let child = &system.processes[&id];
+        let child = &system.processes[id];
         assert!(child.budget <= pages);
         assert!(child.messages <= messages / LAUNCH_SHARE);
         assert!(child.programs <= programs.saturating_sub(1) / LAUNCH_SHARE);
@@ -122,7 +122,7 @@ fn launch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, tries: 
             .saturating_add(programs_out);
         children = children.saturating_add(1);
     }
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!(parent.messages.saturating_add(messages_out), QUOTA.messages);
     assert_eq!(parent.programs.saturating_add(programs_out), QUOTA.programs);
     children
@@ -134,11 +134,11 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
     let tries = usize::try_from(QUOTA.programs.saturating_mul(10)).unwrap();
     let children = launch_in_a_loop(&mut system, &mut user, launcher, tries);
     assert!(children > 1 && (children as u64) < QUOTA.programs);
-    let first = &system.processes[&FIRST_LAUNCHED];
+    let first = &system.processes[FIRST_LAUNCHED];
     assert_eq!(first.messages, QUOTA.messages / LAUNCH_SHARE);
     assert_eq!(first.budget, page_share(&mut user));
-    assert!(system.processes[&A].messages > 0);
-    assert!(system.processes[&A].handles.spare() > GRANTED);
+    assert!(system.processes[A].messages > 0);
+    assert!(system.processes[A].handles.spare() > GRANTED);
     let allocated = call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]);
     assert!(Error::decode(allocated).is_ok());
 }
@@ -146,7 +146,7 @@ fn a_launcher_in_a_loop_takes_no_more_than_its_share() {
 #[test]
 fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
     let (mut system, mut user, launcher) = launcher();
-    let spare = system.processes[&A].handles.spare();
+    let spare = system.processes[A].handles.spare();
     user.memory.insert(0x2800, launcher.to_le_bytes().to_vec());
     let nesting = Launch {
         handles: (0x2800, 1),
@@ -155,7 +155,7 @@ fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
     let refused = launch_with(&mut system, &mut user, launcher, nesting);
     assert_eq!(refused, Error::AccessDenied.code());
     assert!(user.started.is_empty());
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!(parent.programs, QUOTA.programs);
     assert_eq!(parent.handles.spare(), spare);
     assert_eq!(parent.messages, QUOTA.messages);
@@ -165,8 +165,8 @@ fn a_launcher_cannot_hand_its_launcher_on_to_nest_launches_past_its_share() {
 fn quotas_one_over_ten_times_over_or_of_u64_max_are_refused() {
     const BUDGET: u64 = 10;
     let (mut system, mut user, launcher) = launcher();
-    system.processes.get_mut(&A).unwrap().budget = BUDGET;
-    let spare = system.processes[&A].handles.spare().saturating_sub(GRANTED) as u64;
+    system.processes.get_mut(A).unwrap().budget = BUDGET;
+    let spare = system.processes[A].handles.spare().saturating_sub(GRANTED) as u64;
     let asking = |pages, handles, messages, programs| Launch {
         quota: Quota {
             pages,
@@ -193,7 +193,7 @@ fn quotas_one_over_ten_times_over_or_of_u64_max_are_refused() {
         assert_eq!(refused, Error::NoMemory.code(), "{asked:?}");
     }
     assert!(user.started.is_empty());
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!((parent.used, parent.messages), (0, QUOTA.messages));
     assert_eq!(parent.programs, QUOTA.programs);
     let everything = asking(
@@ -204,7 +204,7 @@ fn quotas_one_over_ten_times_over_or_of_u64_max_are_refused() {
     );
     let within = launch_with(&mut system, &mut user, launcher, everything);
     assert!(Error::decode(within).is_ok());
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!(
         (parent.used, parent.messages, parent.programs),
         (BUDGET, 0, 0)
@@ -217,10 +217,10 @@ fn extreme_a_million_launches_take_no_more_than_the_share() {
     let (mut system, mut user, launcher) = launcher();
     let children = launch_in_a_loop(&mut system, &mut user, launcher, 1_000_000);
     assert!(children > 1 && (children as u64) < QUOTA.programs);
-    let first = &system.processes[&FIRST_LAUNCHED];
+    let first = &system.processes[FIRST_LAUNCHED];
     assert_eq!(first.messages, QUOTA.messages / LAUNCH_SHARE);
     assert_eq!(first.budget, page_share(&mut user));
-    assert!(system.processes[&A].messages > 0);
+    assert!(system.processes[A].messages > 0);
     assert_eq!(system.live().0, children.saturating_add(1));
 }
 
@@ -230,7 +230,7 @@ fn extreme_a_million_launches_take_no_more_than_the_share() {
 /// the messages each child got, the same every round.
 fn relaunch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, rounds: usize) -> u64 {
     let held = |system: &System| {
-        let parent = &system.processes[&A];
+        let parent = &system.processes[A];
         (
             parent.handles.spare(),
             parent.messages,
@@ -243,7 +243,7 @@ fn relaunch_in_a_loop(system: &mut System, user: &mut User, launcher: u64, round
     for round in 0..rounds {
         let (process, parent) = split(spawn(system, user, launcher, (0x2000, 5)));
         let child = system.launched.keys().copied().max().unwrap();
-        let messages = system.processes[&child].messages;
+        let messages = system.processes[child].messages;
         assert_eq!(*lent.get_or_insert(messages), messages, "round {round}");
         let sent = call(system, user, child, call::SEND, [0, 0x2000, 1, NO_HANDLE]);
         assert_eq!(sent, 1, "round {round}");
