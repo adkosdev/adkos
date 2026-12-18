@@ -90,7 +90,7 @@ const LEDGER: [(&str, usize, &str); 35] = [
     ),
     ("core/src/arch/x86_64/mod.rs", 36, CPUS),
     ("core/src/arch/x86_64/port.rs", 7, BOOTS),
-    ("core/src/arch/x86_64/serial.rs", 1, BOOTS),
+    ("core/src/arch/x86_64/serial.rs", 5, BOOTS),
     ("core/src/arch/x86_64/smp.rs", 12, CPUS),
     (
         "core/src/arch/x86_64/speculation.rs",

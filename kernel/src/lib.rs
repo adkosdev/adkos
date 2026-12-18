@@ -35,7 +35,7 @@ use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
 use adkos_report::records;
 pub use lock_times::{LockCycles, LockTimes};
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
-use terminal::{KEYBOARD_LINE, SERIAL_LINE};
+use terminal::KEYBOARD_LINE;
 
 /// QEMU's `edu` device, which the DMA probe drives.
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
@@ -242,6 +242,18 @@ pub struct Boot<'a> {
     /// The mode the disk was installed in, as
     /// [`adkos_bootinfo::BootInfo::mode`] gives it: `None` if unknown.
     pub install_mode: Option<u32>,
+    /// The console UART, when it sits behind I/O ports and raises a PC-AT
+    /// line, which `input` reads keys from when this boot is for testing.
+    pub serial: Option<SerialPort>,
+}
+
+/// A 16550-compatible UART behind I/O ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SerialPort {
+    /// Its first port, the data register.
+    pub base: u16,
+    /// The PC-AT interrupt line it raises.
+    pub line: u8,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -947,7 +959,8 @@ fn start_drivers(
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
     let keyboard = terminal::keyboard_controller(platform);
-    let legacy = [keyboard, testing(mode)];
+    let serial = boot.serial.filter(|_| testing(mode));
+    let legacy = (keyboard, serial.map(|port| port.line));
     let (isolated, interrupts) = protect(platform, &mut claims, &hardware, probe, legacy);
     let usb: Vec<u32> = hardware
         .iter()
@@ -964,7 +977,7 @@ fn start_drivers(
             system.create(id, service(free, &ids, id));
         }
         system.set_testing(testing(mode));
-        terminal::grant(system, keys, reader, [keyboard, testing(mode)]);
+        terminal::grant(system, keys, reader, keyboard, serial);
         keep_boot(system, boot, machine);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -1428,7 +1441,7 @@ fn protect(
     claims: &mut pci::Claims,
     hardware: &[Driven],
     probe: Option<(&process::Pci, u64)>,
-    [keyboard, console]: [bool; 2],
+    (keyboard, serial_line): (bool, Option<u8>),
 ) -> (usize, Vec<(u32, u32)>) {
     let trusted = probe.is_none_or(|(pci, base)| probe_isolation(platform, pci, base));
     let mut isolated = 0_usize;
@@ -1454,10 +1467,7 @@ fn protect(
         .iter()
         .filter_map(|driven| Some((driven.0, interrupt(platform, claims, driven)?)))
         .collect();
-    let lines = [
-        keyboard.then_some(KEYBOARD_LINE),
-        console.then_some(SERIAL_LINE),
-    ];
+    let lines = [keyboard.then_some(KEYBOARD_LINE), serial_line];
     for line in lines.into_iter().flatten() {
         match platform.legacy_interrupt(line, INPUT) {
             Some(interrupt) => interrupts.push((INPUT, interrupt)),
@@ -1839,6 +1849,11 @@ mod tests {
     use adkos_bootinfo::MemoryKind;
 
     use super::*;
+
+    const TEST_SERIAL: SerialPort = SerialPort {
+        base: 0x3f8,
+        line: 4,
+    };
 
     #[test]
     fn outside_test_mode_a_run_reports_no_number_the_program_chose() {
@@ -2263,6 +2278,7 @@ mod tests {
                 loader: &[],
                 install_image: false,
                 install_mode: Some(adkos_bootinfo::STRICT),
+                serial: Some(TEST_SERIAL),
             },
         )
     }
@@ -2287,6 +2303,7 @@ mod tests {
                 loader: &[],
                 install_image: false,
                 install_mode: Some(adkos_bootinfo::STRICT),
+                serial: None,
             };
             log_origin(&mut platform, &boot).unwrap();
             assert_eq!(
@@ -2416,6 +2433,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         let summary = start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         assert!(summary.contains("blocks=0"), "{summary}");
@@ -2595,14 +2613,16 @@ mod tests {
 
     #[test]
     fn input_keeps_its_handle_numbers_without_the_keyboard_or_serial_port() {
-        for [keyboard, console] in [[false, false], [false, true], [true, false], [true, true]] {
-            let mut system = process::System::new();
-            assert!(system.create(INPUT, SERVICE));
-            assert!(system.create(SHELL, SERVICE));
-            let [keys, reader] = system.channel();
-            terminal::grant(&mut system, keys, reader, [keyboard, console]);
-            let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
-            assert_eq!(next, Some(3));
+        for keyboard in [false, true] {
+            for serial in [None, Some(TEST_SERIAL)] {
+                let mut system = process::System::new();
+                assert!(system.create(INPUT, SERVICE));
+                assert!(system.create(SHELL, SERVICE));
+                let [keys, reader] = system.channel();
+                terminal::grant(&mut system, keys, reader, keyboard, serial);
+                let next = system.grant(INPUT, process::Object::Console, process::Rights::READ);
+                assert_eq!(next, Some(3));
+            }
         }
     }
 
@@ -3296,6 +3316,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         let channels = |id| {
@@ -3340,6 +3361,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         start_drivers(&mut platform, &boot, Mode::SelfTest).unwrap();
         assert!(platform.launched.contains(&(DISPLAY, TEST_MODE)));
@@ -3374,6 +3396,7 @@ mod tests {
             loader: &[],
             install_image: false,
             install_mode: Some(adkos_bootinfo::STRICT),
+            serial: None,
         };
         let _ = start_drivers(&mut platform, &boot, Mode::SelfTest);
         assert!(platform.console.contains("adkos: pci 00:03.0 1022:1485"));
@@ -3622,7 +3645,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                [true, false],
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(
@@ -3680,7 +3703,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                [true, false],
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert!(!platform.console.contains("test mode"));
@@ -3727,7 +3750,7 @@ mod tests {
         give_registers(&mut platform, &functions[0], PROBE_REGISTERS);
         let claims = &mut pci::Claims::new(&[], Vec::new());
         let claimed = claim_probe(&mut platform, claims, &functions);
-        protect(&mut platform, claims, &[], claimed, [true, false]);
+        protect(&mut platform, claims, &[], claimed, (true, None));
         let scenarios = cfg!(feature = "scenarios");
         assert_eq!(platform.probed_at, scenarios.then_some(PROBE_REGISTERS));
     }
@@ -3817,7 +3840,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 Some((&probe, PROBE_REGISTERS)),
-                [true, false],
+                (true, None),
             );
             let distrusted = probed.is_none_or(|(_, blocked)| !blocked);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
@@ -3859,7 +3882,7 @@ mod tests {
             &mut pci::Claims::new(&[], Vec::new()),
             &[(1, process::Object::Console, disk)],
             Some((&probe, PROBE_REGISTERS)),
-            [true, false],
+            (true, None),
         );
         assert!(platform.config[&command] & 4 != 0);
         assert!(platform.dma == DmaRules::WithoutIommu);
@@ -3897,7 +3920,7 @@ mod tests {
             }
             let hardware = [(BLOCK, process::Object::Console, disk)];
             let claims = &mut pci::Claims::new(&[], Vec::new());
-            let (counted, _) = protect(&mut platform, claims, &hardware, None, [true, false]);
+            let (counted, _) = protect(&mut platform, claims, &hardware, None, (true, None));
             assert_eq!(counted, isolated);
             let line = format!(
                 "driver block for 00:04.0 process=10 isolated={}",
@@ -3936,7 +3959,7 @@ mod tests {
                 &mut pci::Claims::new(&[], Vec::new()),
                 &hardware,
                 None,
-                [true, false],
+                (true, None),
             );
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(platform.config[&command] & 2 != 0, allowed);

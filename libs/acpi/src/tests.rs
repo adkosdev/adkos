@@ -862,6 +862,154 @@ fn segment_zero_refuses_misplaced_and_extra_regions() {
     assert_eq!(regions.config_address(0x0800, 0), None);
 }
 
+fn spcr(interface: u8, space: u8, width: u8, access: u8, address: u64, baud: u8) -> Vec<u8> {
+    let mut body = std::vec![0u8; 80 - HEADER];
+    body[0] = interface;
+    body[4..8].copy_from_slice(&[space, width, 0, access]);
+    body[8..16].copy_from_slice(&address.to_le_bytes());
+    body[52 - HEADER] = 1;
+    body[53 - HEADER] = 4;
+    body[58 - HEADER] = baud;
+    sdt(*b"SPCR", &body)
+}
+
+fn with_spcr(table: Vec<u8>) -> Memory {
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(MADT, table);
+    memory
+}
+
+#[test]
+fn the_console_uart_comes_from_the_spcr_table() {
+    use spcr::{Uart, UartRegisters, console_uart};
+    let ports = with_spcr(spcr(0, 1, 8, 1, 0x3f8, 7));
+    assert_eq!(
+        console_uart(&ports, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Ports(0x3f8),
+            divisor: Some(1),
+            line: Some(4),
+        }))
+    );
+    let byte_access = with_spcr(spcr(0x12, 0, 32, 1, 0xfe03_2000, 0));
+    assert!(matches!(
+        console_uart(&byte_access, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Memory { stride: 4, .. },
+            ..
+        }))
+    ));
+    let memory = with_spcr(spcr(0x12, 0, 32, 3, 0xfe03_2000, 0));
+    assert_eq!(
+        console_uart(&memory, RSDP),
+        Ok(Some(Uart {
+            registers: UartRegisters::Memory {
+                address: 0xfe03_2000,
+                stride: 4,
+            },
+            divisor: None,
+            line: Some(4),
+        }))
+    );
+    assert_eq!(console_uart(&machine(2, standard_madt()), RSDP), Ok(None));
+    let mut apic_only = spcr(0, 1, 8, 1, 0x3f8, 7);
+    apic_only[52] = 2;
+    checksum(&mut apic_only, 9);
+    let uart = console_uart(&with_spcr(apic_only), RSDP).unwrap().unwrap();
+    assert_eq!(uart.line, None);
+}
+
+#[test]
+fn the_spcr_table_names_no_uart_it_cannot_reach() {
+    use spcr::console_uart;
+    let refused = [
+        spcr(0x03, 0, 32, 3, 0x0900_0000, 7),
+        spcr(0, 1, 8, 1, 0, 7),
+        spcr(0, 1, 8, 1, 0xfffa, 7),
+        spcr(0, 1, 8, 1, 0x1_0000, 7),
+        spcr(0x12, 1, 32, 3, 0x3f8, 7),
+        spcr(0x12, 0, 16, 2, 0xfe03_2000, 7),
+        spcr(0x12, 0, 0, 2, 0xfe03_2000, 7),
+        spcr(0x12, 0, 32, 3, u64::MAX - 8, 7),
+        spcr(0, 2, 8, 1, 0x3f8, 7),
+        spcr(0x12, 0, 32, 3, 0, 7),
+    ];
+    for table in refused {
+        assert_eq!(
+            console_uart(&with_spcr(table.clone()), RSDP),
+            Ok(None),
+            "{table:?}"
+        );
+    }
+    let mut short = spcr(0, 1, 8, 1, 0x3f8, 7);
+    short.truncate(48);
+    let len = u32::try_from(short.len()).unwrap();
+    short[4..8].copy_from_slice(&len.to_le_bytes());
+    checksum(&mut short, 9);
+    assert_eq!(console_uart(&with_spcr(short), RSDP), Ok(None));
+}
+
+#[test]
+fn an_spcr_table_ending_at_its_base_address_still_names_the_uart() {
+    use spcr::{UartRegisters, console_uart};
+    let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+    table.truncate(52);
+    table[4..8].copy_from_slice(&52u32.to_le_bytes());
+    checksum(&mut table, 9);
+    let uart = console_uart(&with_spcr(table), RSDP).unwrap().unwrap();
+    assert_eq!(uart.registers, UartRegisters::Ports(0x3f8));
+    assert_eq!((uart.divisor, uart.line), (None, None));
+}
+
+#[test]
+fn an_spcr_line_past_the_pc_at_lines_is_left_out() {
+    use spcr::console_uart;
+    let line = |irq: u8| {
+        let mut table = spcr(0, 1, 8, 1, 0x3f8, 7);
+        table[53] = irq;
+        checksum(&mut table, 9);
+        console_uart(&with_spcr(table), RSDP).unwrap().unwrap().line
+    };
+    assert_eq!(line(15), Some(15));
+    assert_eq!(line(16), None);
+}
+
+#[test]
+fn the_spcr_baud_rate_gives_the_divisor_of_its_clock() {
+    use spcr::console_uart;
+    let divisor = |revision: u8, baud: u8, clock: u32, precise: u32| {
+        let mut table = spcr(0, 1, 8, 1, 0x3f8, baud);
+        table[8] = revision;
+        table[76..80].copy_from_slice(&clock.to_le_bytes());
+        table.resize(88, 0);
+        table[80..84].copy_from_slice(&precise.to_le_bytes());
+        table[4..8].copy_from_slice(&88u32.to_le_bytes());
+        checksum(&mut table, 9);
+        console_uart(&with_spcr(table), RSDP)
+            .unwrap()
+            .unwrap()
+            .divisor
+    };
+    assert_eq!(divisor(2, 3, 0, 0), Some(12));
+    assert_eq!(divisor(2, 4, 0, 0), Some(6));
+    assert_eq!(
+        divisor(2, 6, 48_000_000, 0),
+        Some(2),
+        "no clock before revision 3"
+    );
+    assert_eq!(divisor(3, 7, 48_000_000, 0), Some(26));
+    assert_eq!(divisor(3, 7, 1, 0), None);
+    assert_eq!(divisor(3, 3, u32::MAX, 0), Some(27_962));
+    assert_eq!(divisor(3, 5, 0, 0), None);
+    assert_eq!(
+        divisor(3, 7, 0, 1_500_000),
+        Some(1),
+        "no precise rate before revision 4"
+    );
+    assert_eq!(divisor(4, 7, 48_000_000, 1_500_000), Some(2));
+    assert_eq!(divisor(4, 0, 0, 0), None);
+}
+
 #[test]
 fn two_regions_cannot_share_configuration_space() {
     let ecam = |base, bus| Ecam {

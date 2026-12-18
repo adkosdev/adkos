@@ -80,6 +80,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         enrols_its_own_secure_boot_key_with_a_tpm,
     ),
     (
+        "finds_the_console_through_spcr",
+        finds_the_console_through_spcr,
+    ),
+    (
         "forgets_what_was_typed_as_a_secret",
         forgets_what_was_typed_as_a_secret,
     ),
@@ -624,6 +628,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
         .boot()?;
     session.expect("adkos-boot: pci config=none")?;
     session.expect("adkos: pci config=none")?;
+    session.expect("adkos: console uart ports=0x3f8 from=scenario")?;
     expect_hardware(
         &mut session,
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
@@ -674,6 +679,16 @@ fn timer_input_matches_qemu(session: &Session) -> Result {
     } else {
         Err(format!("timer input {input} Hz, expected about {QEMU_TIMER_HZ} Hz").into())
     }
+}
+
+/// Boots a machine whose SPCR table names the PC's second UART as the
+/// console, so the kernel's lines reach the session only if it follows the
+/// table rather than a fixed port.
+fn finds_the_console_through_spcr(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).second_uart().boot()?;
+    session.expect("adkos: console uart ports=0x2f8 from=spcr")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    session.reject("panic")
 }
 
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
@@ -1153,6 +1168,7 @@ fn boots_from(
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     stops_firmware_dma(&mut session)?;
+    session.expect("adkos: console uart ports=0x3f8 from=spcr")?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;
@@ -1524,7 +1540,8 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
         session.expect(line)?;
     }
     asks_before_destroying(session)?;
-    acts_on_patterns(session)
+    acts_on_patterns(session)?;
+    keeps_a_web_server(session)
 }
 
 /// A destructive step shows what it touches and goes ahead only once the
@@ -1616,6 +1633,43 @@ fn acts_on_patterns(session: &mut Session) -> Result {
         "process 9 says error: /logs/c.txt is no directory",
         "process 9 says done for 1 of 1",
         "process 9 says count=1",
+    ] {
+        session.expect(line)?;
+    }
+    Ok(())
+}
+
+/// What a person who keeps a web server types every day, as far as the
+/// shell can write it yet: move into its directory, keep a copy of its
+/// configuration before changing it, and see what takes the most room and
+/// find files by name, both in one directory until `--deep` is built.
+fn keeps_a_web_server(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "new srv kind=dir\rnew srv/www kind=dir\rnew srv/www/web.conf text=listen-80\r",
+        "new srv/www/access.log text=GET-index-GET-about-GET-contact\rcd srv/www\r",
+        "ls | sort size desc | first 1 | pick name size\r",
+    ))?;
+    for line in [
+        "process 9 says > ls | sort size desc | first 1 | pick name size",
+        "process 9 says name        size",
+        "process 9 says access.log  31",
+    ] {
+        session.expect(line)?;
+    }
+    session.type_serial(concat!(
+        "cp web.conf web.conf.bak\rset web.conf text=listen-8080 --force\r",
+        "ls | where name like *.conf* | count\r",
+        "ls | where name like *.conf* | sort name | pick name\r",
+        "get web.conf.bak\rcd /\r",
+    ))?;
+    for line in [
+        "process 9 says > cp web.conf web.conf.bak",
+        "process 9 says ok",
+        "process 9 says count=2",
+        "process 9 says web.conf",
+        "process 9 says web.conf.bak",
+        "process 9 says > get web.conf.bak",
+        "process 9 says listen-80",
     ] {
         session.expect(line)?;
     }
