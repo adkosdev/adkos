@@ -628,6 +628,12 @@ the shared check once instead of every scenario.
   is the one measured, and a key taken from it is refused under any PCR 7
   one bit away from the TPM's or any other staged `db` or `KEK`:
   `fuzz tpm_event_log`.
+- A hostile program image never panics its parser, and one it accepts has
+  segments whose bytes lie inside the file, whose memory ranges never
+  share a byte and that are never both writable and executable, its entry
+  inside an executable segment, and every relocation patching eight bytes of
+  writable data, none in an image at a fixed address:
+  `fuzz elf_image`.
 - Any bytes a peer sends as a request, an event or a reply of any protocol
   never panic the decoders the IDL generates, and whatever they accept
   encodes back to the same bytes and handles:

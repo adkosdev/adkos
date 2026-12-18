@@ -18,6 +18,7 @@ adkos-abi = { path = "../libs/abi" }
 adkos-bootinfo = { path = "../libs/bootinfo" }
 adkos-crypto = { path = "../libs/crypto" }
 adkos-disk = { path = "../libs/disk" }
+adkos-elf = { path = "../libs/elf" }
 adkos-fs = { path = "../libs/fs" }
 adkos-gpt = { path = "../libs/gpt" }
 adkos-hid = { path = "../libs/hid" }
@@ -59,6 +60,13 @@ bench = false
 [[bin]]
 name = "ek_chain"
 path = "fuzz_targets/ek_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf_image"
+path = "fuzz_targets/elf_image.rs"
 test = false
 doc = false
 bench = false
