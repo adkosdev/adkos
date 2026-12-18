@@ -1075,7 +1075,7 @@ fn run(
 /// when it is a path, else one of the boot archive; or says why not.
 fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'static str> {
     if !name.starts_with('/') {
-        return spawn(LAUNCHER, name, options).map_err(not_started);
+        return spawn(LAUNCHER, name, options).map_err(adkos_user::unstarted);
     }
     let image = read(name, b"")
         .and_then(|mut image| {
@@ -1086,24 +1086,7 @@ fn start(name: &str, options: &Options<'_>) -> Result<adkos_user::Child, &'stati
             file::Fault::Failed(failure) => file::explain(failure),
             _ => "the files service did not hand over the program",
         })?;
-    load(LAUNCHER, &image, options).map_err(not_started)
-}
-
-/// Why a program did not start, and what to type instead.
-fn not_started(error: Error) -> &'static str {
-    match error {
-        Error::NotFound => {
-            "no program of that name may be run from the boot archive; give the path of a signed one"
-        }
-        Error::AccessDenied => "the program's signature does not verify, so it does not run",
-        Error::NoMemory => {
-            "the shell has too little memory or too few handles left to lend; end a program or ask for less memory"
-        }
-        Error::BadAddress | Error::BadCall | Error::WrongObject => {
-            "the program is not a valid adkos program"
-        }
-        _ => "the launcher could not start it",
-    }
+    load(LAUNCHER, &image, options).map_err(adkos_user::unstarted)
 }
 
 /// Answers a child's file request on the file its launch lent it, if any:

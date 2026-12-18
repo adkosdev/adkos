@@ -280,3 +280,21 @@ fn every_network_fault_says_what_happened() {
     }
     assert!(explain(Fault::Failed(Failure::NotFound)).contains("/net/dns"));
 }
+
+#[test]
+fn every_launch_failure_says_what_happened() {
+    use crate::{Error, unstarted};
+    let all = [
+        Error::NotFound,
+        Error::AccessDenied,
+        Error::NoMemory,
+        Error::BadCall,
+        Error::PeerClosed,
+    ];
+    let texts: Vec<&str> = all.iter().map(|&error| unstarted(error)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(unstarted(Error::BadAddress), unstarted(Error::WrongObject));
+}
