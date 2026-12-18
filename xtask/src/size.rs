@@ -390,6 +390,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_source_file_states_a_line_limit_of_its_own() -> Result {
+        let workspace = crate::build::workspace();
+        let mut found = Vec::new();
+        for root in SOURCE_ROOTS {
+            for file in rust_files_if_any(&workspace.join(root))? {
+                if fs::read_to_string(&file)?
+                    .lines()
+                    .any(|line| line.starts_with("//! Size:"))
+                {
+                    found.push(file.display().to_string());
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "growth is measured against each change's base; drop these `//! Size:` lines: {found:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
         let source = "fn a() {}\n\n// note\n/// doc\n#[cfg(kani)]\nmod proofs {\n    fn p() { q() }\n}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
         assert_eq!(code_lines(source), 2);

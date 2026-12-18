@@ -1,7 +1,5 @@
 //! Attack: `fuzz pci_config`,
 //! `kernel/src/pci.rs::the_msix_walk_ends_and_stays_inside_the_config_space`
-//!
-//! Size: at most 480 code lines
 
 use alloc::vec::Vec;
 

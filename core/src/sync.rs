@@ -2,8 +2,6 @@
 //! models in `loom/` compile with their own atomics.
 //!
 //! Attack: none, locks used by kernel code only
-//!
-//! Size: at most 24 code lines
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};

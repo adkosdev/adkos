@@ -1,6 +1,4 @@
 //! Attack: none, drives the processor or firmware state it set up itself
-//!
-//! Size: at most 88 code lines
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
