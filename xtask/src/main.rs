@@ -31,6 +31,8 @@ mod release;
 mod report;
 mod scenarios;
 mod secrets;
+#[cfg(test)]
+mod shared_lists;
 mod size;
 mod slots;
 mod touched;
