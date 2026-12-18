@@ -982,31 +982,39 @@ fn cut_file(index: usize) -> (String, String) {
 /// services. It does not check that the flushes are where they must be, nor
 /// a sector torn in half; the property tests of `adkfs` cut there.
 pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> Result {
-    let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    let (finished, _) = writes_until_the_cut(machine.clone(), file, after)?;
     holds_what_was_finished(machine, finished)
 }
 
-/// As [`survives_a_power_cut`], with a second cut `recovering` that long
-/// after the disk's password is typed on the boot that follows the first,
-/// while the volume mounts and recovers from the first cut: the boot after
-/// both holds what the shell had finished before the first, as if the
-/// recovery had never been cut.
+/// As [`survives_a_power_cut`], with a second cut on the boot that follows
+/// the first, while the disk opens and the volume mounts and recovers from
+/// the first cut: `permille` thousandths of the time the first boot took
+/// from its password to its mount after the password is typed, so that the
+/// cut lands in the same part of the work on a fast host and a slow one.
+/// The boot after both holds what the shell had finished before the first
+/// cut, as if the recovery had never been cut.
 pub fn survives_a_cut_while_it_recovers(
     machine: Machine,
     file: usize,
     after: Duration,
-    recovering: Duration,
+    permille: u32,
 ) -> Result {
-    let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    let (finished, mount) = writes_until_the_cut(machine.clone(), file, after)?;
     let mut session = machine.clone().kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
-    thread::sleep(recovering);
+    thread::sleep(mount * permille / 1000);
+    cut_the_power(&mut session)?;
+    drop(session);
+    holds_what_was_finished(machine, finished)
+}
+
+/// Freezes the machine for good, as a power cut does: the disk keeps what
+/// the machine had written. Fails if the machine had already gone wrong.
+fn cut_the_power(session: &mut Session) -> Result {
     session.monitor("stop")?;
     session.settle();
     session.reject("panic")?;
-    session.reject("exception")?;
-    drop(session);
-    holds_what_was_finished(machine, finished)
+    session.reject("exception")
 }
 
 /// Boots from the disk a cut left and checks that the volume mounts as it
@@ -1034,30 +1042,35 @@ fn holds_what_was_finished(machine: Machine, finished: usize) -> Result {
 }
 
 /// Boots, types the writes and cuts the power; returns how many writes the
-/// shell had finished: it echoes a command only once the one before is done.
-fn writes_until_the_cut(machine: Machine, file: usize, after: Duration) -> Result<usize> {
-    let mut session = writes_up_to(machine, file)?;
+/// shell had finished, as it echoes a command only once the one before is
+/// done, and how long the boot took from its password to its mount.
+fn writes_until_the_cut(
+    machine: Machine,
+    file: usize,
+    after: Duration,
+) -> Result<(usize, Duration)> {
+    let (mut session, mount) = writes_up_to(machine, file)?;
     thread::sleep(after);
-    session.monitor("stop")?;
-    session.settle();
-    session.reject("panic")?;
-    session.reject("exception")?;
+    cut_the_power(&mut session)?;
     let started = session.saw_all(&format!("{SHELL_SAYS}> set /cut-")).count();
-    Ok(started.saturating_sub(1))
+    Ok((started.saturating_sub(1), mount))
 }
 
 /// Boots, opens the scratch disk, types the writes of every cut file and
-/// returns once the shell starts the write of file number `file`.
-fn writes_up_to(machine: Machine, file: usize) -> Result<Session> {
+/// returns once the shell starts the write of file number `file`, with how
+/// long the boot took from its password to its mount.
+fn writes_up_to(machine: Machine, file: usize) -> Result<(Session, Duration)> {
     let mut session = machine.boot()?;
     opens_the_scratch_disk(&mut session)?;
+    let typed = Instant::now();
     session.sees(MOUNTED)?;
+    let mount = typed.elapsed();
     for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
         session.type_serial(&format!("set /{name} text={text}\r"))?;
     }
     session.expect(&format!("{SHELL_SAYS}> set /{} ", cut_file(file).0))?;
-    Ok(session)
+    Ok((session, mount))
 }
 
 /// Writes [`CUT_FILES`] files and lets `mishap` strike the running machine
@@ -1073,7 +1086,7 @@ pub fn writes_through(
     file: usize,
     mishap: impl FnOnce(&mut Session) -> Result,
 ) -> Result {
-    let mut session = writes_up_to(machine.clone(), file)?;
+    let (mut session, _) = writes_up_to(machine.clone(), file)?;
     let ended_before = processes_ended(&session);
     mishap(&mut session)?;
     session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);

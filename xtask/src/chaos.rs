@@ -4,8 +4,8 @@
 //! first reset at a moment the seed draws, and the boot after the reset gets
 //! those checks. One of six loses power while it writes files, and the
 //! boot after that is checked only for its volume and those files; one of
-//! six loses power again while the boot after the first cut recovers its
-//! volume, and the boot after both is checked the same way. One of six
+//! six loses power again while the boot after the first cut opens its disk
+//! and recovers its volume, and the boot after both is checked the same way. One of six
 //! stops for 1 to 30 seconds while it writes files, as a machine whose
 //! host runs other work, and one of six has its disk slowed to 10 to 100
 //! operations a second from a moment of those writes: both must finish every
@@ -64,11 +64,11 @@ const CPU_MODELS: [&str; 3] = ["qemu64", scenarios::PROTECTED_CPU, "max"];
 const LATEST_RESET_TENTHS: u64 = 300;
 /// A power cut comes within this many milliseconds of the start of a write.
 const LATEST_CUT_MS: u64 = 100;
-/// A second cut comes within this many milliseconds of the disk's password
-/// on the boot that recovers from a first: while the disk opens and the
-/// volume mounts, which takes about half a second on QEMU without KVM; on a
-/// faster host some cuts come after the mount.
-const LATEST_RECOVERY_CUT_MS: u64 = 600;
+/// A second cut comes within this many thousandths, after the disk's
+/// password on the boot that recovers from a first, of the time the first
+/// boot took from its password to its mount: a recovery may take longer
+/// than a mount after a clean stop.
+const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// The longest a machine stops while it writes, in seconds.
 const LONGEST_FREEZE_SECONDS: u64 = 30;
 /// The fewest and the most operations a second a slowed disk does.
@@ -84,9 +84,10 @@ enum Interruption {
     Reset(Duration),
     /// The power goes this long into the write of the file of this number.
     PowerCut(usize, Duration),
-    /// As [`Self::PowerCut`], and the power goes again this long after the
-    /// disk's password on the boot that recovers from that cut.
-    CutWhileRecovering(usize, Duration, Duration),
+    /// As [`Self::PowerCut`], and the power goes again on the boot that
+    /// recovers from that cut, these thousandths of the first boot's time
+    /// from password to mount after the password.
+    CutWhileRecovering(usize, Duration, u32),
     /// The machine stops this long from the write of the file of this
     /// number, as a host that runs other work stops it; its clocks jump.
     Freeze(usize, Duration),
@@ -122,7 +123,7 @@ impl Interruption {
             _ => Some(Self::CutWhileRecovering(
                 file,
                 Duration::from_millis(moment % LATEST_CUT_MS),
-                Duration::from_millis((moment >> 16) % LATEST_RECOVERY_CUT_MS),
+                u32::try_from(next(state) % LATEST_RECOVERY_CUT_PERMILLE).unwrap_or_default(),
             )),
         }
     }
@@ -182,9 +183,8 @@ impl fmt::Display for Draw {
             }
             Some(Interruption::CutWhileRecovering(file, after, recovering)) => write!(
                 formatter,
-                " power-cut=file-{file}+{}ms recovery-cut=+{}ms",
-                after.as_millis(),
-                recovering.as_millis()
+                " power-cut=file-{file}+{}ms recovery-cut={recovering}permille-of-mount",
+                after.as_millis()
             ),
             Some(Interruption::Freeze(file, pause)) => {
                 write!(formatter, " freeze=file-{file}+{}s", pause.as_secs())
@@ -418,7 +418,7 @@ mod tests {
             ),
             (
                 9,
-                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms recovery-cut=+417ms",
+                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms recovery-cut=150permille-of-mount",
             ),
             (
                 13,
@@ -483,7 +483,7 @@ mod tests {
             }
             Some(Interruption::SlowDisk(_, iops)) => (slowest..=fastest).contains(&iops),
             Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
-                recovering < Duration::from_millis(LATEST_RECOVERY_CUT_MS)
+                u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
             }
             _ => true,
         }));
