@@ -3,7 +3,7 @@
 //!
 //! Attack: none, drives the processor or firmware state it set up itself
 //!
-//! Size: at most 304 code lines
+//! Size: at most 310 code lines
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
@@ -110,6 +110,14 @@ pub fn usage() -> (u64, u64) {
                 idle.saturating_add(idled),
             )
         })
+}
+
+/// How many CPUs have ticked.
+pub fn ticking_cpus() -> u64 {
+    TICKS
+        .iter()
+        .filter(|ticks| ticks.load(Ordering::Relaxed) > 0)
+        .count() as u64
 }
 
 pub fn end_of_interrupt() {

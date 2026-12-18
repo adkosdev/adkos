@@ -122,7 +122,7 @@ fn each_verb_on_a_file_names_whole_paths() {
         assert_eq!((save.path, save.append), (path, append), "{line}");
     }
     assert_eq!(ran("ls", "/srv").save, None);
-    assert_eq!(ran("ls", "/srv").form, Form::Fields);
+    assert_eq!(ran("ls", "/srv").form, Form::Table);
     for line in [
         "ls --json",
         "ls *.log --json > list.json",
