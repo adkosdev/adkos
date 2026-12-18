@@ -133,16 +133,22 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
 
 #[test]
 fn filters_run_over_the_kernels_records() {
-    assert_eq!(run("ls proc", PROC).unwrap(), PROC);
+    assert_eq!(
+        run("ls proc", PROC).unwrap(),
+        "id  handles\n7   2\n8   3\n9   3\n10  1\n"
+    );
     assert_eq!(
         run("ls proc | where id > 7 | sort id desc | pick id", PROC).unwrap(),
-        "id=10\nid=9\nid=8\n"
+        "id\n10\n9\n8\n"
     );
     assert_eq!(
         run("ls proc | where handles = 3 | count", PROC).unwrap(),
         "count=2\n"
     );
-    assert_eq!(run("ls proc | last 1", PROC).unwrap(), "id=10 handles=1\n");
+    assert_eq!(
+        run("ls proc | last 1", PROC).unwrap(),
+        "id  handles\n10  1\n"
+    );
 }
 
 #[test]
@@ -153,7 +159,7 @@ fn get_with_a_field_shows_only_its_value() {
     );
     assert_eq!(
         run("get sys mem", "name=mem free=1048576").unwrap(),
-        "name=mem free=1048576\n"
+        "name  free\nmem   1048576\n"
     );
     assert_eq!(
         run("get sys mem none", "name=mem free=1048576"),
@@ -259,7 +265,7 @@ fn more_records_than_the_shell_holds_are_refused() {
             "{many}"
         );
     }
-    assert_eq!(run("ls proc", "id=1\n").unwrap(), "id=1\n");
+    assert_eq!(run("ls proc", "id=1\n").unwrap(), "id\n1\n");
 }
 
 #[test]

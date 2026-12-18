@@ -16,6 +16,8 @@ use core::mem;
 use crate::grammar::{Compare, Filter, Options, Words};
 use crate::units;
 
+pub mod table;
+
 /// Why a pipeline cannot run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -35,13 +37,14 @@ pub struct View<'a> {
     pub count: bool,
 }
 
-/// How records are written: one line of `name=value` fields each, or as
-/// JSON after `--json`, every value a string, so a script never parses the
-/// human form and a field never changes type between records.
+/// How records are written: as a table, which is what a person reads, or
+/// as JSON after `--json`, every value a string, so a script never parses
+/// the human form and a field never changes type between records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
-    /// One line of `name=value` fields per record.
-    Fields,
+    /// A header line of field names, then one line per record, in columns
+    /// ([`table::MAX_COLUMNS`] of at most [`table::MAX_WIDTH`] characters).
+    Table,
     /// A JSON array of objects, or `{"count":N}` after `count`.
     Json,
 }
@@ -53,7 +56,7 @@ impl Form {
         if options.has("json") {
             Self::Json
         } else {
-            Self::Fields
+            Self::Table
         }
     }
 }
@@ -104,18 +107,6 @@ pub fn apply<'a>(
     Ok(view)
 }
 
-/// Writes what `view` leaves of `records`, one record per line: the picked
-/// fields in the order `pick` names them, or else every field. A control
-/// character in a record is written escaped (`\u{a}`), so a record can
-/// neither break its line nor drive the terminal.
-///
-/// # Errors
-///
-/// Fails when `out` does.
-pub fn write(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
-    write_as(Form::Fields, records, view, out)
-}
-
 /// Writes what `view` leaves of `records` in `form`. As JSON, a record is
 /// an object of its fields, in the order `pick` names them or else in its
 /// own order, each name once with its first value, and every control
@@ -131,22 +122,7 @@ pub fn write_as(form: Form, records: &[&str], view: View<'_>, out: &mut impl Wri
     if view.count {
         return writeln!(out, "count={}", view.len);
     }
-    for record in records.iter().take(view.len) {
-        write_record(record, view.pick, out)?;
-    }
-    Ok(())
-}
-
-fn write_record(record: &str, pick: Option<Words<'_>>, out: &mut impl Write) -> fmt::Result {
-    let mut separator = "";
-    each_field(record, pick, |name, value| {
-        out.write_str(separator)?;
-        write_escaped(name, out)?;
-        out.write_char('=')?;
-        separator = " ";
-        write_escaped(value, out)
-    })?;
-    writeln!(out)
+    table::write(records, view, out)
 }
 
 /// Calls `visit` on each field of `record` that is shown: those `pick`
@@ -251,13 +227,23 @@ pub(crate) fn write_escaped(text: &str, out: &mut impl Write) -> fmt::Result {
 
 /// Whether `character` is written escaped: a control character, which
 /// could drive the terminal, a line or paragraph separator, which could
-/// break a line, or a direction mark or override, which could reorder
-/// what the terminal shows.
-fn is_hidden(character: char) -> bool {
+/// break a line, a direction mark or override, which could reorder what
+/// the terminal shows, or a space other than the plain one or an invisible
+/// character, which could fake a column or hide a difference.
+#[must_use]
+pub fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
-            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            '\u{a0}'
+                | '\u{ad}'
+                | '\u{61c}'
+                | '\u{2000}'..='\u{200f}'
+                | '\u{2028}'..='\u{202f}'
+                | '\u{205f}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{3000}'
+                | '\u{feff}'
         )
 }
 

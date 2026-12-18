@@ -3,7 +3,9 @@ extern crate std;
 use std::string::String;
 use std::vec::Vec;
 
-use super::{Error, apply, like, write};
+use core::fmt::{self, Write};
+
+use super::{Error, Form, View, apply, each_field, like, table, write_as, write_escaped};
 use crate::grammar::Line;
 
 const PROCESSES: [&str; 5] = [
@@ -13,6 +15,26 @@ const PROCESSES: [&str; 5] = [
     "id=12 name=shell cpu=5 mem=2097152 age=7200",
     "id=15 name=idle mem=0 age=10",
 ];
+
+/// Writes what `view` leaves of `records` as one line of `name=value`
+/// fields each, which the tests read more easily than a table.
+fn write(records: &[&str], view: View<'_>, out: &mut impl Write) -> fmt::Result {
+    if view.count {
+        return writeln!(out, "count={}", view.len);
+    }
+    for record in records.iter().take(view.len) {
+        let mut separator = "";
+        each_field(record, view.pick, |name, value| {
+            out.write_str(separator)?;
+            write_escaped(name, out)?;
+            out.write_char('=')?;
+            separator = " ";
+            write_escaped(value, out)
+        })?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
 
 /// Runs the filters of `line` over the processes and gives what it writes.
 fn run(line: &str) -> Result<String, Error> {
@@ -259,5 +281,102 @@ fn like_agrees_with_a_full_search() {
                 "{text} {pattern}"
             );
         }
+    }
+}
+
+fn table(records: &[&str], line: &str) -> String {
+    let parsed = Line::parse(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    let mut records = records.to_vec();
+    let view =
+        apply(&mut records, parsed.filters.iter()).unwrap_or_else(|error| panic!("{error:?}"));
+    let mut out = String::new();
+    write_as(Form::Table, &records, view, &mut out).unwrap_or_else(|error| panic!("{error}"));
+    out
+}
+
+#[test]
+fn a_table_lines_up_its_columns_and_marks_what_a_record_lacks() {
+    assert_eq!(
+        table(&PROCESSES, "ls | where cpu > 4 | pick name cpu"),
+        "name    cpu\nweb     40\nbackup  40\nshell   5\n"
+    );
+    assert_eq!(table(&["a=1", "b=22 a=3"], "ls"), "a  b\n1  -\n3  22\n");
+    assert_eq!(table(&PROCESSES, "ls | where cpu > 99"), "");
+    assert_eq!(table(&PROCESSES, "ls | count"), "count=5\n");
+}
+
+#[test]
+fn a_table_cuts_long_values_and_escapes_controls() {
+    let long = std::format!("name={} id=1", "x".repeat(100));
+    let out = table(&[&long], "ls");
+    let row = out.lines().nth(1).unwrap_or_default();
+    assert!(
+        row.starts_with(&std::format!("{}~  1", "x".repeat(31))),
+        "{row}"
+    );
+    let hostile = "name=\u{1b}[2J\u{202e}evil id=2";
+    let out = table(&[hostile], "ls");
+    assert!(
+        !out.contains('\u{1b}') && !out.contains('\u{202e}'),
+        "{out}"
+    );
+    let escapes = std::format!("name={} id=3", "\u{7}".repeat(40));
+    let out = table(&[&escapes], "ls");
+    let row = out.lines().nth(1).unwrap_or_default();
+    assert!(
+        row.starts_with("\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}\\u{7}~   3"),
+        "{row}"
+    );
+}
+
+#[test]
+fn a_table_holds_its_limit_of_columns_and_says_what_it_leaves_out() {
+    let absurd = if cfg!(miri) { 200 } else { 2_000 };
+    for count in [
+        table::MAX_COLUMNS,
+        table::MAX_COLUMNS + 1,
+        10 * table::MAX_COLUMNS,
+        absurd,
+    ] {
+        let mut record = String::new();
+        for index in 0..count {
+            core::fmt::Write::write_fmt(&mut record, format_args!("f{index}=v "))
+                .unwrap_or_default();
+        }
+        let out = table(&[record.trim_end()], "ls");
+        let header = out.lines().next().unwrap_or_default();
+        assert_eq!(
+            header.split_whitespace().count(),
+            count.min(table::MAX_COLUMNS)
+        );
+        assert_eq!(
+            out.contains("--json shows them all"),
+            count > table::MAX_COLUMNS,
+            "{count}"
+        );
+    }
+}
+
+#[test]
+fn a_table_keeps_the_order_pick_names() {
+    assert_eq!(
+        table(&["cpu=1", "name=a cpu=2"], "ls | pick name cpu"),
+        "name  cpu\n-     1\na     2\n"
+    );
+    assert_eq!(
+        table(&["a=1", "a=2"], "ls | pick none"),
+        "(2 records, none with a field to show)\n"
+    );
+    assert_eq!(table(&["a=1 b=", "a=22 b=x"], "ls"), "a   b\n1\n22  x\n");
+}
+
+#[test]
+fn a_table_escapes_spaces_that_would_fake_a_column() {
+    for sly in [
+        '\u{a0}', '\u{2003}', '\u{3000}', '\u{200b}', '\u{feff}', '\u{61c}',
+    ] {
+        let record = std::format!("name=a{sly}b id=1");
+        let out = table(&[&record], "ls");
+        assert!(!out.contains(sly), "{out:?}");
     }
 }
