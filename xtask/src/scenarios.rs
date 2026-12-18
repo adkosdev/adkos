@@ -2016,6 +2016,74 @@ fn uses_the_network(session: &mut Session) -> Result {
     Err("no udp echo from the guest".into())
 }
 
+/// How long the echo may take to answer again once the link is back, as
+/// the guest's TCP waits out its retransmission timer.
+const LINK_BACK_TIME: Duration = Duration::from_secs(60);
+
+/// Boots in test mode, where a legacy virtio network card gets DMA until
+/// the modern transport is driven, sees the UDP echo answer, opens a TCP
+/// connection to it, and pulls
+/// the network cable for `down`: the echo stays silent meanwhile. Once the
+/// cable is back, the UDP echo answers again, the TCP connection either
+/// echoes what is sent on it or ends with an error within
+/// [`LINK_BACK_TIME`], never hangs, and a new connection echoes; no process
+/// is killed or restarted from the drop on, and nothing faults.
+pub fn reconnects_after_the_link_drops(machine: Machine, down: Duration) -> Result {
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "selftest echo\n")?;
+    let mut session = machine.legacy_virtio().boot()?;
+    session.expect("says echo listening on tcp and udp port 7")?;
+    echoes_udp(&session)?;
+    let mut connection = TcpStream::connect(("127.0.0.1", session.stream_port()?))?;
+    let ended_before = processes_ended(&session);
+    session.monitor("set_link net off")?;
+    no_echo(&session)?;
+    thread::sleep(down);
+    session.monitor("set_link net on")?;
+    session.allow(down + 2 * LINK_BACK_TIME);
+    echoes_udp(&session)?;
+    connection.set_read_timeout(Some(LINK_BACK_TIME))?;
+    let kept = connection.write_all(b"after the drop").and_then(|()| {
+        let mut answer = [0; 14];
+        connection.read_exact(&mut answer).map(|()| answer)
+    });
+    match kept {
+        Ok(answer) if &answer == b"after the drop" => {}
+        Ok(answer) => return Err(format!("the kept connection echoed {answer:?}").into()),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            return Err(format!("the kept connection hung for {LINK_BACK_TIME:?}").into());
+        }
+        Err(_) => {}
+    }
+    stream_once(&mut session)?;
+    if processes_ended(&session) != ended_before {
+        return Err("a process was killed or restarted while the link was out".into());
+    }
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// The UDP echo answers within [`ECHO_ATTEMPTS`] tries.
+fn echoes_udp(session: &Session) -> Result {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut answer = [0; 64];
+    let echo = ("127.0.0.1", session.echo_port()?);
+    for _ in 0..ECHO_ATTEMPTS {
+        socket.send_to(b"hello adkos", echo)?;
+        if let Ok(len) = socket.recv(&mut answer) {
+            return if &answer[..len] == b"hello adkos" {
+                Ok(())
+            } else {
+                Err(format!("udp echo answered {:?}", &answer[..len]).into())
+            };
+        }
+    }
+    Err("no udp echo from the guest".into())
+}
+
 fn no_echo(session: &Session) -> Result {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
