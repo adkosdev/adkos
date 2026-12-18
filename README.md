@@ -199,7 +199,7 @@ scenario is, and so is a scenario that needs a CPU feature the host lacks. In CI
 the run instead. Without KVM half as many scenarios run at once, so that the
 emulated guests do not wait for the host. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
+(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `secret-flow`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants`,
 `semver` and `report` (compares two test mode reports); `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
@@ -210,8 +210,8 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
-| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
-| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, the secret-flow check, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
+| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, timing, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
 merge queue runs them in full, without `semver`, on the pull request applied

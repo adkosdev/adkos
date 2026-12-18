@@ -232,15 +232,14 @@ jobs:
       - run: .github/scripts/fetch.sh
       - run: .github/scripts/offline.sh cargo xtask loom
 
-  # Timing runs in full at night and by hand. In the merge queue it runs only
-  # when the queued change touches what the timed primitives are built from:
-  # on some runner CPUs (AMD EPYC 7763) the sealing checks sit past their limit
-  # for reasons not yet found, and it must not block changes that cannot
-  # alter its result. See docs/debt.md.
-  timing:
-    if: github.event_name != 'pull_request'
+  # Whether a branch or memory address follows a secret, under MemorySanitizer: deterministic, so
+  # it gates pull requests and merges that touch what the primitives are built from. The clock
+  # check (`cargo xtask timing`) runs in the nightly as an alarm: a shared runner's CPU can time
+  # one fixed input apart from random ones with no branch in the code (LECCIONES_FALLOS I-16,
+  # docs/debt.md). Build-std needs the standard library's crates, fetched before going offline.
+  secret-flow:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,10 +247,10 @@ jobs:
       - id: inputs
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
           crypto=true
-          if [ "$EVENT" = merge_group ]; then
+          if [ "$EVENT" = merge_group ] || [ "$EVENT" = pull_request ]; then
             .github/scripts/retry.sh git fetch --quiet --depth=1 origin "$BASE"
             files=$(git diff --name-only --no-renames "$BASE" HEAD)
             # grep: 0 found an input, 1 found none, 2 or more failed.
@@ -263,13 +262,17 @@ jobs:
       - if: steps.inputs.outputs.crypto == 'true'
         uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-timing
+          cache-key: ci-full-secret-flow
           save-cache: ${{ env.SAVE_CACHE }}
+          nightly: "true"
           tools: ""
       - if: steps.inputs.outputs.crypto == 'true'
-        run: .github/scripts/fetch.sh
+        run: |
+          .github/scripts/fetch.sh
+          library="$(rustup run nightly rustc --print sysroot)/lib/rustlib/src/rust/library"
+          .github/scripts/retry.sh rustup run nightly cargo fetch --locked --manifest-path "$library/Cargo.toml"
       - if: steps.inputs.outputs.crypto == 'true'
-        run: .github/scripts/offline.sh cargo xtask timing
+        run: .github/scripts/offline.sh cargo xtask secret-flow
 
   fuzz:
     needs: changes
@@ -392,7 +395,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, loom, timing, fuzz, mutants, kani]
+    needs: [changes, checks, scenarios, kasan, coverage, miri-packages, miri, loom, secret-flow, fuzz, mutants, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
