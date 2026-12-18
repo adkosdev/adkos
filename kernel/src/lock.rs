@@ -5,8 +5,6 @@
 //! [`Lock::with`], so that no guard outlives the work done under it.
 //!
 //! Attack: none, locks used by kernel code only
-//!
-//! Size: at most 7 code lines
 
 /// A lock around a value of type `T`.
 pub trait Lock<T>: Send + Sync {
