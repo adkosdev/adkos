@@ -7,6 +7,7 @@
 pub mod danger;
 pub mod files;
 pub mod grammar;
+pub mod help;
 pub mod records;
 pub mod system;
 pub mod units;
@@ -16,11 +17,6 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm mv run do
-kinds: proc sys dev, as in ls proc or get sys mem free
-branches: /file /user /net
-filters: where sort pick count first
-";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 const KEEP: &str = "--keep ";
@@ -389,6 +385,22 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
     }))
 }
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownVerb => "no command starts with that word; type help",
+            Self::BadArguments => "the line does not follow its command's form",
+            Self::BadFilter => {
+                "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
+            }
+            Self::TooManyRecords => "more records than the shell holds; narrow them with where",
+            Self::NoField => "no record shown has that field; help names the fields",
+            Self::ReadOnly => "that place can only be read; help says what can change",
+            Self::Output => "the console could not be written",
+        })
+    }
+}
+
 impl From<fmt::Error> for Error {
     fn from(_: fmt::Error) -> Self {
         Self::Output
@@ -614,8 +626,8 @@ pub(crate) fn gathered<'l, 'r>(
     Ok(lines.get_mut(..len).unwrap_or_default())
 }
 
-/// Writes `records`, one per line, through `filters`, each control
-/// character escaped.
+/// Writes `records` through `filters` in `form`: one per line, each
+/// control character escaped, or as JSON.
 ///
 /// # Errors
 ///
@@ -624,12 +636,13 @@ pub(crate) fn gathered<'l, 'r>(
 pub fn show<'a>(
     records: &str,
     filters: impl IntoIterator<Item = grammar::Filter<'a>>,
+    form: records::Form,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let mut lines = [""; MAX_RECORDS];
     let lines = gathered(records, &mut lines)?;
     let view = records::apply(lines, filters).map_err(|_| Error::BadFilter)?;
-    Ok(records::write(lines, view, out)?)
+    Ok(records::write_as(form, lines, view, out)?)
 }
 
 /// Writes `text` line by line, each line ended, with every other control
@@ -688,11 +701,9 @@ fn retain(
 }
 
 fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
-    let Some(record) = record else {
-        return Ok(out.write_str(HELP)?);
-    };
     out.write_str("fields:")?;
     for name in record
+        .unwrap_or_default()
         .split(' ')
         .filter_map(|pair| Some(pair.split_once('=')?.0))
     {

@@ -129,3 +129,25 @@ fn every_mode_asked_is_installed_as_itself() {
         assert_eq!(asked.value(), mode.value());
     }
 }
+
+#[test]
+fn every_install_failure_says_what_happened() {
+    use adkos_protocols::install::Failure;
+    let all = [
+        Failure::NotFound,
+        Failure::Own,
+        Failure::Unconfirmed,
+        Failure::Alike,
+        Failure::TooSmall,
+        Failure::Failed,
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| super::explain(failure)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(
+        super::explain(Failure::Own),
+        "that is the install image's own disk; pick another from ls disk"
+    );
+}

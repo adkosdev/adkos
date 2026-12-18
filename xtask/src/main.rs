@@ -12,6 +12,8 @@ mod bench;
 mod build;
 mod build_time;
 mod chaos;
+mod clocks;
+mod doc_lines;
 mod ek;
 mod fail_open;
 mod fat;
@@ -31,6 +33,8 @@ mod release;
 mod report;
 mod scenarios;
 mod secrets;
+#[cfg(test)]
+mod shared_lists;
 mod size;
 mod slots;
 mod touched;
@@ -96,10 +100,9 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
-  size       fail if a kernel file exceeds its own line limit, and print the
-             unsafe sites; `--since <rev>` also fails when they grew since the
-             merge base with <rev>, unless a commit since then has an
-             `Unsafe: <why>` line
+  size       print the kernel's code lines and the unsafe sites; `--since <rev>`
+             fails when either grew since the merge base with <rev>, unless a
+             commit since then has a `Size: <why>` or `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,
@@ -111,6 +114,7 @@ commands:
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
+             and the files and lines each queued row still owes
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -140,7 +144,7 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  loom       explore every interleaving of the shared-memory ring under Loom
+  loom       explore every interleaving of the shared-memory ring and the kernel spin lock under Loom
   timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
@@ -151,9 +155,10 @@ commands:
              saved from a stick or a serial console log; fails if a check
              stopped passing, more checks failed or a time grew by more
              than 25 %
-  ci-fast    conflict markers, hidden characters, idl --check, size,
-             guarantees, power cuts, attack map, lint, deny, unused, vet,
-             build-time and host unit tests: minutes, for every pull request
+  ci-fast    conflict markers, hidden characters, doc lines, idl --check,
+             size, guarantees, power cuts, attack map, lint, deny, unused,
+             vet, build-time and host unit tests: minutes, for every pull
+             request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -323,6 +328,8 @@ fn ci_fast() -> Result {
     let texts = tracked::texts(&build::workspace())?;
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
+    clocks::check(&texts)?;
+    doc_lines::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
         .ok()

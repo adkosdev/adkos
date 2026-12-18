@@ -71,7 +71,7 @@ jobs:
         run: |
           for workspace in . fuzz loom; do
             CARGO_HOME="$RUNNER_TEMP/empty-cargo-home" \
-              cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
+              .github/scripts/retry.sh cargo fetch --locked --manifest-path "$workspace/Cargo.toml"
           done
       - name: offline.sh blocks the network
         run: |

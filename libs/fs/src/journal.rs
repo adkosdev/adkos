@@ -195,17 +195,12 @@ pub(crate) fn checksum<'a>(
     descriptor: &[u8],
     blocks: impl Iterator<Item = &'a [u8; BLOCK]>,
 ) -> u32 {
-    let mut crc = u32::MAX;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            crc = crc_byte(crc, byte);
-        }
-    };
-    feed(descriptor);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(descriptor);
     for block in blocks {
-        feed(block);
+        hasher.update(block);
     }
-    !crc
+    hasher.finalize()
 }
 
 /// The home blocks a journal descriptor lists, one per journaled block.
@@ -215,32 +210,4 @@ pub(crate) fn homes(descriptor: &[u8; DESCRIPTOR]) -> &[[u8; 8]] {
 
 fn homes_mut(descriptor: &mut [u8; DESCRIPTOR]) -> &mut [[u8; 8]] {
     descriptor[DESCRIPTOR_HEADER..].as_chunks_mut().0
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "evaluated at compile time, where an index past the end fails the build"
-)]
-const CRC: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut index: u32 = 0;
-    while index < 256 {
-        let mut crc = index;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-            bit += 1;
-        }
-        table[index as usize] = crc;
-        index += 1;
-    }
-    table
-};
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the index is masked to a byte, below the 256 entries of the table"
-)]
-fn crc_byte(crc: u32, byte: u8) -> u32 {
-    (crc >> 8) ^ CRC[((crc ^ u32::from(byte)) & 0xff) as usize]
 }

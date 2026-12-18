@@ -219,3 +219,82 @@ fn an_average_count_shows_two_decimals() {
         "184467440737095516.15"
     );
 }
+
+#[test]
+fn every_file_failure_says_what_to_do() {
+    use crate::file::{Failure, explain};
+    let all = [
+        Failure::Device,
+        Failure::Corrupt,
+        Failure::NotFound,
+        Failure::Exists,
+        Failure::NotEmpty,
+        Failure::Full,
+        Failure::BadName,
+        Failure::NotDirectory,
+        Failure::IsDirectory,
+        Failure::TooLarge,
+        Failure::Denied,
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&failure| explain(failure)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(
+        explain(Failure::NotFound),
+        "no such file or directory; ls shows what is there"
+    );
+    assert_eq!(
+        explain(Failure::NotEmpty),
+        "the directory is not empty; rm what it holds first"
+    );
+    assert_eq!(
+        explain(Failure::Denied),
+        "that place is kept by the users service; the shell cannot reach it"
+    );
+    assert_eq!(
+        explain(Failure::Full),
+        "no room is left on the volume or in that directory; rm what you no longer need"
+    );
+}
+
+#[test]
+fn every_network_fault_says_what_happened() {
+    use crate::protocol::Fault;
+    use crate::socket::explain;
+    use adkos_protocols::socket::Failure;
+    let all = [
+        Fault::Failed(Failure::Refused),
+        Fault::Failed(Failure::Closed),
+        Fault::Failed(Failure::Unreachable),
+        Fault::Failed(Failure::NotFound),
+        Fault::Failed(Failure::TimedOut),
+        Fault::Status(u32::MAX),
+        Fault::Channel(crate::Error::PeerClosed),
+    ];
+    let texts: std::vec::Vec<&str> = all.iter().map(|&fault| explain(fault)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert!(explain(Fault::Failed(Failure::NotFound)).contains("/net/dns"));
+}
+
+#[test]
+fn every_launch_failure_says_what_happened() {
+    use crate::{Error, unstarted};
+    let all = [
+        Error::NotFound,
+        Error::AccessDenied,
+        Error::NoMemory,
+        Error::BadCall,
+        Error::PeerClosed,
+    ];
+    let texts: Vec<&str> = all.iter().map(|&error| unstarted(error)).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(unstarted(Error::BadAddress), unstarted(Error::WrongObject));
+}
