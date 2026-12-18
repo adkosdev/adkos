@@ -25,13 +25,14 @@ use adkos_user::{
     volume, wait_any, write,
 };
 use adkos_vault::account::{
-    self as records, Attempt, DiskAttempts, Record, Store, machine_tag, path, recovery_tie, valid,
+    self as records, Attempt, DiskAttempts, NO_MEMORY, Record, Store, machine_tag, path,
+    recovery_tie, valid,
 };
 use adkos_vault::attempts::Attempts;
 use adkos_vault::items;
 use adkos_vault::keyring::Keyring;
 use adkos_vault::volume::{self as slots, Factor, Sealer};
-use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM};
+use adkos_vault::{AFTER_FIRST_UNLOCK, COST, KEY, Key, RECOVERY, Refused, UNLOCKED, WRAP_RANDOM};
 use adkos_wire::{self as wire, Kind, status};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -1997,15 +1998,23 @@ impl Service {
         if self.disk_attempts.waiting(clock()) {
             return Err("too many attempts, wait");
         }
-        let opened = slots::parse_code(typed.as_bytes()).and_then(|code| {
-            slots::open(header, Factor::Recovery, &code, &[], COST).map(|key| Opened { key, code })
-        });
-        let Some(opened) = opened else {
-            self.disk_attempts.failed(clock());
-            return Err("wrong password");
-        };
-        self.disk_attempts.succeeded();
-        Ok(opened)
+        let opened = slots::parse_code(typed.as_bytes())
+            .ok_or(Refused::Wrong)
+            .and_then(|code| {
+                slots::open(header, Factor::Recovery, &code, &[], COST)
+                    .map(|key| Opened { key, code })
+            });
+        match opened {
+            Ok(opened) => {
+                self.disk_attempts.succeeded();
+                Ok(opened)
+            }
+            Err(Refused::NoMemory) => Err(short_of_memory()),
+            Err(Refused::Wrong) => {
+                self.disk_attempts.failed(clock());
+                Err("wrong password")
+            }
+        }
     }
 
     /// Prepares the mounted volume for accounts and caps the TPM, once the
@@ -2395,7 +2404,13 @@ impl Service {
             password: password.as_bytes(),
             machine,
         };
-        records::check(&self.files, &mut self.attempts, clock, attempt, COST)
+        records::check(&self.files, &mut self.attempts, clock, attempt, COST).map_err(|failure| {
+            if failure == NO_MEMORY {
+                short_of_memory()
+            } else {
+                failure
+            }
+        })
     }
 
     /// Wraps `key` under `password` with `machine` and under the recovery
@@ -2554,12 +2569,17 @@ impl Service {
         }
         let (_, sealed, slots) = slots::unpack(header).ok_or("tampered")?;
         let machine = (!sealed.is_empty()).then_some(machine);
-        if !slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
-            self.disk_attempts.failed(clock());
-            return Err("wrong password");
+        match slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
+            Ok(()) => {
+                self.disk_attempts.succeeded();
+                Ok(())
+            }
+            Err(Refused::NoMemory) => Err(short_of_memory()),
+            Err(Refused::Wrong) => {
+                self.disk_attempts.failed(clock());
+                Err("wrong password")
+            }
         }
-        self.disk_attempts.succeeded();
-        Ok(())
     }
 
     /// Checks that `typed` is the account's own password or proves the
@@ -2834,18 +2854,23 @@ fn unlock_volume(locked: &Locked, typed: &str) -> Result<Secret<Key>, Failure> {
         locked
             .machine
             .as_ref()
-            .ok()
+            .map_err(|_| Refused::Wrong)
             .and_then(|machine| slots::open(header, Factor::TpmPin, &pin[..], machine, COST))
     };
-    let key = by_pin.or_else(|| {
-        let code = code.as_ref()?;
-        slots::open(header, Factor::Recovery, &code[..], &[], COST)
-    });
+    let key = match (by_pin, code.as_ref()) {
+        (Err(Refused::Wrong), Some(code)) => {
+            slots::open(header, Factor::Recovery, &code[..], &[], COST)
+        }
+        (by_pin, _) => by_pin,
+    };
     match key {
-        Some(key) => Ok(key),
-        None if code.is_none() && locked.machine == Err("boot options") => Err("boot options"),
-        None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
-        None => Err("wrong password"),
+        Ok(key) => Ok(key),
+        Err(Refused::NoMemory) => Err(short_of_memory()),
+        Err(Refused::Wrong) if code.is_none() && locked.machine == Err("boot options") => {
+            Err("boot options")
+        }
+        Err(Refused::Wrong) if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
+        Err(Refused::Wrong) => Err("wrong password"),
     }
 }
 
@@ -3198,6 +3223,13 @@ fn fingerprint(modulus: &[u8; MODULUS]) -> Text<16> {
 
 fn report(text: &str) {
     let _ = write(CONSOLE, text.as_bytes());
+}
+
+/// Says that a secret went unchecked for want of memory, which is neither
+/// a right nor a wrong one and counts as no attempt, and answers why.
+fn short_of_memory() -> Failure {
+    report("users had no memory to check the secret; it counts as no attempt, try again");
+    NO_MEMORY
 }
 
 /// Writes to the console log whether the proof for creating or removing an

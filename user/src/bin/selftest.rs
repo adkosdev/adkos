@@ -346,7 +346,7 @@ fn unlock() -> Option<measure::Spread> {
     let spread = measure::cycles_of(UNLOCKS, || {
         let (password, record) = core::hint::black_box((&password, &record));
         let key = adkos_vault::unlock(name, password, &machine, record, COST);
-        unlocked &= core::hint::black_box(key).is_some();
+        unlocked &= core::hint::black_box(key).is_ok();
     })?;
     unlocked.then_some(spread)
 }

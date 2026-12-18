@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::{Cost, Secret, TAG, derive, hmac, tags_match};
 
-use crate::{Key, RECORD, WRAP_RANDOM, unlock, wrap};
+use crate::{Key, RECORD, Refused, WRAP_RANDOM, unlock, wrap};
 
 pub const MAGIC: &[u8] = b"adkos-slots-1\0";
 pub const MAX_SLOTS: usize = 8;
@@ -389,23 +389,35 @@ pub fn factors(header: &[u8]) -> Vec<Factor> {
 
 /// The volume key from the first slot of `factor` that `secret` and
 /// `machine` open, once the header's MAC checks under it.
-#[must_use]
+///
+/// # Errors
+///
+/// [`Refused::Wrong`] when no slot opens or the MAC does not check, and
+/// [`Refused::NoMemory`] when a slot could not be tried for want of memory.
 pub fn open(
     header: &[u8],
     factor: Factor,
     secret: &[u8],
     machine: &[u8],
     cost: Cost,
-) -> Option<Secret<Key>> {
-    let (slots, body) = parse(header)?;
+) -> Result<Secret<Key>, Refused> {
+    let (slots, body) = parse(header).ok_or(Refused::Wrong)?;
     let machine = if factor.uses_tpm() { machine } else { &[] };
-    let key = slots
+    let mut tried = slots
         .iter()
         .filter_map(usable)
         .filter(|(kind, _)| *kind == factor)
-        .find_map(|(_, record)| unlock(factor.label(), secret, machine, record, cost))?;
+        .map(|(_, record)| unlock(factor.label(), secret, machine, record, cost));
+    let key = tried
+        .find(|tried| tried.as_ref().err() != Some(&Refused::Wrong))
+        .unwrap_or(Err(Refused::Wrong))?;
     let (signed, stored) = header.split_at(body);
-    tags_match(&mac(key.expose(), signed), stored.try_into().ok()?).then_some(key)
+    let stored = stored.try_into().map_err(|_| Refused::Wrong)?;
+    if tags_match(&mac(key.expose(), signed), stored) {
+        Ok(key)
+    } else {
+        Err(Refused::Wrong)
+    }
 }
 
 /// Whether `typed` opens a slot only the machine's owner holds: the PIN slot
@@ -413,14 +425,22 @@ pub fn open(
 /// slot when `typed` has the shape of a code. A server's disk secret, typed at
 /// every boot, has that shape too, so it is only tried against the recovery
 /// slot and proves nothing.
-#[must_use]
-pub fn proves_owner(header: &[u8], typed: &[u8], machine: Option<&[u8]>, cost: Cost) -> bool {
+///
+/// # Errors
+///
+/// As [`open`]: [`Refused::NoMemory`] means `typed` was never checked.
+pub fn proves_owner(
+    header: &[u8],
+    typed: &[u8],
+    machine: Option<&[u8]>,
+    cost: Cost,
+) -> Result<(), Refused> {
     let key = match (parse_code(typed), machine) {
         (Some(code), _) => open(header, Factor::Recovery, &code, &[], cost),
         (None, None) => open(header, Factor::Pin, typed, &[], cost),
         (None, Some(machine)) => open(header, Factor::TpmPin, typed, machine, cost),
     };
-    key.is_some()
+    key.map(drop)
 }
 
 /// The check digit of a group's digits (Luhn mod 16), which catches any one
