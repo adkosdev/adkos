@@ -2225,52 +2225,69 @@ fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
     }
 }
 
-/// How many times [`opens_or_lacks_memory`] types the right password.
-const LOW_MEMORY_ATTEMPTS: usize = 3;
+/// How many times [`opens_or_lacks_memory`] types the right password: one
+/// past the three wrong attempts in a row that need no wait, so that an
+/// attempt without memory counted as a wrong one makes the last one wait.
+const LOW_MEMORY_ATTEMPTS: usize = 4;
 /// What `users` says when it had no memory to stretch the typed secret.
 const NO_MEMORY_FOR_THE_SECRET: &str =
     "adkos: process 18 says users had no memory to check the secret";
+/// The last line the loader writes before it returns to the firmware.
+const LOADER_STOPPED: &str = "adkos-boot: stopped";
 
 /// Boots a machine with less memory than the 128 MiB the system is built
 /// for. Either the loader stops with an error of its own, or the shell asks
-/// for the disk's password: then, typed right [`LOW_MEMORY_ATTEMPTS`]
-/// times, it either opens the disk and the shell answers a command, or
-/// `users` says each time that it had no memory, which counts as no
-/// attempt. It is never taken for a wrong password, never makes the next
-/// attempt wait, and nothing panics or faults.
+/// for the disk's password: then, typed right up to
+/// [`LOW_MEMORY_ATTEMPTS`] times, it either opens the disk and the shell
+/// answers a command, or `users` says each time that it had no memory,
+/// which counts as no attempt, and the shell says the disk is unavailable
+/// and asks again. It is never taken for a wrong password, never makes the
+/// next attempt wait, and nothing panics or faults.
 pub fn opens_or_lacks_memory(machine: Machine) -> Result {
     let mut session = machine.boot()?;
-    let first = first_of(&mut session, &[LOCKED_PROMPT, "adkos-boot: stopped"])?;
-    if first.contains("adkos-boot: stopped") {
+    let first = first_of(&mut session, &[LOCKED_PROMPT, LOADER_STOPPED])?;
+    if first.contains(LOADER_STOPPED) {
         session
             .saw("adkos-boot: error: ")
             .ok_or("the loader stopped without an error")?;
         return Ok(());
     }
     for _ in 0..LOW_MEMORY_ATTEMPTS {
-        session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
-        let answer = first_of(
-            &mut session,
-            &[
-                "adkos: process 14 says files ok disk=",
-                NO_MEMORY_FOR_THE_SECRET,
-                "says error: wrong password",
-                "says error: too many attempts",
-            ],
-        )?;
-        if answer.contains("files ok") {
-            session.sees("adkos: process 9 says shell ready")?;
+        if opens_with_the_password(&mut session)? {
             answers_a_command(&mut session)?;
             break;
         }
-        if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
-            return Err(format!("the right password was answered with {answer:?}").into());
-        }
-        session.expect(LOCKED_PROMPT)?;
     }
     session.settle();
+    session.reject("error: wrong password")?;
+    session.reject("error: too many attempts")?;
     session.reject("panic")?;
     session.reject("exception")
+}
+
+/// Types [`DISK_PASSWORD`] at the locked disk's prompt: `true` once the
+/// disk is mounted and the shell ready, `false` once `users` had no memory
+/// for it and the shell said so and asked again; any other answer fails.
+fn opens_with_the_password(session: &mut Session) -> Result<bool> {
+    session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+    let shell_error = format!("{SHELL_SAYS}error: ");
+    let answer = first_of(
+        session,
+        &[MOUNTED, NO_MEMORY_FOR_THE_SECRET, shell_error.as_str()],
+    )?;
+    if answer.contains(MOUNTED) {
+        session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+        return Ok(true);
+    }
+    if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
+        return Err(format!("the right password was answered with {answer:?}").into());
+    }
+    let refused = session.expect(SHELL_SAYS)?;
+    if !refused.trim_end().ends_with("says error: unavailable") {
+        return Err(format!("the shell answered a lack of memory with {refused:?}").into());
+    }
+    session.expect(LOCKED_PROMPT)?;
+    Ok(false)
 }
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least

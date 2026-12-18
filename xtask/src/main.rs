@@ -89,7 +89,8 @@ commands:
              model and whether a reset, a power cut, a second cut while the
              disk recovers, a stop, a slow disk, rotten bits or a failing
              sector on the disk, the network cable out, or the TPM lost
-             while the disk is made interrupt a first boot;
+             while the disk is made interrupt a first boot, or the machine
+             has less memory than the system is built for;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again

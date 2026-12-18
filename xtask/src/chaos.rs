@@ -30,9 +30,11 @@
 //!   disk anew or opens the one it sealed, and uses the TPM again; a debug
 //!   build boots this kind with at least 256 MiB, which its line shows;
 //! - 64, 80, 96 or 112 MiB of memory, below the 128 MiB the system is
-//!   built for: the loader stops with an error, or the right password
-//!   opens the disk or is answered that there was no memory, which counts
-//!   as no attempt; never as a wrong password.
+//!   built for, which the line shows as its memory: the loader stops with
+//!   an error, or the right password, typed up to four times, opens the
+//!   disk and the shell answers, or each time `users` says it had no
+//!   memory to check it, which counts as no attempt, and the shell asks
+//!   again; never a wrong password, never a wait, nothing faults.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -99,9 +101,8 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 const ROTTEN_BITS_POWERS: u64 = 12;
 /// The least memory a debug boot from an installed disk gets, in MiB.
 const DEBUG_INSTALLED_MIB: u32 = 256;
-/// The memory of a machine below the 128 MiB the system is built for, in
-/// MiB: from where the loader can no longer read the system to where the
-/// disk's password may or may not find room.
+/// The memories, in MiB, a machine short of the 128 MiB the system is
+/// built for may have.
 const LOW_MEMORY_MIB: [u32; 4] = [64, 80, 96, 112];
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
@@ -141,7 +142,8 @@ enum Interruption {
     LinkDown(Duration),
     /// The TPM fails this long after the first user's passwords are typed.
     TpmLost(Duration),
-    /// The machine has this many MiB, less than the system is built for.
+    /// The machine has this many MiB, less than the 128 MiB the system is
+    /// built for, in place of the memory drawn for it.
     LowMemory(u32),
 }
 
