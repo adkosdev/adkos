@@ -620,7 +620,8 @@ fn initrd(
         .iter()
         .map(|(name, data)| (*name, data.as_slice()))
         .collect();
-    Ok(adkos_initrd::archive(&files))
+    adkos_initrd::archive(&files)
+        .map_err(|error| format!("the initrd cannot hold the programs: {error:?}").into())
 }
 
 /// The commit the workspace is at, in 12 hex digits, and `clean` or

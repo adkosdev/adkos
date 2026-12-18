@@ -25,11 +25,21 @@ const USTAR: &[u8] = b"ustar\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The archive ends inside a header or a file's data.
     Truncated,
+    /// A header lacks the ustar magic.
     NotUstar,
+    /// A header's checksum does not match its bytes.
     BadChecksum,
+    /// A number field holds something other than octal digits, or too many.
     BadNumber,
+    /// A name is empty, not UTF-8, holds a NUL or does not fit its field.
     BadName,
+    /// A file being written is larger than a header's size field holds.
+    TooLarge,
+    /// Two files of an archive being written share a name; the reader would
+    /// only ever give the first.
+    DuplicateName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,15 +133,25 @@ fn checksum(header: &[u8; BLOCK]) -> u64 {
     })
 }
 
-#[must_use]
-pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+/// The largest size a header's 11 octal digits hold.
+const MAX_SIZE: u64 = (1 << 33) - 1;
+
+/// Writes `files` as a ustar archive, or refuses one the reader would not
+/// give back exactly: a name that is empty, holds a NUL or is longer than
+/// its field ([`Error::BadName`]), a name given twice
+/// ([`Error::DuplicateName`]), or a file too large for its size field
+/// ([`Error::TooLarge`]).
+pub fn archive(files: &[(&str, &[u8])]) -> Result<Vec<u8>, Error> {
     let mut archive = Vec::new();
-    for (name, data) in files {
+    for (index, (name, data)) in files.iter().enumerate() {
+        check_name(name)?;
+        if files.iter().take(index).any(|(earlier, _)| earlier == name) {
+            return Err(Error::DuplicateName);
+        }
+        check_size(data.len())?;
         let mut header = [0_u8; BLOCK];
-        if let Some((_, name_field)) = header[NAME].split_last_mut() {
-            for (to, from) in name_field.iter_mut().zip(name.as_bytes()) {
-                *to = *from;
-            }
+        for (to, from) in header[NAME].iter_mut().zip(name.as_bytes()) {
+            *to = *from;
         }
         octal(&mut header[MODE], 0o644);
         octal(&mut header[OWNER], 0);
@@ -151,7 +171,22 @@ pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         archive.resize(archive.len().next_multiple_of(BLOCK), 0);
     }
     archive.extend_from_slice(&[0; 2 * BLOCK]);
-    archive
+    Ok(archive)
+}
+
+/// Refuses a name the reader would not give back: empty, holding a NUL, or
+/// longer than the name field, which needs no terminator when full.
+fn check_name(name: &str) -> Result<(), Error> {
+    let fits = !name.is_empty() && name.len() <= NAME.len() && !name.contains('\0');
+    if fits { Ok(()) } else { Err(Error::BadName) }
+}
+
+/// Refuses a file larger than a header's size field holds.
+fn check_size(len: usize) -> Result<(), Error> {
+    match u64::try_from(len) {
+        Ok(len) if len <= MAX_SIZE => Ok(()),
+        _ => Err(Error::TooLarge),
+    }
 }
 
 fn octal(field: &mut [u8], mut value: u64) {
