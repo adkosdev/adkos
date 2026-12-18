@@ -368,7 +368,7 @@ fn a_usb_device_keeps_why_it_was_skipped_before_its_interfaces() {
         adkos: process 17 says xhci port=12.15.15.15.15.15.15 skipped at hub port: NoMemory code=0\n";
     let fields = usb(log);
     let mut summary = Summary::new();
-    let _ = summary.section(Section::Usb);
+    summary.section(Section::Usb).unwrap();
     for (key, value) in &fields {
         assert_eq!(summary.field(key, value), Ok(()), "{key}");
     }

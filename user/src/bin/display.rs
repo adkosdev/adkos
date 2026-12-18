@@ -146,6 +146,10 @@ fn main(argument: u64) -> u64 {
             return 4;
         };
         if let Some(handle) = handle {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the display takes no handles: one sent to it is closed, and a failed close leaves nothing to undo"
+            )]
             let _ = adkos_user::close(handle);
             continue;
         }
@@ -191,6 +195,10 @@ fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
     )
     .is_ok()
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a lost console line changes nothing the display does"
+        )]
         let _ = write(CONSOLE, line.as_bytes());
     }
 }

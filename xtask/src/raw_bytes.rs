@@ -138,7 +138,7 @@ pub fn allows_a_group(source: &str) -> bool {
 /// `source` without its `//` and `/* */` comments, which an attribute may
 /// hold between its lints. A comment marker inside a string is taken as a
 /// comment too, which only makes the check stricter.
-fn without_comments(source: &str) -> String {
+pub fn without_comments(source: &str) -> String {
     let mut code = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {

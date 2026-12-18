@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects,
     reason = "host build tool that reads only the repository"
 )]
+#![allow(
+    clippy::let_underscore_must_use,
+    reason = "host build tool: its writes go to strings, and removing scratch files or stopping a QEMU it started is best effort"
+)]
 
 mod age;
 mod attack_map;
@@ -13,6 +17,7 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+mod discarded;
 mod doc_lines;
 mod fail_open;
 mod fat;
@@ -510,6 +515,7 @@ const FEATURED_PACKAGES: [&str; 4] = [
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
     raw_bytes::check(&build::workspace())?;
+    discarded::check(&build::workspace())?;
     secrets::check(&build::workspace())?;
     let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()

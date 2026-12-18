@@ -2,6 +2,10 @@
 //! Miri
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
+#![allow(
+    clippy::let_underscore_must_use,
+    reason = "each discarded result is still to get its own reason"
+)]
 #![no_std]
 
 extern crate alloc;

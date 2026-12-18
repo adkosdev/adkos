@@ -557,6 +557,7 @@ proptest! {
                 drop(fs);
                 fs = mount(&mut dry).unwrap();
             }
+            #[expect(clippy::let_underscore_must_use, reason = "an operation may fail; the property is checked on the state it leaves")]
             let _ = run(&mut fs, op);
         }
         drop(fs);

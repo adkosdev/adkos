@@ -63,12 +63,20 @@ impl Takeover {
             });
         let tables = Tables;
         let mut regions = Vec::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing or damaged table lists no regions, so every device stays blocked"
+        )]
         let _ = adkos_acpi::reserved_regions(&tables, rsdp, |region| {
             if region.segment == 0 {
                 regions.extend(reserved(pci, &region, |range| covers(&kept, range)));
             }
         });
         let mut units = Vec::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing or damaged table prepares no unit here; the kernel reads it again and records what it finds"
+        )]
         let _ = adkos_acpi::remapping(&tables, rsdp, |unit| {
             let graphics =
                 framebuffer && !unit.all && serves_only_display(pci, unit.scopes.clone());
@@ -76,6 +84,10 @@ impl Takeover {
                 units.extend(build(firmware, unit.base, &regions));
             }
         });
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing or damaged table prepares no unit here; the kernel reads it again and records what it finds"
+        )]
         let _ = adkos_acpi::amd_remapping(&tables, rsdp, |unit| {
             if unit.segment == 0 {
                 units.extend(build_amd(firmware, unit.base));
@@ -97,6 +109,10 @@ impl Takeover {
                 base,
                 firmware: None,
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a unit that does not answer is left for the kernel"
+            )]
             let _ = match engine {
                 Engine::Intel(mut iommu) => iommu.enable(unit),
                 Engine::Amd(mut iommu) => iommu.enable(unit),
@@ -114,6 +130,10 @@ fn build(firmware: &Firmware, base: u64, regions: &[(u16, u64, u64)]) -> Option<
     };
     let mut iommu = Iommu::new(&mut unit).ok()?;
     for &(source, start, pages) in regions {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a device the unit refuses stays blocked, as every unlisted one is"
+        )]
         let _ = iommu
             .attach(&mut unit, source)
             .and_then(|()| iommu.map(&mut unit, source, start, start, pages));

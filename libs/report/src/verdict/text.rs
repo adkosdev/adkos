@@ -113,6 +113,10 @@ fn with_unlisted(mut listed: String, unlisted: usize) -> Option<String> {
         (true, _) => listed = alloc::format!("{unlisted} devices"),
         (false, 0) => {}
         (false, _) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a `String` never fails"
+            )]
             let _ = write!(listed, " and {unlisted} more");
         }
     }

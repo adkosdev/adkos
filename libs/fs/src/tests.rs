@@ -806,6 +806,10 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
         disk.writes_left = Some(budget);
         if let Ok(mut fs) = Fs::mount_sealed(&mut disk, SEAL) {
             let (file, _, _) = fs.lookup("/f").unwrap();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the write may be cut by the power cut; only what is left on disk counts"
+            )]
             let _ = fs.write_at(file, 0, &[8; 3000]);
         }
         disk.writes_left = None;
@@ -820,6 +824,10 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
 fn write_f(disk: &mut Disk, byte: u8) {
     let mut fs = Fs::mount_sealed(disk, SEAL).unwrap();
     let (file, _, _) = fs.lookup("/f").unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the write may be cut by the power cut; only what is left on disk counts"
+    )]
     let _ = fs.write_at(file, 0, &[byte; 3000]);
 }
 
