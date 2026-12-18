@@ -537,6 +537,15 @@ the shared check once instead of every scenario.
   `libs/tpm/src/tests.rs::a_mode_mark_moves_pcr_13_as_one_extend_from_its_reset_value`,
   `libs/vault/src/volume/tests.rs::the_mode_record_is_authenticated_and_strict_when_absent`,
   `scenario boots_the_install_image`.
+- A TPM that may be a chip of its own seals a new disk in `strict` only
+  once its endorsement key's certificate chains to a manufacturer's CA,
+  checked with proved code; `no-iommu` seals with a warning that says why
+  the TPM is unproven:
+  `user/src/tpm.rs::strict_seals_only_with_a_proven_certificate`,
+  `user/src/tpm.rs::no_iommu_seals_with_a_warning_without_a_proven_certificate`,
+  `scenario keeps_users_encrypted_with_a_tpm`,
+  `scenario refuses_a_tpm_chip_without_its_certificate`,
+  `scenario boots_the_install_image`.
 - The boot information gives no mode for a value the kernel does not know,
   and the kernel then keeps the disk and the accounts closed:
   `libs/bootinfo/src/lib.rs::the_mode_is_strict_from_an_older_loader_and_unknown_values_are_refused`,

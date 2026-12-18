@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use crate::ek::Issuer;
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
@@ -154,8 +155,10 @@ pub struct Machine {
     scratch: &'static str,
     /// The transport of the ESP, the network card and the other disk.
     virtio: Virtio,
-    /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
-    tpm: Option<(&'static str, &'static str)>,
+    tpm: Option<Tpm>,
+    /// Who certifies a new TPM's endorsement key ([`crate::ek`]), if
+    /// anyone.
+    tpm_issuer: Option<Issuer>,
     installed: bool,
     kept: bool,
     /// Boots OVMF's Secure Boot build, which starts in setup mode with a
@@ -166,6 +169,21 @@ pub struct Machine {
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
+}
+
+/// A machine's TPM.
+#[derive(Debug, Clone, Copy)]
+struct Tpm {
+    /// QEMU's device.
+    device: &'static str,
+    /// The PCR banks swtpm allocates in a new TPM.
+    banks: &'static str,
+}
+
+impl Tpm {
+    const fn new(device: &'static str, banks: &'static str) -> Self {
+        Self { device, banks }
+    }
 }
 
 impl Machine {
@@ -179,6 +197,7 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             virtio: Virtio::Modern,
             tpm: None,
+            tpm_issuer: Some(Issuer::TestCa),
             installed: false,
             kept: false,
             secure_boot: false,
@@ -326,7 +345,7 @@ impl Machine {
     /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-tis", "sha256,sha384")),
+            tpm: Some(Tpm::new("tpm-tis", "sha256,sha384")),
             ..self
         }
         .installed()
@@ -345,10 +364,19 @@ impl Machine {
     /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
-            tpm: Some(("tpm-crb", "sha256")),
+            tpm: Some(Tpm::new("tpm-crb", "sha256")),
             ..self
         }
         .installed()
+    }
+
+    /// A new TPM whose endorsement key `issuer` certifies, or nobody; by
+    /// default the test CA does.
+    pub fn certified_by(self, issuer: Option<Issuer>) -> Self {
+        Self {
+            tpm_issuer: issuer,
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -362,7 +390,7 @@ impl Machine {
 
     pub fn boot(self) -> Result<Session> {
         let tpm = match self.tpm {
-            Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
+            Some(tpm) => Some(start_tpm(&self.esp, tpm.banks, self.tpm_issuer)?),
             None => None,
         };
         let mut command = self.command("stdio", "none")?;
@@ -567,7 +595,7 @@ impl Machine {
             }))
             .args(self.options_for_accelerator())
             .args(self.console_args(serial)?)
-            .args(if let Some((device, _)) = self.tpm {
+            .args(if let Some(Tpm { device, .. }) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!(
@@ -597,7 +625,7 @@ impl Machine {
 
 /// Starts swtpm on the TPM state the machine kept, or on a new TPM with
 /// `banks` allocated.
-fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
+fn start_tpm(esp: &Path, banks: &str, issuer: Option<Issuer>) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
     if !state.exists() {
@@ -606,6 +634,9 @@ fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
             .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
             .arg(&state)
             .stdout(Stdio::null()))?;
+        if let Some(issuer) = issuer {
+            crate::ek::certify_tpm(esp, issuer)?;
+        }
     }
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
