@@ -71,7 +71,8 @@ fn names_stop_cleanly_at_max_name() {
     let mut fs = Fs::format(&mut disk, VOLUME).unwrap();
     let longest: String = "n".repeat(MAX_NAME);
     fs.create(&std::format!("/{longest}"), Kind::File).unwrap();
-    for len in [MAX_NAME + 1, 10 * MAX_NAME, 1_000_000] {
+    let absurd = if cfg!(miri) { 10_000 } else { 1_000_000 };
+    for len in [MAX_NAME + 1, 10 * MAX_NAME, absurd] {
         let name = std::format!("/{}", "n".repeat(len));
         assert_eq!(fs.create(&name, Kind::File), Err(Error::BadName), "{len}");
         let looked_up = fs.lookup(&name).map(|_| ());
@@ -84,7 +85,7 @@ fn names_stop_cleanly_at_max_name() {
             Err(Error::BadName)
         );
     }
-    let deep = "/a".repeat(1_000_000);
+    let deep = "/a".repeat(absurd);
     assert!(fs.lookup(&deep).is_err());
     assert!(fs.lookup(&std::format!("/{longest}")).is_ok());
     still_works(&mut disk);
