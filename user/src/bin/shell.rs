@@ -901,9 +901,19 @@ fn each_of(asked: &files::Request<'_>, name: &str, put: Put) -> Result<(), Faile
 
 fn file_fault(fault: file::Fault, console: &mut Console) -> fmt::Result {
     match fault {
-        file::Fault::Failed(failure) => writeln!(console, "error: {failure:?}"),
-        file::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
-        file::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+        file::Fault::Failed(failure) => writeln!(console, "error: {}", file::explain(failure)),
+        file::Fault::Status(code) => {
+            writeln!(
+                console,
+                "error: the files service answered status {code:#x}"
+            )
+        }
+        file::Fault::Channel(error) => {
+            writeln!(
+                console,
+                "error: the files service did not answer: {error:?}"
+            )
+        }
     }
 }
 
