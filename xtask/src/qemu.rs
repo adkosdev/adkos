@@ -1105,6 +1105,25 @@ impl Session {
         read_to_prompt(&mut monitor)
     }
 
+    /// Stops QEMU for `pause`, as a busy host does when it runs other work
+    /// instead; the machine's counters keep counting the host's time.
+    pub fn freeze(&self, pause: Duration) -> Result {
+        let id = self.child.id().to_string();
+        let signal = |name: &str| -> Result {
+            if Command::new("kill").args([name, &id]).status()?.success() {
+                Ok(())
+            } else {
+                Err(format!("kill {name} {id} failed").into())
+            }
+        };
+        let stopped = signal("-STOP");
+        if stopped.is_ok() {
+            thread::sleep(pause);
+        }
+        let continued = signal("-CONT");
+        stopped.and(continued)
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
