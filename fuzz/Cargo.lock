@@ -40,6 +40,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-elf"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-fs"
 version = "0.1.0"
 dependencies = [
@@ -53,11 +57,14 @@ version = "0.0.0"
 dependencies = [
  "adkos-abi",
  "adkos-bootinfo",
+ "adkos-bytes",
  "adkos-crypto",
  "adkos-disk",
+ "adkos-elf",
  "adkos-fs",
  "adkos-gpt",
  "adkos-hid",
+ "adkos-initrd",
  "adkos-kernel",
  "adkos-net",
  "adkos-protocols",
