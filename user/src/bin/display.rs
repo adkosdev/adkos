@@ -22,8 +22,8 @@ const TEXT: u64 = 2;
 /// How many lines test mode writes on a full grid, each scrolling it, to
 /// time it.
 const SCROLLS: usize = 16;
-/// The largest scale the glyphs are drawn at.
-const MAX_SCALE: usize = 2;
+/// The scale of the glyphs on a large screen.
+const LARGE_SCALE: usize = 2;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -86,11 +86,11 @@ impl Screen for Cells<'_> {
             *shade = pixel(self.framebuffer, mix(paper, ink, level));
         }
         let bar = pixel(self.framebuffer, CURSOR);
-        let scale = self.scale.clamp(1, MAX_SCALE);
+        let scale = self.scale.clamp(1, LARGE_SCALE);
         let (width, height) = (WIDTH * scale, HEIGHT * scale);
         let left = self.margin() + column * width;
         let top = self.margin() + row * height;
-        let mut line = [0; WIDTH * MAX_SCALE];
+        let mut line = [0; WIDTH * LARGE_SCALE];
         let line = &mut line[..width];
         for y in (0..height).step_by(scale) {
             glyph_row(cell.glyph, scale, y, &shades, line);
@@ -216,7 +216,7 @@ fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
 fn scale(framebuffer: &Framebuffer) -> usize {
     let large = framebuffer.width > WIDTH * MAX_COLUMNS + 2 * MARGIN
         || framebuffer.height > HEIGHT * MAX_ROWS + 2 * MARGIN;
-    if large { MAX_SCALE } else { 1 }
+    if large { LARGE_SCALE } else { 1 }
 }
 
 /// The grid of cells that fits inside the margins of `framebuffer`.
