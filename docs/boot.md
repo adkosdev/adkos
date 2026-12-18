@@ -103,6 +103,12 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
    nor under a hypervisor it counts 10 ms timer ticks instead and prints
    `clock counts timer ticks and loses time a cpu does not run: <reason>`.
+   Each timer tick adds the time since the CPU's last tick to its busy or
+   idle time, as the tick finds it; under KVM, which reports the time it ran
+   other work while a CPU was ready to run (its steal time), the busy part
+   leaves that out and the kernel prints `cpu time leaves out what the
+   hypervisor steals`. `/sys` reports the sums, in milliseconds, as `cpu`
+   (`busy`, `idle` and the CPUs that tick).
 
 ## Signed images
 

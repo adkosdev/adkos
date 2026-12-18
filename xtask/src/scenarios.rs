@@ -255,6 +255,7 @@ const SCENARIOS: &[(&str, Check)] = &[
     ("stack_overflow_hits_the_guard_page", |esp| {
         faults(esp, "stack-overflow", &["exception double-fault"])
     }),
+    ("stays_idle_on_a_starved_host", stays_idle_on_a_starved_host),
     (
         "stops_on_a_pci_segment_other_than_0",
         stops_on_a_pci_segment_other_than_0,
@@ -343,6 +344,11 @@ const STREAM_BYTES: usize = 100_000;
 const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
+/// The busy loops that share a core with the machine on a starved host.
+const STARVED_LOOPS: usize = 4;
+/// How many answers of the shell fill the screen of a machine that has just
+/// opened its disk, so that each later answer scrolls it and costs the same.
+const SCREEN_FILLING_ASKS: usize = 12;
 /// Programs that use the network one after another: twice the 64 mappings a
 /// process may hold at once, so that `net` must let go of each one's lane.
 const NETWORK_PROGRAMS: u32 = 128;
@@ -1677,7 +1683,7 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
-/// stretches with a loaded host, so there the busy ticks need only stay under
+/// stretches with a loaded host, so there the busy time need only stay under
 /// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
 /// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
@@ -1707,10 +1713,10 @@ fn stays_idle(session: &mut Session) -> Result {
         windows.push(window);
         before = after;
     }
-    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: milliseconds per window {windows:?}").into())
 }
 
-/// Busy and idle ticks of the CPUs that tick, and how many they are.
+/// Busy and idle milliseconds of the CPUs that tick, and how many they are.
 #[derive(Debug, PartialEq, Eq)]
 struct CpuUsage {
     busy: u64,
@@ -1736,7 +1742,7 @@ impl CpuUsage {
         })
     }
 
-    /// The ticks counted after `before`.
+    /// The time counted after `before`.
     fn since(&self, before: &Self) -> Self {
         Self {
             busy: self.busy.saturating_sub(before.busy),
@@ -1748,13 +1754,38 @@ impl CpuUsage {
     /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
     /// under emulation busy for less than three quarters of one CPU.
     fn settled(&self, emulated: bool) -> bool {
-        let ticks = self.busy + self.idle;
+        let total = self.busy + self.idle;
+        if total == 0 {
+            return false;
+        }
         if emulated {
-            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+            self.cpus > 0 && self.busy * self.cpus * 4 < total * 3
         } else {
-            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+            self.idle * 100 >= total * MIN_IDLE_PERCENT
         }
     }
+}
+
+/// A machine that answers `get sys cpu --json` once in each window of the
+/// idle check, its screen already full so that every answer scrolls it,
+/// stays idle on a host that runs it on one core beside `STARVED_LOOPS` busy
+/// loops, as a host busy with other work does: the time KVM makes it wait
+/// for that core mid-answer is stolen, not its own work. KVM only: under
+/// emulation no hypervisor reports stolen time.
+fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
+    if !qemu::has_kvm() {
+        return skip("only KVM reports the time it steals from a machine");
+    }
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
+    session.sees("adkos: idle")?;
+    opens_the_scratch_disk(&mut session)?;
+    for _ in 0..SCREEN_FILLING_ASKS {
+        session.type_serial("get sys cpu --json\r")?;
+        session.expect("says {\"name\":\"cpu\",\"busy\":")?;
+    }
+    let _crowd = session.crowd(STARVED_LOOPS)?;
+    stays_idle(&mut session)
 }
 
 /// Streams `STREAM_BYTES` through the echo and back. In release, the echo
