@@ -3,9 +3,9 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change and Miri over
-# the packages their changes reach, and none of them when they change only
-# Markdown files; the merge queue tests every pull request in full on top of
+# target still builds), cargo mutants on the lines they change, Miri over
+# the packages their changes reach and the secret-flow check when they touch
+# the primitives, and none of them when they change only Markdown files; the merge queue tests every pull request in full on top of
 # main before it merges, so main gets no run of its own. The nightly schedule
 # saves the caches that the other runs read. The `ci-full` job sums up and always
 # reports, so it can stay a required check.
@@ -235,8 +235,7 @@ jobs:
   # Whether a branch or memory address follows a secret, under MemorySanitizer: deterministic, so
   # it gates pull requests and merges that touch what the primitives are built from. The clock
   # check (`cargo xtask timing`) runs in the nightly as an alarm: a shared runner's CPU can time
-  # one fixed input apart from random ones with no branch in the code (LECCIONES_FALLOS I-16,
-  # docs/debt.md). Build-std needs the standard library's crates, fetched before going offline.
+  # one fixed input apart from random ones with no branch in the code (docs/debt.md). Build-std needs the standard library's crates, fetched before going offline.
   secret-flow:
     runs-on: ubuntu-latest
     timeout-minutes: 20

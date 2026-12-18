@@ -26,6 +26,8 @@ unsafe extern "C" {
     fn __msan_poison(address: *const u8, size: usize);
     /// Marks `size` bytes at `address` as initialised.
     fn __msan_unpoison(address: *const u8, size: usize);
+    /// The offset of the first uninitialised byte of the `size` at `address`, or -1.
+    fn __msan_test_shadow(address: *const u8, size: usize) -> isize;
 }
 
 /// A secret of `N` bytes the sanitizer follows. Its value does not matter, only where it flows.
@@ -39,12 +41,18 @@ fn secret<const N: usize>() -> [u8; N] {
     value
 }
 
-/// Declares `value` public, as handing it on would: a result may depend on the secret.
+/// Declares `value`, a result computed from a secret, public, as handing it on would. Fails if no
+/// byte of it is marked, as then the secret never reached the primitive.
 fn public<T>(value: T) {
     #[cfg(adkos_msan)]
-    // SAFETY: the range is the bytes of `value`, which lives on this stack frame.
+    // SAFETY: both ranges are the bytes of `value`, which lives on this stack frame.
     unsafe {
-        __msan_unpoison((&raw const value).cast(), size_of::<T>());
+        let bytes = (&raw const value).cast();
+        assert!(
+            __msan_test_shadow(bytes, size_of::<T>()) >= 0,
+            "the result does not depend on the secret"
+        );
+        __msan_unpoison(bytes, size_of::<T>());
     }
     black_box(value);
 }
