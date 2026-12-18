@@ -297,12 +297,12 @@ fn table(records: &[&str], line: &str) -> String {
 #[test]
 fn a_table_lines_up_its_columns_and_marks_what_a_record_lacks() {
     assert_eq!(
-        table(&PROCESSES, "ls | where cpu > 4 | pick name cpu"),
+        table(PROCESSES, "ls | where cpu > 4 | pick name cpu"),
         "name    cpu\nweb     40\nbackup  40\nshell   5\n"
     );
     assert_eq!(table(&["a=1", "b=22 a=3"], "ls"), "a  b\n1  -\n3  22\n");
-    assert_eq!(table(&PROCESSES, "ls | where cpu > 99"), "");
-    assert_eq!(table(&PROCESSES, "ls | count"), "count=5\n");
+    assert_eq!(table(PROCESSES, "ls | where cpu > 99"), "");
+    assert_eq!(table(PROCESSES, "ls | count"), "count=5\n");
 }
 
 #[test]
