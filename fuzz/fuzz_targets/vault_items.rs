@@ -15,8 +15,8 @@ use adkos_vault::keyring::{Keyring, MAX_UNLOCKED};
 use adkos_vault::{AFTER_FIRST_UNLOCK, FILE_RANDOM, KEY, Secret, UNLOCKED};
 use libfuzzer_sys::fuzz_target;
 
-const NAMES: [&str; 10] = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
-const ITEMS: [&str; 2] = ["note", "mail"];
+const NAMES: &[&str] = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
+const ITEMS: &[&str] = &["note", "mail"];
 
 #[derive(Default)]
 struct Memory(RefCell<BTreeMap<String, Vec<u8>>>);

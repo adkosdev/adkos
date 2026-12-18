@@ -15,7 +15,7 @@ use crate::{Result, USAGE, build, nightly_cargo, nightly_toolchain, run, touched
 
 /// Libraries whose unit tests run under Miri. Some take minutes each, even
 /// where tests shrink their sizes with `cfg(miri)`.
-const PACKAGES: [&str; 26] = [
+const PACKAGES: &[&str] = &[
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -129,7 +129,7 @@ impl Options {
 /// doc tests, so the first shard runs those with Cargo.
 pub fn miri(options: &Options) -> Result {
     let selected = match &options.since {
-        Some(since) => touched::packages(since, &PACKAGES)?,
+        Some(since) => touched::packages(since, PACKAGES)?,
         None => PACKAGES.to_vec(),
     };
     if selected.is_empty() {
@@ -192,7 +192,7 @@ pub fn print_reached(args: &[String]) -> Result {
     let [since] = args else {
         return Err(format!("miri-packages takes one revision\n\n{USAGE}").into());
     };
-    println!("{}", touched::packages(since, &PACKAGES)?.join(" "));
+    println!("{}", touched::packages(since, PACKAGES)?.join(" "));
     Ok(())
 }
 
