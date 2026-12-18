@@ -357,28 +357,42 @@ fn a_named_protocol_serves_only_after_a_hello_with_its_name() {
 }
 
 #[test]
-fn a_hello_refuses_a_name_longer_than_the_limit() {
-    let long = "a".repeat(MAX_PROTOCOL_NAME + 1);
-    let hello = Hello {
-        min: 1,
-        max: 1,
-        name: Some(Text(&long)),
+fn a_hello_takes_a_name_up_to_the_limit_and_refuses_longer_ones() {
+    let named_hello = |len: usize| {
+        let mut body = std::vec![1, 0, 0, 0, 1, 0, 0, 0, 1];
+        body.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
+        body.extend(core::iter::repeat_n(b'a', len.min(MAX_MESSAGE * 4)));
+        body
     };
-    let mut bytes = [0; 256];
-    let mut encoder = Encoder::new(&mut bytes, &mut [], 0);
-    assert!(hello.encode(&mut encoder).is_err());
-    let mut forged = std::vec![1, 0, 0, 0, 1, 0, 0, 0, 1];
-    forged.extend_from_slice(&u32::try_from(long.len()).unwrap().to_le_bytes());
-    forged.extend_from_slice(long.as_bytes());
-    let mut session = Session::default();
-    let greeter = Speaks {
-        name: Some(&long),
+    let name = "a".repeat(MAX_PROTOCOL_NAME);
+    let speaks = Speaks {
+        name: Some(&name),
         ..Speaks::levels(1, 1)
     };
     assert_eq!(
-        session.accept(control::HELLO, &forged, greeter),
-        Accepted::Hello(Err(status::BAD_MESSAGE))
+        Session::default().accept(control::HELLO, &named_hello(MAX_PROTOCOL_NAME), speaks),
+        Accepted::Hello(Ok(Welcome { level: 1 }))
     );
+    for len in [
+        MAX_PROTOCOL_NAME + 1,
+        MAX_PROTOCOL_NAME * 10,
+        u32::MAX as usize,
+    ] {
+        assert_eq!(
+            Session::default().accept(control::HELLO, &named_hello(len), speaks),
+            Accepted::Hello(Err(status::BAD_MESSAGE)),
+            "{len}"
+        );
+        let long = "a".repeat(len.min(MAX_PROTOCOL_NAME * 10));
+        let hello = Hello {
+            min: 1,
+            max: 1,
+            name: Some(Text(&long)),
+        };
+        let mut bytes = [0; MAX_MESSAGE];
+        let mut encoder = Encoder::new(&mut bytes, &mut [], 0);
+        assert_eq!(hello.encode(&mut encoder), Err(Error::Long));
+    }
 }
 
 #[test]
