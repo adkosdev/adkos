@@ -1343,3 +1343,83 @@ fn journal_checksum_is_the_crc32_of_the_descriptor_then_the_blocks() {
         0x975d_76cc
     );
 }
+
+/// A disk that fails one write, the `fail`-th from now, and no other: an
+/// error the disk does not repeat.
+struct Flaky {
+    disk: Disk,
+    fail: usize,
+}
+
+impl Device for &mut Flaky {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        (&mut self.disk).read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let failing = self.fail == 0;
+        self.fail = self.fail.wrapping_sub(1);
+        !failing && (&mut self.disk).write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        (&mut self.disk).flush()
+    }
+}
+
+fn mount_flaky(flaky: &mut Flaky, sealed: bool) -> Result<Fs<&mut Flaky>, Error> {
+    if sealed {
+        Fs::mount_sealed(flaky, SEAL)
+    } else {
+        Fs::mount(flaky)
+    }
+}
+
+fn read_all(fs: &mut Fs<&mut Flaky>, path: &str) -> Result<Vec<u8>, Error> {
+    let (file, _, size) = fs.lookup(path)?;
+    let mut data = std::vec![0; usize::try_from(size).unwrap()];
+    fs.read(file, 0, &mut data)?;
+    Ok(data)
+}
+
+/// A write error the disk does not repeat, at any write of a commit, fails
+/// that commit alone: the volume then reads the old or the new file, never
+/// damage, takes the next write, and mounts again as the session left it.
+#[test]
+fn one_failed_write_of_a_commit_costs_only_that_commit() {
+    for sealed in [false, true] {
+        let mut base = disk(1024);
+        let mut fs = if sealed {
+            Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap()
+        } else {
+            Fs::format_with_key(&mut base, 1024, [1; 16]).unwrap()
+        };
+        let file = fs.create("/f", Kind::File).unwrap();
+        fs.write(file, &counting()).unwrap();
+        drop(fs);
+        for fail in 0.. {
+            let mut flaky = Flaky {
+                disk: base.clone(),
+                fail,
+            };
+            let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
+            let (file, _, _) = fs.lookup("/f").unwrap();
+            if fs.write_at(file, 0, &[8; 3000]).is_ok() {
+                assert!(fail > 10, "sealed={sealed}: only {fail} writes");
+                break;
+            }
+            let seen = read_all(&mut fs, "/f");
+            assert!(
+                seen.as_deref() == Ok(&counting()[..]) || seen.as_deref() == Ok(&[8; 3000][..]),
+                "sealed={sealed} fail={fail}: /f read {:?}",
+                seen.map(|data| data.len())
+            );
+            fs.write_at(file, 0, &[9; 3000])
+                .unwrap_or_else(|error| panic!("sealed={sealed} fail={fail}: {error:?}"));
+            assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000]);
+            drop(fs);
+            let mut fs = mount_flaky(&mut flaky, sealed).unwrap();
+            assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000], "fail={fail}");
+        }
+    }
+}

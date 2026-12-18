@@ -2104,7 +2104,13 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`).
+  unavailable reason=no storage`);
+- a volume that does not mount once its key is known, because it is
+  damaged (`files cannot mount the volume: it is damaged`) or the disk
+  does not read it, ends `files` the same way. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and

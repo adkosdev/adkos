@@ -428,11 +428,8 @@ fn mount_encrypted(
         first: area::SECTORS as u64,
     };
     let mounted = Fs::mount_sealed(volume, *block_seal_key(&answer.key).expose());
-    if matches!(mounted, Err(Error::Denied)) {
-        let _ = write(
-            CONSOLE,
-            b"files refused an encrypted volume that is not sealed",
-        );
+    if let Err(error) = &mounted {
+        let _ = write(CONSOLE, unmounted(*error));
     }
     let mut fs = mounted.ok()?;
     let adopted = !answer.adopt || fs.set_epoch(answer.epoch).is_ok();
@@ -442,6 +439,15 @@ fn mount_encrypted(
     }
     check_epoch(users, &mut fs, answer.epoch)?;
     Some(fs)
+}
+
+/// What `files` says when the volume does not mount for `error`.
+fn unmounted(error: Error) -> &'static [u8] {
+    match error {
+        Error::Denied => b"files refused an encrypted volume that is not sealed",
+        Error::Device => b"files cannot mount the volume: the disk did not read it",
+        _ => b"files cannot mount the volume: it is damaged",
+    }
 }
 
 /// Writes `header` over the older copy of the header area, before the
@@ -517,8 +523,9 @@ fn main(argument: u64) -> u64 {
 /// Mounts the first disk with an encrypted volume, after confirming a trial
 /// base slot, with `users`' client of that disk's staging partition on
 /// `staging_channel`. Disks without a volume are skipped, and only the first
-/// volume is asked for: when it does not mount, `files` ends, which closes
-/// its channel and ends the wait of `users`. Kept out of `main` so its frame
+/// volume is asked for: when it does not mount, `files` says why and ends,
+/// which closes its channel and ends the wait of `users`, and `users` then
+/// refuses to open the disk. Kept out of `main` so its frame
 /// is gone while `files` serves.
 fn mount_first(
     disks: u64,
@@ -560,7 +567,7 @@ fn mount_first(
         }
         let mut staging = staging_client(staging_channel, staging);
         let Some(fs) = open(users, disk, (&kind, sectors), staging.as_mut()) else {
-            return Ok(None);
+            return Err(());
         };
         let mut line = Text::<128>::new();
         let answer = |yes: bool| if yes { "yes" } else { "no" };

@@ -360,26 +360,71 @@ impl<D: Device> Fs<D> {
         {
             return Err(Error::Corrupt);
         }
-        let current = match fs.seal.as_mut() {
+        fs.settle(&first)?;
+        fs.reap()?;
+        Ok(fs)
+    }
+
+    /// Replays the journal behind the superblock `first` read from the
+    /// device, and on a sealed volume takes the superblock in force after
+    /// it, which must be genuine and of the geometry mounted.
+    fn settle(&mut self, first: &[u8; BLOCK]) -> Result<()> {
+        let current = match self.seal.as_mut() {
             Some(seal) => {
-                seal.first = first;
-                seal.genuine(&first)
+                seal.first = *first;
+                seal.genuine(first)
             }
             None => true,
         };
-        fs.replay(current)?;
-        if let Some(seal) = &fs.seal {
+        self.replay(current)?;
+        if let Some(seal) = &self.seal {
             let first = seal.first;
-            let same = superblock::blocks(&first) == blocks
-                && superblock::inodes(&first) == inodes
-                && superblock::journal(&first) == journal;
-            if !seal.genuine(&first) || !same {
+            if !seal.genuine(&first) || !self.same_geometry(&first) {
                 return Err(Error::Corrupt);
             }
-            fs.key = Some(superblock::name_key(&first));
+            self.key = Some(superblock::name_key(&first));
         }
-        fs.reap()?;
-        Ok(fs)
+        Ok(())
+    }
+
+    fn same_geometry(&self, first: &[u8; BLOCK]) -> bool {
+        superblock::blocks(first) == self.blocks
+            && superblock::inodes(first) == self.inodes
+            && superblock::journal(first) == self.journal
+    }
+
+    /// Recovers the volume, when a write or flush of the device failed,
+    /// before anything else reads or changes it.
+    pub(crate) fn recover_if_failed(&mut self) -> Result<()> {
+        if self.failed { self.recover() } else { Ok(()) }
+    }
+
+    /// Brings a volume whose last commit failed back in step with the
+    /// device, as a mount after a power cut would: drops what is held in
+    /// memory and replays the journal, so the failed commit lands whole or
+    /// not at all. An error the disk does not repeat so costs that commit
+    /// alone; while the disk keeps failing, this fails too.
+    fn recover(&mut self) -> Result<()> {
+        self.failed = false;
+        self.pending.clear();
+        for page in &mut self.cache {
+            page.first = u64::MAX;
+            page.checked.fill(false);
+        }
+        if let Some(seal) = self.seal.as_mut() {
+            seal.forget();
+            seal.dirty.clear();
+        }
+        let mut first = [0; BLOCK];
+        let settled = if !self.device.read(0, &mut first) {
+            Err(Error::Device)
+        } else if self.sealed() || self.same_geometry(&first) {
+            self.settle(&first)
+        } else {
+            Err(Error::Corrupt)
+        };
+        self.failed = settled.is_err();
+        settled
     }
 
     fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
