@@ -96,6 +96,13 @@ that replaces it ([updates](updates.md#protocol-compatibility)).
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
   Values, bits, variants and methods from a later level are refused at L.
+- **Deprecation.** A method, event, field, value, bit or variant marked
+  `@deprecated(N)` or `@deprecated(N, other)`, before or after its
+  `@since`, keeps working at every level; it is only dropped with the
+  whole level that holds it. `other` names an item of the same list (a
+  request for a request, an event for an event) that exists and is not
+  deprecated at level `N`. The first value or variant, the default, is
+  never deprecated.
 - **Breaking changes.** Removing, reordering or changing a field, value or
   method needs a new protocol with a new identifier. Until the first public
   release no level is frozen, so a level-0 method or value used only inside
@@ -155,8 +162,9 @@ refuse the rest when they arrive on the lane.
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
-generated code. The generator checks every rule above and reports the line
-and column of the first one broken.
+generated code. Every protocol stays expressible in WIT, for WebAssembly, so
+a `bits` has at most 32 members, as a WIT `flags` does. The generator checks
+every rule above and reports the line and column of the first one broken.
 
 ## Generated Rust
 
@@ -167,6 +175,10 @@ and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
+A deprecated item, and the variant of `Request` or `Event` of a deprecated
+method, carries `#[deprecated]` with a note that names the level and the Rust
+item to use instead, so code built against it is warned; a server that still
+serves a deprecated method states it with `#[expect(deprecated)]`.
 Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/protocols/sample.adl` uses every feature and is compiled only for tests.
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
