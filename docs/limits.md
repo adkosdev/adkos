@@ -37,12 +37,14 @@ counts in [Known debt](debt.md#known-debt).
 | --- | --- | --- |
 | Pages no charge may take, kept for the kernel itself | `kernel/src/process.rs::RESERVE_PAGES` | Not tested yet |
 | A launched program's share of the free memory, one in this many pages | `kernel/src/process.rs::LAUNCH_SHARE` | Not tested yet |
+| Processes alive at once, the largest process id plus one | `kernel/src/process/processes.rs::MAX_PROCESSES` | Not tested yet |
 | Pages in one heap allocation | `libs/abi/src/lib.rs::MAX_ALLOCATION_PAGES` | Not tested yet |
 | Pages of one shared memory object | `libs/abi/src/lib.rs::MAX_SHARED_PAGES` | Not tested yet |
 | Shared mappings one process holds | `libs/abi/src/lib.rs::MAX_MAPPINGS` | Not tested yet |
 | Pages of one DMA buffer | `libs/abi/src/lib.rs::MAX_DMA_PAGES` | Not tested yet |
 | Bytes of a program image a launch accepts | `libs/abi/src/lib.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of a signed program: the image and its signature | `kernel/src/process/launch.rs::MAX_SIGNED_IMAGE` | Not tested yet |
+| Program headers of one ELF image | `libs/elf/src/lib.rs::MAX_PROGRAM_HEADERS` | Not tested yet |
 | Bytes of a user program's image in its address space | `core/src/user.rs::MAX_IMAGE` | Not tested yet |
 | Bytes of entropy in one request | `kernel/src/random.rs::MAX_REQUEST` | Not tested yet |
 | Pages of the TPM's command buffer | `kernel/src/tpm.rs::MAX_BUFFER_PAGES` | Not tested yet |
@@ -147,6 +149,7 @@ counts in [Known debt](debt.md#known-debt).
 | `field=value` arguments of a shell line | `libs/shell/src/grammar.rs::MAX_FIELDS` | Not tested yet |
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
+| Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
 | Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |

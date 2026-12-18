@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 603 code lines
+//! Size: at most 612 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -181,6 +181,10 @@ impl Platform for Machine {
         arch::ticks()
     }
 
+    fn milliseconds(&self) -> u64 {
+        clock()
+    }
+
     fn take_lock_cycles(&mut self) -> Option<adkos_kernel::LockCycles> {
         user::take_lock_cycles()
     }
@@ -294,8 +298,10 @@ impl Platform for Machine {
     }
 }
 
+/// Milliseconds since the timer started: the architecture's counter, or, where it cannot keep
+/// the time, the timer's ticks, which miss the time a CPU does not run.
 fn clock() -> u64 {
-    arch::ticks().saturating_mul(MILLISECONDS_PER_TICK)
+    arch::milliseconds().unwrap_or_else(|| arch::ticks().saturating_mul(MILLISECONDS_PER_TICK))
 }
 
 const TIMER_HZ: u32 = 100;
@@ -355,7 +361,7 @@ fn start_pci(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
         memory,
     };
     let mut ecam = false;
-    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region));
+    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region, memory));
     let _ = writeln!(
         machine,
         "adkos: pci config={}",
@@ -423,6 +429,12 @@ fn discover(
     let _ = writeln!(machine, "adkos: pci acs={}", iommu::read_topology());
     let _ = writeln!(machine, "adkos: pci groups={}", iommu::groups());
     let counter_hz = info.counter_hz();
+    if let Err(reason) = arch::start_clock(counter_hz) {
+        let _ = writeln!(
+            machine,
+            "adkos: clock counts timer ticks and loses time a cpu does not run: {reason}"
+        );
+    }
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer, counter_hz)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");
@@ -644,18 +656,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         );
         halt()
     }
-    let checked = if user::check_page_tables() {
-        "ok"
-    } else {
-        "failed"
-    };
-    let _ = writeln!(machine, "adkos: check page-tables {checked}");
-    let checked = if relocations_read_only() {
-        "ok"
-    } else {
-        "failed"
-    };
-    let _ = writeln!(machine, "adkos: check relocations read-only {checked}");
+    log_self_checks(&mut machine);
     let hardware = discover(&mut machine, memory, info, framebuffer);
     log_hardware(&mut machine, memory, info.smbios());
     let name = machine.name(memory, info.smbios(), smbios::SYSTEM);
@@ -685,6 +686,20 @@ fn slice<T>(span: Span) -> &'static [T] {
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let _ = writeln!(Serial::com1(), "adkos: panic: {info}");
     halt()
+}
+
+/// Logs the kernel's checks of its own page tables, of the data KASLR
+/// relocated and of its locks.
+fn log_self_checks(machine: &mut Machine) {
+    let checks = [
+        ("page-tables", user::check_page_tables as fn() -> bool),
+        ("relocations read-only", relocations_read_only),
+        ("locks", sync::exclusive),
+    ];
+    for (name, check) in checks {
+        let checked = if check() { "ok" } else { "failed" };
+        let _ = writeln!(machine, "adkos: check {name} {checked}");
+    }
 }
 
 /// Whether the data the loader relocated, from `__relro_start` to

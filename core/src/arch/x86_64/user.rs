@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 590 code lines
+//! Size: at most 599 code lines
 
 use alloc::vec::Vec;
 use core::arch::global_asm;
@@ -355,6 +355,18 @@ impl AddressSpace {
             bytes.extend_from_slice(part);
         })?;
         Some(bytes)
+    }
+
+    /// Fills `buffer` from user memory at `address`, without allocating;
+    /// false if any of it is not a user page.
+    pub fn read_into(&self, address: u64, buffer: &mut [u8]) -> bool {
+        let mut rest = buffer;
+        self.pages(address, rest.len() as u64, PRESENT | USER, |part| {
+            let (now, later) = core::mem::take(&mut rest).split_at_mut(part.len());
+            now.copy_from_slice(part);
+            rest = later;
+        })
+        .is_some()
     }
 
     pub fn write(&self, address: u64, bytes: &[u8]) -> bool {

@@ -55,3 +55,28 @@ pub const fn error(fault: Fault) -> Error {
         Fault::Failed(_) | Fault::Status(_) => Error::NotFound,
     }
 }
+
+/// What `fault` means to the person who typed the line, and what to type
+/// next.
+#[must_use]
+pub const fn explain(fault: Fault) -> &'static str {
+    match fault {
+        Fault::Failed(Failure::Refused) => "the network service refused it",
+        Fault::Failed(Failure::Closed) => {
+            "the peer closed the connection, or refused it at that port"
+        }
+        Fault::Failed(Failure::Unreachable) => {
+            "the connection did not open in time: no route, no answer, or no connection left; check the address and port"
+        }
+        Fault::Failed(Failure::NotFound) => {
+            "the name has no address, or no DNS server is known; set /net/dns <address>:<port>"
+        }
+        Fault::Failed(Failure::TimedOut) => "nothing came back in time; try again",
+        Fault::Failed(_) | Fault::Status(_) => {
+            "the network service answered in a way this shell does not know"
+        }
+        Fault::Channel(_) => {
+            "the network service could not be reached, or its answer was not understood"
+        }
+    }
+}

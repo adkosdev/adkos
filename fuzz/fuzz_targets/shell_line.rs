@@ -5,11 +5,12 @@
 //! first spelling is rewritten without panicking. A line on a file names
 //! whole paths from the root, without `.`, `..` or empty parts, from any
 //! current directory, and a pattern acts only on entries of its own
-//! directory, whatever names the files service lists.
+//! directory, whatever names the files service lists. A line on a user
+//! shows at most its first two words, a plain name and one known word.
 #![no_main]
 
 use adkos_shell::files::{self, MAX_PATH, Place};
-use adkos_shell::{grammar::Line, system, units};
+use adkos_shell::{grammar::Line, help, system, units, users};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -20,6 +21,21 @@ fuzz_target!(|data: &[u8]| {
     if let Some(instead) = files::old_form(text) {
         let _ = Line::parse(&instead.to_string());
     }
+    if users::is_on_a_user(text) {
+        let mut shown = String::new();
+        let _ = users::write_shown(text, &mut shown);
+        let shown: Vec<&str> = shown.split(' ').collect();
+        assert!(shown.len() <= 4, "{text:?} showed {shown:?}");
+        assert!(shown.get(2).is_none_or(|name| users::is_plain(name)), "{text:?} showed {shown:?}");
+        assert!(
+            shown.get(3).is_none_or(|word| ["recovery", "password"].contains(word)),
+            "{text:?} showed {shown:?}"
+        );
+        if let Some(Err(refused)) = users::ask(text) {
+            let _ = refused.to_string();
+        }
+    }
+    let _ = users::old_form(text).map(|instead| instead.to_string());
     let here = Place::root().join(text).unwrap_or_default();
     assert_whole(here.as_str(), text);
     if let Some(instead) = system::old_form(text) {
@@ -31,6 +47,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(line) = Line::parse(text) else {
         return;
     };
+    if let Some(Ok(asked)) = help::ask(&line) {
+        let _ = asked.to_string();
+    }
     if let Some(Ok(query)) = system::ask(text) {
         let path = query.path().to_string();
         let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
