@@ -79,6 +79,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "forgets_what_was_typed_as_a_secret",
         forgets_what_was_typed_as_a_secret,
     ),
+    (
+        "gives_back_what_every_lifecycle_takes",
+        gives_back_what_every_lifecycle_takes,
+    ),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
         if qemu::version().is_some_and(|version| version < (10, 1)) {
             return skip(
@@ -342,12 +346,22 @@ const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
-/// How long the right password is left alone between two tries after too
-/// many wrong ones.
-const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
-/// How many tries the right password gets after too many wrong ones: the
-/// wait is a second of the machine's clock, and this is twenty of the host's.
-const LOCKOUT_TRIES: u32 = 40;
+/// How long the right password is left alone after too many wrong ones: half
+/// again the machine's wait of a second, most of it with QEMU stopped.
+const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
+const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
+/// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
+/// is held: the shell's heap and the file system's largest transaction reach
+/// their size within them.
+const LIFECYCLE_WARM_ROUNDS: u32 = 16;
+/// Rounds it counts after that: more than the 64 mappings a process may hold
+/// at once, so a mapping `files` kept would also run out.
+const LIFECYCLE_ROUNDS: u32 = 72;
+/// The time each round adds to the session.
+const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
+/// The free memory the counted rounds may still take: a quarter of a page
+/// each, so a page kept by each round fails.
+const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -1176,15 +1190,18 @@ fn started_once(session: &Session) -> Result {
     }
 }
 
-/// The kernel's sleep of 100 ticks, from the line that announces it to the line that ends it,
-/// lasts a second of the machine's clock: the host's time, scaled by how far the timer's
-/// measured `input_hz` lies from QEMU's.
+/// The kernel's sleep of a second on its own clock, from the line that announces it to the line
+/// that ends it, lasts a second of the machine's clock: the host's time, scaled by how far the
+/// timer's measured `input_hz`, measured against the same clock, lies from QEMU's.
 fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
-    session.expect("adkos: sleeping 100 ticks")?;
+    session.expect("adkos: sleeping 1000 ms")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
-    session.expect("adkos: woke after 100 ticks")?;
+    let woke = session.expect("adkos: woke after ")?;
     let slept = on_machine_clock(asleep.elapsed(), input_hz);
     let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if !woke_after_the_sleep(&woke) {
+        return Err(format!("the kernel woke before its sleep ended: {woke:?}").into());
+    }
     if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
@@ -1194,6 +1211,16 @@ fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
         )
         .into())
     }
+}
+
+/// Whether the line `adkos: woke after <n> ms` says the sleep lasted its
+/// second at least: the clock may pass it while the machine waits for its
+/// next interrupt.
+fn woke_after_the_sleep(line: &str) -> bool {
+    line.rsplit_once("woke after ")
+        .and_then(|(_, rest)| rest.strip_suffix(" ms"))
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .is_some_and(|ms| ms >= 1000)
 }
 
 fn on_machine_clock(host: Duration, input_hz: u64) -> Duration {
@@ -1332,7 +1359,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "name=a.txt kind=file size=10",
         "> cd ..",
         "> rm notes",
-        "error: NotEmpty",
+        "error: the directory is not empty; rm what it holds first",
         "> rm notes/a.txt",
         "ok",
         "> new more kind=dir",
@@ -1415,8 +1442,8 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says HOLA",
-        "process 9 says error: Denied",
-        "process 9 says error: NotFound",
+        "process 9 says error: that place is kept by the users service; the shell cannot reach it",
+        "process 9 says error: no such file or directory; ls shows what is there",
     ] {
         session.expect(line)?;
     }
@@ -2645,23 +2672,21 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     unlocks_once_the_wait_ends(session)
 }
 
-/// Asks with ana's right password until it is taken. The machine says when
-/// the wait is over; a pause of a fixed length on the host's clock does not,
-/// on a host too busy to let the machine run.
+/// The right password for ana is taken once the wait is over on the host's
+/// clock, even when the host ran other work instead of the machine for most of
+/// it: the machine's clock counts that time too, not only the timer interrupts
+/// it got.
 fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
-    for _ in 0..LOCKOUT_TRIES {
-        thread::sleep(LOCKOUT_PAUSE);
-        session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
-        session.expect("adkos: process 9 says password for ana:")?;
-        let answer = session.expect("adkos: process 9 says ")?;
-        if answer.ends_with("says unlocked ana") {
-            return Ok(());
-        }
-        if !answer.ends_with("says error: too many attempts, wait") {
-            return Err(format!("the right password after the wait got: {answer}").into());
-        }
+    session.freeze(LOCKOUT_FROZEN)?;
+    thread::sleep(LOCKOUT_RUNNING);
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says password for ana:")?;
+    let answer = session.expect("adkos: process 9 says ")?;
+    if answer.ends_with("says unlocked ana") {
+        Ok(())
+    } else {
+        Err(format!("the right password after the wait got: {answer}").into())
     }
-    Err("the wait after three wrong passwords did not end".into())
 }
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
@@ -2767,7 +2792,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /user/ana/notes",
         "top secret",
         "> get /users/ana/key",
-        "error: Denied",
+        "error: that place is kept by the users service; the shell cannot reach it",
         "> ls / | pick name",
         "name=users",
     ] {
@@ -3236,7 +3261,9 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /fill{index} kind=dir\r"))?;
     }
-    session.expect("adkos: process 9 says error: Full")?;
+    session.expect(
+        "adkos: process 9 says error: no room is left on the volume or in that directory",
+    )?;
     session.type_serial("help dev\r")?;
     session.expect("fields: name kind base count")?;
     waits_after_three_wrong_passwords(&mut session)
@@ -3587,6 +3614,82 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
     left.into_iter().collect()
 }
 
+/// Two lifecycles repeated: a file written and mapped into `shout`, and a
+/// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
+/// [`LIFECYCLE_ROUNDS`] more, `ls /proc` lists the same processes with the
+/// same handles, and free memory is within [`LIFECYCLE_SLACK_KIB`], so a
+/// handle, page or fixed table slot that a round keeps fails here. The
+/// network's programs are left out: QEMU's card reaches the network only in
+/// test mode, which opens no disk (see Known debt on legacy virtio).
+fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.allow(LIFECYCLE_ROUND_TIME * (LIFECYCLE_WARM_ROUNDS + LIFECYCLE_ROUNDS));
+    for round in 1..=LIFECYCLE_WARM_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("warm round {round}: {error}"))?;
+    }
+    let before = held(&mut session)?;
+    for round in 1..=LIFECYCLE_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("round {round}: {error}"))?;
+    }
+    let after = held(&mut session)?;
+    for bad in ["panic", "process 9 says error", "process 9 says killed"] {
+        session.reject(bad)?;
+    }
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
+        return Err(format!(
+            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, before them {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// One round of [`gives_back_what_every_lifecycle_takes`].
+fn lives_once(session: &mut Session) -> Result {
+    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("says shout mapped a copy of its file")?;
+    session.expect("process 9 says exited code=0")?;
+    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says ok")?;
+    session.reject("process 9 says error")
+}
+
+/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// kernel's free memory in KiB.
+fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
+    session.type_serial("ls /proc\rget /sys/mem\r")?;
+    session.expect("process 9 says > ls /proc")?;
+    let mut processes = Vec::new();
+    loop {
+        let line = session.expect("process 9 says ")?;
+        if let Some(free) = line.split("name=mem free=").nth(1) {
+            let free = free
+                .trim()
+                .parse()
+                .map_err(|_| format!("unreadable memory line {line:?}"))?;
+            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
+                return Err(format!("ls /proc listed {processes:?}").into());
+            }
+            return Ok((processes, free));
+        }
+        if line.contains(" handles=") {
+            processes.push(line);
+        }
+    }
+}
+
 /// The first word of `line` that starts with `name`.
 fn field(line: &str, name: &str) -> Result<String> {
     line.split_whitespace()
@@ -3706,7 +3809,7 @@ mod tests {
             "> get /cut-10",
             "text",
             "> get /cut-2",
-            "error: NotFound",
+            "error: no such file or directory; ls shows what is there",
         ];
         assert_eq!(listed_size(&said, "cut-1"), Some(0));
         assert_eq!(listed_size(&said, "cut-10"), Some(4));
@@ -3760,6 +3863,21 @@ mod tests {
         assert!(on_time(4, 2));
         assert!(!on_time(10, 10));
         assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_sleep_may_end_after_its_second_but_not_before() {
+        for woke in ["adkos: woke after 1000 ms", "adkos: woke after 1013 ms"] {
+            assert!(woke_after_the_sleep(woke), "{woke}");
+        }
+        for woke in [
+            "adkos: woke after 999 ms",
+            "adkos: woke after 100 ticks",
+            "adkos: woke after ms",
+            "adkos: woke after -1 ms",
+        ] {
+            assert!(!woke_after_the_sleep(woke), "{woke}");
+        }
     }
 
     #[test]
