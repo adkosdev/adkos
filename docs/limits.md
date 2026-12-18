@@ -85,6 +85,7 @@ counts in [Known debt](debt.md#known-debt).
 | Bytes of an SMBIOS name kept | `libs/acpi/src/smbios.rs::MAX_NAME` | Not tested yet |
 | ECAM regions of PCI segment 0 kept | `libs/acpi/src/lib.rs::MAX_SEGMENT_ZERO_REGIONS` | Not tested yet |
 | Bytes of an endorsement key certificate read from the TPM | `libs/tpm/src/certificate.rs::MAX_SIZE` | `libs/tpm/src/certificate/tests.rs::the_read_buffer_is_at_least_one_byte_and_at_most_the_largest_certificate`, `libs/tpm/src/certificate/tests.rs::the_stored_size_is_read_only_from_a_written_index_of_a_sane_size` |
+| Intermediate CAs between an endorsement key certificate and its root | `libs/tpm/src/genuine.rs::MAX_INTERMEDIATES` | Not tested yet |
 
 ## Secrets and users
 
@@ -150,6 +151,8 @@ counts in [Known debt](debt.md#known-debt).
 | Objects lent with `with` | `libs/shell/src/grammar.rs::MAX_LENT` | Not tested yet |
 | Filters of a pipeline | `libs/shell/src/grammar.rs::MAX_FILTERS` | Not tested yet |
 | Bytes of an account name the shell sends to `users` | `libs/shell/src/users.rs::MAX_NAME` | Not tested yet |
+| Columns a shell table shows | `libs/shell/src/records/table.rs::MAX_COLUMNS` | Not tested yet |
+| Characters of a shell table column | `libs/shell/src/records/table.rs::MAX_WIDTH` | Not tested yet |
 | Bytes of one report record | `user/src/report.rs::MAX_TEXT` | Not tested yet |
 | Bytes of an edited line | `libs/console/src/editor.rs::MAX_LINE` | Not tested yet |
 | Columns of the console grid | `libs/console/src/lib.rs::MAX_COLUMNS` | Not tested yet |
