@@ -134,6 +134,18 @@ fn argon2id_matches_the_reference_implementation() {
         argon2id(b"password", b"salt", none, &mut [0; 32]),
         Err(super::Argon2Refused::BadCost)
     );
+    let one_pass = Cost {
+        memory_kib: 8,
+        passes: 1,
+    };
+    assert_eq!(
+        argon2id(b"password", b"salt", one_pass, &mut [0; 3]),
+        Err(super::Argon2Refused::BadCost)
+    );
+    assert_eq!(
+        argon2id(b"password", b"salt", one_pass, &mut [0; 4]),
+        Ok(())
+    );
 }
 
 #[test]
