@@ -122,12 +122,18 @@ fn ed25519_signing_follows_no_seed() {
     public(adkos_sign::sign(&seed, b"message"));
 }
 
+/// What a leaky reference prints just before its leak, so that `cargo xtask secret-flow` counts
+/// only a report that comes after it.
+const LEAK_FOLLOWS: &str = "secret-flow: the leak follows";
+
 /// The check is only worth something if it sees a leak: `cargo xtask secret-flow` runs this one
 /// alone and fails unless the sanitizer stops it.
 #[test]
 #[ignore = "must fail; run by cargo xtask secret-flow"]
 fn leaky_reference_branch() {
-    if secret::<1>()[0] & 1 == 1 {
+    let key = secret::<1>();
+    eprintln!("{LEAK_FOLLOWS}");
+    if key[0] & 1 == 1 {
         black_box(1);
     }
 }
@@ -137,5 +143,7 @@ fn leaky_reference_branch() {
 #[ignore = "must fail; run by cargo xtask secret-flow"]
 fn leaky_reference_lookup() {
     let table = black_box([7u8; 256]);
-    black_box(table[usize::from(secret::<1>()[0])]);
+    let key = secret::<1>();
+    eprintln!("{LEAK_FOLLOWS}");
+    black_box(table[usize::from(key[0])]);
 }

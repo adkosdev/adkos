@@ -726,8 +726,12 @@ fn timing() -> Result {
     ]))
 }
 
-/// What a test stopped by `MemorySanitizer` prints, followed by where it stopped.
+/// What a test stopped by `MemorySanitizer` prints.
 const SECRET_FLOW_REPORT: &str = "MemorySanitizer: use-of-uninitialized-value";
+
+/// What a leaky reference prints just before its leak: only a report after it counts, as the
+/// runner may have no symbolizer to name where the test stopped.
+const LEAK_FOLLOWS: &str = "secret-flow: the leak follows";
 
 /// The tests of `secret_flow.rs` that must be stopped, one run each.
 const LEAKY_REFERENCES: &[&str] = &["leaky_reference_branch", "leaky_reference_lookup"];
@@ -749,11 +753,13 @@ fn secret_flow() -> Result {
     };
     run(&mut cargo())?;
     for reference in LEAKY_REFERENCES {
-        let output = cargo().args(["--ignored", "--exact", reference]).output()?;
+        let output = cargo()
+            .args(["--ignored", "--nocapture", "--exact", reference])
+            .output()?;
         let printed = String::from_utf8_lossy(&output.stderr);
         let stopped_there = printed
-            .lines()
-            .any(|line| line.contains(SECRET_FLOW_REPORT) && line.contains(reference));
+            .split_once(LEAK_FOLLOWS)
+            .is_some_and(|(_, after)| after.contains(SECRET_FLOW_REPORT));
         if output.status.success() || !stopped_there {
             return Err(format!("secret-flow missed the leak in {reference}:\n{printed}").into());
         }
