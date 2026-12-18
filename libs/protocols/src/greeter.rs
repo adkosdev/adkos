@@ -2,6 +2,8 @@
 //! A third-party protocol, named in its `hello`, for the tests of the
 //! generated code.
 
+#![allow(deprecated, reason = "the generated code serves deprecated items too")]
+
 use adkos_wire as wire;
 
 /// The identifier in every header of this protocol.

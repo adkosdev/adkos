@@ -96,6 +96,7 @@ pub struct Field {
     pub name: String,
     pub ty: Type,
     pub since: Option<u64>,
+    pub deprecated: Option<Deprecation>,
     pub at: Position,
 }
 
@@ -105,6 +106,7 @@ pub struct Member {
     pub name: String,
     pub value: u64,
     pub since: Option<u64>,
+    pub deprecated: Option<Deprecation>,
     pub at: Position,
 }
 
@@ -115,6 +117,7 @@ pub struct Variant {
     pub name: String,
     pub ty: Type,
     pub since: Option<u64>,
+    pub deprecated: Option<Deprecation>,
     pub at: Position,
 }
 
@@ -129,6 +132,17 @@ pub struct Method {
     pub error: Option<String>,
     pub event: bool,
     pub since: Option<u64>,
+    pub deprecated: Option<Deprecation>,
+    pub at: Position,
+}
+
+/// `@deprecated(N)` or `@deprecated(N, other)`: from level `N` on, the
+/// item is still served but new code should use `other`, an item of the
+/// same kind and scope, instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deprecation {
+    pub level: u64,
+    pub instead: Option<String>,
     pub at: Position,
 }
 
@@ -198,7 +212,7 @@ enum Token {
     End,
 }
 
-const PUNCTUATION: [&str; 14] = [
+const PUNCTUATION: &[&str] = &[
     "->", "{", "}", "(", ")", "<", ">", ";", ":", ",", "=", "@", "?", "!",
 ];
 
@@ -376,17 +390,57 @@ impl Parser {
 
     /// `@since(N)`, if present.
     fn since(&mut self) -> Result<Option<u64>, Error> {
+        if !self.attribute("since") {
+            return Ok(None);
+        }
+        self.expect("(")?;
+        let level = self.number()?;
+        self.expect(")")?;
+        Ok(Some(level))
+    }
+
+    /// Consumes `@<name>`, if it comes next.
+    fn attribute(&mut self, name: &str) -> bool {
         let start = self.next;
         if self.eat("@") {
-            if self.keyword("since") {
-                self.expect("(")?;
-                let level = self.number()?;
-                self.expect(")")?;
-                return Ok(Some(level));
+            if self.keyword(name) {
+                return true;
             }
             self.next = start;
         }
-        Ok(None)
+        false
+    }
+
+    /// `@since(N)` and `@deprecated(N[, other])` of an item, each at most
+    /// once and in either order.
+    fn levels(&mut self) -> Result<(Option<u64>, Option<Deprecation>), Error> {
+        let mut since = None;
+        let mut deprecated = None;
+        loop {
+            let at = self.at();
+            if let Some(level) = self.since()? {
+                if since.replace(level).is_some() {
+                    return Err(Error::at(at, "`@since` is given twice".into()));
+                }
+            } else if self.attribute("deprecated") {
+                self.expect("(")?;
+                let level = self.number()?;
+                let instead = if self.eat(",") {
+                    Some(self.word()?)
+                } else {
+                    None
+                };
+                self.expect(")")?;
+                if deprecated
+                    .replace(Deprecation { level, instead, at })
+                    .is_some()
+                {
+                    return Err(Error::at(at, "`@deprecated` is given twice".into()));
+                }
+            } else {
+                return Ok((since, deprecated));
+            }
+        }
     }
 
     fn protocol(&mut self) -> Result<Protocol, Error> {
@@ -444,7 +498,7 @@ impl Parser {
                 let name = self.word()?;
                 self.expect("=")?;
                 let value = self.number()?;
-                let since = self.since()?;
+                let (since, deprecated) = self.levels()?;
                 if !self.eat(",") && *self.peek() != Token::Punct("}") {
                     return Err(self.unexpected("`,` or `}`"));
                 }
@@ -453,6 +507,7 @@ impl Parser {
                     name,
                     value,
                     since,
+                    deprecated,
                     at,
                 });
             }
@@ -492,7 +547,7 @@ impl Parser {
                 let name = self.word()?;
                 self.expect(":")?;
                 let ty = self.ty()?;
-                let since = self.since()?;
+                let (since, deprecated) = self.levels()?;
                 self.expect(";")?;
                 variants.push(Variant {
                     docs,
@@ -500,6 +555,7 @@ impl Parser {
                     name,
                     ty,
                     since,
+                    deprecated,
                     at,
                 });
             }
@@ -562,7 +618,7 @@ impl Parser {
         } else {
             None
         };
-        let since = self.since()?;
+        let (since, deprecated) = self.levels()?;
         self.expect(";")?;
         Ok(Method {
             docs,
@@ -573,6 +629,7 @@ impl Parser {
             error,
             event,
             since,
+            deprecated,
             at,
         })
     }
@@ -595,12 +652,13 @@ impl Parser {
         let name = self.word()?;
         self.expect(":")?;
         let ty = self.ty()?;
-        let since = self.since()?;
+        let (since, deprecated) = self.levels()?;
         Ok(Field {
             docs,
             name,
             ty,
             since,
+            deprecated,
             at,
         })
     }
