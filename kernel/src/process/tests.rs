@@ -3876,7 +3876,7 @@ fn delta_1_a_parent_cannot_write_one_audit_line_per_child_it_runs() {
         assert!(system.finish(child, crate::UserRun::default()));
     }
     assert!(
-        user.audit.len() <= 1,
+        user.audit.len() == 1,
         "{} audit lines in the same millisecond: {:?}",
         user.audit.len(),
         user.audit
