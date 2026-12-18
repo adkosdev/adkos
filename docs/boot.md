@@ -858,7 +858,9 @@ program shows. Those lines name the process and the event alone, never a
 number a program chooses: a program's end reads `process N exited` or
 `process N killed page-fault`, without its exit code, faulting address or
 stack, and an audit reads `process N used a bad handle`, without the handle,
-at most one line for each process each second (`kernel/src/process/audit.rs`),
+at most one line each second for a process and every program it launched,
+together, so a new child brings no fresh allowance
+(`kernel/src/process/audit.rs`),
 and the end of a program another one launched is told to its parent alone;
 test mode keeps the numbers, which the boot scenarios check. What
 programs write to the console (the shell's lines, with any recovery key,
