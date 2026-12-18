@@ -121,7 +121,7 @@ fn claim(block: &[u8; BLOCK], count: u32, entry_size: u32) -> Option<[u8; BLOCK]
     put_word(&mut forged, COUNT_AT, count)?;
     put_word(&mut forged, ENTRY_SIZE_AT, entry_size)?;
     put_word(&mut forged, HEADER_CRC_AT, 0)?;
-    let size = u32::from_le_bytes(*forged.get(HEADER_SIZE_AT..)?.first_chunk()?);
+    let size = adkos_bytes::Fields::new(&forged).u32_le(HEADER_SIZE_AT)?;
     let crc = crc32(forged.get(..usize::try_from(size).ok()?)?);
     put_word(&mut forged, HEADER_CRC_AT, crc)?;
     Some(forged)
