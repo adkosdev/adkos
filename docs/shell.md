@@ -295,9 +295,10 @@ ls svc | where state = failed | restart
 ```
 
 Output is rendered as a table when it reaches the terminal and as JSON with
-`--json`, so scripts never parse the human format. A table shows the useful
-columns and readable sizes and times (`1.2G`, `3h ago`); `--all` shows
-the rest and `--json` the exact values.
+`--json`, so scripts never parse the human format. The goal is a table of
+the useful columns with readable sizes and times (`1.2G`, `3h ago`), with
+`--all` for the rest and `--json` for the exact values; what is built so
+far is under [Status](#status).
 
 ## Text
 
@@ -633,6 +634,20 @@ then the filters, the options and what each level asks; `help user` and
 `help` with anything else is refused. The table it reads lives in
 `libs/shell/src/help.rs`.
 
+Records on `proc`, `sys`, `dev` and files are shown as a table: a header
+line with the field names, in the order `pick` names them or else the order
+the records first show them, then one line per record, its columns lined
+up and `-` where a record lacks the field (a value that is `-` itself looks
+the same; `--json` tells them apart). When records are left but none has a
+field to show, a line says how many. A table holds 16 columns of at most 32 characters; a longer value
+is cut and ends in `~`, and a line under the table says when fields were
+left out, which `--json` shows whole. Control characters, direction marks,
+spaces other than the plain one and invisible characters are written
+escaped (`\u{3000}`), so no value can fake a column. A table saved with
+`>` is the same text. The first spelling still writes one `name=value` line per record.
+The columns count characters, so a wide character, such as one of Chinese,
+takes two places on the screen and shifts the columns after it.
+
 When a step fails, the shell says why in words and, where it can, what to
 type instead (`error: the directory is not empty; rm what it holds first`).
 The texts come from one `explain` per service: `user/src/file.rs` for
@@ -676,7 +691,7 @@ and after `>`. A directory of more than 4096 entries, the most a listing
 reads, is refused as a whole. `ls --json` writes the entries as JSON,
 as on `proc`. Not built yet: `~`, `cp` of a directory,
 options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
-the table view, the levels of other
+readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`
