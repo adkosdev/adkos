@@ -6,11 +6,10 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::arch::layout::{HEAP_END as END, HEAP_START as START};
 use crate::arch::{self, MAX_CPUS};
 use crate::sync::SpinLock;
 
-const START: u64 = 0xffff_c000_0000_0000;
-const END: u64 = 0xffff_e000_0000_0000;
 /// How far the heap start may slide: half the heap range.
 const SLIDE_ROOM: u64 = (END - START) / 2;
 const PAGE: usize = 4096;
