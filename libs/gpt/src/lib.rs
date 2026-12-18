@@ -433,14 +433,11 @@ impl<'a> Table<'a> {
 
     /// The slot a boot with `token` started on trial, and its attributes
     /// once confirmed: the one slot whose token is `token`, when it is on
-    /// trial. `None` for token 0 (the ESP files booted), for a slot already
+    /// trial. `None` for token 0 (the ESP files booted; no slot has it), for a slot already
     /// confirmed, and when no slot or more than one has the token, since a
     /// shared token does not say which one booted.
     #[must_use]
     pub fn confirmation(&self, token: u64) -> Option<(usize, u64)> {
-        if token == 0 {
-            return None;
-        }
         let mut named = self
             .slots()
             .filter(|(_, partition)| partition.token() == token);

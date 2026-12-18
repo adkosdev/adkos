@@ -384,7 +384,8 @@ fn a_token_names_one_partition_and_is_never_zero() {
     assert_eq!(with([7; 16]).token(), 1);
 }
 
-/// A disk whose table lists slots with these unique GUIDs and attributes.
+/// A disk whose table lists up to two slots with these unique GUIDs and
+/// attributes.
 fn slot_disk(slots: &[([u8; 16], u64)]) -> Memory {
     let mut disk = memory();
     let mut entries = vec![0; 128 * 128];
@@ -402,29 +403,24 @@ fn slot_disk(slots: &[([u8; 16], u64)]) -> Memory {
 
 #[test]
 fn only_the_one_slot_on_trial_with_the_token_is_confirmed() {
-    let on_trial = Slot {
+    let slot = Slot {
         priority: 2,
         tries: 2,
         successful: false,
         trying: true,
     };
-    let confirmed = on_trial.confirmed();
+    let required = 1;
+    let on_trial = slot.attributes(required);
+    let confirmed = slot.confirmed().attributes(required);
+    let other = [1; 16];
+    // Halves that differ, so the token is not the one `other` gets.
     let mut unique = [5; 16];
     unique[0] = 6;
     let cases = [
-        (
-            vec![([1; 16], 0), (unique, on_trial.attributes(0))],
-            Some(1),
-        ),
-        (vec![(unique, confirmed.attributes(0))], None),
-        (vec![([1; 16], on_trial.attributes(0))], None),
-        (
-            vec![
-                (unique, confirmed.attributes(0)),
-                (unique, on_trial.attributes(0)),
-            ],
-            None,
-        ),
+        (vec![(other, 0), (unique, on_trial)], Some(1)),
+        (vec![(unique, confirmed)], None),
+        (vec![(other, on_trial)], None),
+        (vec![(unique, confirmed), (unique, on_trial)], None),
     ];
     let token = super::Partition {
         kind: SLOT,
@@ -441,7 +437,7 @@ fn only_the_one_slot_on_trial_with_the_token_is_confirmed() {
         let found = table.confirmation(token);
         assert_eq!(found.map(|(index, _)| index), expected, "{slots:?}");
         if let Some((_, attributes)) = found {
-            assert_eq!(Slot::from_attributes(attributes), confirmed);
+            assert_eq!(attributes, confirmed);
         }
         assert_eq!(table.confirmation(0), None);
     }
