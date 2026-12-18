@@ -14,7 +14,7 @@ use crate::{Result, build};
 /// One line per crate: `name version: what its build-time code does`.
 const LIST: &str = "supply-chain/build-time.txt";
 /// Each workspace with a lock file of its own.
-const WORKSPACES: [&str; 3] = ["", "fuzz", "loom"];
+const WORKSPACES: &[&str] = &["", "fuzz", "loom"];
 
 /// A crate at one exact version.
 type Crate = (String, String);

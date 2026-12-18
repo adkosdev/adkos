@@ -23,7 +23,7 @@ const DAY_SECONDS: u64 = 86_400;
 /// or `name version: replaces yanked <version>`.
 const EXCEPTIONS: &str = "supply-chain/cooldown-exceptions.txt";
 /// Each workspace's lock file.
-const LOCKS: [&str; 3] = ["Cargo.lock", "fuzz/Cargo.lock", "loom/Cargo.lock"];
+const LOCKS: &[&str] = &["Cargo.lock", "fuzz/Cargo.lock", "loom/Cargo.lock"];
 /// The `RustSec` advisory database that `cargo deny` reads, one file per
 /// advisory under its crate.
 const ADVISORIES: &str = "https://raw.githubusercontent.com/rustsec/advisory-db/main/crates";

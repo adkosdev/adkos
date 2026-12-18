@@ -12,12 +12,12 @@ use std::path::Path;
 use crate::{Result, guarantees};
 
 const TABLE: &str = "docs/limits.md";
-const SOURCES: [&str; 5] = ["kernel", "core", "libs", "user", "boot"];
+const SOURCES: &[&str] = &["kernel", "core", "libs", "user", "boot"];
 const NOT_LIMITS: &str = "## Not limits";
 const NOT_TESTED: &str = "Not tested yet";
 /// What an absurd value looks like in a test: a type's largest value, or
 /// a count in millions written with `_` separators.
-const ABSURD: [&str; 2] = ["::MAX", "_000_000"];
+const ABSURD: &[&str] = &["::MAX", "_000_000"];
 /// Limits listed without their extreme tests. Lower it as tests land.
 const UNTESTED: usize = 113;
 

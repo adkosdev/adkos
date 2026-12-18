@@ -194,7 +194,7 @@ enum Token {
     End,
 }
 
-const PUNCTUATION: [&str; 14] = [
+const PUNCTUATION: &[&str] = &[
     "->", "{", "}", "(", ")", "<", ">", ";", ":", ",", "=", "@", "?", "!",
 ];
 
