@@ -365,6 +365,22 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
     }))
 }
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownVerb => "no command starts with that word; type help",
+            Self::BadArguments => "the line does not follow its command's form",
+            Self::BadFilter => {
+                "a filter does not follow its form: where <field> <op> <value>, sort <field> [desc], pick <field>..., count, first <n> or last <n>"
+            }
+            Self::TooManyRecords => "more records than the shell holds; narrow them with where",
+            Self::NoField => "no record shown has that field; help names the fields",
+            Self::ReadOnly => "that place can only be read; help says what can change",
+            Self::Output => "the console could not be written",
+        })
+    }
+}
+
 impl From<fmt::Error> for Error {
     fn from(_: fmt::Error) -> Self {
         Self::Output

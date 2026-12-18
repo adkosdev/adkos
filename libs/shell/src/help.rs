@@ -120,7 +120,7 @@ pub const DISKS: [Step; 2] = [
         Level::Normal,
     ),
     step(
-        "install disk <name>",
+        "install disk <name> [--dry] [--no-iommu]",
         "installs adkos on it, from the install image",
         Level::Irreversible,
     ),
@@ -186,6 +186,18 @@ pub const OTHERS: [Step; 9] = [
         Level::Normal,
     ),
 ];
+
+/// The forms of the steps whose line holds `part`, as `help` lists them.
+pub fn forms(part: &str) -> impl Iterator<Item = &'static str> + '_ {
+    FILES
+        .iter()
+        .chain(&USERS)
+        .chain(&DISKS)
+        .chain(&QUERIES)
+        .chain(&OTHERS)
+        .map(|step| step.form)
+        .filter(move |form| form.contains(part))
+}
 
 /// What a `help` line asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

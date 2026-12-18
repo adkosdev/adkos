@@ -507,3 +507,22 @@ fn a_name_is_one_line_whatever_it_holds() {
     let name = super::Escaped("/logs/a\nb\u{1b}[2J.log").to_string();
     assert_eq!(name, "/logs/a\\u{a}b\\u{1b}[2J.log");
 }
+
+#[test]
+fn every_error_says_what_to_do_in_words() {
+    let all = [
+        Error::UnknownVerb,
+        Error::BadArguments,
+        Error::BadFilter,
+        Error::TooManyRecords,
+        Error::NoField,
+        Error::ReadOnly,
+        Error::Output,
+    ];
+    let texts: std::vec::Vec<String> = all.iter().map(ToString::to_string).collect();
+    for (index, text) in texts.iter().enumerate() {
+        assert!(!texts[..index].contains(text), "{text} is said twice");
+        assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+    assert_eq!(texts[0], "no command starts with that word; type help");
+}
