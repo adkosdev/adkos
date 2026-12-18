@@ -1601,9 +1601,15 @@ fn first_core(status: &str) -> Option<&str> {
 pub struct Crowd(Vec<Child>);
 
 impl Drop for Crowd {
+    /// Ends each loop with SIGTERM, which `timeout` passes on to its loop
+    /// before it exits; SIGKILL would leave the loop running.
     fn drop(&mut self) {
         for spinner in &mut self.0 {
-            let _ = spinner.kill();
+            let id = spinner.id().to_string();
+            let ended = Command::new("kill").args(["-TERM", &id]).status();
+            if !ended.is_ok_and(|status| status.success()) {
+                let _ = spinner.kill();
+            }
             let _ = spinner.wait();
         }
     }
