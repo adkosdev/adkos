@@ -702,3 +702,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn disks_request() {
+        wire::decodes_back!(DisksRequest, 32);
+    }
+}

@@ -529,6 +529,9 @@ pub enum MemoryType {
     AcpiNonVolatile,
     /// Device registers, which some firmware lists for PCI windows; never memory.
     DeviceRegisters,
+    /// Space the firmware keeps for itself, where it often lists the ECAM region.
+    Reserved,
+    /// A type the loader does not name, such as persistent or unaccepted memory.
     Other,
 }
 
@@ -545,6 +548,7 @@ impl MemoryType {
             8 => Self::Unusable,
             9 => Self::AcpiReclaim,
             10 => Self::AcpiNonVolatile,
+            0 => Self::Reserved,
             11 | 12 => Self::DeviceRegisters,
             _ => Self::Other,
         }

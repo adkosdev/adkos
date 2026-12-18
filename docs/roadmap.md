@@ -97,9 +97,9 @@ Critical debt is closed before anything else is built.
    indirect branches, returns or CPU buffers open to it. What is left is in [Known debt](debt.md#known-debt), all minor: the DMA window at the handover, peer-to-peer DMA without ACS, the timing checks and the devices on bus 0.)
 
 **Audited code**, also in this stage: the cryptography and the parsers of
-untrusted input moved to the audited or widely used crates of [audited
-code](dependencies.md), one part per pull request in the order listed there
-(the UEFI calls follow with item 11), with official vectors for the
+untrusted input, and every other part marked to switch there, moved to the
+crates of [audited code](dependencies.md), one part per pull request in the
+order listed there, with official vectors for the
 cryptography that stays ours; and every strong guarantee of the foundations
 (isolation, capabilities, secrets, encryption, signed boot) tied to the test
 or boot scenario that shows it, in a list that `ci-fast` keeps in step with

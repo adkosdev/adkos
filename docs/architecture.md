@@ -105,7 +105,9 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   and has a fallback. The CMOS real-time clock is never read: the loader
   takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)). In
   the kernel, the loader and the libraries, the `in` and `out` instructions
-  live only in `core/src/arch/x86_64/port.rs`, and every other file that
+  live only in `core/src/arch/x86_64/port.rs` and the loader's
+  `boot/src/x86_64/port.rs` (its one read, of the PM timer the FADT names),
+  and every other file that
   opens a port gives the count and the reason in a `//! Ports (<count>):`
   line, which `cargo xtask ci-fast` checks, so a new fixed port shows up in
   review. Ports granted to programs, such as the PS/2 controller's, are
