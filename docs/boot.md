@@ -1217,9 +1217,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
   then times drawing in milliseconds of the system clock: the paint
-  above, every cell of the empty grid drawn once, and the grid scrolled 16
-  times, all in the background color so nothing shows, and logs `display
-  timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
+  above, every cell of the empty grid drawn once, and 16 lines of digits
+  written on a full grid, each scrolling every row (what a line costs once
+  the console has filled, its own glyphs and cursor included), then clears
+  the screen and starts the grid again, and logs `display timing
+  paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`. A scroll draws only the
+  cells that change and never reads the framebuffer back.
 - **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2

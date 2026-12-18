@@ -267,11 +267,6 @@ impl Grid {
         (self.columns.get(), self.rows)
     }
 
-    /// The cell at `column` of the cursor's row.
-    fn at(&self, column: usize) -> Cell {
-        self.cell(column, self.row)
-    }
-
     /// The cell kept at `column` of `row`.
     #[expect(
         clippy::indexing_slicing,
@@ -474,7 +469,7 @@ impl Grid {
 
     fn show_cursor(&self, cursor: bool, screen: &mut impl Screen) {
         let column = self.column.min(self.columns.get().saturating_sub(1));
-        let cell = self.at(column);
+        let cell = self.cell(column, self.row);
         screen.draw(column, self.row, cell, cursor);
     }
 

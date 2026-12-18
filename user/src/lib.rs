@@ -780,7 +780,7 @@ impl Framebuffer {
         let count = pixels.len().min(self.width.saturating_sub(x));
         if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
             for (offset, &color) in pixels.iter().enumerate() {
-                // SAFETY: the kernel mapped stride * height writable pixels at `base`, and the row from `x` holds `count` of them.
+                // SAFETY: the kernel mapped stride * height writable pixels at `base` and checked that stride >= width, so the row from `x` holds `count` of them.
                 unsafe { start.wrapping_add(offset).write_volatile(color) };
             }
         }

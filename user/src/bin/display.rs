@@ -22,6 +22,8 @@ const TEXT: u64 = 2;
 /// How many lines test mode writes on a full grid, each scrolling it, to
 /// time it.
 const SCROLLS: usize = 16;
+/// The largest scale the glyphs are drawn at.
+const MAX_SCALE: usize = 2;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -84,19 +86,20 @@ impl Screen for Cells<'_> {
             *shade = pixel(self.framebuffer, mix(paper, ink, level));
         }
         let bar = pixel(self.framebuffer, CURSOR);
-        let (width, height) = (WIDTH * self.scale, HEIGHT * self.scale);
+        let scale = self.scale.clamp(1, MAX_SCALE);
+        let (width, height) = (WIDTH * scale, HEIGHT * scale);
         let left = self.margin() + column * width;
         let top = self.margin() + row * height;
         let mut line = [0; WIDTH * MAX_SCALE];
         let line = &mut line[..width];
-        for y in (0..height).step_by(self.scale) {
-            glyph_row(cell.glyph, self.scale, y, &shades, line);
+        for y in (0..height).step_by(scale) {
+            glyph_row(cell.glyph, scale, y, &shades, line);
             if cursor {
                 line.iter_mut()
-                    .take(2 * self.scale)
+                    .take(2 * scale)
                     .for_each(|color| *color = bar);
             }
-            for copy in y..y + self.scale {
+            for copy in y..y + scale {
                 self.framebuffer.set_row(left, top + copy, line);
             }
         }
@@ -173,12 +176,12 @@ fn time_drawing(cells: &mut Cells<'_>, grid: &mut Grid, paint: u64) {
         }
     }
     let redraw = clock().saturating_sub(start);
-    for line in 0..rows {
-        write_line(grid, cells, line);
+    for number in 0..rows {
+        write_line(grid, cells, number);
     }
     let start = clock();
-    for line in rows..rows.saturating_add(SCROLLS) {
-        write_line(grid, cells, line);
+    for number in rows..rows.saturating_add(SCROLLS) {
+        write_line(grid, cells, number);
     }
     let scrolls = clock().saturating_sub(start);
     let mut line = Text::<96>::new();
@@ -193,7 +196,8 @@ fn time_drawing(cells: &mut Cells<'_>, grid: &mut Grid, paint: u64) {
 }
 
 /// Writes line number `line` on `grid`: digits that differ from those of
-/// the lines next to it in every column, so a scroll changes every cell.
+/// the lines next to it in every column but the last, which stays blank so
+/// the line does not wrap, so a scroll changes almost every cell.
 fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
     let (columns, _) = grid.size();
     let mut text = [b' '; MAX_COLUMNS];
@@ -206,9 +210,6 @@ fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
     );
     grid.write(b"\n", cells);
 }
-
-/// The largest scale the glyphs are drawn at.
-const MAX_SCALE: usize = 2;
 
 /// 2 when the glyphs drawn at their size would make a grid larger than
 /// [`MAX_COLUMNS`] by [`MAX_ROWS`] cells, 1 otherwise.
