@@ -35,7 +35,7 @@ runs:
     # be told apart from a test that hangs.
     - shell: bash
       run: |
-        grep -m1 'model name' /proc/cpuinfo
+        grep -m1 'model name' /proc/cpuinfo || uname -m
         echo "cores: $(nproc)"
         start=$(date +%s%N)
         head -c 268435456 /dev/zero | sha256sum > /dev/null
