@@ -1008,6 +1008,85 @@ pub fn survives_a_cut_while_it_recovers(
     holds_what_was_finished(machine, finished)
 }
 
+/// Writes every cut file, cuts the power once the shell finished them, and
+/// flips `flips` bits of the encrypted volume between that boot and the
+/// next, in sectors the volume had written, as a disk whose cells rot does;
+/// `seed` picks them. The next boot opens the disk and either refuses the
+/// volume or mounts it; then each file reads back whole or the shell says
+/// it could not read it, never with other content, and nothing faults.
+pub fn survives_rotten_bits(machine: Machine, flips: usize, seed: u64) -> Result {
+    let (mut session, _) = writes_up_to(machine.clone(), CUT_FILES - 1)?;
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    holds_every_file_whole(&mut session)?;
+    cut_the_power(&mut session)?;
+    drop(session);
+    let rotten = rot(&machine.disk(), flips, seed)?;
+    let mut session = machine.kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    for index in 0..CUT_FILES {
+        session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
+    }
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":")?;
+    let said: Vec<&str> = session
+        .saw_all(SHELL_SAYS)
+        .filter_map(|line| line.split_once(SHELL_SAYS))
+        .map(|(_, said)| said)
+        .collect();
+    for index in 0..CUT_FILES {
+        let (name, text) = cut_file(index);
+        let echo = format!("> get /{name}");
+        let answer = said
+            .iter()
+            .position(|said| *said == echo)
+            .and_then(|asked| said.get(asked + 1));
+        match answer {
+            Some(answer) if *answer == text || answer.starts_with("error: ") => {}
+            _ => {
+                return Err(format!(
+                    "{name} came back as {answer:?} after flipping bits {rotten:?}: the shell said {said:?}"
+                )
+                .into());
+            }
+        }
+    }
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
+/// Flips `flips` bits of the disk image at `path`, in sectors of the
+/// volume past its header area that hold anything but zeros, picked by
+/// `seed`; returns the bit offsets it flipped.
+fn rot(path: &Path, flips: usize, seed: u64) -> Result<Vec<usize>> {
+    const SECTOR: usize = adkos_fs::BLOCK;
+    let mut image = fs::read(path)?;
+    let written: Vec<usize> = image
+        .chunks(SECTOR)
+        .enumerate()
+        .skip(adkos_vault::area::SECTORS)
+        .filter(|(_, sector)| sector.iter().any(|&byte| byte != 0))
+        .map(|(index, _)| index)
+        .collect();
+    if written.is_empty() {
+        return Err("the volume wrote no sector".into());
+    }
+    let mut state = seed;
+    let mut rotten = Vec::new();
+    for _ in 0..flips {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let pick = usize::try_from(state >> 33)?;
+        let sector = written[pick % written.len()];
+        let bit = sector * SECTOR * 8 + (pick / written.len()) % (SECTOR * 8);
+        image[bit / 8] ^= 1 << (bit % 8);
+        rotten.push(bit);
+    }
+    fs::write(path, image)?;
+    Ok(rotten)
+}
+
 /// Freezes the machine for good, as a power cut does: the disk keeps what
 /// the machine had written. Fails if the machine had already gone wrong.
 fn cut_the_power(session: &mut Session) -> Result {
