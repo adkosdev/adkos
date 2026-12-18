@@ -1,6 +1,6 @@
 //! The rate of the `x86_64` time stamp counter (TSC), from what the CPU or its
-//! hypervisor reports, checked against a clock the kernel measures it with.
-//! `core` reads the registers and times the counter; this decodes and decides.
+//! hypervisor reports, checked against the loader's measure. `core` reads the
+//! registers; this decodes and decides.
 //!
 //! Attack: none, reads the rate from the processor's own registers
 //!
@@ -100,16 +100,6 @@ pub fn from_amd_p0(family: u32, hardware: u64, p0: u64) -> Option<Frequency> {
     })
 }
 
-/// The rate of a counter that moved `cycles` while a clock of `clock_hz` moved
-/// `ticks`.
-#[must_use]
-pub fn measured_hz(cycles: u64, ticks: u64, clock_hz: u64) -> Option<u64> {
-    let hz = u128::from(cycles)
-        .saturating_mul(u128::from(clock_hz))
-        .checked_div(u128::from(ticks))?;
-    u64::try_from(hz).ok().filter(|&hz| hz != 0)
-}
-
 /// The difference between `reported` and `measured` in parts per million of
 /// the measured rate, or `None` without a measure.
 #[must_use]
@@ -136,7 +126,7 @@ pub fn choose(reported: Option<Frequency>, measured: Option<Frequency>) -> Optio
 }
 
 /// What the kernel learned of the rate of a counter that keeps one: what the
-/// hardware reports, what the kernel or the loader measured, and the rate it
+/// hardware reports, what the loader measured, and the rate it
 /// chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rate {
@@ -246,17 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn a_measure_scales_the_cycles_by_the_clock() {
-        assert_eq!(
-            measured_hz(200_000_000, 357_954, 3_579_545),
-            Some(2_000_002_793)
-        );
-        assert_eq!(measured_hz(1, 0, 3_579_545), None);
-        assert_eq!(measured_hz(0, 35_795, 3_579_545), None);
-        assert_eq!(measured_hz(u64::MAX, 1, 3_579_545), None);
-    }
-
-    #[test]
     fn the_log_line_names_every_rate_and_their_difference() {
         let reported = Some(Frequency {
             hz: 2_002_000_000,
@@ -264,12 +243,12 @@ mod tests {
         });
         let measured = Some(Frequency {
             hz: 2_000_000_000,
-            source: "acpi-pm",
+            source: "loader",
         });
         assert_eq!(
             LogLine(Some(Rate::new(reported, measured))).to_string(),
             "hz=2002000000 source=cpuid-15 reported=cpuid-15:2002000000 \
-             measured=acpi-pm:2000000000 difference-ppm=1000"
+             measured=loader:2000000000 difference-ppm=1000"
         );
         assert_eq!(
             LogLine(Some(Rate::new(None, None))).to_string(),
@@ -317,7 +296,7 @@ mod tests {
         };
         let measured = Some(Frequency {
             hz: 2_000_000_000,
-            source: "acpi-pm",
+            source: "loader",
         });
         assert_eq!(
             choose(reported(2_020_000_000), measured),

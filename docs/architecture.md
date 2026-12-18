@@ -105,7 +105,9 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
   and has a fallback. The CMOS real-time clock is never read: the loader
   takes the time from the firmware's UEFI `GetTime` ([boot](boot.md)). In
   the kernel, the loader and the libraries, the `in` and `out` instructions
-  live only in `core/src/arch/x86_64/port.rs`, and every other file that
+  live only in `core/src/arch/x86_64/port.rs` and the loader's
+  `boot/src/x86_64/port.rs` (its one read, of the PM timer the FADT names),
+  and every other file that
   opens a port gives the count and the reason in a `//! Ports (<count>):`
   line, which `cargo xtask ci-fast` checks, so a new fixed port shows up in
   review. Ports granted to programs, such as the PS/2 controller's, are
@@ -116,8 +118,8 @@ the [reference machines](roadmap.md#reference-machines) at the close of every st
 - **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
   checksums are verified, and a missing or broken table leaves a working system
   with safe defaults (one CPU, the TSC at the rate the CPU reports, checked
-  against the loader's measure, when there is no ACPI PM timer) and a clear
-  message; with no clock at all the kernel stops.
+  against the loader's measure, when there is no
+  ACPI PM timer) and a clear message; with no clock at all the kernel stops.
 - **Prefer modern, keep a path for old.** x2APIC before xAPIC, UEFI GOP
   framebuffer as the console when there is no serial port.
 - **Map device memory as device memory.** MMIO is never cached and is only

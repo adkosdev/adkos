@@ -1,6 +1,8 @@
 //! I/O ports, the PC's oldest way to reach a device, stay where a reviewer can
 //! see each one in the kernel, the loader and the libraries. Only
-//! `core/src/arch/x86_64/port.rs` holds the `in` and `out` instructions, and
+//! `core/src/arch/x86_64/port.rs` and the loader's `boot/src/x86_64/port.rs`,
+//! which reads the PM timer the FADT names, hold the `in` and `out`
+//! instructions, and
 //! any other Rust file that opens a port with `Port::new` says how many times
 //! and why in a `//! Ports (<count>):` line, so that a new fixed legacy port
 //! (the PIT, the PCI configuration ports, COM1) changes that line in the diff:
@@ -9,8 +11,8 @@
 
 use crate::Result;
 
-/// The one file that may hold port instructions.
-const INSTRUCTIONS: &str = "core/src/arch/x86_64/port.rs";
+/// The files that may hold port instructions: the kernel's and the loader's.
+const INSTRUCTIONS: [&str; 2] = ["core/src/arch/x86_64/port.rs", "boot/src/x86_64/port.rs"];
 /// This check, whose tests spell out what it looks for.
 const ITSELF: &str = "xtask/src/ports.rs";
 const OPENS_A_PORT: &str = "Port::new(";
@@ -28,7 +30,9 @@ const ACCUMULATORS: [&str; 3] = ["al", "ax", "eax"];
 pub fn check(texts: &[(String, String)]) -> Result {
     let found: Vec<String> = texts
         .iter()
-        .filter(|(path, _)| is_rust(path) && path != ITSELF && path != INSTRUCTIONS)
+        .filter(|(path, _)| {
+            is_rust(path) && path != ITSELF && !INSTRUCTIONS.contains(&path.as_str())
+        })
         .filter_map(|(path, text)| problem(text).map(|problem| format!("{path}: {problem}")))
         .collect();
     if found.is_empty() {
@@ -51,7 +55,10 @@ fn problem(text: &str) -> Option<String> {
         .filter(|line| !line.starts_with("//"))
         .collect();
     if code.iter().any(|line| has_port_instruction(line)) {
-        return Some(format!("port instructions belong in {INSTRUCTIONS}"));
+        return Some(format!(
+            "port instructions belong in {}",
+            INSTRUCTIONS.join(" or ")
+        ));
     }
     if code.iter().any(|line| line.contains("Port as ")) {
         return Some("renames `Port`, which hides where ports are opened".to_owned());
@@ -124,7 +131,9 @@ mod tests {
             r#"asm!("mov dx, 0xcf8", "out dx, eax", in("eax") a);"#,
         ];
         for form in forms {
-            assert!(checked(INSTRUCTIONS, form).is_ok(), "{form}");
+            for file in INSTRUCTIONS {
+                assert!(checked(file, form).is_ok(), "{form}");
+            }
             assert!(checked("boot/src/x86_64.rs", form).is_err(), "{form}");
         }
     }

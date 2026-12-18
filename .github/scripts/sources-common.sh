@@ -31,7 +31,7 @@ asset_name() {
 
 # Downloads $1 to $3 and fails unless its SHA-256 is $2.
 download() {
-  curl --silent --show-error --fail --location --retry 3 --max-time 120 --output "$3" "$1"
+  curl --silent --show-error --fail --location --retry 3 --retry-all-errors --max-time 120 --output "$3" "$1"
   echo "$2  $3" | sha256sum --check --quiet
 }
 

@@ -35,7 +35,6 @@ pub use adkos_abi::{
 use adkos_protocols::process::Event as ProcessEvent;
 pub use adkos_protocols::volume;
 pub use adkos_ring::Ring;
-use arch::enter;
 pub use arch::{NAME as ARCH, privileged, read_counter, read_kernel, write_code};
 
 #[macro_export]
@@ -53,6 +52,24 @@ struct Queue([AtomicU64; queue::WORDS]);
 
 static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
 static PLACED: AtomicBool = AtomicBool::new(false);
+static ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process entered the kernel through a system call,
+/// which test mode's measurements read. A process has one thread, so the
+/// count is kept without a locked instruction.
+#[must_use]
+pub fn kernel_entries() -> u64 {
+    ENTRIES.load(Ordering::Relaxed)
+}
+
+/// Enters the kernel with system call `number`, counting the entry.
+fn enter(number: u64, arguments: [u64; 4]) -> u64 {
+    ENTRIES.store(
+        ENTRIES.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
+    arch::enter(number, arguments)
+}
 
 fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
     if number == call::EXIT {
@@ -284,6 +301,24 @@ pub fn load(launcher: u64, image: &[u8], options: &Options<'_>) -> Result<Child,
 
 pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, Error> {
     launch(call::SPAWN, launcher, name.as_bytes(), options)
+}
+
+/// Why a program did not start, and what to type instead.
+#[must_use]
+pub const fn unstarted(error: Error) -> &'static str {
+    match error {
+        Error::NotFound => {
+            "no program of that name may be run from the boot archive; give the path of a signed one"
+        }
+        Error::AccessDenied => "the program's signature does not verify, so it does not run",
+        Error::NoMemory => {
+            "the shell has too little memory or too few handles left to lend; end a program or ask for less memory"
+        }
+        Error::BadAddress | Error::BadCall | Error::WrongObject => {
+            "the program is not a valid adkos program"
+        }
+        _ => "the launcher could not start it",
+    }
 }
 
 pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {

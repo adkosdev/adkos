@@ -1,6 +1,6 @@
-//! The console UART: the one the ACPI SPCR table names, refused when its registers lie on
-//! memory, and the scenario fallback otherwise; what the kernel keeps from drivers while it
-//! writes its log there.
+//! The console UART: the one the ACPI SPCR table names, refused when its registers lie where
+//! no firmware registers may, and the scenario fallback otherwise; what the kernel keeps from
+//! drivers while it writes its log there.
 //!
 //! Attack: none, places what `adkos_acpi::spcr`, attacked there, reads from the firmware's table
 //!
@@ -8,8 +8,9 @@
 
 use core::fmt::Write;
 
+use adkos_acpi::registers::may_hold_registers;
 use adkos_acpi::spcr::{Uart, UartRegisters};
-use adkos_bootinfo::{BootInfo, MemoryKind, MemoryRegion};
+use adkos_bootinfo::{BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion};
 use adkos_kernel::SerialPort;
 
 use crate::arch::Serial;
@@ -34,26 +35,25 @@ pub fn start(info: &BootInfo) -> (Option<Uart>, Option<Uart>) {
     let named = adkos_acpi::spcr::console_uart(&firmware, info.acpi_rsdp)
         .ok()
         .flatten();
-    let usable = named.filter(|uart| !on_memory(memory, uart.registers));
+    let usable = named.filter(|uart| may_hold(memory, uart.registers));
     let used = Serial::start(usable, info.physical_offset);
     *CONSOLE.lock() = used;
     (named, used)
 }
 
-/// Whether memory-mapped registers overlap memory the map lists as anything but reserved, such
-/// as RAM or the kernel's image.
-fn on_memory(memory: &[MemoryRegion], registers: UartRegisters) -> bool {
+/// Whether memory-mapped registers lie where firmware registers may, as ECAM regions must: in
+/// the physical window, above the first MiB and outside every range of `memory` that is not
+/// reserved, such as RAM or the kernel's image.
+fn may_hold(memory: &[MemoryRegion], registers: UartRegisters) -> bool {
     let UartRegisters::Memory { address, stride } = registers else {
-        return false;
+        return true;
     };
     let end = address.saturating_add(u64::from(stride).saturating_mul(REGISTERS));
-    memory.iter().any(|region| {
-        let reserved = matches!(
-            region.kind,
-            MemoryKind::Reserved | MemoryKind::AcpiNonVolatile
-        );
-        region.start < end && address < region.end() && !reserved
-    })
+    let memory = memory
+        .iter()
+        .filter(|range| range.kind != MemoryKind::Reserved)
+        .map(|range| (range.start, range.end()));
+    may_hold_registers(address, end, MINIMUM_PHYSICAL_WINDOW, memory)
 }
 
 /// Logs the console UART: where it is and where it came from, or why there is none.

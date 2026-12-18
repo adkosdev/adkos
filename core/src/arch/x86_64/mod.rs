@@ -3,9 +3,10 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 439 code lines
+//! Size: at most 442 code lines
 
 mod apic;
+mod clock;
 mod context;
 mod entry;
 mod gdt;
@@ -31,6 +32,7 @@ pub use apic::{
     base as local_apic, id as apic_id, initial_id as initial_apic_id, message_address, start_timer,
     ticks, usage, wait_for_interrupt, x2apic,
 };
+pub use clock::{milliseconds, start as start_clock};
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use ioapic::{chipset_registers, keep_routing, route_legacy};
@@ -42,6 +44,7 @@ pub use speculation::{
     barrier_costs, left_open as speculation_left_open, report_line as speculation,
 };
 pub use trampoline::set_thread_top as set_kernel_stack;
+pub use tsc::rate as counter_rate;
 pub use user::{AddressSpace, Caching, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;

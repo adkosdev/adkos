@@ -1,5 +1,4 @@
-//! Whether the time stamp counter keeps one rate, and the rate the hypervisor or the processor
-//! reports for it.
+//! The rate the hypervisor or the processor reports for the time stamp counter.
 //!
 //! Attack: none, reads the processor's own registers
 //!
@@ -8,12 +7,10 @@
 use core::arch::x86_64::__cpuid;
 
 use adkos_kernel::speculation::family;
-use adkos_kernel::tsc::{Frequency, from_amd_p0, from_crystal, from_hypervisor};
+use adkos_kernel::tsc::{Frequency, Rate, from_amd_p0, from_crystal, from_hypervisor};
 
 use super::{AMD_VENDOR, HYGON_VENDOR, HYPERVISOR, read_msr};
 
-const EXTENDED_POWER: u32 = 0x8000_0007;
-const INVARIANT_TSC: u32 = 1 << 8;
 const HYPERVISOR_LEAVES: u32 = 0x4000_0000;
 /// `VMware`'s timing leaf, whose EAX gives the TSC rate in kHz.
 const HYPERVISOR_TIMING_LEAF: u32 = 0x4000_0010;
@@ -25,18 +22,22 @@ const HARDWARE_CONFIGURATION: u32 = 0xc001_0015;
 /// AMD's definition of the P0 state.
 const P0_DEFINITION: u32 = 0xc001_0064;
 
-/// The counter keeps one rate: the CPU says its TSC is invariant, or a hypervisor runs it.
-pub fn steady() -> bool {
-    under_hypervisor()
-        || __cpuid(0x8000_0000).eax >= EXTENDED_POWER
-            && __cpuid(EXTENDED_POWER).edx & INVARIANT_TSC != 0
+/// What is known of the counter's rate when it keeps one: the rate the hardware reports, the
+/// loader's measure (`measured`, in Hz) and the one of them to use; `None` when its rate can
+/// change.
+pub fn rate(measured: Option<u64>) -> Option<Rate> {
+    let measured = measured.map(|hz| Frequency {
+        hz,
+        source: "loader",
+    });
+    super::clock::steady().then(|| Rate::new(reported(), measured))
 }
 
 /// The rate the hypervisor's timing leaf, Intel's crystal leaves or, on bare AMD hardware, the
 /// P0 state give, in that order. A guest reads no model-specific register, which a hypervisor
 /// may not emulate; a leaf past a hypervisor's highest returns what the CPU makes of it, which
 /// `from_hypervisor` ignores.
-pub fn reported() -> Option<Frequency> {
+fn reported() -> Option<Frequency> {
     if under_hypervisor() {
         let leaf = __cpuid(HYPERVISOR_LEAVES);
         let timing = __cpuid(HYPERVISOR_TIMING_LEAF).eax;
