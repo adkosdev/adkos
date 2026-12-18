@@ -192,6 +192,31 @@ fn rejects_overlapping_segments() {
 }
 
 #[test]
+fn rejects_segments_that_share_a_page() {
+    let bytes = image(
+        0x1000,
+        &[
+            load(CODE, 0x100, 0x1000, 0x10, 0x10),
+            load(DATA, 0x110, 0x1ff0, 0x10, 0x10),
+        ],
+        0x20,
+    );
+    assert_eq!(
+        Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
+        Error::SegmentsOverlap
+    );
+    let empty = image(
+        0x1000,
+        &[
+            load(CODE, 0x100, 0x1000, 0x10, 0x10),
+            load(DATA, 0x110, 0x1800, 0, 0),
+        ],
+        0x20,
+    );
+    assert!(Executable::parse(&empty, Machine::X86_64).is_ok());
+}
+
+#[test]
 fn rejects_entry_points_outside_executable_code() {
     let in_data = image(
         0x2000,
@@ -374,6 +399,30 @@ fn an_entry_point_just_past_the_code_is_rejected() {
         Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
         Error::EntryOutsideCode
     );
+}
+
+#[test]
+fn rejects_relocations_the_loaders_do_not_apply() {
+    for (tag, value) in [
+        (17u64, 0x1040u64),
+        (22, 0),
+        (23, 0x1040),
+        (36, 0x1040),
+        (30, 4),
+    ] {
+        let mut bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+        bytes[0x170..0x178].copy_from_slice(&tag.to_le_bytes());
+        bytes[0x178..0x180].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(
+            Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
+            Error::UnsupportedRelocation,
+            "tag {tag}"
+        );
+    }
+    let mut bound_now = position_independent(RELOCATION_RELATIVE, 0x1080);
+    bound_now[0x170..0x178].copy_from_slice(&30u64.to_le_bytes());
+    bound_now[0x178..0x180].copy_from_slice(&8u64.to_le_bytes());
+    assert!(Executable::parse(&bound_now, Machine::X86_64).is_ok());
 }
 
 #[test]

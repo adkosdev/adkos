@@ -41,6 +41,13 @@ const TAG_END: u64 = 0;
 const TAG_RELOCATIONS: u64 = 7;
 const TAG_RELOCATIONS_SIZE: u64 = 8;
 const TAG_RELOCATION_ENTRY: u64 = 9;
+/// Tags of relocations the loaders do not apply: `DT_REL`, `DT_TEXTREL`,
+/// `DT_JMPREL` and `DT_RELR`. An image that has any is refused rather than
+/// loaded with those addresses left unrelocated.
+const TAGS_NOT_APPLIED: [u64; 4] = [17, 22, 23, 36];
+const TAG_FLAGS: u64 = 30;
+/// `DF_TEXTREL` in `DT_FLAGS`: relocations write into code.
+const FLAG_TEXT_RELOCATIONS: u64 = 4;
 /// An `Elf64_Rela`: the target address at 0, the info word at 8 (symbol in
 /// its high 32 bits, type in its low 32) and the addend at 16.
 const RELOCATION_SIZE: usize = 24;
@@ -53,6 +60,16 @@ const FLAG_WRITE: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Machine {
     X86_64 = 62,
+}
+
+impl Machine {
+    /// The size of the pages the loaders map an image with on this machine.
+    #[must_use]
+    pub const fn page_size(self) -> u64 {
+        match self {
+            Self::X86_64 => 0x1000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +108,22 @@ impl Segment<'_> {
         self.address <= address && address < self.end()
     }
 
-    const fn overlaps(&self, other: &Self) -> bool {
-        self.address < other.end() && other.address < self.end()
+    /// Whether the two segments share a page of `page` bytes: the loaders
+    /// map whole pages, so one page can only take one segment's rights.
+    fn shares_a_page(&self, other: &Self, page: u64) -> bool {
+        let (start, end) = self.pages(page);
+        let (other_start, other_end) = other.pages(page);
+        start < other_end && other_start < end
+    }
+
+    /// The pages the segment takes, as the first and one past the last
+    /// page number.
+    fn pages(&self, page: u64) -> (u64, u64) {
+        if self.memory_size == 0 {
+            return (0, 0);
+        }
+        let first = self.address.checked_div(page).unwrap_or(0);
+        (first, self.end().div_ceil(page))
     }
 }
 
@@ -128,6 +159,7 @@ pub struct Executable<'a> {
     program_headers: usize,
     program_header_count: usize,
     relocations: &'a [u8],
+    page_size: u64,
 }
 
 impl<'a> Executable<'a> {
@@ -159,6 +191,7 @@ impl<'a> Executable<'a> {
             program_headers: usize_at(header, PROGRAM_HEADERS_AT)?,
             program_header_count,
             relocations: &[],
+            page_size: machine.page_size(),
         };
         executable.validate()?;
         if kind == TYPE_POSITION_INDEPENDENT {
@@ -209,6 +242,12 @@ impl<'a> Executable<'a> {
                 TAG_RELOCATIONS => address = value,
                 TAG_RELOCATIONS_SIZE => size = value,
                 TAG_RELOCATION_ENTRY => entry_size = value,
+                TAG_FLAGS if value & FLAG_TEXT_RELOCATIONS != 0 => {
+                    return Err(Error::UnsupportedRelocation);
+                }
+                tag if TAGS_NOT_APPLIED.contains(&tag) => {
+                    return Err(Error::UnsupportedRelocation);
+                }
                 _ => {}
             }
         }
@@ -282,7 +321,7 @@ impl<'a> Executable<'a> {
             if self
                 .segments()
                 .take(loadable)
-                .any(|earlier| earlier.overlaps(&segment))
+                .any(|earlier| earlier.shares_a_page(&segment, self.page_size))
             {
                 return Err(Error::SegmentsOverlap);
             }
