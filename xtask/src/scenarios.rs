@@ -83,6 +83,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         "forgets_what_was_typed_as_a_secret",
         forgets_what_was_typed_as_a_secret,
     ),
+    (
+        "gives_back_what_every_lifecycle_takes",
+        gives_back_what_every_lifecycle_takes,
+    ),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
         if qemu::version().is_some_and(|version| version < (10, 1)) {
             return skip(
@@ -350,6 +354,18 @@ const CROWD_TIME: Duration = Duration::from_secs(90);
 /// again the machine's wait of a second, most of it with QEMU stopped.
 const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
 const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
+/// Rounds of [`gives_back_what_every_lifecycle_takes`] before it notes what
+/// is held: the shell's heap and the file system's largest transaction reach
+/// their size within them.
+const LIFECYCLE_WARM_ROUNDS: u32 = 16;
+/// Rounds it counts after that: more than the 64 mappings a process may hold
+/// at once, so a mapping `files` kept would also run out.
+const LIFECYCLE_ROUNDS: u32 = 72;
+/// The time each round adds to the session.
+const LIFECYCLE_ROUND_TIME: Duration = Duration::from_secs(3);
+/// The free memory the counted rounds may still take: a quarter of a page
+/// each, so a page kept by each round fails.
+const LIFECYCLE_SLACK_KIB: u64 = LIFECYCLE_ROUNDS as u64;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -3598,6 +3614,82 @@ fn parts_left(memory: &[u8], secrets: &[&str]) -> Vec<String> {
         .map(|part| String::from_utf8_lossy(part).into_owned())
         .collect();
     left.into_iter().collect()
+}
+
+/// Two lifecycles repeated: a file written and mapped into `shout`, and a
+/// directory made and removed. After [`LIFECYCLE_WARM_ROUNDS`] and then
+/// [`LIFECYCLE_ROUNDS`] more, `ls /proc` lists the same processes with the
+/// same handles, and free memory is within [`LIFECYCLE_SLACK_KIB`], so a
+/// handle, page or fixed table slot that a round keeps fails here. The
+/// network's programs are left out: QEMU's card reaches the network only in
+/// test mode, which opens no disk (see Known debt on legacy virtio).
+fn gives_back_what_every_lifecycle_takes(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.allow(LIFECYCLE_ROUND_TIME * (LIFECYCLE_WARM_ROUNDS + LIFECYCLE_ROUNDS));
+    for round in 1..=LIFECYCLE_WARM_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("warm round {round}: {error}"))?;
+    }
+    let before = held(&mut session)?;
+    for round in 1..=LIFECYCLE_ROUNDS {
+        lives_once(&mut session).map_err(|error| format!("round {round}: {error}"))?;
+    }
+    let after = held(&mut session)?;
+    for bad in ["panic", "process 9 says error", "process 9 says killed"] {
+        session.reject(bad)?;
+    }
+    if after.0 != before.0 {
+        return Err(format!(
+            "after {LIFECYCLE_ROUNDS} rounds ls /proc lists {:?}, before them {:?}",
+            after.0, before.0
+        )
+        .into());
+    }
+    if after.1 + LIFECYCLE_SLACK_KIB < before.1 {
+        return Err(format!(
+            "free memory after {LIFECYCLE_ROUNDS} rounds {} KiB, before them {} KiB",
+            after.1, before.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// One round of [`gives_back_what_every_lifecycle_takes`].
+fn lives_once(session: &mut Session) -> Result {
+    session.type_serial("set /file/lifecycle.txt hola\rrun shout with /file/lifecycle.txt\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("says shout mapped a copy of its file")?;
+    session.expect("process 9 says exited code=0")?;
+    session.type_serial("new /file/lifecycle dir\rrm /file/lifecycle\r")?;
+    session.expect("process 9 says ok")?;
+    session.expect("process 9 says ok")?;
+    session.reject("process 9 says error")
+}
+
+/// The `id= handles=` line of each process `ls /proc` lists, and the
+/// kernel's free memory in KiB.
+fn held(session: &mut Session) -> Result<(Vec<String>, u64)> {
+    session.type_serial("ls /proc\rget /sys/mem\r")?;
+    session.expect("process 9 says > ls /proc")?;
+    let mut processes = Vec::new();
+    loop {
+        let line = session.expect("process 9 says ")?;
+        if let Some(free) = line.split("name=mem free=").nth(1) {
+            let free = free
+                .trim()
+                .parse()
+                .map_err(|_| format!("unreadable memory line {line:?}"))?;
+            if !processes.iter().any(|line: &String| line.contains("id=9 ")) {
+                return Err(format!("ls /proc listed {processes:?}").into());
+            }
+            return Ok((processes, free));
+        }
+        if line.contains(" handles=") {
+            processes.push(line);
+        }
+    }
 }
 
 /// The first word of `line` that starts with `name`.
