@@ -67,7 +67,7 @@ same command and runs only on the schedule and by hand. In the queue the timing 
 Each pull request, and the queue again, runs cargo mutants on the lines the change touches in
 the files of `.cargo/mutants.toml` and in every other file of the kernel and
 the libraries, whose host tests cover them; not the boot loader, `core`, the
-user runtime and programs, or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
+`adkos` library, the programs or `xtask` (`cargo mutants --in-diff <diff> --file ...`).
 So a change whose tests miss a mutant, or let one hang, shows it on its own
 pull request, stops before it merges and not the night after, wherever its
 code lives. On a pull request it takes one runner for under three minutes,

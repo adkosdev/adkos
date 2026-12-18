@@ -481,9 +481,10 @@ fn prove(crate_path: &str) -> Result {
 /// crates of `NON_PORTABLE_PACKAGES`. No image is built for them yet.
 const PORTABLE_TARGETS: [&str; 2] = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf"];
 
-/// Host packages that are not built for `PORTABLE_TARGETS`: the user runtime
-/// makes system calls in `x86_64` assembly, and xtask runs only on the host.
-const NON_PORTABLE_PACKAGES: [&str; 2] = ["adkos-user", "xtask"];
+/// Host packages that are not built for `PORTABLE_TARGETS`: the library for
+/// programs makes system calls in `x86_64` assembly, the base's services build
+/// on it, and xtask runs only on the host.
+const NON_PORTABLE_PACKAGES: [&str; 3] = ["adkos", "adkos-user", "xtask"];
 
 /// `--package` arguments for the kernel logic and the libraries.
 fn portable_packages() -> Vec<&'static str> {
@@ -740,12 +741,13 @@ fn nightly_cargo(toolchain: &str) -> Command {
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.
 const COVERAGE_FLOOR: &str = "96";
 
-/// xtask and the user runtime are left out: the boot scenarios exercise
-/// them, and the runtime's host tests cover only its `unsafe` memory access.
+/// xtask, the library for programs and the base's services are left out: the
+/// boot scenarios exercise them, and the library's host tests cover only its
+/// `unsafe` memory access.
 fn coverage() -> Result {
     let packages = build::HOST_PACKAGES
         .iter()
-        .filter(|package| !["xtask", "adkos-user"].contains(package))
+        .filter(|package| !["xtask", "adkos", "adkos-user"].contains(package))
         .flat_map(|package| ["--package", package]);
     run(build::cargo()
         .args(["llvm-cov", "--summary-only", "--fail-under-lines"])
@@ -871,7 +873,7 @@ fn inputs(target: &str) -> Result<Vec<std::path::PathBuf>> {
 /// Crates whose public API apps build against, with their folders: the app
 /// library and the protocols generated from the IDL.
 const PUBLIC_API: [(&str, &str); 2] = [
-    ("adkos-user", "user"),
+    ("adkos", "libs/adkos"),
     ("adkos-protocols", "libs/protocols"),
 ];
 

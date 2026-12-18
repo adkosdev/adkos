@@ -17,7 +17,7 @@ const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
 
 /// The crates allowed `unsafe`, by directory; every other workspace crate
 /// must forbid it.
-const UNSAFE_CRATES: [&str; 4] = ["boot", "core", "libs/heap", "user"];
+const UNSAFE_CRATES: [&str; 4] = ["boot", "core", "libs/adkos", "libs/heap"];
 
 /// Each file with `unsafe` sites outside tests, its count, and a test (in
 /// the syntax of `docs/guarantees.md`) that runs that code: a boot
@@ -103,17 +103,17 @@ const LEDGER: [(&str, usize, &str); 35] = [
         22,
         "scenario isolates_user_mode_with_smep_smap_and_umip",
     ),
+    ("libs/adkos/src/arch/x86_64.rs", 6, PROGRAMS),
+    (
+        "libs/adkos/src/lib.rs",
+        19,
+        "libs/adkos/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
+    ),
     (
         "libs/heap/src/lib.rs",
         9,
         "libs/heap/src/tests.rs::runs_freed_out_of_order_merge_into_one",
     ),
-    (
-        "user/src/lib.rs",
-        19,
-        "user/src/tests.rs::allocator_gives_each_thread_its_own_blocks",
-    ),
-    ("user/src/arch/x86_64.rs", 6, PROGRAMS),
 ];
 
 const BOOTS: &str = "scenario boots_to_kernel_with_128_mib";
