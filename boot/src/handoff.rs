@@ -60,7 +60,11 @@ pub struct Handoff {
 /// handover, both logged.
 fn prepare_dma_block(firmware: &Firmware, framebuffer: bool) -> (Config, Takeover) {
     let rsdp = firmware.acpi_rsdp();
-    let pci = Config::find(&Tables, rsdp);
+    let memory = firmware.memory_map_buffer().ok().and_then(|mut map| {
+        firmware.read_memory_map(&mut map).ok()?;
+        Some(map)
+    });
+    let pci = Config::find(&Tables, rsdp, memory.as_ref());
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: pci config={}",
@@ -136,7 +140,7 @@ pub fn prepare(
             .filter(|descriptor| {
                 !matches!(
                     descriptor.kind,
-                    MemoryType::Other | MemoryType::DeviceRegisters
+                    MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters
                 )
             })
             .map(|descriptor| descriptor.start..end_of(&descriptor));
@@ -381,6 +385,8 @@ const fn kind(memory: MemoryType) -> MemoryKind {
             MemoryKind::FirmwareRuntime
         }
         MemoryType::Unusable => MemoryKind::Defective,
-        MemoryType::Other | MemoryType::DeviceRegisters => MemoryKind::Reserved,
+        MemoryType::Reserved | MemoryType::Other | MemoryType::DeviceRegisters => {
+            MemoryKind::Reserved
+        }
     }
 }
