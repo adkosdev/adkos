@@ -7,6 +7,7 @@ examine_globs = [
     "libs/abi/src/lib.rs",
     "libs/acpi/src/lib.rs",
     "libs/acpi/src/registers.rs",
+    "libs/crypto/src/aes.rs",
     "libs/crypto/src/argon2.rs",
     "libs/elf/src/lib.rs",
     "libs/initrd/src/lib.rs",
