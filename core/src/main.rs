@@ -353,7 +353,7 @@ fn start_pci(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) {
         memory,
     };
     let mut ecam = false;
-    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region));
+    let _ = adkos_acpi::ecam(&firmware, rsdp, |region| ecam |= pci::start(region, memory));
     let _ = writeln!(
         machine,
         "adkos: pci config={}",

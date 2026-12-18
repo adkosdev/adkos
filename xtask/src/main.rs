@@ -109,6 +109,7 @@ commands:
   attack-map fail if a source file or an on-disk format has no fuzz target,
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
+             and the files and lines each queued row still owes
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
