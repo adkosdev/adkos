@@ -4,7 +4,7 @@
 //! header, program headers, the dynamic section and `Elf64_Rela`
 //! relocations.
 //!
-//! Attack: `mutants libs/elf/src/lib.rs`
+//! Attack: `fuzz elf_image`, `mutants libs/elf/src/lib.rs`
 #![no_std]
 #![forbid(unsafe_code)]
 

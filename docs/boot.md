@@ -1691,8 +1691,15 @@ it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller; on a sealed volume that count includes the tree path and
 the superblock. An operation refused before it writes changes nothing on
-disk. A failed write or flush stops the volume: the next mount finds the old
-state, or the new one if the journal's flush had returned.
+disk. After a failed write or flush, the next read or change of the volume
+first recovers it as a mount would: it drops what it holds in memory and
+replays the journal, so the operation that failed (and answered `Device`)
+lands whole or not at all, and the volume serves again once the disk does.
+While the disk keeps failing, every read and change answers `Device` (see
+Known debt). A sealed volume recovers only to the superblock in force before
+that commit or the one it wrote: a disk that serves an older genuine volume
+after a failed write is refused as corrupt until the next mount, so a write
+error cannot roll the volume back.
 
 A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
 `libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
@@ -2104,7 +2111,15 @@ in place of one of them; the eight-slot limit is the slot header's own. So
   cannot stand in for the encrypted disk. When no disk holds a volume,
   `files` prints `files found no file system` and ends, which closes its
   channel to `users`; `users` then leaves the disk closed (`users
-  unavailable reason=no storage`).
+  unavailable reason=no storage`);
+- a volume that does not open once its key is asked for ends `files` the
+  same way, after one line that says why: it is damaged (`files cannot
+  mount the volume: it is damaged`), the disk failed to read or write it,
+  `users` refused the key, the disk could not be formatted, or the boot
+  counter could not be recorded or moved. `users` opens the disk only
+  once `files` serves the volume, so the shell answers the secret with
+  `error: no storage: the files service has ended; its last line says why`,
+  never `disk open`, and every later file command with that same line.
 
 While `files` waits for its answer, `users` serves the shell, which asks
 `disk` (`idl/account.adl`) once before it prints `shell ready`: `open` and
@@ -2128,7 +2143,12 @@ While `files` waits for its answer, `users` serves the shell, which asks
   the same way, in either case. A wrong secret answers `wrong password` and
   the shell asks again; after three wrong attempts each one waits, doubling
   from a second up to an hour, as account passwords do, counted in memory
-  since the disk is not open yet. When the TPM refuses the secret because it
+  since the disk is not open yet. A secret that no slot could check, because
+  `users` had no memory to stretch it with Argon2id, is neither right nor
+  wrong (once any slot checked it, it is wrong and counted): `users` says so (`users had no
+  memory to check the secret; it counts as no attempt, try again`), the
+  shell answers `error: unavailable` and asks again, and no attempt is
+  counted, here or for an account's password. When the TPM refuses the secret because it
   changed (a new or cleared TPM, whose primary has another name, or whose
   PCRs no longer match), the disk is in the current format and this boot is
   the one the seal recorded, `start` answers `reseal` to whatever is typed.

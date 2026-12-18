@@ -212,6 +212,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         Ok(())
     }),
     (
+        "refuses_to_open_a_damaged_volume",
+        refuses_to_open_a_damaged_volume,
+    ),
+    (
         "rejects_kernel_that_is_not_elf",
         rejects_kernel_that_is_not_elf,
     ),
@@ -3150,7 +3154,7 @@ fn garbled_writer_key(header: &[u8], code: &str) -> Result<Vec<u8>> {
     let (sealer, blob, slot_header) = volume::unpack(header).ok_or("bad volume header")?;
     let code = volume::parse_code(code.as_bytes()).ok_or("bad recovery code")?;
     let key = volume::open(slot_header, Factor::Recovery, &code, &[], adkos_vault::COST)
-        .ok_or("the recovery code does not open the volume")?;
+        .map_err(|_| "the recovery code does not open the volume")?;
     let writer_key = volume::recorded_writer_key(slot_header).ok_or("no writer key")?;
     let mut records = slot_records(slot_header)?;
     let record = records
@@ -3854,6 +3858,37 @@ fn refuses_a_plain_disk_in_place_of_the_encrypted_one(esp: &Path) -> Result {
     drop(session);
     fs::rename(&encrypted, Machine::new(esp.to_path_buf()).disk())?;
     Ok(())
+}
+
+/// A volume whose superblock no longer decrypts to one is not opened: the
+/// password is right, but `files` says the volume is damaged and ends, the
+/// shell answers the password with the error that says why rather than
+/// `disk open`, and every later file command with the same error, never a
+/// bare channel error.
+fn refuses_to_open_a_damaged_volume(esp: &Path) -> Result {
+    let disk = qemu::scratch_disk(esp, false)?;
+    let mut image = fs::read(&disk)?;
+    let superblock = adkos_vault::area::SECTORS * adkos_fs::BLOCK;
+    let sector = image
+        .get_mut(superblock..superblock + adkos_fs::BLOCK)
+        .ok_or("the scratch disk holds no volume")?;
+    for byte in sector {
+        *byte ^= 0x5a;
+    }
+    fs::write(&disk, image)?;
+    let mut session = Machine::new(esp.to_path_buf()).kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    session.sees("adkos: process 14 says files cannot mount the volume: it is damaged")?;
+    let ended = "error: no storage: the files service has ended; its last line says why";
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.sees(&format!("{SHELL_SAYS}shell ready"))?;
+    session.type_serial("get /notes\r")?;
+    session.expect(&format!("{SHELL_SAYS}> get /notes"))?;
+    session.expect(&format!("{SHELL_SAYS}{ended}"))?;
+    session.reject("disk open")?;
+    session.reject("PeerClosed")?;
+    session.reject("panic")?;
+    session.reject("exception")
 }
 
 /// Creating an account with a wrong disk secret is refused; filling the
