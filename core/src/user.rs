@@ -14,6 +14,7 @@ use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAcces
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
+use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
@@ -680,7 +681,6 @@ impl Events {
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",

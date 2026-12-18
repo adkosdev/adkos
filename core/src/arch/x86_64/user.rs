@@ -9,6 +9,7 @@ use core::sync::atomic::Ordering;
 
 use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
+use super::layout::USER_END;
 use super::trampoline::{set_entry_roots, thread_top_slot};
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, UNCACHED,
@@ -18,7 +19,6 @@ use super::{
 pub const PAGE: u64 = 4096;
 /// One large page: 2 MiB, mapped by a page directory entry.
 pub const LARGE: u64 = 1 << 21;
-const USER_END: u64 = 1 << 47;
 /// Set by the CPU in whichever root it walks, so the two roots may differ in it.
 const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
