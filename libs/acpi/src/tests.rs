@@ -866,19 +866,19 @@ fn segment_zero_reaches_every_bus_of_a_split_mcfg() {
     };
     let mut regions = SegmentZero::default();
     assert!(regions.is_empty());
-    assert!(regions.add(region(0, 0x80, 0xff), limit));
+    assert!(regions.add(region(0, 0x80, 0xff), limit, []));
     assert!(!regions.is_empty());
-    assert!(regions.add(region(0, 0, 0x7f), limit));
+    assert!(regions.add(region(0, 0, 0x7f), limit, []));
     assert_eq!(regions.config_address(0x00a0, 0), Some(0xb00a_0000));
     assert_eq!(regions.config_address(0x8000, 4), Some(0xb800_0004));
     assert!(
-        !regions.add(region(0, 0x70, 0x90), limit),
+        !regions.add(region(0, 0x70, 0x90), limit, []),
         "overlapping buses"
     );
-    assert!(!regions.add(region(1, 0, 0), limit), "another segment");
+    assert!(!regions.add(region(1, 0, 0), limit, []), "another segment");
     assert_eq!(
         regions.ranges().collect::<Vec<_>>(),
-        [(0xb000_0000, 0x1000_0000), (0xb000_0000, 0x0800_0000)]
+        [(0xb800_0000, 0x0800_0000), (0xb000_0000, 0x0800_0000)]
     );
 }
 
@@ -892,28 +892,134 @@ fn segment_zero_refuses_misplaced_and_extra_regions() {
     };
     let mut regions = SegmentZero::default();
     assert!(
-        !regions.add(region(0xb000_0004, 0, 0), u64::MAX),
+        !regions.add(region(0xb000_0004, 0, 0), u64::MAX, []),
         "unaligned base"
     );
     assert!(
-        !regions.add(region(0xb000_0000, 1, 0), u64::MAX),
+        !regions.add(region(0xb000_0000, 1, 0), u64::MAX, []),
         "buses out of order"
     );
     assert!(
-        !regions.add(region(0xfff0_0000, 0, 1), 1 << 32),
+        !regions.add(region(0xfff0_0000, 0, 1), 1 << 32, []),
         "past the limit"
     );
     assert!(
-        !regions.add(region(u64::MAX - 0xf_ffff, 0, 0xff), u64::MAX),
+        !regions.add(region(u64::MAX - 0xf_ffff, 0, 0xff), u64::MAX, []),
         "overflow"
     );
     for bus in (0..=u8::MAX).take(MAX_SEGMENT_ZERO_REGIONS) {
-        assert!(regions.add(region(0xb000_0000, bus, bus), u64::MAX));
+        assert!(regions.add(region(0xb000_0000, bus, bus), u64::MAX, []));
     }
     assert!(
-        !regions.add(region(0xb000_0000, 0xf0, 0xff), u64::MAX),
+        !regions.add(region(0xb000_0000, 0xf0, 0xff), u64::MAX, []),
         "no room"
     );
     assert!(regions.config_address(0x0700, 0).is_some());
     assert_eq!(regions.config_address(0x0800, 0), None);
+}
+
+#[test]
+fn two_regions_cannot_share_configuration_space() {
+    let ecam = |base, bus| Ecam {
+        base,
+        segment: 0,
+        first_bus: bus,
+        last_bus: bus,
+    };
+    let mut zero = SegmentZero::EMPTY;
+    assert!(zero.add(ecam(0xb000_0000, 1), 1 << 32, []));
+    assert!(
+        !zero.add(ecam(0xaff0_0000, 2), 1 << 32, []),
+        "bus 2 would reach bus 1's registers at 0xb010_0000"
+    );
+    assert!(zero.add(ecam(0xb000_0000, 2), 1 << 32, []));
+    assert_ne!(
+        zero.config_address(0x0100, 0),
+        zero.config_address(0x0200, 0)
+    );
+}
+
+#[test]
+fn a_region_in_low_memory_or_in_ram_is_refused() {
+    let ecam = |base, first_bus, last_bus| Ecam {
+        base,
+        segment: 0,
+        first_bus,
+        last_bus,
+    };
+    let ram = [(0, 0x8000_0000), (0x1_0000_0000, 0x2_0000_0000)];
+    let mut zero = SegmentZero::EMPTY;
+    assert!(!zero.add(ecam(0, 0, 0), 1 << 32, []), "page zero");
+    assert!(!zero.add(ecam(0, 0, 0xff), u64::MAX, []), "the first MiB");
+    assert!(
+        zero.add(ecam(0, 1, 1), u64::MAX, []),
+        "bus 1 starts at 1 MiB"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        !zero.add(ecam(0x7ff0_0000, 0, 0), 1 << 32, ram),
+        "last MiB of RAM"
+    );
+    assert!(
+        !zero.add(ecam(0x7000_0000, 0, 0xff), 1 << 32, ram),
+        "inside RAM"
+    );
+    assert!(
+        !zero.add(ecam(0x7ff0_0000, 0, 1), 1 << 32, ram),
+        "crosses RAM's end"
+    );
+    assert!(
+        zero.add(ecam(0x8000_0000, 0, 0xff), 1 << 32, ram),
+        "right after RAM"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        zero.add(ecam(0xf000_0000, 0, 0xff), u64::MAX, ram),
+        "ends where RAM starts"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        !zero.add(ecam(0xf800_0000, 0, 0xff), u64::MAX, ram),
+        "runs into high RAM"
+    );
+    let mut zero = SegmentZero::EMPTY;
+    assert!(
+        zero.add(ecam(0x7000_0000, 0x80, 0xff), 1 << 32, [(0, 0x7800_0000)]),
+        "only the buses' own registers count, not the gap from bus 0"
+    );
+    assert_eq!(
+        zero.ranges().collect::<Vec<_>>(),
+        [(0x7800_0000, 0x0800_0000)]
+    );
+}
+
+#[test]
+fn register_blocks_fit_only_between_memory_and_below_the_limit() {
+    use crate::registers::{LOW_MEMORY, may_hold_registers, overlap};
+    let ram = [(0x10_0000, 0x20_0000)];
+    assert!(may_hold_registers(0x20_0000, 0x20_1000, 1 << 32, ram));
+    assert!(!may_hold_registers(0x1f_f000, 0x20_1000, 1 << 32, ram));
+    assert!(
+        !may_hold_registers(0x30_0000, 0x30_0000, 1 << 32, []),
+        "empty"
+    );
+    assert!(
+        !may_hold_registers(0x30_1000, 0x30_0000, 1 << 32, []),
+        "backwards"
+    );
+    assert!(!may_hold_registers(LOW_MEMORY - 1, LOW_MEMORY, 1 << 32, []));
+    assert!(may_hold_registers(
+        LOW_MEMORY,
+        LOW_MEMORY + 1,
+        LOW_MEMORY + 1,
+        []
+    ));
+    assert!(!may_hold_registers(
+        LOW_MEMORY,
+        LOW_MEMORY + 2,
+        LOW_MEMORY + 1,
+        []
+    ));
+    assert!(overlap((0, 2), (1, 3)) && overlap((1, 3), (0, 2)));
+    assert!(!overlap((0, 1), (1, 2)) && !overlap((1, 2), (0, 1)));
 }

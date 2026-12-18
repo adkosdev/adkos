@@ -215,10 +215,39 @@ fn rejects_entry_points_outside_executable_code() {
 #[test]
 fn rejects_program_header_tables_past_the_end_of_the_file() {
     let mut bytes = kernel_like();
-    bytes[56] = 200;
+    bytes[56] = 13;
     assert_eq!(
         Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
         Error::Truncated
+    );
+}
+
+/// `kernel_like` with its two program headers moved to a table of `count`
+/// at the end of the file, the rest of them empty.
+fn with_program_headers(count: usize) -> Vec<u8> {
+    let mut bytes = kernel_like();
+    let table = bytes.len();
+    let kept = bytes[HEADER_SIZE..HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE].to_vec();
+    bytes.extend_from_slice(&kept);
+    let end = count
+        .checked_mul(PROGRAM_HEADER_SIZE)
+        .and_then(|size| size.checked_add(table))
+        .unwrap();
+    bytes.resize(end, 0);
+    bytes[32..40].copy_from_slice(&u64::try_from(table).unwrap().to_le_bytes());
+    bytes[56..58].copy_from_slice(&u16::try_from(count).unwrap().to_le_bytes());
+    bytes
+}
+
+#[test]
+fn accepts_exactly_the_bound_of_program_headers() {
+    let at_bound = with_program_headers(MAX_PROGRAM_HEADERS);
+    let executable = Executable::parse(&at_bound, Machine::X86_64).unwrap();
+    assert_eq!(executable.segments().count(), 2);
+    let past_bound = with_program_headers(MAX_PROGRAM_HEADERS + 1);
+    assert_eq!(
+        Executable::parse(&past_bound, Machine::X86_64).unwrap_err(),
+        Error::TooManyProgramHeaders
     );
 }
 

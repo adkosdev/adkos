@@ -12,6 +12,7 @@ mod bench;
 mod build;
 mod build_time;
 mod chaos;
+mod clocks;
 mod doc_lines;
 mod fail_open;
 mod fat;
@@ -325,6 +326,7 @@ fn ci_fast() -> Result {
     let texts = tracked::texts(&build::workspace())?;
     markers::check(&texts)?;
     hidden_chars::check(&texts)?;
+    clocks::check(&texts)?;
     doc_lines::check(&texts)?;
     idl::run(&build::workspace(), true)?;
     let since = std::env::var("ADKOS_SIZE_SINCE")
