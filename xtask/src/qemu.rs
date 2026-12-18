@@ -5,8 +5,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -1145,25 +1143,43 @@ impl Session {
     /// Stops QEMU for `pause`, as a busy host does when it runs other work
     /// instead; the machine's counters keep counting the host's time.
     pub fn freeze(&self, pause: Duration) -> Result {
-        freeze(self.child.id(), pause)
+        let id = self.child.id().to_string();
+        let signal = |name: &str| -> Result {
+            if Command::new("kill").args([name, &id]).status()?.success() {
+                Ok(())
+            } else {
+                Err(format!("kill {name} {id} failed").into())
+            }
+        };
+        let stopped = signal("-STOP");
+        if stopped.is_ok() {
+            thread::sleep(pause);
+        }
+        let continued = signal("-CONT");
+        stopped.and(continued)
     }
 
-    /// Lets QEMU run only `running` out of every `stopped` and `running`,
-    /// until the returned guard is dropped: a host that gives the machine a
-    /// fraction of a core, while its clocks keep counting the host's time.
-    pub fn starve(&self, stopped: Duration, running: Duration) -> Starved {
-        let id = self.child.id();
-        let done = Arc::new(AtomicBool::new(false));
-        let ends = Arc::clone(&done);
-        let starver = thread::spawn(move || {
-            while !ends.load(Ordering::Relaxed) && freeze(id, stopped).is_ok() {
-                thread::sleep(running);
-            }
-        });
-        Starved {
-            done,
-            starver: Some(starver),
+    /// Moves every thread of QEMU to one host core and starts `loops` busy
+    /// loops beside it there, as a host busy with other work does: the
+    /// machine waits for the core, while its clocks count the host's time.
+    /// The loops end when the returned guard is dropped.
+    pub fn crowd(&self, loops: usize) -> Result<Crowd> {
+        let core = first_allowed_core()?;
+        let pinned = Command::new("taskset")
+            .args(["-a", "-p", "-c", &core, &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status()?;
+        if !pinned.success() {
+            return Err(format!("taskset could not move QEMU to core {core}").into());
         }
+        let mut crowd = Crowd(Vec::new());
+        for _ in 0..loops {
+            let spinner = Command::new("taskset")
+                .args(["-c", &core, "sh", "-c", "while :; do :; done"])
+                .spawn()?;
+            crowd.0.push(spinner);
+        }
+        Ok(crowd)
     }
 
     /// How long each CPU of the guest has run on the host and waited there
@@ -1575,37 +1591,27 @@ fn spcr_body((port, line): (u16, u8)) -> Vec<u8> {
     body
 }
 
-/// Stops the process `id` for `pause`, then lets it run again.
-fn freeze(id: u32, pause: Duration) -> Result {
-    let id = id.to_string();
-    let signal = |name: &str| -> Result {
-        if Command::new("kill").args([name, &id]).status()?.success() {
-            Ok(())
-        } else {
-            Err(format!("kill {name} {id} failed").into())
-        }
-    };
-    let stopped = signal("-STOP");
-    if stopped.is_ok() {
-        thread::sleep(pause);
-    }
-    let continued = signal("-CONT");
-    stopped.and(continued)
+/// The first host core this process may run on, from `Cpus_allowed_list`.
+fn first_allowed_core() -> Result<String> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .filter(|core| !core.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "no Cpus_allowed_list in /proc/self/status".into())
 }
 
-/// A machine that [`Session::starve`] keeps short of the host's time; it
-/// runs freely again once this is dropped.
+/// The busy loops [`Session::crowd`] started; they end when this is dropped.
 #[derive(Debug)]
-pub struct Starved {
-    done: Arc<AtomicBool>,
-    starver: Option<thread::JoinHandle<()>>,
-}
+pub struct Crowd(Vec<Child>);
 
-impl Drop for Starved {
+impl Drop for Crowd {
     fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
-        if let Some(starver) = self.starver.take() {
-            let _ = starver.join();
+        for spinner in &mut self.0 {
+            let _ = spinner.kill();
+            let _ = spinner.wait();
         }
     }
 }

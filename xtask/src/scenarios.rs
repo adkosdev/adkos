@@ -340,9 +340,8 @@ const STREAM_BYTES: usize = 100_000;
 const STREAM_FLOOR_KBIT: u64 = 3200;
 const MIN_IDLE_PERCENT: u64 = 90;
 const IDLE_WINDOWS: usize = 4;
-/// How long a starved host stops the machine, and lets it run, in turn.
-const STARVED_STOPPED: Duration = Duration::from_millis(40);
-const STARVED_RUNNING: Duration = Duration::from_millis(10);
+/// The busy loops that share a core with the machine on a starved host.
+const CROWD_LOOPS: usize = 4;
 /// Programs that use the network one after another: twice the 64 mappings a
 /// process may hold at once, so that `net` must let go of each one's lane.
 const NETWORK_PROGRAMS: u32 = 128;
@@ -1707,14 +1706,14 @@ fn stays_idle(session: &mut Session) -> Result {
     }
 }
 
-/// A quiet machine stays idle on a host that gives it a fifth of a core, as
-/// one busy with other work does: the time it waits for the host is not its
-/// own work.
+/// A quiet machine stays idle on a host that runs its CPUs on one core
+/// beside `CROWD_LOOPS` busy loops, as one busy with other work does: the
+/// time it waits for that core is not its own work.
 fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
-    let _starved = session.starve(STARVED_STOPPED, STARVED_RUNNING);
+    let _crowd = session.crowd(CROWD_LOOPS)?;
     stays_idle(&mut session)
 }
 
