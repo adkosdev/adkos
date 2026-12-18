@@ -377,17 +377,25 @@ impl Parser {
 
     /// `@since(N)`, if present.
     fn since(&mut self) -> Result<Option<u64>, Error> {
+        if !self.attribute("since") {
+            return Ok(None);
+        }
+        self.expect("(")?;
+        let level = self.number()?;
+        self.expect(")")?;
+        Ok(Some(level))
+    }
+
+    /// Consumes `@<name>`, if it comes next.
+    fn attribute(&mut self, name: &str) -> bool {
         let start = self.next;
         if self.eat("@") {
-            if self.keyword("since") {
-                self.expect("(")?;
-                let level = self.number()?;
-                self.expect(")")?;
-                return Ok(Some(level));
+            if self.keyword(name) {
+                return true;
             }
             self.next = start;
         }
-        Ok(None)
+        false
     }
 
     /// `@since(N)` and `@deprecated(N[, other])` of an item, each at most
@@ -397,13 +405,11 @@ impl Parser {
         let mut deprecated = None;
         loop {
             let at = self.at();
-            if since.is_none() {
-                since = self.since()?;
-                if since.is_some() {
-                    continue;
+            if let Some(level) = self.since()? {
+                if since.replace(level).is_some() {
+                    return Err(Error::at(at, "`@since` is given twice".into()));
                 }
-            }
-            if deprecated.is_none() && self.deprecated() {
+            } else if self.attribute("deprecated") {
                 self.expect("(")?;
                 let level = self.number()?;
                 let instead = if self.eat(",") {
@@ -412,23 +418,16 @@ impl Parser {
                     None
                 };
                 self.expect(")")?;
-                deprecated = Some(Deprecation { level, instead, at });
-                continue;
+                if deprecated
+                    .replace(Deprecation { level, instead, at })
+                    .is_some()
+                {
+                    return Err(Error::at(at, "`@deprecated` is given twice".into()));
+                }
+            } else {
+                return Ok((since, deprecated));
             }
-            return Ok((since, deprecated));
         }
-    }
-
-    /// Consumes `@deprecated`, if it comes next.
-    fn deprecated(&mut self) -> bool {
-        let start = self.next;
-        if self.eat("@") {
-            if self.keyword("deprecated") {
-                return true;
-            }
-            self.next = start;
-        }
-        false
     }
 
     fn protocol(&mut self) -> Result<Protocol, Error> {

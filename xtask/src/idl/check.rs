@@ -354,54 +354,74 @@ fn since(protocol: &Protocol, at: Position, level: Option<u64>) -> Result<(), Er
     }
 }
 
-/// An item of the same kind and scope as a deprecated one: its name, the
-/// level it appeared in, and whether it is deprecated too.
-type Sibling<'p> = (&'p str, Option<u64>, bool);
+/// An item beside a deprecated one, of the same kind and in the same list,
+/// that may be named as its replacement.
+struct Sibling<'p> {
+    name: &'p str,
+    since: Option<u64>,
+    deprecated: Option<u64>,
+}
 
-fn sibling<'p>(name: &'p str, since: Option<u64>, deprecated: Option<&Deprecation>) -> Sibling<'p> {
-    (name, since, deprecated.is_some())
+impl<'p> Sibling<'p> {
+    fn new(name: &'p str, since: Option<u64>, deprecated: Option<&Deprecation>) -> Self {
+        Self {
+            name,
+            since,
+            deprecated: deprecated.map(|deprecated| deprecated.level),
+        }
+    }
 }
 
 /// A deprecation starts no earlier than its item, at a level that fits in
-/// a `u32`, and names as the item to use instead a sibling that is not
-/// deprecated and exists by then.
+/// a `u32`, and names as the item to use instead a sibling that exists by
+/// then and is not deprecated itself at that level.
 fn deprecation<'p>(
     protocol: &Protocol,
-    item: &str,
-    since: Option<u64>,
+    item: (&str, Option<u64>),
     deprecated: Option<&Deprecation>,
     mut siblings: impl Iterator<Item = Sibling<'p>>,
 ) -> Result<(), Error> {
     let Some(deprecated) = deprecated else {
         return Ok(());
     };
-    let at = deprecated.at;
-    let start = since.unwrap_or(protocol.since);
-    if deprecated.level < start || u32::try_from(deprecated.level).is_err() {
+    let (at, level) = (deprecated.at, deprecated.level);
+    since(protocol, at, Some(level))?;
+    let start = item.1.unwrap_or(protocol.since);
+    if level < start {
         return Err(Error::at(
             at,
-            format!("{item} must be deprecated at a u32 level from {start}"),
+            format!("{} cannot be deprecated before level {start}", item.0),
         ));
     }
     let Some(instead) = &deprecated.instead else {
         return Ok(());
     };
-    let usable = siblings.any(|(name, since, gone)| {
-        name == instead
-            && name != item
-            && !gone
-            && since.unwrap_or(protocol.since) <= deprecated.level
+    let usable = siblings.any(|other| {
+        other.name == instead
+            && other.since.unwrap_or(protocol.since) <= level
+            && other.deprecated.is_none_or(|gone| gone > level)
     });
     if usable {
-        Ok(())
-    } else {
-        Err(Error::at(
-            at,
-            format!(
-                "{item} must name instead an item beside it that is not deprecated and exists at level {}",
-                deprecated.level
-            ),
-        ))
+        return Ok(());
+    }
+    Err(Error::at(
+        at,
+        format!(
+            "{instead} must be another entry beside {}, present and not deprecated at level {level}",
+            item.0
+        ),
+    ))
+}
+
+/// The first member or variant is the default: it exists at every level
+/// and is never deprecated.
+fn undeprecated_default(n: &str, deprecated: Option<&Deprecation>) -> Result<(), Error> {
+    match deprecated {
+        Some(deprecated) => Err(Error::at(
+            deprecated.at,
+            format!("the first entry of {n} is its default and cannot be deprecated"),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -445,14 +465,9 @@ fn fields(protocol: &Protocol, context: &Context, fields: &[Field]) -> Result<()
         since(protocol, field.at, field.since)?;
         let siblings = fields
             .iter()
-            .map(|other| sibling(&other.name, other.since, other.deprecated.as_ref()));
-        deprecation(
-            protocol,
-            &field.name,
-            field.since,
-            field.deprecated.as_ref(),
-            siblings,
-        )?;
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&field.name[..], field.since);
+        deprecation(protocol, this, field.deprecated.as_ref(), siblings)?;
         ty(context, field.at, &field.ty)?;
         if !seen.insert(&field.name) {
             return Err(Error::at(
@@ -493,16 +508,15 @@ fn method(protocol: &Protocol, context: &Context, method: &Method) -> Result<(),
     name(method.at, &method.name, is_snake(&method.name), "method")?;
     since(protocol, method.at, method.since)?;
     let siblings = protocol.decls.iter().filter_map(|decl| match decl {
-        Decl::Method(other) => Some(sibling(&other.name, other.since, other.deprecated.as_ref())),
+        Decl::Method(other) if other.event == method.event => Some(Sibling::new(
+            &other.name,
+            other.since,
+            other.deprecated.as_ref(),
+        )),
         _ => None,
     });
-    deprecation(
-        protocol,
-        &method.name,
-        method.since,
-        method.deprecated.as_ref(),
-        siblings,
-    )?;
+    let this = (&method.name[..], method.since);
+    deprecation(protocol, this, method.deprecated.as_ref(), siblings)?;
     if method.ordinal >= u64::from(super::CONTROL) {
         return Err(Error::at(
             method.at,
@@ -558,19 +572,15 @@ fn enumeration(
         ));
     }
     default(protocol, n, members[0].since, at)?;
+    undeprecated_default(n, members[0].deprecated.as_ref())?;
     for member in members {
         name(member.at, &member.name, is_snake(&member.name), "member")?;
         since(protocol, member.at, member.since)?;
         let siblings = members
             .iter()
-            .map(|other| sibling(&other.name, other.since, other.deprecated.as_ref()));
-        deprecation(
-            protocol,
-            &member.name,
-            member.since,
-            member.deprecated.as_ref(),
-            siblings,
-        )?;
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&member.name[..], member.since);
+        deprecation(protocol, this, member.deprecated.as_ref(), siblings)?;
         if !seen.insert(camel(&member.name)) {
             return Err(Error::at(
                 member.at,
@@ -615,6 +625,7 @@ fn union(
         return Err(Error::at(at, format!("{n} has no variants")));
     }
     default(protocol, n, variants[0].since, at)?;
+    undeprecated_default(n, variants[0].deprecated.as_ref())?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut shape = Shape {
@@ -633,14 +644,9 @@ fn union(
         since(protocol, variant.at, variant.since)?;
         let siblings = variants
             .iter()
-            .map(|other| sibling(&other.name, other.since, other.deprecated.as_ref()));
-        deprecation(
-            protocol,
-            &variant.name,
-            variant.since,
-            variant.deprecated.as_ref(),
-            siblings,
-        )?;
+            .map(|other| Sibling::new(&other.name, other.since, other.deprecated.as_ref()));
+        let this = (&variant.name[..], variant.since);
+        deprecation(protocol, this, variant.deprecated.as_ref(), siblings)?;
         ty(context, variant.at, &variant.ty)?;
         if u32::try_from(variant.ordinal).is_err() || !tags.insert(variant.ordinal) {
             return Err(Error::at(
