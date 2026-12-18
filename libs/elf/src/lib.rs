@@ -8,6 +8,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::num::NonZeroU64;
+
 const HEADER_SIZE: usize = 64;
 /// `e_type`: executable or position independent.
 const TYPE_AT: usize = 16;
@@ -41,10 +43,21 @@ const TAG_END: u64 = 0;
 const TAG_RELOCATIONS: u64 = 7;
 const TAG_RELOCATIONS_SIZE: u64 = 8;
 const TAG_RELOCATION_ENTRY: u64 = 9;
+const TAG_REL: u64 = 17;
+const TAG_TEXT_RELOCATIONS: u64 = 22;
+const TAG_PLT_RELOCATIONS: u64 = 23;
+const TAG_RELR: u64 = 36;
+/// Tags of relocations the loaders do not apply: `DT_REL`, `DT_TEXTREL`,
+/// `DT_JMPREL` and `DT_RELR`. An image that has any is refused rather than
+/// loaded with those addresses left unrelocated.
+const TAGS_NOT_APPLIED: [u64; 4] = [TAG_REL, TAG_TEXT_RELOCATIONS, TAG_PLT_RELOCATIONS, TAG_RELR];
+/// `DT_FLAGS`, whose [`FLAG_TEXT_RELOCATIONS`] bit also asks for relocations of code.
+const TAG_FLAGS: u64 = 30;
+/// `DF_TEXTREL` in `DT_FLAGS`: relocations write into code.
+const FLAG_TEXT_RELOCATIONS: u64 = 4;
 /// An `Elf64_Rela`: the target address at 0, the info word at 8 (symbol in
 /// its high 32 bits, type in its low 32) and the addend at 16.
 const RELOCATION_SIZE: usize = 24;
-const RELOCATION_RELATIVE: u64 = 8;
 /// `PF_X` in `p_flags`.
 const FLAG_EXECUTE: u32 = 1;
 /// `PF_W` in `p_flags`.
@@ -53,6 +66,31 @@ const FLAG_WRITE: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Machine {
     X86_64 = 62,
+}
+
+/// A 4 KiB page; the `None` arm is never taken.
+const FOUR_KIB: NonZeroU64 = match NonZeroU64::new(0x1000) {
+    Some(page) => page,
+    None => NonZeroU64::MIN,
+};
+
+impl Machine {
+    /// The size of the pages the loaders map an image with on this machine.
+    #[must_use]
+    pub const fn page_size(self) -> NonZeroU64 {
+        match self {
+            Self::X86_64 => FOUR_KIB,
+        }
+    }
+
+    /// The type of the one relocation the loaders apply: the image's base
+    /// plus the addend, `R_X86_64_RELATIVE` on x86-64.
+    #[must_use]
+    pub const fn relative_relocation(self) -> u64 {
+        match self {
+            Self::X86_64 => 8,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +129,19 @@ impl Segment<'_> {
         self.address <= address && address < self.end()
     }
 
-    const fn overlaps(&self, other: &Self) -> bool {
-        self.address < other.end() && other.address < self.end()
+    /// Whether the two segments share a page of `page` bytes: the loaders
+    /// map whole pages, so one page can only take one segment's rights.
+    fn shares_a_page(&self, other: &Self, page: NonZeroU64) -> bool {
+        let (start, end) = self.pages(page);
+        let (other_start, other_end) = other.pages(page);
+        start < other_end && other_start < end
+    }
+
+    /// The pages the segment takes, as the first and one past the last
+    /// page number. The loaders map from the page that holds the start, so
+    /// an empty segment that does not start a page still takes that page.
+    fn pages(&self, page: NonZeroU64) -> (u64, u64) {
+        (self.address / page, self.end().div_ceil(page.get()))
     }
 }
 
@@ -128,6 +177,7 @@ pub struct Executable<'a> {
     program_headers: usize,
     program_header_count: usize,
     relocations: &'a [u8],
+    machine: Machine,
 }
 
 impl<'a> Executable<'a> {
@@ -159,6 +209,7 @@ impl<'a> Executable<'a> {
             program_headers: usize_at(header, PROGRAM_HEADERS_AT)?,
             program_header_count,
             relocations: &[],
+            machine,
         };
         executable.validate()?;
         if kind == TYPE_POSITION_INDEPENDENT {
@@ -209,6 +260,12 @@ impl<'a> Executable<'a> {
                 TAG_RELOCATIONS => address = value,
                 TAG_RELOCATIONS_SIZE => size = value,
                 TAG_RELOCATION_ENTRY => entry_size = value,
+                TAG_FLAGS if value & FLAG_TEXT_RELOCATIONS != 0 => {
+                    return Err(Error::UnsupportedRelocation);
+                }
+                tag if TAGS_NOT_APPLIED.contains(&tag) => {
+                    return Err(Error::UnsupportedRelocation);
+                }
                 _ => {}
             }
         }
@@ -230,7 +287,7 @@ impl<'a> Executable<'a> {
                 .0
                 .iter()
                 .all(|entry| {
-                    u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
+                    u64_at(entry, 8) == Ok(self.machine.relative_relocation())
                         && u64_at(entry, 0).is_ok_and(|target| {
                             writable.iter().flatten().any(|segment| {
                                 segment.contains(target)
@@ -282,7 +339,7 @@ impl<'a> Executable<'a> {
             if self
                 .segments()
                 .take(loadable)
-                .any(|earlier| earlier.overlaps(&segment))
+                .any(|earlier| earlier.shares_a_page(&segment, self.machine.page_size()))
             {
                 return Err(Error::SegmentsOverlap);
             }

@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
+adkos-acpi = { path = "../libs/acpi" }
 adkos-bootinfo = { path = "../libs/bootinfo" }
 adkos-bytes = { path = "../libs/bytes" }
 adkos-crypto = { path = "../libs/crypto" }
@@ -37,6 +38,13 @@ adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "acpi_tables"
+path = "fuzz_targets/acpi_tables.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "ahci_answers"

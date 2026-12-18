@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The keys of the display section.
-pub const DISPLAY_KEYS: [&str; 7] = [
+pub const DISPLAY_KEYS: &[&str] = &[
     "mode",
     "format",
     "text",
