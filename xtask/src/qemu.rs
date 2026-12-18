@@ -1182,10 +1182,10 @@ impl Session {
         Ok(crowd)
     }
 
-    /// How long each CPU of the guest has run on the host and waited there
-    /// for a core, as the host's scheduler counts them for the QEMU thread
-    /// that runs it under KVM: the guest's own work, apart from the time the
-    /// host gave to others.
+    /// How long each CPU of the guest has run on a host core, as the host's
+    /// scheduler counts it for the QEMU thread that runs it under KVM: the
+    /// guest's own work, without the time it waited while the host ran
+    /// others.
     pub fn cpu_threads(&self) -> Result<Vec<CpuThread>> {
         let mut threads = Vec::new();
         for task in fs::read_dir(format!("/proc/{}/task", self.child.id()))? {
@@ -1616,29 +1616,23 @@ impl Drop for Crowd {
     }
 }
 
-/// The times the host's scheduler counted for the thread of one guest CPU.
+/// The time the host's scheduler counted for the thread of one guest CPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CpuThread {
     /// The thread's directory under `/proc`, which names it.
     pub task: PathBuf,
     /// How long it ran on a host core.
     pub ran: Duration,
-    /// How long it was ready to run and waited for one.
-    pub waited: Duration,
 }
 
 impl CpuThread {
-    /// Reads a `schedstat` file: nanoseconds run, nanoseconds waited, and
-    /// the number of times it ran.
+    /// Reads a `schedstat` file: nanoseconds run, nanoseconds waited for a
+    /// core, and the number of times it ran.
     fn parse(task: &Path, schedstat: &str) -> Option<Self> {
-        let mut fields = schedstat.split_whitespace().map(str::parse::<u64>);
-        let (Some(Ok(ran)), Some(Ok(waited))) = (fields.next(), fields.next()) else {
-            return None;
-        };
+        let ran = schedstat.split_whitespace().next()?.parse().ok()?;
         Some(Self {
             task: task.to_path_buf(),
             ran: Duration::from_nanos(ran),
-            waited: Duration::from_nanos(waited),
         })
     }
 }
@@ -1650,17 +1644,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cpu_thread_reads_its_run_and_wait_from_schedstat() {
+    fn a_cpu_thread_reads_how_long_it_ran_from_schedstat() {
         let task = Path::new("/proc/1/task/2");
         assert_eq!(
             CpuThread::parse(task, "1500000 250 12\n"),
             Some(CpuThread {
                 task: task.to_path_buf(),
                 ran: Duration::from_micros(1500),
-                waited: Duration::from_nanos(250),
             })
         );
-        assert_eq!(CpuThread::parse(task, "1500000\n"), None);
+        assert_eq!(CpuThread::parse(task, "\n"), None);
         assert_eq!(CpuThread::parse(task, "-1 2 3"), None);
     }
 

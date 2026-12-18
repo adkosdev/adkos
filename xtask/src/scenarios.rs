@@ -1679,9 +1679,10 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM, by the time the host counted for their
-/// threads: what they ran out of the time they did not wait for a core. The
-/// guest's own ticks would count a host busy with other work as the guest's,
-/// since its clock runs on while it waits. Under emulation every guest
+/// threads on its cores. The guest's own ticks would count the time a host
+/// busy with other work makes it wait as the guest's own, since its clock
+/// runs on meanwhile. A busy loop fails as long as the host gives each CPU
+/// more than a tenth of a core. Under emulation every guest
 /// instruction costs the host many, so there the guest's ticks are read, and
 /// the busy ones need only stay under three quarters of one CPU's: a busy
 /// loop keeps a whole CPU busy, wherever the scheduler moves it. Several
@@ -1771,12 +1772,12 @@ fn guest_usage(session: &mut Session) -> Result<CpuUsage> {
     CpuUsage::parse(&line).ok_or_else(|| format!("unreadable cpu line {line:?}").into())
 }
 
-/// How long the guest's CPUs ran on the host in a window, and how long they
-/// could have: the window, less the time each waited for a core.
+/// How long the guest's CPUs ran on host cores in a window, and the
+/// window's length times the CPUs that ran in it.
 #[derive(Debug, PartialEq, Eq)]
 struct HostWindow {
     ran: Duration,
-    could_run: Duration,
+    span: Duration,
 }
 
 impl HostWindow {
@@ -1785,29 +1786,25 @@ impl HostWindow {
     fn between(before: &[qemu::CpuThread], after: &[qemu::CpuThread], length: Duration) -> Self {
         let mut window = Self {
             ran: Duration::ZERO,
-            could_run: Duration::ZERO,
+            span: Duration::ZERO,
         };
         for thread in after {
             let earlier = before.iter().find(|earlier| earlier.task == thread.task);
             let ran = thread
                 .ran
                 .saturating_sub(earlier.map_or(Duration::ZERO, |e| e.ran));
-            if ran.is_zero() {
-                continue;
+            if !ran.is_zero() {
+                window.ran += ran;
+                window.span += length;
             }
-            let waited = thread
-                .waited
-                .saturating_sub(earlier.map_or(Duration::ZERO, |e| e.waited));
-            window.ran += ran;
-            window.could_run += length.saturating_sub(waited);
         }
         window
     }
 
     /// Whether the CPUs ran at most `100 - MIN_IDLE_PERCENT` percent of the
-    /// time they could have.
+    /// window.
     fn settled(&self) -> bool {
-        self.ran.as_nanos() * 100 <= self.could_run.as_nanos() * u128::from(100 - MIN_IDLE_PERCENT)
+        self.ran.as_nanos() * 100 <= self.span.as_nanos() * u128::from(100 - MIN_IDLE_PERCENT)
     }
 }
 
@@ -3918,40 +3915,39 @@ mod tests {
         ));
     }
 
-    fn cpu(task: &str, ran_ms: u64, waited_ms: u64) -> qemu::CpuThread {
+    fn cpu(task: &str, ran_ms: u64) -> qemu::CpuThread {
         qemu::CpuThread {
             task: PathBuf::from(task),
             ran: Duration::from_millis(ran_ms),
-            waited: Duration::from_millis(waited_ms),
         }
     }
 
     #[test]
-    fn a_host_window_leaves_out_the_waits_for_a_core_and_the_cpus_that_never_ran() {
+    fn a_host_window_leaves_out_the_cpus_that_did_not_run() {
         let second = Duration::from_secs(2);
-        let before = [cpu("1", 100, 0), cpu("2", 0, 0)];
-        let after = [cpu("1", 160, 1400), cpu("2", 0, 0), cpu("3", 20, 0)];
+        let before = [cpu("1", 100), cpu("2", 0)];
+        let after = [cpu("1", 160), cpu("2", 0), cpu("3", 20)];
         let window = HostWindow::between(&before, &after, second);
         assert_eq!(
             window,
             HostWindow {
                 ran: Duration::from_millis(80),
-                could_run: Duration::from_millis(600 + 2000),
+                span: Duration::from_secs(4),
             }
         );
         assert!(window.settled());
+        assert!(HostWindow::between(&[], &[cpu("1", 0)], second).settled());
     }
 
     #[test]
-    fn a_starved_quiet_guest_settles_on_the_host_and_a_starved_busy_loop_does_not() {
+    fn a_busy_loop_given_a_fifth_of_a_core_does_not_settle() {
         let second = Duration::from_secs(2);
-        let quiet = HostWindow::between(&[cpu("1", 0, 0)], &[cpu("1", 60, 1400)], second);
-        assert!(quiet.settled());
-        let spinning = HostWindow::between(&[cpu("1", 0, 0)], &[cpu("1", 100, 1900)], second);
+        let answering = HostWindow::between(&[cpu("1", 0)], &[cpu("1", 106)], second);
+        assert!(answering.settled());
+        let spinning = HostWindow::between(&[cpu("1", 0)], &[cpu("1", 400)], second);
         assert!(!spinning.settled());
-        let busy_of_two = HostWindow::between(&[], &[cpu("1", 2000, 0), cpu("2", 10, 0)], second);
+        let busy_of_two = HostWindow::between(&[], &[cpu("1", 2000), cpu("2", 10)], second);
         assert!(!busy_of_two.settled());
-        assert!(HostWindow::between(&[], &[cpu("1", 0, 0)], second).settled());
     }
 
     #[test]
