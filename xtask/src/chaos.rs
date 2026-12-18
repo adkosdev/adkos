@@ -1,5 +1,5 @@
 //! Boots the system on machines drawn from a seed, to find the failures
-//! that show up only once in many boots. Each boot draws one of nine kinds:
+//! that show up only once in many boots. Each boot draws one of ten kinds:
 //!
 //! - none: the checks of an ordinary boot scenario, with the `stress`
 //!   option;
@@ -23,7 +23,10 @@
 //! - the network cable pulled for 1 to 20 seconds: the echo is silent
 //!   meanwhile, answers again after, and a TCP connection opened before
 //!   echoes what it sent while the cable was out or ends with an error,
-//!   never hangs.
+//!   never hangs;
+//! - the TPM lost 0 to 8 seconds after the first user's passwords are
+//!   typed: the shell still answers and nothing faults, and the next boot,
+//!   with the TPM back, makes the disk anew or opens the one it sealed.
 //!
 //! The run ends with one line a script can count, and a failed boot prints
 //! the command that boots its machine again and keeps what it printed in
@@ -88,6 +91,8 @@ const LATEST_RECOVERY_CUT_PERMILLE: u64 = 1500;
 /// are drawn from: 1 to 2^11 = 2048, from one bit, which most often hits a
 /// block no file uses, to enough that the volume no longer mounts.
 const ROTTEN_BITS_POWERS: u64 = 12;
+/// The least memory a debug boot from an installed disk gets, in MiB.
+const DEBUG_INSTALLED_MIB: u32 = 256;
 /// The longest the network cable stays out, in seconds.
 const LONGEST_LINK_DOWN_SECONDS: u64 = 20;
 /// The longest a machine stops while it writes, in seconds.
@@ -124,16 +129,20 @@ enum Interruption {
     DiskError(bool, bool, u64),
     /// The network cable is out for this long once the echo answers.
     LinkDown(Duration),
+    /// The TPM stops answering this long after the first user's passwords
+    /// are typed.
+    TpmLost(Duration),
 }
 
 impl Interruption {
-    /// One boot of nine has each kind, and one has none. The moment is
+    /// One boot of ten has each kind, and one has none. The moment is
     /// drawn first, so that the draws after it do not depend on the kind.
     fn draw(state: &mut u64) -> Option<Self> {
         let moment = next(state);
         let file = usize::try_from(moment >> 32).unwrap_or_default() % scenarios::CUT_FILES;
         let (slowest, fastest) = SLOW_DISK_IOPS;
-        match next(state) % 9 {
+        let latest_tpm_loss_ms = u64::try_from(scenarios::LATEST_TPM_LOSS.as_millis()).unwrap_or(0);
+        match next(state) % 10 {
             0 => None,
             1 => Some(Self::Reset(Duration::from_millis(
                 100 * (moment % LATEST_RESET_TENTHS),
@@ -161,6 +170,9 @@ impl Interruption {
             )),
             7 => Some(Self::LinkDown(Duration::from_secs(
                 1 + moment % LONGEST_LINK_DOWN_SECONDS,
+            ))),
+            8 => Some(Self::TpmLost(Duration::from_millis(
+                moment % (latest_tpm_loss_ms + 1),
             ))),
             _ => Some(Self::CutWhileRecovering(
                 file,
@@ -245,6 +257,9 @@ impl fmt::Display for Draw {
             }
             Some(Interruption::SlowDisk(file, iops)) => {
                 write!(formatter, " slow-disk=file-{file}@{iops}iops")
+            }
+            Some(Interruption::TpmLost(after)) => {
+                write!(formatter, " tpm-lost-after={}ms", after.as_millis())
             }
             None => Ok(()),
         }
@@ -389,6 +404,9 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             Some(Interruption::LinkDown(down)) => {
                 scenarios::reconnects_after_the_link_drops(machine, down)
             }
+            Some(Interruption::TpmLost(after)) => {
+                scenarios::survives_losing_the_tpm(installable(machine, &draw, profile), after)
+            }
             Some(Interruption::DiskError(write, once, pick)) => {
                 scenarios::survives_a_disk_error(machine, write, once, pick)
             }
@@ -424,6 +442,19 @@ fn boot(esp: &Path, worker: usize, seed: u64, profile: Profile) -> End {
             );
             End::Failed
         }
+    }
+}
+
+/// The machine a boot from an installed disk's slot needs: a debug image,
+/// whose kernel keeps its debug information, is about 40 MiB, and the
+/// loader cannot read it into the memory the firmware leaves free on a
+/// machine of 128 MiB, so a debug boot gets at least
+/// [`DEBUG_INSTALLED_MIB`]. A release image fits in 128 MiB.
+fn installable(machine: Machine, draw: &Draw, profile: Profile) -> Machine {
+    if matches!(profile, Profile::Debug) {
+        machine.memory(draw.memory_mib.max(DEBUG_INSTALLED_MIB))
+    } else {
+        machine
     }
 }
 
@@ -473,33 +504,40 @@ mod tests {
     #[test]
     fn a_seed_keeps_drawing_the_machine_it_drew() {
         for (seed, machine) in [
-            (3, "cpus=1 online=1 memory=512 cpu=qemu64"),
+            (15, "cpus=4 online=2 memory=1024 cpu=qemu64"),
+            (
+                1,
+                "cpus=2 online=1 memory=256 cpu=qemu64 reset-after=3500ms",
+            ),
+            (
+                2,
+                "cpus=2 online=1 memory=128 cpu=qemu64 power-cut=file-2+36ms recovery-cut=219permille-of-mount",
+            ),
             (
                 8,
-                "cpus=1 online=1 memory=128 cpu=qemu64,+smep,+smap,+umip,+rdrand reset-after=6400ms",
+                "cpus=1 online=1 memory=128 cpu=qemu64,+smep,+smap,+umip,+rdrand power-cut=file-19+64ms",
+            ),
+            (33, "cpus=2 online=2 memory=256 cpu=max freeze=file-5+28s"),
+            (
+                7,
+                "cpus=3 online=3 memory=1024 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-8@83iops",
             ),
             (
-                9,
-                "cpus=2 online=1 memory=512 cpu=max power-cut=file-22+84ms recovery-cut=150permille-of-mount",
+                20,
+                "cpus=1 online=1 memory=128 cpu=qemu64 rotten-bits=16@2c11f439c0ed5bf2",
             ),
             (
-                38,
-                "cpus=4 online=4 memory=256 cpu=qemu64 power-cut=file-22+33ms",
+                3,
+                "cpus=1 online=1 memory=512 cpu=qemu64 disk-error=write-once@a2df7737091f4f07",
             ),
-            (1, "cpus=2 online=1 memory=256 cpu=qemu64 freeze=file-8+6s"),
             (
                 0,
-                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand slow-disk=file-16@35iops",
+                "cpus=4 online=4 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand link-down=5s",
             ),
             (
                 11,
-                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand rotten-bits=256@8d4bc9e17ab0580e",
+                "cpus=2 online=2 memory=512 cpu=qemu64,+smep,+smap,+umip,+rdrand tpm-lost-after=1610ms",
             ),
-            (
-                13,
-                "cpus=4 online=4 memory=512 cpu=qemu64 disk-error=write-once@5973d0e7375fd624",
-            ),
-            (2, "cpus=2 online=1 memory=128 cpu=qemu64 link-down=17s"),
         ] {
             assert_eq!(Draw::from_seed(seed).to_string(), machine);
         }
@@ -546,6 +584,7 @@ mod tests {
             count(|draw| matches!(draw.interruption, Some(Interruption::RottenBits(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::DiskError(..)))),
             count(|draw| matches!(draw.interruption, Some(Interruption::LinkDown(_)))),
+            count(|draw| matches!(draw.interruption, Some(Interruption::TpmLost(_)))),
         ];
         assert!(
             kinds.iter().all(|kind| (70..160).contains(kind)),
@@ -563,6 +602,7 @@ mod tests {
             Some(Interruption::CutWhileRecovering(_, _, recovering)) => {
                 u64::from(recovering) < LATEST_RECOVERY_CUT_PERMILLE
             }
+            Some(Interruption::TpmLost(after)) => after <= scenarios::LATEST_TPM_LOSS,
             _ => true,
         }));
     }

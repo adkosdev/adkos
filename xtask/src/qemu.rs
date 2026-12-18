@@ -1204,6 +1204,15 @@ impl Session {
         stopped.and(continued)
     }
 
+    /// Ends the machine's TPM as a chip that stops answering would: swtpm is
+    /// killed and the machine runs on without it.
+    pub fn pull_the_tpm(&mut self) -> Result {
+        let tpm = self.tpm.as_mut().ok_or("the machine has no TPM")?;
+        tpm.kill()?;
+        tpm.wait()?;
+        Ok(())
+    }
+
     /// The host port whose datagrams reach the guest's UDP port 7.
     pub fn echo_port(&self) -> Result<u16> {
         self.forwarded_port("UDP")
