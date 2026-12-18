@@ -149,9 +149,10 @@ would otherwise have to do twice:
   The loader's measure across UEFI `Stall` already calibrates the local APIC
   timer when there is no usable ACPI PM timer (`clock=tsc`), and stays as the
   fallback.
-- Every architecture prepared: the memory map constants and the DMA barriers
-  moved into each architecture's layer, and [architecture](architecture.md)
-  updated (the portable lint already builds for `riscv64` beside `aarch64`). The layer
+- Every architecture prepared: [architecture](architecture.md) updated (the
+  kernel's memory map and the drivers' DMA barrier already live in each
+  architecture's layer, and the portable lint builds for `riscv64` beside
+  `aarch64`). The layer
   becomes a trait set, written into
   [architecture](architecture.md#hardware-model-generic-parts) (`Cpu`, `Paging`, `InterruptController`, `Timer`, `Context`,
   `Iommu`, `Entropy`, `EarlyConsole`), with port I/O, legacy interrupt
