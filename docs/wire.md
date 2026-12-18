@@ -17,7 +17,9 @@ are served on it when their drivers come.
 A message is a 16-byte header followed by a body, at most 4096 bytes in all.
 Handles travel beside the bytes, never inside them. The format allows at most
 16 per message (`MAX_HANDLES`), enough for any call; the kernel carries one
-handle per message today. Every integer is little-endian.
+handle per message today. Every integer is little-endian; `cargo xtask
+big-endian` runs the tests of the format libraries on a big-endian target in
+`ci-full`, so code that reads a number in the host's order fails there.
 
 | Bytes  | Field                                                                 |
 |--------|-----------------------------------------------------------------------|

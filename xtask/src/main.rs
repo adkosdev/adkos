@@ -136,6 +136,8 @@ commands:
              of count, for parallel runners; the shards are cut by the times in
              xtask/miri-times.txt; `--since <rev>` keeps only the packages that the
              changes since rev reach, through their files or their dependencies
+  big-endian run the tests of the format libraries (the call ABI, wire, protocols and rings)
+             under Miri on s390x, a big-endian target (needs the nightly miri component)
   miri-packages
              print the packages with Miri tests that the changes since rev reach
   miri-times rewrite xtask/miri-times.txt from the JUnit reports the ci-full Miri jobs upload
@@ -294,6 +296,7 @@ fn execute(args: &[String]) -> Result {
         Some("build-time") => build_time::check(),
         Some("miri") => miri::miri(&miri_options),
         Some("miri-times") => miri::write_times(options),
+        Some("big-endian") => miri::big_endian(),
         Some("miri-packages") => miri::print_reached(options),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -312,7 +315,7 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(true))?;
             scenarios::run_all(Profile::Kasan)?;
             coverage()?;
-            miri::miri(&miri::Options::default())?;
+            miri::miri(&miri::Options::default()).and_then(|()| miri::big_endian())?;
             loom()?;
             timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;

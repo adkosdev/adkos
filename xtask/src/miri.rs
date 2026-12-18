@@ -44,6 +44,21 @@ const PACKAGES: [&str; 26] = [
     "adkos-wire",
 ];
 
+/// The libraries that read or write a format another machine may share:
+/// the kernel's call ABI, the wire format and its protocols, and the rings.
+/// `big_endian` runs their tests on a big-endian target.
+const BIG_ENDIAN_PACKAGES: [&str; 6] = [
+    "adkos-abi",
+    "adkos-bytes",
+    "adkos-protocols",
+    "adkos-ring",
+    "adkos-serve",
+    "adkos-wire",
+];
+
+/// A big-endian target that Miri runs on any host.
+const BIG_ENDIAN_TARGET: &str = "s390x-unknown-linux-gnu";
+
 /// The time of a test `TIMES` does not list: about the mean of those under
 /// `LISTED_SECONDS`.
 const DEFAULT_SECONDS: u32 = 4;
@@ -184,6 +199,18 @@ pub fn miri(options: &Options) -> Result {
     let mut doc_tests = nightly_cargo(&toolchain);
     doc_tests.args(["miri", "test", "--doc"]).args(&packages);
     tested.and(run(&mut doc_tests))
+}
+
+/// `cargo xtask big-endian`: the format libraries' tests under Miri on a
+/// big-endian target, so that code reading a number in the host's byte order
+/// instead of the format's fails on every x86-64 and aarch64 runner too.
+pub fn big_endian() -> Result {
+    let mut tests = nightly_cargo(&nightly_toolchain());
+    tests.args(["miri", "test", "--target", BIG_ENDIAN_TARGET]);
+    for package in BIG_ENDIAN_PACKAGES {
+        tests.args(["--package", package]);
+    }
+    run(&mut tests)
 }
 
 /// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
@@ -616,6 +643,17 @@ mod tests {
         for (binary, _) in times.keys() {
             let package = binary.split("::").next().unwrap_or_default();
             assert!(PACKAGES.contains(&package), "{binary}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_big_endian_packages_are_in_the_workspace() -> Result {
+        let lock =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.lock"))?;
+        for package in BIG_ENDIAN_PACKAGES {
+            let entry = format!("name = \"{package}\"");
+            assert!(lock.lines().any(|line| line == entry), "{package}");
         }
         Ok(())
     }
