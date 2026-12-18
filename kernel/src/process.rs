@@ -546,7 +546,7 @@ impl System {
                 heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
-                quiet: Quiet::new(None),
+                quiet: Quiet::new(),
             },
         );
         created.is_ok()
