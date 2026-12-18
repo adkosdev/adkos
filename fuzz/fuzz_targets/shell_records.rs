@@ -114,10 +114,19 @@ fuzz_target!(|data: &[u8]| {
     };
     assert!(view.len <= given.len());
     assert!(kept.iter().take(view.len).all(|record| given.contains(record)));
-    let mut out = String::new();
-    records::write(&kept, view, &mut out).expect("writing to a String");
-    let records_written = if view.count { 1 } else { view.len };
-    assert_eq!(out.matches('\n').count(), records_written);
+    let mut table = String::new();
+    records::write_as(records::Form::Table, &kept, view, &mut table).expect("writing to a String");
+    assert!(
+        table.chars().all(|c| c == '\n' || !records::is_hidden(c)),
+        "{table:?}"
+    );
+    let widest = records::table::MAX_COLUMNS * (records::table::MAX_WIDTH + 2);
+    assert!(table.lines().all(|row| row.chars().count() <= widest), "{table:?}");
+    assert!(table.lines().all(|row| !row.ends_with(' ')), "{table:?}");
+    if !view.count && !table.starts_with('(') && !table.is_empty() {
+        let rows = table.lines().filter(|row| !row.starts_with("(more fields"));
+        assert_eq!(rows.count(), view.len + 1, "{table:?}");
+    }
     let mut json = String::new();
     records::write_as(records::Form::Json, &kept, view, &mut json).expect("writing to a String");
     if view.count {

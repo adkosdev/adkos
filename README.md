@@ -209,7 +209,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, generated protocol code, size budget, guarantees tied to tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
+| `ci-fast` | every pull request and the merge queue | no conflict markers or hidden characters left in, two clocks compared only through paired readings, generated protocol code, size budget, guarantees tied to tests, limits tied to extreme tests, lint and documentation, dependency checks, host unit tests, public API check (`semver`), tests of the contribution gate |
 | `ci-full` | the merge queue and every night; pull requests run only its boot scenarios, short fuzzing, mutants of the changed lines and Miri over the packages they reach | boot scenarios, the same under KASAN, coverage, Miri, Loom, timing, short fuzzing, Kani and, on pull requests and in the queue, mutants of the changed lines, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
@@ -263,6 +263,6 @@ is usual for Rust crates, so programs built on them can take either licence.
 The terminal font in `libs/console` is a bitmap rendering of IBM Plex Mono,
 under the SIL Open Font License 1.1
 ([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)). The cryptographic crates
-compiled into the images keep their own licences: Apache-2.0 for `libcrux`, and
-BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, in
-[LICENSES](LICENSES).
+compiled into the images keep their own licences: Apache-2.0 for `libcrux`,
+BSD-3-Clause for `curve25519-dalek`, `ed25519-dalek` and `subtle`, and ISC for
+`rustls-webpki` and `untrusted`, in [LICENSES](LICENSES).

@@ -76,6 +76,10 @@ const SCENARIOS: &[(&str, Check)] = &[
         enrols_its_own_secure_boot_key_with_a_tpm,
     ),
     (
+        "finds_the_console_through_spcr",
+        finds_the_console_through_spcr,
+    ),
+    (
         "forgets_what_was_typed_as_a_secret",
         forgets_what_was_typed_as_a_secret,
     ),
@@ -620,6 +624,7 @@ fn boots_without_acpi(esp: &Path) -> Result {
         .boot()?;
     session.expect("adkos-boot: pci config=none")?;
     session.expect("adkos: pci config=none")?;
+    session.expect("adkos: console uart ports=0x3f8 from=scenario")?;
     expect_hardware(
         &mut session,
         "cpus=1 online=1 io-apics=0 apic=any clock=tsc",
@@ -670,6 +675,16 @@ fn timer_input_matches_qemu(session: &Session) -> Result {
     } else {
         Err(format!("timer input {input} Hz, expected about {QEMU_TIMER_HZ} Hz").into())
     }
+}
+
+/// Boots a machine whose SPCR table names the PC's second UART as the
+/// console, so the kernel's lines reach the session only if it follows the
+/// table rather than a fixed port.
+fn finds_the_console_through_spcr(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).second_uart().boot()?;
+    session.expect("adkos: console uart ports=0x2f8 from=spcr")?;
+    session.expect("adkos: check user-mode ok processes=7")?;
+    session.reject("panic")
 }
 
 fn refuses_dma(machine: Machine, hardware: &str) -> Result {
@@ -1045,12 +1060,12 @@ fn first_misplaced(kept: &[Kept], finished: usize) -> Option<usize> {
 
 /// What the volume holds of each file, as `ls` sizes it and `get` prints it.
 fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
-    session.type_serial("ls /\r")?;
+    session.type_serial("ls / --json\r")?;
     for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
-    session.type_serial("get sys release\r")?;
-    session.expect("says name=release keys=")?;
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":")?;
     let said: Vec<&str> = session
         .saw_all(SHELL_SAYS)
         .filter_map(|line| line.split_once(SHELL_SAYS))
@@ -1065,11 +1080,13 @@ fn kept_files(session: &mut Session) -> Result<Vec<Kept>> {
         .collect()
 }
 
-/// The size `ls` gave for the file `name`, among the lines the shell `said`.
+/// The size `ls --json` gave for the file `name`, among the lines the shell
+/// `said`.
 fn listed_size(said: &[&str], name: &str) -> Option<usize> {
-    let listed = format!("name={name} kind=file size=");
+    let listed = format!("{{\"name\":\"{name}\",\"kind\":\"file\",\"size\":\"");
     said.iter()
         .find_map(|said| said.strip_prefix(&listed))
+        .and_then(|rest| rest.split('"').next())
         .and_then(|size| size.parse().ok())
 }
 
@@ -1108,6 +1125,7 @@ fn boots_from(
     start(&mut session)?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     stops_firmware_dma(&mut session)?;
+    session.expect("adkos: console uart ports=0x3f8 from=spcr")?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     checks_kernel_page_tables(&mut session)?;
@@ -1335,11 +1353,12 @@ fn uses_the_console(session: &mut Session) -> Result {
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
-        "id=18",
-        "id=14",
-        "id=10",
-        "id=9",
-        "id=8",
+        "id",
+        "18",
+        "14",
+        "10",
+        "9",
+        "8",
         "> help dev",
         "fields: name kind base count",
         "> get dev display width",
@@ -1356,7 +1375,8 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> get a.txt",
         "hola adkos",
         "> ls",
-        "name=a.txt kind=file size=10",
+        "name   kind  size",
+        "a.txt  file  10",
         "> cd ..",
         "> rm notes",
         "error: the directory is not empty; rm what it holds first",
@@ -1367,13 +1387,14 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> rm more",
         "ok",
         "> ls | pick name",
-        "name=bin",
-        "name=users",
-        "name=notes",
+        "name",
+        "bin",
+        "users",
+        "notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..7] {
+    for line in &lines[1..8] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help dev\rget dev display width\rls /net\rrm /\r")?;
@@ -1383,7 +1404,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls\rcd ..\rrm notes --force\rrm notes/a.txt --force\rnew more kind=dir\rrm more --force\rls | pick name\r",
     )?;
-    for line in &lines[7..] {
+    for line in &lines[8..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
@@ -1463,20 +1484,21 @@ fn copies_and_saves_files(session: &mut Session) -> Result {
     for line in [
         "process 9 says > ls proc | first 1 > procs.txt",
         "process 9 says ok",
-        "process 9 says id=",
+        "process 9 says id ",
         "process 9 says ok",
         "process 9 says /again.txt",
         "process 9 says --dry: nothing changed",
         "process 9 says ok",
-        "process 9 says name=again.txt kind=file",
+        "process 9 says again.txt  file",
         "process 9 says ok",
         "process 9 says ok",
-        "process 9 says name=procs.txt",
+        "process 9 says procs.txt",
     ] {
         session.expect(line)?;
     }
     asks_before_destroying(session)?;
-    acts_on_patterns(session)
+    acts_on_patterns(session)?;
+    keeps_a_web_server(session)
 }
 
 /// A destructive step shows what it touches and goes ahead only once the
@@ -1496,7 +1518,7 @@ fn asks_before_destroying(session: &mut Session) -> Result {
         "mv procs.txt .\rset procs.txt text=x --dry\r",
     ))?;
     for line in [
-        "process 9 says id=",
+        "process 9 says id ",
         "process 9 says ok",
         "process 9 says count=0",
         "process 9 says error: the target is the file itself",
@@ -1562,12 +1584,49 @@ fn acts_on_patterns(session: &mut Session) -> Result {
         "cp logs/*.txt logs/c.txt\rmv logs/*.txt old\rls old/*.txt | count\r",
     ))?;
     for line in [
-        "process 9 says name=c.txt",
+        "process 9 says c.txt",
         "process 9 says count=2",
         "process 9 says error: nothing in /logs matches",
         "process 9 says error: /logs/c.txt is no directory",
         "process 9 says done for 1 of 1",
         "process 9 says count=1",
+    ] {
+        session.expect(line)?;
+    }
+    Ok(())
+}
+
+/// What a person who keeps a web server types every day, as far as the
+/// shell can write it yet: move into its directory, keep a copy of its
+/// configuration before changing it, and see what takes the most room and
+/// find files by name, both in one directory until `--deep` is built.
+fn keeps_a_web_server(session: &mut Session) -> Result {
+    session.type_serial(concat!(
+        "new srv kind=dir\rnew srv/www kind=dir\rnew srv/www/web.conf text=listen-80\r",
+        "new srv/www/access.log text=GET-index-GET-about-GET-contact\rcd srv/www\r",
+        "ls | sort size desc | first 1 | pick name size\r",
+    ))?;
+    for line in [
+        "process 9 says > ls | sort size desc | first 1 | pick name size",
+        "process 9 says name        size",
+        "process 9 says access.log  31",
+    ] {
+        session.expect(line)?;
+    }
+    session.type_serial(concat!(
+        "cp web.conf web.conf.bak\rset web.conf text=listen-8080 --force\r",
+        "ls | where name like *.conf* | count\r",
+        "ls | where name like *.conf* | sort name | pick name\r",
+        "get web.conf.bak\rcd /\r",
+    ))?;
+    for line in [
+        "process 9 says > cp web.conf web.conf.bak",
+        "process 9 says ok",
+        "process 9 says count=2",
+        "process 9 says web.conf",
+        "process 9 says web.conf.bak",
+        "process 9 says > get web.conf.bak",
+        "process 9 says listen-80",
     ] {
         session.expect(line)?;
     }
@@ -1619,14 +1678,14 @@ fn no_echo(session: &Session) -> Result {
 /// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
 fn stays_idle(session: &mut Session) -> Result {
-    session.type_serial("get sys release\r")?;
-    session.expect("says name=release keys=1 floor=0")?;
-    session.type_serial("get sys secureboot\r")?;
-    session.expect("says name=secureboot enabled=0 setup=")?;
+    session.type_serial("get sys release --json\r")?;
+    session.expect("says {\"name\":\"release\",\"keys\":\"1\",\"floor\":\"0\"}")?;
+    session.type_serial("get sys secureboot --json\r")?;
+    session.expect("says {\"name\":\"secureboot\",\"enabled\":\"0\",\"setup\":")?;
     let emulated = !qemu::has_kvm();
     let mut usage = || -> Result<CpuUsage> {
-        session.type_serial("get sys cpu\r")?;
-        let line = session.expect("says name=cpu busy=")?;
+        session.type_serial("get sys cpu --json\r")?;
+        let line = session.expect("says {\"name\":\"cpu\",\"busy\":")?;
         CpuUsage::parse(&line).ok_or_else(|| format!("unreadable cpu line {line:?}").into())
     };
     let mut before = usage()?;
@@ -1656,11 +1715,13 @@ struct CpuUsage {
 }
 
 impl CpuUsage {
-    /// Reads `name=cpu busy=B idle=I cpus=N`.
+    /// Reads `{"name":"cpu","busy":"B","idle":"I","cpus":"N"}`.
     fn parse(line: &str) -> Option<Self> {
         let field = |name: &str| {
-            line.split(' ')
-                .find_map(|field| field.trim().strip_prefix(name)?.strip_prefix('='))?
+            line.split_once(&format!("\"{name}\":\""))?
+                .1
+                .split('"')
+                .next()?
                 .parse()
                 .ok()
         };
@@ -2003,8 +2064,10 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.sees("adkos-boot: install image measured into pcr 13")?;
     session.sees(NO_IOMMU_WARNING)?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("ls sys machine\r")?;
-    session.sees("adkos: process 9 says name=machine tpm=yes iommu=no remapping=no")?;
+    session.type_serial("ls sys machine --json\r")?;
+    session.sees(
+        "adkos: process 9 says {\"name\":\"machine\",\"tpm\":\"yes\",\"iommu\":\"no\",\"remapping\":\"no\"",
+    )?;
     session.type_serial("ls disk | pick name serial own\rls disk | where own = no\r")?;
     session.sees("adkos: process 9 says name=virtio0 serial=et01 own=no")?;
     session.sees("adkos: process 9 says name=virtio1 serial=dkos own=yes")?;
@@ -2794,7 +2857,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> get /users/ana/key",
         "error: that place is kept by the users service; the shell cannot reach it",
         "> ls / | pick name",
-        "name=users",
+        "users",
     ] {
         session.expect(&says(line))?;
     }
@@ -3713,9 +3776,12 @@ mod tests {
     #[test]
     fn cpu_usage_is_read_and_settles_by_share_or_by_busy_cpus() {
         let usage = |line| CpuUsage::parse(line).unwrap();
-        let before = usage("adkos: process 9 says name=cpu busy=10 idle=10 cpus=2");
+        let before = usage(
+            "adkos: process 9 says {\"name\":\"cpu\",\"busy\":\"10\",\"idle\":\"10\",\"cpus\":\"2\"}",
+        );
         assert_eq!(before.cpus, 2);
-        let loaded = usage("name=cpu busy=60 idle=300 cpus=2").since(&before);
+        let loaded = usage("{\"name\":\"cpu\",\"busy\":\"60\",\"idle\":\"300\",\"cpus\":\"2\"}")
+            .since(&before);
         assert_eq!(
             loaded,
             CpuUsage {
@@ -3726,19 +3792,34 @@ mod tests {
         );
         assert!(loaded.settled(true));
         assert!(!loaded.settled(false));
-        let quiet = usage("name=cpu busy=20 idle=200 cpus=2").since(&before);
+        let quiet = usage("{\"name\":\"cpu\",\"busy\":\"20\",\"idle\":\"200\",\"cpus\":\"2\"}")
+            .since(&before);
         assert!(quiet.settled(false));
-        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2"), None);
-        assert_eq!(CpuUsage::parse("name=cpu busy=1 idle=2 cpus="), None);
-        assert!(!usage("name=cpu busy=0 idle=9 cpus=0").settled(true));
+        assert_eq!(
+            CpuUsage::parse("{\"name\":\"cpu\",\"busy\":\"1\",\"idle\":\"2\"}"),
+            None
+        );
+        assert_eq!(
+            CpuUsage::parse("{\"name\":\"cpu\",\"busy\":\"1\",\"idle\":\"2\",\"cpus\":\"\"}"),
+            None
+        );
+        assert!(
+            !usage("{\"name\":\"cpu\",\"busy\":\"0\",\"idle\":\"9\",\"cpus\":\"0\"}").settled(true)
+        );
     }
 
     #[test]
     fn a_busy_loop_that_moves_between_cpus_does_not_settle() {
         let spinning = |line| CpuUsage::parse(line).unwrap().settled(true);
-        assert!(!spinning("name=cpu busy=200 idle=200 cpus=2"));
-        assert!(!spinning("name=cpu busy=210 idle=590 cpus=4"));
-        assert!(!spinning("name=cpu busy=200 idle=0 cpus=1"));
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"200\",\"idle\":\"200\",\"cpus\":\"2\"}"
+        ));
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"210\",\"idle\":\"590\",\"cpus\":\"4\"}"
+        ));
+        assert!(!spinning(
+            "{\"name\":\"cpu\",\"busy\":\"200\",\"idle\":\"0\",\"cpus\":\"1\"}"
+        ));
     }
 
     #[test]
@@ -3802,9 +3883,9 @@ mod tests {
     #[test]
     fn reads_what_the_shell_said_of_each_file() {
         let said = [
-            "> ls /",
-            "name=cut-10 kind=file size=4",
-            "name=cut-1 kind=file size=0",
+            "> ls / --json",
+            "{\"name\":\"cut-10\",\"kind\":\"file\",\"size\":\"4\"},",
+            "{\"name\":\"cut-1\",\"kind\":\"file\",\"size\":\"0\"}",
             "> get /cut-1",
             "> get /cut-10",
             "text",

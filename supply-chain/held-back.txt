@@ -2,3 +2,5 @@
 # name below <version> until <review day>: reason
 ed25519-dalek below 3.0.0 until 2027-03-01: no accepted audit of the new line yet, see docs/dependencies.md
 sha2 below 0.11.0 until 2027-03-01: no accepted audit of the new line yet, see docs/dependencies.md
+rustls-webpki below 0.103.17 until 2027-03-01: no accepted audit of the new release yet, see docs/dependencies.md
+rustls-pki-types below 1.16.0 until 2027-03-01: no accepted audit of the new release yet, see docs/dependencies.md

@@ -12,6 +12,7 @@ use adkos_kernel::process::{Error, Image, Outcome, Pci, Stats, System, UserAcces
 use adkos_kernel::random::Pool;
 use adkos_kernel::{UserOutcome, UserRun};
 
+use crate::arch::layout::KERNEL_HALF;
 use crate::arch::{self, AddressSpace, Caching, LARGE, MAX_CPUS, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
@@ -307,7 +308,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
                 }
                 let _guard = OUTPUT.lock();
                 let _ = writeln!(
-                    Serial::attach(),
+                    Serial::console(),
                     "adkos: process {id} restarted {attempt} of {attempts}"
                 );
                 continue;
@@ -330,7 +331,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
 
 fn report(id: u32, run: &UserRun, testing: bool) {
     let _guard = OUTPUT.lock();
-    let _ = run.report(id, testing, &mut Serial::attach());
+    let _ = run.report(id, testing, &mut Serial::console());
 }
 
 fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
@@ -351,7 +352,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let Some((code, stack)) = layout else {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} no randomness for its layout"
         );
         return (UserRun::default(), true);
@@ -406,7 +407,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.large_pages() > 0 && SYSTEM.lock().testing() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} large-pages={}",
             space.large_pages()
         );
@@ -414,7 +415,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     if space.top_entries().is_none() {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} user root differs from its root"
         );
     }
@@ -424,7 +425,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         (run.frames, _) = space.release(|_| {});
         let _guard = OUTPUT.lock();
         let _ = writeln!(
-            Serial::attach(),
+            Serial::console(),
             "adkos: process {id} keeps its frames: iommu could not clear its domain"
         );
     }
@@ -666,7 +667,7 @@ impl Events {
         }
         if !self.output.is_empty() {
             let _guard = OUTPUT.lock();
-            let _ = Serial::attach().write_str(&self.output);
+            let _ = Serial::console().write_str(&self.output);
             self.output.clear();
         }
         self.wakes.shrink_to(KEPT_EVENTS);
@@ -678,7 +679,6 @@ impl Events {
     }
 }
 
-const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
 const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",

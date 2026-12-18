@@ -6,6 +6,8 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use adkos_kernel::lock::Lock;
+
 use crate::arch::{disable_interrupts, restore_interrupts};
 
 mod lock;
@@ -35,4 +37,15 @@ pub fn exclusive() -> bool {
     let refused_twice = lock.try_lock().is_none() && lock.try_lock().is_none();
     drop(held);
     refused_twice && lock.try_lock().is_some()
+}
+
+/// The kernel's records take this lock through its [`Lock`] trait.
+impl<T: Send> Lock<T> for SpinLock<T> {
+    fn new(value: T) -> Self {
+        Self::new(value)
+    }
+
+    fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        work(&mut self.lock())
+    }
 }

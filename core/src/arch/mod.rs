@@ -4,6 +4,9 @@
 mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
+pub use x86_64::layout;
+
+#[cfg(target_arch = "x86_64")]
 pub use x86_64::{
     AddressSpace, Caching, IommuEngine, LARGE, MAX_CPUS, PAGE, Roots, Serial, barrier_costs,
     chipset_registers, claim_message, clear_frame, cpu, cpu_brand, disable_interrupts,
