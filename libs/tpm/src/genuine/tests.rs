@@ -110,7 +110,11 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
             include_bytes!("vectors/intermediate-p521.bin"),
         ),
     ];
-    let checked = if cfg!(miri) { &chains[..1] } else { &chains[..] };
+    let checked = if cfg!(miri) {
+        &chains[..1]
+    } else {
+        &chains[..]
+    };
     for &(ek, ca) in checked {
         assert_eq!(proven(ek, POINT, &[ROOT], &[ca]), Err(Refusal::Unsupported));
         assert_eq!(unproven(ek, ca), Ok(Proof::Unproven));
