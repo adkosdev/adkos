@@ -19,8 +19,9 @@ adkos_user::entry!(main);
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
-/// How many times test mode scrolls the empty grid to time it.
-const SCROLLS: u64 = 16;
+/// How many lines test mode writes on a full grid, each scrolling it, to
+/// time it.
+const SCROLLS: usize = 16;
 
 /// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
 fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
@@ -131,7 +132,11 @@ fn main(argument: u64) -> u64 {
         rows,
     };
     if argument & driver::TEST_MODE != 0 {
-        time_drawing(&mut cells, columns, paint);
+        time_drawing(&mut cells, &mut grid, paint);
+        grid = Grid::new(columns, rows);
+        if !clear_and_check(cells.framebuffer) {
+            return 2;
+        }
     }
     grid.write(b"", &mut cells);
     let Some(line) = report(&framebuffer, &grid, scale) else {
@@ -163,25 +168,30 @@ fn main(argument: u64) -> u64 {
 }
 
 /// Logs how many milliseconds painting the whole screen took (`paint`),
-/// drawing every cell of the empty grid and scrolling it `SCROLLS` times, so
-/// a test mode report shows a console that got slower. What is drawn is the
-/// background alone, before the cursor, so nothing shows.
-fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
+/// drawing every cell of the empty grid, and writing `SCROLLS` lines on
+/// `grid` once it is full, each line scrolling every row, so a test mode
+/// report shows a console that got slower. The caller clears the screen
+/// and the grid afterwards.
+fn time_drawing(cells: &mut Cells<'_>, grid: &mut Grid, paint: u64) {
+    let (columns, rows) = grid.size();
     let blank = Cell {
         glyph: glyph(' '),
         ink: 0,
         paper: None,
     };
     let start = clock();
-    for row in 0..cells.rows {
+    for row in 0..rows {
         for column in 0..columns {
             cells.draw(column, row, blank, false);
         }
     }
     let redraw = clock().saturating_sub(start);
+    for line in 0..rows {
+        write_line(grid, cells, line);
+    }
     let start = clock();
-    for _ in 0..SCROLLS {
-        cells.scroll();
+    for line in rows..rows.saturating_add(SCROLLS) {
+        write_line(grid, cells, line);
     }
     let scrolls = clock().saturating_sub(start);
     let mut line = Text::<96>::new();
@@ -193,6 +203,21 @@ fn time_drawing(cells: &mut Cells<'_>, columns: usize, paint: u64) {
     {
         let _ = write(CONSOLE, line.as_bytes());
     }
+}
+
+/// Writes line number `line` on `grid`: digits that differ from those of
+/// the lines next to it in every column, so a scroll changes every cell.
+fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
+    let (columns, _) = grid.size();
+    let mut text = [b' '; MAX_COLUMNS];
+    for (column, byte) in text.iter_mut().enumerate().take(columns.saturating_sub(1)) {
+        *byte = b'0'.saturating_add(u8::try_from(column.wrapping_add(line) % 10).unwrap_or(0));
+    }
+    grid.write(
+        text.get(..columns.saturating_sub(1)).unwrap_or_default(),
+        cells,
+    );
+    grid.write(b"\n", cells);
 }
 
 /// 2 when the glyphs drawn at their size would make a grid larger than
