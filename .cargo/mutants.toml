@@ -106,4 +106,8 @@ exclude_re = [
     "^kernel/src/process/handles\\.rs:\\d+:57: replace <= with > in Table<T>::expire$",
     "^kernel/src/process/handles\\.rs:\\d+:73: replace != with == in Table<T>::expire$",
     "^kernel/src/process/handles\\.rs:\\d+:9: replace Table<T>::next_expiry -> u64 with [01]$",
+    # No process can be found: the slot table's tests catch it (checked with
+    # the fuzzer skipped), but the fuzzer then retries every call until the
+    # timeout.
+    "^kernel/src/process/processes\\.rs:\\d+:48: replace < with > in Processes<P>::index$",
 ]
