@@ -1045,7 +1045,10 @@ kernel stack of the next thread on every switch.
   points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  returns in `rax`; values from −4095 to −1 are errors (`MAX_ERROR_CODE`), and
+a code the program does not know reads as `Unknown`, never as a value.
+`NO_HANDLE`, −4096, stands where a handle may be absent: `send` and
+`pressure` take it for none, and `receive` writes it when no handle came. Only `queue`, `submit` and
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each

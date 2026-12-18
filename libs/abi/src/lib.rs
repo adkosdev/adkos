@@ -13,11 +13,11 @@ pub const MAX_MESSAGE: usize = 4096;
 /// Stands where a handle may be absent. It lies just below the error
 /// range, so that it is never taken for an error, and no handle ever has
 /// this value.
-pub const NO_HANDLE: u64 = ERROR_CODES.wrapping_add(1).wrapping_neg();
-/// Results from `ERROR_CODES.wrapping_neg()` to `u64::MAX` (−4095 to −1) are
-/// always errors: no call returns a value there, and a code a program does
-/// not know is still an error, [`Error::Unknown`], never a value.
-pub const ERROR_CODES: u64 = 4095;
+pub const NO_HANDLE: u64 = MAX_ERROR_CODE.wrapping_neg() - 1;
+/// Results from `MAX_ERROR_CODE.wrapping_neg()` to `u64::MAX` (−4095 to −1)
+/// are always errors: no call returns a value there, and a code a program
+/// does not know is still an error, [`Error::Unknown`], never a value.
+pub const MAX_ERROR_CODE: u64 = 4095;
 pub const MAX_IMAGE: u64 = 1 << 20;
 pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
@@ -90,8 +90,8 @@ pub mod rights {
 }
 
 /// Why a call failed. A call returns the error as `-code`, a `u64` in the
-/// error range (see [`ERROR_CODES`]). Codes are only added, and a code
-/// never changes its meaning.
+/// error range (see [`MAX_ERROR_CODE`]). Once the ABI is frozen, codes are
+/// only added and a code never changes its meaning (`docs/naming.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u64)]
@@ -100,25 +100,30 @@ pub enum Error {
     BadCall = 1,
     /// The handle is not one the caller holds.
     BadHandle = 2,
-    /// The handle lacks a right the call needs.
+    /// The handle lacks a right the call needs, or the call is not allowed
+    /// on it, such as sending a channel through itself or launching an
+    /// image whose signature does not verify.
     AccessDenied = 3,
-    /// An address or length lies outside the caller's memory.
+    /// An address, length or width lies outside what the call accepts.
     BadAddress = 4,
-    /// The call would have to wait, and the caller asked not to.
+    /// The call cannot finish now: nothing has arrived yet, or the channel
+    /// or the sender's message quota is full.
     WouldBlock = 5,
-    /// The other end of the channel is closed.
+    /// The other end is gone: a closed channel, or a process that ended.
     PeerClosed = 6,
     /// The handle names an object of another kind.
     WrongObject = 7,
-    /// A quota or the system's memory is used up.
+    /// A quota or the system's memory is used up, or a receive buffer is
+    /// too small for the message (the size it needs is written back).
     NoMemory = 8,
     /// What was asked for does not exist.
     NotFound = 9,
     /// The time limit passed first.
     TimedOut = 10,
     /// A code in the error range that this build does not know, from a
-    /// newer kernel. The kernel never returns it.
-    Unknown = ERROR_CODES,
+    /// newer kernel; the code itself is not kept. The kernel never returns
+    /// this one.
+    Unknown = MAX_ERROR_CODE,
 }
 
 impl Error {
@@ -143,7 +148,7 @@ impl Error {
 
     /// A call's result as its value, or the error it carries.
     pub fn decode(value: u64) -> Result<u64, Self> {
-        if value < ERROR_CODES.wrapping_neg() {
+        if value < MAX_ERROR_CODE.wrapping_neg() {
             return Ok(value);
         }
         Err(Self::ALL
@@ -152,23 +157,36 @@ impl Error {
             .unwrap_or(Self::Unknown))
     }
 
-    /// What a caller can do about the error, for a person or a tool that
-    /// reads it.
+    /// What a caller can usually do about the error, for a person, a shell
+    /// or a tool that writes programs. The call's own documentation names
+    /// the exact cause.
     #[must_use]
     pub const fn advice(self) -> &'static str {
         match self {
             Self::BadCall => "check the call's number and arguments, and leave unused ones zero",
             Self::BadHandle => "use a handle this process holds and has not closed",
-            Self::AccessDenied => "ask for a handle with the right the call needs",
-            Self::BadAddress => "pass memory the process owns, with a length that fits in it",
-            Self::WouldBlock => "wait for the handle to be ready, then try again",
-            Self::PeerClosed => "open a new channel; the other end is gone",
+            Self::AccessDenied => {
+                "use a handle with the rights the call needs, on an object it allows"
+            }
+            Self::BadAddress => {
+                "pass memory the process owns, with a length or width the call takes"
+            }
+            Self::WouldBlock => "wait on the handle until it is ready, then try again",
+            Self::PeerClosed => "the other end is gone: drop the handle and start over",
             Self::WrongObject => "pass a handle to the kind of object the call takes",
-            Self::NoMemory => "free memory or handles, or ask for a larger quota",
-            Self::NotFound => "check the name or index asked for",
-            Self::TimedOut => "try again with a longer time limit",
+            Self::NoMemory => {
+                "free memory or handles, ask for a larger quota, or receive into a larger buffer"
+            }
+            Self::NotFound => "check the name, index or device asked for",
+            Self::TimedOut => "try again later or with a longer time limit",
             Self::Unknown => "update the program: the system is newer than it",
         }
+    }
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "{self:?}: {}", self.advice())
     }
 }
 

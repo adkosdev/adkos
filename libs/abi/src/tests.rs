@@ -1,4 +1,8 @@
-use super::{ERROR_CODES, Error, MAX_IMAGE, NO_HANDLE};
+extern crate std;
+
+use std::string::ToString;
+
+use super::{Error, MAX_ERROR_CODE, MAX_IMAGE, NO_HANDLE};
 
 #[test]
 fn errors_are_small_negative_codes_that_decode_back() {
@@ -13,7 +17,7 @@ fn errors_are_small_negative_codes_that_decode_back() {
 
 #[test]
 fn the_error_range_holds_only_errors() {
-    let lowest = ERROR_CODES.wrapping_neg();
+    let lowest = MAX_ERROR_CODE.wrapping_neg();
     for value in [0, 1, 4096, lowest - 1] {
         assert_eq!(Error::decode(value), Ok(value));
     }
@@ -24,8 +28,16 @@ fn the_error_range_holds_only_errors() {
 
 #[test]
 fn no_handle_lies_just_below_the_errors() {
-    assert_eq!(NO_HANDLE, ERROR_CODES.wrapping_neg() - 1);
+    assert_eq!(NO_HANDLE, MAX_ERROR_CODE.wrapping_neg() - 1);
     assert_eq!(Error::decode(NO_HANDLE), Ok(NO_HANDLE));
+}
+
+#[test]
+fn an_error_shows_its_name_and_advice() {
+    assert_eq!(
+        Error::TimedOut.to_string(),
+        "TimedOut: try again later or with a longer time limit"
+    );
 }
 
 #[test]
