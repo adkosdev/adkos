@@ -9,7 +9,7 @@ use std::process::Command;
 use crate::Result;
 
 /// Directories of raw input data that may hold any byte.
-pub const DATA: [&str; 2] = ["fuzz/seeds/", "fuzz/regressions/"];
+pub const DATA: &[&str] = &["fuzz/seeds/", "fuzz/regressions/"];
 
 /// Each tracked file as its path and contents. Fails on a file that is not
 /// UTF-8 text without a NUL byte, unless it is raw data: under [`DATA`], or a

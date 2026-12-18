@@ -289,7 +289,8 @@ the slot it booted (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when it booted the ESP files), and the kernel passes
 it to `files`, or to `install`, which finds its own disk by it, above the block
 device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches,
+when it starts and marks successful only the slot whose token matches, when it
+is the only slot with that token and is on trial (`Table::confirmation`),
 flushing the disk before it reports it (`files confirmed base slot N`), so a
 trying mark left by an earlier boot, for example by a trial that crashed before
 a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
@@ -972,9 +973,11 @@ kernel stack of the next thread on every switch.
 - **Programs.** User programs are position-independent ELF files (`user/`,
   built with a tiny runtime) packed into a USTAR initrd that the loader reads
   from `\adkos\initrd` and hands over in the boot information. Each segment
-  gets exactly its rights (code read and execute, data never execute) and the
-  `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
-  relocation or a relocation outside writable data is refused.
+  gets exactly its rights (code read and execute, data never execute), so no
+  two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
+  applied for the chosen base; any other relocation, a relocation outside
+  writable data, or a table of relocations the loaders do not apply (`DT_REL`,
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start

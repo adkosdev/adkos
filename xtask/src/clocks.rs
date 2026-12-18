@@ -12,7 +12,7 @@ const PAIRED: &str = "rate::read_pair(";
 const UNPAIRED: &str = "//! Clocks: unpaired, ";
 
 /// Each clock, by a name, and the text that reads it.
-const CLOCKS: [(&str, &[&str]); 6] = [
+const CLOCKS: &[(&str, &[&str])] = &[
     (
         "time stamp counter",
         &["rdtsc", "timestamp()", "arch::counter"],
