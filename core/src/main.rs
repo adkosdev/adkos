@@ -1,7 +1,7 @@
 //! Attack: pending AUD-3, logic moved to pure functions with host tests and
 //! Miri
 //!
-//! Size: at most 612 code lines
+//! Size: at most 619 code lines
 
 #![allow(clippy::disallowed_methods, reason = "moving to adkos-bytes")]
 #![no_std]
@@ -15,6 +15,7 @@
 extern crate alloc;
 
 mod arch;
+mod console;
 mod entropy;
 mod fadt;
 mod heap;
@@ -101,7 +102,6 @@ fn free_frames() -> usize {
 const LINE: usize = 256;
 
 struct Machine {
-    serial: Serial,
     line: [u8; LINE],
     len: usize,
     physical_offset: u64,
@@ -118,7 +118,7 @@ impl Write for Machine {
             self.len = self.len.saturating_add(1);
             if byte == b'\n' || self.len == LINE {
                 let _guard = user::OUTPUT.lock();
-                self.serial.write_bytes(&self.line[..self.len]);
+                Serial::write_bytes(&self.line[..self.len]);
                 self.len = 0;
             }
         }
@@ -261,11 +261,14 @@ impl Platform for Machine {
         let mut ranges = arch::chipset_registers();
         ranges.extend(iommu::registers());
         ranges.extend(pci::regions());
+        ranges.extend(console::registers());
         ranges
     }
 
     fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
-        fadt::chipset_ports()
+        let mut ports = fadt::chipset_ports();
+        ports.extend(console::ports());
+        ports
     }
 
     fn keyboard_controller(&mut self) -> bool {
@@ -351,6 +354,20 @@ impl PhysicalMemory for Firmware<'_> {
                 unsafe { core::slice::from_raw_parts(pointer, len) }
             })
     }
+}
+
+/// Logs the CPU protections and the speculation mitigations in force.
+fn log_protections(machine: &mut Machine) {
+    let _ = write!(machine, "adkos: protections");
+    for (name, enabled) in arch::protections() {
+        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
+    }
+    let _ = writeln!(machine);
+    let _ = write!(machine, "adkos: speculation");
+    for (name, state) in arch::speculation() {
+        let _ = write!(machine, " {name}={state}");
+    }
+    let _ = writeln!(machine);
 }
 
 /// Reaches PCI configuration through the MCFG table's ECAM region, before anything walks the
@@ -493,6 +510,7 @@ fn boot<'a>(
         loader: info.loader().map_or_default(slice::<u8>),
         install_image: info.install_image(),
         install_mode: info.mode(),
+        serial: console::serial_port(),
         initrd: slice::<u8>(info.initrd),
         program_keys: slice::<u8>(info.keys),
         base_slot: info.base_slot,
@@ -579,18 +597,17 @@ fn start_measuring(machine: &mut Machine) {
 }
 
 extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
-    let mut serial = Serial::com1();
     // SAFETY: the loader passes a valid pointer to the boot information, or null.
     let Some(info) = (unsafe { boot_info.as_ref() }).filter(|info| info.is_compatible()) else {
-        let _ = writeln!(serial, "adkos: incompatible boot information");
+        let _ = writeln!(Serial::console(), "adkos: incompatible boot information");
         halt()
     };
     arch::init(info.physical_offset);
+    let console = console::start(info);
     heap::place(entropy::layout_word());
     scheduler::place_stacks(entropy::layout_word());
     place_registers(entropy::layout_word());
     let mut machine = Machine {
-        serial,
         line: [0; LINE],
         len: 0,
         physical_offset: info.physical_offset,
@@ -634,17 +651,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         }
     }
     log::start(command_line);
+    console::log(&mut machine, console);
     let _ = writeln!(machine, "{}", records::Version);
-    let _ = write!(machine, "adkos: protections");
-    for (name, enabled) in arch::protections() {
-        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
-    }
-    let _ = writeln!(machine);
-    let _ = write!(machine, "adkos: speculation");
-    for (name, state) in arch::speculation() {
-        let _ = write!(machine, " {name}={state}");
-    }
-    let _ = writeln!(machine);
+    log_protections(&mut machine);
     if adkos_kernel::selftest(command_line) {
         start_measuring(&mut machine);
     }
@@ -684,7 +693,7 @@ fn slice<T>(span: Span) -> &'static [T] {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    let _ = writeln!(Serial::com1(), "adkos: panic: {info}");
+    let _ = writeln!(Serial::console(), "adkos: panic: {info}");
     halt()
 }
 

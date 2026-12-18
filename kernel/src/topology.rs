@@ -1,7 +1,7 @@
 //! Attack: pending LF-4, register fields in library functions tested over their
 //! whole range
 //!
-//! Size: at most 299 code lines
+//! Size: at most 300 code lines
 
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
@@ -18,6 +18,8 @@ const UPSTREAM: u32 = 5;
 const TO_PCI: u32 = 7;
 const TO_EXPRESS: u32 = 8;
 const EXTENDED: u16 = 0x100;
+/// One past the last byte of a function's extended configuration space.
+const EXTENDED_END: u16 = 0x1000;
 const MAX_EXTENDED: usize = 960;
 const ACS: u32 = 0x0d;
 /// Source validation, translation blocking, request redirect, completion redirect and upstream
@@ -145,7 +147,7 @@ pub fn enable_acs(mut config: impl FnMut(u16) -> u32, mut write: impl FnMut(u16,
         if header == 0 || header == u32::MAX {
             return false;
         }
-        if header & 0xffff == ACS {
+        if header & 0xffff == ACS && at.saturating_add(8) <= EXTENDED_END {
             let at = at.saturating_add(4);
             let word = config(at);
             if word == u32::MAX {
