@@ -3,8 +3,8 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
 # only the boot scenarios, the short fuzz (which also shows that every fuzz
-# target still builds), cargo mutants on the lines they change and Miri over
-# the packages their changes reach, and none of them when they change only
+# target still builds), cargo mutants on the lines they change, and Miri and
+# the big-endian run over the packages their changes reach, and none of them when they change only
 # Markdown files; the merge queue tests every pull request in full on top of
 # main before it merges, so main gets no run of its own. The nightly schedule
 # saves the caches that the other runs read. The `ci-full` job sums up and always
@@ -216,11 +216,13 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-  # The format libraries' tests on a big-endian target, so that no code reads
-  # a number in the host's byte order.
+  # The format libraries' tests on a big-endian target; on a pull request,
+  # only when its changes reach a package with Miri tests.
   big-endian:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, miri-packages]
+    if: >-
+      always() && needs.changes.outputs.code == 'true'
+      && (github.event_name != 'pull_request' || needs.miri-packages.outputs.packages != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -233,7 +235,9 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
           tools: ""
-      - run: cargo xtask big-endian
+      - run: cargo xtask big-endian ${SINCE:+--since "$SINCE"}
+        env:
+          SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
 
   loom:
     if: github.event_name != 'pull_request'

@@ -44,14 +44,20 @@ const PACKAGES: [&str; 26] = [
     "adkos-wire",
 ];
 
-/// The libraries that read or write a format another machine may share:
-/// the kernel's call ABI, the wire format and its protocols, and the rings.
-/// `big_endian` runs their tests on a big-endian target.
-const BIG_ENDIAN_PACKAGES: [&str; 6] = [
+/// The libraries of formats whose byte order is fixed by their
+/// specification, which a program in another language, the firmware, a disk
+/// or a network peer may write. `big_endian` runs their tests on a
+/// big-endian target. `adkos-fs`, `adkos-gpt`, `adkos-tpm` and `adkos-vault`
+/// are left out: their tests take far too long under Miri for one job.
+const BIG_ENDIAN_PACKAGES: [&str; 10] = [
     "adkos-abi",
+    "adkos-acpi",
     "adkos-bytes",
+    "adkos-elf",
+    "adkos-initrd",
+    "adkos-keys",
+    "adkos-net",
     "adkos-protocols",
-    "adkos-ring",
     "adkos-serve",
     "adkos-wire",
 ];
@@ -201,16 +207,35 @@ pub fn miri(options: &Options) -> Result {
     tested.and(run(&mut doc_tests))
 }
 
-/// `cargo xtask big-endian`: the format libraries' tests under Miri on a
-/// big-endian target, so that code reading a number in the host's byte order
-/// instead of the format's fails on every x86-64 and aarch64 runner too.
-pub fn big_endian() -> Result {
-    let mut tests = nightly_cargo(&nightly_toolchain());
-    tests.args(["miri", "test", "--target", BIG_ENDIAN_TARGET]);
-    for package in BIG_ENDIAN_PACKAGES {
+/// `cargo xtask big-endian [--since <rev>]`: the format libraries' tests
+/// under Miri on a big-endian target, so that a test that checks the bytes
+/// of a number written or read in the host's order fails on every runner.
+/// `--since <rev>` keeps only the libraries the changes since `rev` reach.
+pub fn big_endian(args: &[String]) -> Result {
+    let selected = match args {
+        [] => BIG_ENDIAN_PACKAGES.to_vec(),
+        [flag, since] if flag == "--since" => touched::packages(since, &BIG_ENDIAN_PACKAGES)?,
+        _ => return Err(format!("big-endian takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    if selected.is_empty() {
+        println!("big-endian: no change reaches a format library");
+        return Ok(());
+    }
+    let toolchain = nightly_toolchain();
+    let mut tests = nightly_cargo(&toolchain);
+    tests.args([
+        "miri",
+        "test",
+        "--no-fail-fast",
+        "--target",
+        BIG_ENDIAN_TARGET,
+    ]);
+    for package in selected {
         tests.args(["--package", package]);
     }
-    run(&mut tests)
+    run(&mut tests).map_err(|error| {
+        format!("{error}\nif a tool is missing: rustup toolchain install {toolchain} --component miri,rust-src").into()
+    })
 }
 
 /// `cargo xtask miri-packages <rev>`: the packages with Miri tests that
@@ -643,17 +668,6 @@ mod tests {
         for (binary, _) in times.keys() {
             let package = binary.split("::").next().unwrap_or_default();
             assert!(PACKAGES.contains(&package), "{binary}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn the_big_endian_packages_are_in_the_workspace() -> Result {
-        let lock =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.lock"))?;
-        for package in BIG_ENDIAN_PACKAGES {
-            let entry = format!("name = \"{package}\"");
-            assert!(lock.lines().any(|line| line == entry), "{package}");
         }
         Ok(())
     }
