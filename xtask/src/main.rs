@@ -21,6 +21,7 @@ mod hidden_chars;
 mod idl;
 mod jump_tables;
 mod kani;
+mod limits;
 mod markers;
 mod miri;
 mod nightly;
@@ -114,6 +115,9 @@ commands:
              mutants or proof, no reason why outside input never reaches it,
              or no queued row; `--report` prints the share of code attacked
              and the files and lines each queued row still owes
+  limits     fail if a limit of the base is missing from docs/limits.md, or a
+             limit's tests do not exist, name it or reach a type's MAX or
+             millions
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>...`
              proves only the crates named
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
@@ -155,9 +159,9 @@ commands:
              stopped passing, more checks failed or a time grew by more
              than 25 %
   ci-fast    conflict markers, hidden characters, doc lines, idl --check,
-             size, guarantees, power cuts, attack map, lint, deny, unused,
-             vet, build-time and host unit tests: minutes, for every pull
-             request
+             size, guarantees, limits, power cuts, attack map, lint, deny,
+             unused, vet, build-time and host unit tests: minutes, for every
+             pull request
   ci-full    ci-fast, boot scenarios in debug, in release and under KASAN,
              coverage, miri, loom, timing, a short fuzz, then verify: for
              every merge
@@ -282,6 +286,7 @@ fn execute(args: &[String]) -> Result {
         Some("fail-open") => fail_open::check(&build::workspace()),
         Some("unsafe") => unsafe_ledger::check(&build::workspace()),
         Some("guarantees") => guarantees::check(&build::workspace()),
+        Some("limits") => limits::check(&build::workspace()),
         Some("attack-map") if options.iter().any(|option| option == "--report") => {
             attack_map::report(&build::workspace())
         }
@@ -335,6 +340,7 @@ fn ci_fast() -> Result {
         .filter(|since| !since.is_empty());
     size::check(&build::workspace(), since.as_deref())?;
     guarantees::check(&build::workspace())?;
+    limits::check(&build::workspace())?;
     fail_open::check(&build::workspace())?;
     unsafe_ledger::check(&build::workspace())?;
     power_cuts::check(&build::workspace())?;
