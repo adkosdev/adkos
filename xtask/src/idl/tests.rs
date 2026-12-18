@@ -375,3 +375,27 @@ fn bits_fit_in_a_wit_flags() {
             .ends_with("B has more than 32 members, more than a WIT `flags` holds")
     );
 }
+
+#[test]
+fn handles_carry_what_they_refer_to() {
+    let source = wrap(
+        "@1 go(memory: handle<memory>, any: handle<channel>, back: handle<demo>, other: handle<file>?, raw: handle);",
+    );
+    let (_, code, _) = compile(&source, "test", false).unwrap();
+    for typed in [
+        "memory: wire::Handle<wire::kind::Memory>",
+        "any: wire::Handle<wire::kind::Channel>",
+        "back: wire::Handle<Endpoint>",
+        "other: Option<wire::Handle<crate::file::Endpoint>>",
+        "raw: wire::Handle,",
+    ] {
+        assert!(code.contains(typed), "{typed}");
+    }
+    let protocol = super::parse::parse(&source).unwrap();
+    assert_eq!(super::check::protocols_named(&protocol), ["demo", "file"]);
+    assert!(
+        error(&wrap("@1 go(x: handle<Memory>);"))
+            .ends_with("handle<Memory> must name `memory`, `channel` or a protocol")
+    );
+    assert!(error(&wrap("struct Endpoint { a: u8; }")).ends_with("Endpoint is declared twice"));
+}

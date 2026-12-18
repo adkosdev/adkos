@@ -134,11 +134,20 @@ fn expected(root: &Path) -> crate::Result<Vec<(PathBuf, String)>> {
     for (dir, testing) in inputs {
         for path in sources(&dir)? {
             let file = path.strip_prefix(root)?.display().to_string();
-            let (name, code, id) =
-                compile(&fs::read_to_string(&path)?, &format!("`{file}`"), testing)
-                    .map_err(|error| format!("{file}:{error}"))?;
+            let source = fs::read_to_string(&path)?;
+            let (name, code, id) = compile(&source, &format!("`{file}`"), testing)
+                .map_err(|error| format!("{file}:{error}"))?;
             if !testing && !registered.contains(&(id, name.clone())) {
                 return Err(format!("{file}: `{id} {name}` is not in idl/registry").into());
+            }
+            let parsed = parse::parse(&source).map_err(|error| format!("{file}:{error}"))?;
+            for target in check::protocols_named(&parsed) {
+                let known = target == name || registered.iter().any(|(_, other)| *other == target);
+                if !known {
+                    return Err(
+                        format!("{file}: handle<{target}> names no registered protocol").into(),
+                    );
+                }
             }
             if path.file_stem().is_none_or(|stem| *stem != *name) {
                 return Err(format!("{file}: the file must be named {name}.adl").into());

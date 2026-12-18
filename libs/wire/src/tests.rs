@@ -155,7 +155,7 @@ impl Wire<'_> for Pair {
 /// has only one encoding.
 #[test]
 fn handles_travel_as_indices_and_each_is_used_exactly_once() {
-    let pair = (Handle(70), Handle(80));
+    let pair = (Handle::new(70), Handle::new(80));
     let (bytes, len, handles, count) = bytes_of(&Pair(pair), 1);
     assert_eq!(&bytes[..len], [0, 0, 0, 0, 1, 0, 0, 0]);
     assert_eq!(&handles[..count], [70, 80]);

@@ -56,7 +56,7 @@ no padding and no alignment.
 | `T?`           | one byte, 0 absent or 1 present, then `T` if present            |
 | `union`        | ordinal `u32` of the variant, then its value                    |
 | `struct`       | its fields in order                                             |
-| `handle`       | index `u32` in the message's handles                            |
+| `handle`, `handle<K>` | index `u32` in the message's handles                     |
 
 Handle indices count up from 0 in the order the handles appear in the body,
 and every handle sent must appear exactly once. So each value has exactly one
@@ -131,7 +131,7 @@ protocol file = 5 @since(0) {
 
     union Where {
         @1 path: string<MAX_NAME>;
-        @2 handle: handle;
+        @2 handle: handle<file>;
     }
 
     /// Lists a directory.
@@ -157,6 +157,16 @@ those that move handles, travel only on the channel. The generator adds
 `LANE`, the listed ordinals, and `on_lane(method)`, which a server uses to
 refuse the rest when they arrive on the lane.
 
+A handle names what it must refer to: `handle<memory>` for shared memory,
+`handle<channel>` for a channel of any protocol, `handle<p>` for a channel
+that speaks protocol `p` (one in `idl/registry`, or the protocol itself),
+and a bare `handle` for any object. The wire carries the same index for all
+of them; the kind is a type in the generated Rust, so code that passes a
+handle of the wrong kind does not compile. The kernel checks the class of
+the object it moves, and `hello` the protocol a channel speaks; checking a
+received handle's kind and rights at run time comes with the rights of each
+protocol ([debt](debt.md)).
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -166,7 +176,9 @@ every rule above and reports the line and column of the first one broken.
 
 ## Generated Rust
 
-For each protocol, `libs/protocols/src/<name>.rs` has `PROTOCOL`, one constant per
+For each protocol, `libs/protocols/src/<name>.rs` has `PROTOCOL`,
+`Endpoint` (the kind of a channel that speaks it, for
+`adkos_wire::Handle<Endpoint>`), one constant per
 method ordinal, one type per declaration, a `<Method>Request`,
 `<Method>Response` and `<Event>Event` type per method, and the enums `Request`
 and `Event` that decode a message by its ordinal and encode it with its

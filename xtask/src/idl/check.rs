@@ -52,7 +52,7 @@ impl Context {
                 handles: 0,
                 heavy: false,
             },
-            Type::Handle => Shape {
+            Type::Handle(_) => Shape {
                 borrows: false,
                 max: 4,
                 handles: 1,
@@ -162,7 +162,7 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
         ));
     }
     let mut context = Context::default();
-    let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
+    let mut names = BTreeSet::from(GENERATED_NAMES.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
     let mut unique = |at: Position, name: &str| {
@@ -304,7 +304,7 @@ fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Re
 /// Whether a value of `ty` can hold a handle.
 fn handles(protocol: &Protocol, ty: &Type) -> bool {
     match ty {
-        Type::Handle => true,
+        Type::Handle(_) => true,
         Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
         Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
         Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
@@ -319,8 +319,44 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
-/// Constants every generated module already has.
-const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
+/// The protocols that the typed handles of `protocol` name, other than
+/// `memory` and `channel`.
+pub fn protocols_named(protocol: &Protocol) -> Vec<String> {
+    fn walk(ty: &Type, out: &mut Vec<String>) {
+        match ty {
+            Type::Handle(Some(target)) if target != "memory" && target != "channel" => {
+                out.push(target.clone());
+            }
+            Type::List(item, _) | Type::Optional(item) => walk(item, out),
+            _ => {}
+        }
+    }
+    let mut types = Vec::new();
+    for decl in &protocol.decls {
+        match decl {
+            Decl::Struct { fields, .. } => types.extend(fields.iter().map(|field| &field.ty)),
+            Decl::Union { variants, .. } => {
+                types.extend(variants.iter().map(|variant| &variant.ty));
+            }
+            Decl::Method(method) => types.extend(
+                method
+                    .params
+                    .iter()
+                    .chain(method.reply.iter().flatten())
+                    .map(|field| &field.ty),
+            ),
+            Decl::Const { .. } | Decl::Enum { .. } | Decl::Lane { .. } => {}
+        }
+    }
+    let mut out = Vec::new();
+    for ty in types {
+        walk(ty, &mut out);
+    }
+    out
+}
+
+/// Names every generated module already declares.
+const GENERATED_NAMES: [&str; 3] = ["PROTOCOL", "SINCE", "Endpoint"];
 
 /// Prelude names the generated code relies on, and `Self`.
 const RESERVED_NAMES: [&str; 8] = [
@@ -436,7 +472,12 @@ fn ty(context: &Context, at: Position, ty: &Type) -> Result<(), Error> {
         )),
     };
     match ty {
-        Type::Scalar(_) | Type::Handle => Ok(()),
+        Type::Scalar(_) | Type::Handle(None) => Ok(()),
+        Type::Handle(Some(target)) if is_snake(target) => Ok(()),
+        Type::Handle(Some(target)) => Err(Error::at(
+            at,
+            format!("handle<{target}> must name `memory`, `channel` or a protocol"),
+        )),
         Type::Text(max) | Type::Bytes(max) => size(max),
         Type::List(item, max) => {
             size(max)?;

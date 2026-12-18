@@ -36,7 +36,7 @@ fn message(bytes: &[u8]) -> (Header, &[u8]) {
 fn echo_requests_round_trip_with_their_handles() {
     let lend = echo::Request::Lend(echo::LendRequest {
         label: Text("console"),
-        handle: Handle(42),
+        handle: Handle::new(42),
     });
     let mut bytes = [0; 64];
     let mut handles = [0; 2];
@@ -232,12 +232,14 @@ fn requests() -> [sample::Request<'static>; 5] {
             limit: 3,
         }),
         Request::Lend(LendRequest {
-            memory: Handle(5),
+            memory: Handle::new(5),
             spare: None,
+            other: Handle::new(7),
         }),
         Request::Lend(LendRequest {
-            memory: Handle(5),
-            spare: Some(Handle(6)),
+            memory: Handle::new(5),
+            spare: Some(Handle::new(6)),
+            other: Handle::new(7),
         }),
         Request::Close(CloseRequest),
         Request::Aim(AimRequest {
