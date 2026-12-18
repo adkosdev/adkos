@@ -443,21 +443,23 @@ impl<D: Device> Fs<D> {
         if !self.device.read(0, &mut first) {
             return Err(Error::Device);
         }
-        let expected = |first: &[u8; BLOCK], landing: Option<&[u8; BLOCK]>| {
-            before.is_none_or(|before| first == before || Some(first) == landing)
+        let (Some(before), Some(seal)) = (before, &self.seal) else {
+            return if self.same_geometry(&first) {
+                self.settle(&first)
+            } else {
+                Err(Error::Corrupt)
+            };
         };
-        let genuine = self.seal.as_ref().is_some_and(|seal| seal.genuine(&first));
-        let plain_matches = self.sealed() || self.same_geometry(&first);
-        if (genuine && !expected(&first, self.landing.as_ref())) || !plain_matches {
+        let landing = self.landing;
+        let expected = |first: &[u8; BLOCK]| first == before || Some(*first) == landing;
+        if seal.genuine(&first) && !expected(&first) {
             return Err(Error::Corrupt);
         }
         self.settle(&first)?;
-        if let Some(seal) = &self.seal
-            && !expected(&seal.first, self.landing.as_ref())
-        {
-            return Err(Error::Corrupt);
+        match &self.seal {
+            Some(seal) if expected(&seal.first) => Ok(()),
+            _ => Err(Error::Corrupt),
         }
-        Ok(())
     }
 
     fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
