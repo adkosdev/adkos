@@ -12,6 +12,7 @@ mod interrupts;
 mod ioapic;
 mod iommu;
 mod isolation;
+pub mod layout;
 mod port;
 mod processor;
 mod serial;

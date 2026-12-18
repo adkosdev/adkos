@@ -400,3 +400,6 @@ fn notify_at(device: &Device, offset: u16) -> Result<usize, Error> {
         .then_some(at)
         .ok_or(Error::BadAddress)
 }
+
+#[cfg(test)]
+mod tests;
