@@ -123,7 +123,7 @@ fn a_chain_to_another_root_or_none_is_refused() {
 #[test]
 fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
     let unproven = |ek: &[u8], ca: &[u8]| check(ek, POINT, (&[ROOT], &[ca]), Checks::AlsoUnproven);
-    for (ek, ca) in [
+    let chains = [
         (
             &include_bytes!("vectors/ek-by-p384.bin")[..],
             &include_bytes!("vectors/intermediate-p384.bin")[..],
@@ -136,7 +136,13 @@ fn a_p384_or_p521_ca_is_checked_only_with_unproven_code() {
             include_bytes!("vectors/ek-by-p521-sha384.bin"),
             include_bytes!("vectors/intermediate-p521.bin"),
         ),
-    ] {
+    ];
+    let checked = if cfg!(miri) {
+        &chains[..1]
+    } else {
+        &chains[..]
+    };
+    for &(ek, ca) in checked {
         let strict = proven(ek, POINT, &[ROOT], &[ca]);
         assert!(matches!(
             strict,
