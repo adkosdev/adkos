@@ -57,6 +57,7 @@ impl Device for Disk {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a thousand sealed rounds outlast the Miri job")]
 fn the_caches_never_grow_after_mount() {
     const BLOCKS: usize = 65536;
     let disk = Disk(vec![[0; BLOCK]; BLOCKS]);
