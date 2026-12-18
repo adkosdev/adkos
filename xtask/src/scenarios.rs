@@ -1345,7 +1345,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> get dev display width",
         width.as_str(),
         "> ls /net",
-        "error: NotFound",
+        "error: the kernel has no such record; ls proc, ls sys and ls dev show what it has",
         "> rm /",
         "error: the root cannot be moved or removed",
         "> new notes kind=dir",
@@ -1399,17 +1399,17 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run fault 1",
         "process 9 says killed page-fault",
         "process 9 says > run net",
-        "process 9 says error: NotFound",
+        "process 9 says error: no program of that name may be run from the boot archive",
         "process 9 says > run fault x",
-        "process 9 says error: BadArguments",
+        "process 9 says error: the line does not follow its command's form; type run <program>",
         "process 9 says > run /bin/hello",
         "says hello from user mode",
         "process 9 says exited code=0",
         "process 9 says > run /bin/bad",
         "adkos: audit process 9 loaded an unsigned program",
-        "process 9 says error: AccessDenied",
+        "process 9 says error: the program's signature does not verify",
         "process 9 says > run /bin/none",
-        "process 9 says error: NotFound",
+        "process 9 says error: no such file or directory",
     ] {
         session.expect(line)?;
     }
@@ -1718,7 +1718,7 @@ fn connects_out(session: &mut Session) -> Result {
         return Err(format!("the guest sent {asked:?}").into());
     }
     session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
-    session.sees("adkos: process 9 says error: PeerClosed")?;
+    session.sees("adkos: process 9 says error: the peer closed the connection")?;
     Ok(())
 }
 
@@ -1792,7 +1792,7 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     for line in [
         "process 9 says ok",
         "process 9 says adkos.test 10.0.2.2",
-        "process 9 says error: NotFound",
+        "process 9 says error: the name has no address",
         "process 9 says hello hola",
         "says fetch resolved adkos.test to 10.0.2.2",
         "says fetch got hello fetch",
@@ -1972,7 +1972,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
     session.expect("adkos: process 9 says error: no IOMMU with interrupt remapping")?;
     session
         .type_serial("install disk virtio1 --no-iommu\rinstall disk virtio0 --no-iommu --dry\r")?;
-    session.sees("adkos: process 9 says error: Failed(Own)")?;
+    session.sees("adkos: process 9 says error: that is the install image's own disk")?;
     session.sees("adkos: process 9 says kind=esp first=2048 sectors=")?;
     session.sees("adkos: process 9 says kind=data first=")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
@@ -1981,7 +1981,7 @@ fn boots_the_install_image(esp: &Path) -> Result {
         "adkos: process 9 says this erases virtio0 (1073741824 bytes); to go on, type the end",
     )?;
     session.type_serial("0000\r")?;
-    session.sees("adkos: process 9 says error: Failed(Unconfirmed)")?;
+    session.sees("adkos: process 9 says error: what was typed does not name that disk")?;
     session.type_serial("install disk virtio0 --no-iommu\r")?;
     session.expect("adkos: process 9 says no-iommu mode, not secure")?;
     session.expect("adkos: process 9 says this erases virtio0")?;
