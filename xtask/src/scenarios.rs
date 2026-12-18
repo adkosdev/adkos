@@ -1589,17 +1589,27 @@ fn keeps_a_web_server(session: &mut Session) -> Result {
         "new srv kind=dir\rnew srv/www kind=dir\rnew srv/www/web.conf text=listen-80\r",
         "new srv/www/access.log text=GET-index-GET-about-GET-contact\rcd srv/www\r",
         "ls | sort size desc | first 1 | pick name size\r",
-        "cp web.conf web.conf.bak\rls | where name like *.conf* | pick name\r",
-        "get web.conf.bak\rcd /\r",
     ))?;
     for line in [
         "process 9 says > ls | sort size desc | first 1 | pick name size",
         "process 9 says name        size",
         "process 9 says access.log  31",
+    ] {
+        session.expect(line)?;
+    }
+    session.type_serial(concat!(
+        "cp web.conf web.conf.bak\rset web.conf text=listen-8080 --force\r",
+        "ls | where name like *.conf* | count\r",
+        "ls | where name like *.conf* | sort name | pick name\r",
+        "get web.conf.bak\rcd /\r",
+    ))?;
+    for line in [
         "process 9 says > cp web.conf web.conf.bak",
         "process 9 says ok",
+        "process 9 says count=2",
         "process 9 says web.conf",
         "process 9 says web.conf.bak",
+        "process 9 says > get web.conf.bak",
         "process 9 says listen-80",
     ] {
         session.expect(line)?;
