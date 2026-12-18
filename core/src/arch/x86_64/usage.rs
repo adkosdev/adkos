@@ -47,7 +47,8 @@ pub fn start_this_cpu() {
     LAST_STOLEN[cpu].store(steal::stolen(cpu), Ordering::Relaxed);
 }
 
-/// Counts the time since this CPU's last tick as `idle` or busy, less what KVM stole.
+/// Counts the time since this CPU's last tick as `idle` or busy, the busy time less what KVM
+/// stole.
 #[expect(
     clippy::indexing_slicing,
     reason = "`cpu` numbers CPUs below `MAX_CPUS`"
@@ -62,6 +63,7 @@ pub fn tick(idle: bool) {
     let parts = split(
         elapsed,
         CARRIED[cpu].load(Ordering::Relaxed).saturating_add(since),
+        idle,
     );
     CARRIED[cpu].store(parts.carried, Ordering::Relaxed);
     let own = if idle { &IDLE[cpu] } else { &BUSY[cpu] };
