@@ -53,7 +53,6 @@ fn clear_and_check(framebuffer: &mut Framebuffer) -> bool {
 struct Cells<'a> {
     framebuffer: &'a mut Framebuffer,
     scale: usize,
-    rows: usize,
 }
 
 impl Cells<'_> {
@@ -100,18 +99,6 @@ impl Screen for Cells<'_> {
             }
         }
     }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "the grid's rows fit the framebuffer at a scale of 1 or 2"
-    )]
-    fn scroll(&mut self) {
-        let paper = pixel(self.framebuffer, BACKGROUND);
-        let height = HEIGHT * self.scale;
-        let top = self.margin();
-        self.framebuffer
-            .scroll(top..top + self.rows * height, height, paper);
-    }
 }
 
 fn main(argument: u64) -> u64 {
@@ -129,7 +116,6 @@ fn main(argument: u64) -> u64 {
     let mut cells = Cells {
         framebuffer: &mut framebuffer,
         scale,
-        rows,
     };
     if argument & driver::TEST_MODE != 0 {
         time_drawing(&mut cells, &mut grid, paint);
@@ -160,7 +146,6 @@ fn main(argument: u64) -> u64 {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,
                 scale,
-                rows,
             };
             grid.write(data.0, &mut cells);
         }

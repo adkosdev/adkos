@@ -41,12 +41,6 @@ impl Screen for Cells {
             self.cursor = None;
         }
     }
-
-    fn scroll(&mut self) {
-        let blank = std::vec![Cell::blank(); self.rows[0].len()];
-        self.rows.remove(0);
-        self.rows.push(blank);
-    }
 }
 
 #[test]
@@ -359,4 +353,37 @@ fn a_full_hd_screen_fits_at_scale_one() {
     let inside = |pixels: usize| pixels - 2 * super::MARGIN;
     assert!(inside(1920) / WIDTH <= super::MAX_COLUMNS);
     assert!(inside(1080) / HEIGHT <= super::MAX_ROWS);
+}
+
+/// Counts the cells drawn, to show that a scroll draws only what changes.
+struct Counted {
+    cells: Cells,
+    drawn: usize,
+}
+
+impl Screen for Counted {
+    fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
+        self.drawn = self.drawn.saturating_add(1);
+        self.cells.draw(column, row, cell, cursor);
+    }
+}
+
+#[test]
+fn a_scroll_draws_only_the_cells_that_change() {
+    let mut grid = Grid::new(6, 3);
+    let mut screen = Counted {
+        cells: Cells::new(6, 3),
+        drawn: 0,
+    };
+    grid.write(b"ab\n\x1b[31mcd\x1b[0m\nef", &mut screen);
+    for line in [&b"\nghij"[..], b"\n", b"\n\x1b[42m \x1b[0m", b"\n\n\n\n"] {
+        grid.write(line, &mut screen);
+        let kept: Vec<_> = (0..3)
+            .map(|row| (0..6).map(|column| grid.cell(column, row)).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(screen.cells.rows, kept, "{:?}", screen.cells.text());
+    }
+    screen.drawn = 0;
+    grid.write(b"\n", &mut screen);
+    assert!(screen.drawn <= 4, "a blank screen redrew {} cells", screen.drawn);
 }
