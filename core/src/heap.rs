@@ -6,12 +6,12 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, with_exposed_provenance_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch::layout::{HEAP_END as END, HEAP_START as START};
+use crate::arch::layout::{HEAP_END, HEAP_START};
 use crate::arch::{self, MAX_CPUS};
 use crate::sync::SpinLock;
 
 /// How far the heap start may slide: half the heap range.
-const SLIDE_ROOM: u64 = (END - START) / 2;
+const SLIDE_ROOM: u64 = (HEAP_END - HEAP_START) / 2;
 const PAGE: usize = 4096;
 const SMALLEST: usize = 16;
 const CLASSES: usize = 40;
@@ -28,7 +28,7 @@ pub struct Heap {
 
 pub static HEAP: SpinLock<Heap> = SpinLock::new(Heap {
     free: [0; CLASSES],
-    next: START,
+    next: HEAP_START,
     mapped: 0,
 });
 
@@ -90,7 +90,7 @@ unsafe impl GlobalAlloc for KernelHeap {
 pub fn place(random: Option<u64>) {
     let mut heap = HEAP.lock();
     debug_assert_eq!(heap.mapped, 0);
-    heap.next = START.saturating_add(adkos_bootinfo::slide(random, SLIDE_ROOM, arch::LARGE));
+    heap.next = HEAP_START.saturating_add(adkos_bootinfo::slide(random, SLIDE_ROOM, arch::LARGE));
 }
 
 impl Heap {
@@ -113,7 +113,10 @@ impl Heap {
         let Some(start) = self.next.checked_next_multiple_of(span as u64) else {
             return false;
         };
-        let Some(end) = start.checked_add(span as u64).filter(|&end| end <= END) else {
+        let Some(end) = start
+            .checked_add(span as u64)
+            .filter(|&end| end <= HEAP_END)
+        else {
             return false;
         };
         let pages = span / PAGE;
