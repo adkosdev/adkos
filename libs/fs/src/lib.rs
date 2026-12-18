@@ -221,6 +221,9 @@ pub struct Fs<D> {
     inode_cursor: u32,
     journaling: bool,
     failed: bool,
+    /// The superblock of a sealed commit that failed, which a recovery may
+    /// find in force once the journal replays.
+    landing: Option<[u8; BLOCK]>,
     sequence: u64,
     recovered: bool,
     seal: Option<Seal>,
@@ -402,8 +405,14 @@ impl<D: Device> Fs<D> {
     /// Brings a volume whose last commit failed back in step with the
     /// device, as a mount after a power cut would: drops what is held in
     /// memory and replays the journal, so the failed commit lands whole or
-    /// not at all. An error the disk does not repeat so costs that commit
-    /// alone; while the disk keeps failing, this fails too.
+    /// not at all, then removes the orphans it may leave. An error the disk
+    /// does not repeat so costs that commit alone; while the disk keeps
+    /// failing, this fails too, and so does every read.
+    ///
+    /// A sealed volume comes back only to the superblock in force before
+    /// the commit or the one that commit wrote: a device that serves an
+    /// older genuine volume, or a journal of one, after a failed write is
+    /// refused as corrupt, so a write error cannot roll the volume back.
     fn recover(&mut self) -> Result<()> {
         self.failed = false;
         self.pending.clear();
@@ -411,20 +420,44 @@ impl<D: Device> Fs<D> {
             page.first = u64::MAX;
             page.checked.fill(false);
         }
-        if let Some(seal) = self.seal.as_mut() {
+        let before = self.seal.as_mut().map(|seal| {
             seal.forget();
             seal.dirty.clear();
+            seal.first
+        });
+        let recovered = self.settle_again(before.as_ref());
+        if let (Err(_), Some(seal), Some(before)) = (&recovered, self.seal.as_mut(), before) {
+            seal.first = before;
         }
+        self.failed = recovered.is_err();
+        recovered?;
+        self.landing = None;
+        self.reap()
+    }
+
+    /// Reads the superblock again and replays the journal behind it; on a
+    /// sealed volume the superblock read, when genuine, and the one in
+    /// force after must each be `before` or the one the failed commit wrote.
+    fn settle_again(&mut self, before: Option<&[u8; BLOCK]>) -> Result<()> {
         let mut first = [0; BLOCK];
-        let settled = if !self.device.read(0, &mut first) {
-            Err(Error::Device)
-        } else if self.sealed() || self.same_geometry(&first) {
-            self.settle(&first)
-        } else {
-            Err(Error::Corrupt)
+        if !self.device.read(0, &mut first) {
+            return Err(Error::Device);
+        }
+        let expected = |first: &[u8; BLOCK], landing: Option<&[u8; BLOCK]>| {
+            before.is_none_or(|before| first == before || Some(first) == landing)
         };
-        self.failed = settled.is_err();
-        settled
+        let genuine = self.seal.as_ref().is_some_and(|seal| seal.genuine(&first));
+        let plain_matches = self.sealed() || self.same_geometry(&first);
+        if (genuine && !expected(&first, self.landing.as_ref())) || !plain_matches {
+            return Err(Error::Corrupt);
+        }
+        self.settle(&first)?;
+        if let Some(seal) = &self.seal
+            && !expected(&seal.first, self.landing.as_ref())
+        {
+            return Err(Error::Corrupt);
+        }
+        Ok(())
     }
 
     fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
@@ -446,6 +479,7 @@ impl<D: Device> Fs<D> {
             inode_cursor: 1,
             journaling: true,
             failed: false,
+            landing: None,
             sequence: 0,
             recovered: false,
             seal: None,

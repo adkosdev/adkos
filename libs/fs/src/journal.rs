@@ -86,6 +86,7 @@ impl<D: Device> Fs<D> {
             };
             if !written {
                 self.failed = true;
+                self.landing = pending.get(&0).copied();
                 return Err(Error::Device);
             }
         }

@@ -1344,11 +1344,20 @@ fn journal_checksum_is_the_crc32_of_the_descriptor_then_the_blocks() {
     );
 }
 
-/// A disk that fails one write, the `fail`-th from now, and no other: an
-/// error the disk does not repeat.
+/// A disk that fails one write or flush, the `fail`-th of them from now,
+/// and no other: an error the disk does not repeat.
 struct Flaky {
     disk: Disk,
     fail: usize,
+}
+
+impl Flaky {
+    /// Whether this write or flush is the one that fails.
+    fn fails(&mut self) -> bool {
+        let failing = self.fail == 0;
+        self.fail = self.fail.wrapping_sub(1);
+        failing
+    }
 }
 
 impl Device for &mut Flaky {
@@ -1357,13 +1366,11 @@ impl Device for &mut Flaky {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let failing = self.fail == 0;
-        self.fail = self.fail.wrapping_sub(1);
-        !failing && (&mut self.disk).write(block, data)
+        !self.fails() && (&mut self.disk).write(block, data)
     }
 
     fn flush(&mut self) -> bool {
-        (&mut self.disk).flush()
+        !self.fails() && (&mut self.disk).flush()
     }
 }
 
@@ -1382,11 +1389,11 @@ fn read_all(fs: &mut Fs<&mut Flaky>, path: &str) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-/// A write error the disk does not repeat, at any write of a commit, fails
+/// A write or flush error the disk does not repeat, at any step of a commit, fails
 /// that commit alone: the volume then reads the old or the new file, never
 /// damage, takes the next write, and mounts again as the session left it.
 #[test]
-fn one_failed_write_of_a_commit_costs_only_that_commit() {
+fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit() {
     for sealed in [false, true] {
         let mut base = disk(1024);
         let mut fs = if sealed {
@@ -1422,4 +1429,84 @@ fn one_failed_write_of_a_commit_costs_only_that_commit() {
             assert_eq!(read_all(&mut fs, "/f").unwrap(), [9; 3000], "fail={fail}");
         }
     }
+}
+
+/// A device that, when the next write fails, starts serving `old`, an
+/// image of the same volume from before.
+struct Rollback {
+    disk: Disk,
+    old: Option<Disk>,
+    fail_next: bool,
+}
+
+impl Device for &mut Rollback {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        (&mut self.disk).read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        if core::mem::take(&mut self.fail_next) {
+            if let Some(old) = self.old.take() {
+                self.disk = old;
+            }
+            return false;
+        }
+        (&mut self.disk).write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        (&mut self.disk).flush()
+    }
+}
+
+/// A device that fails a write and then serves an older image of the
+/// sealed volume, from an earlier epoch, does not roll the mounted volume
+/// back: the recovery refuses it, and reads fail until the next mount.
+#[test]
+fn a_failed_write_cannot_roll_a_sealed_volume_back() {
+    let mut base = disk(1024);
+    let mut fs = Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap();
+    fs.set_epoch(1).unwrap();
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, b"old secret").unwrap();
+    drop(fs);
+    let old = base.clone();
+    let mut fs = Fs::mount_sealed(&mut base, SEAL).unwrap();
+    fs.set_epoch(7).unwrap();
+    fs.write_at(file, 0, b"new secret").unwrap();
+    drop(fs);
+    let mut device = Rollback {
+        disk: base,
+        old: Some(old),
+        fail_next: false,
+    };
+    let mut fs = Fs::mount_sealed(&mut device, SEAL).unwrap();
+    fs.device_mut().fail_next = true;
+    assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
+    assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
+    assert_eq!(fs.epoch(), Some(7));
+}
+
+/// While the disk keeps failing its writes, every change answers `Device`
+/// and no read finds damage, and the volume serves again once the disk
+/// does.
+#[test]
+fn a_disk_that_keeps_failing_keeps_the_volume_failed() {
+    let mut base = disk(1024);
+    let mut fs = Fs::format_sealed(&mut base, 1024, [1; 16], SEAL).unwrap();
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, &counting()).unwrap();
+    drop(fs);
+    let mut fs = Fs::mount_sealed(&mut base, SEAL).unwrap();
+    fs.device_mut().writes_left = Some(6);
+    assert_eq!(fs.write_at(file, 0, &[8; 3000]), Err(Error::Device));
+    for _ in 0..3 {
+        assert_ne!(fs.lookup("/f").err(), Some(Error::Corrupt));
+        assert_eq!(fs.write_at(file, 0, &[9; 3000]), Err(Error::Device));
+    }
+    fs.device_mut().writes_left = None;
+    fs.write_at(file, 0, &[9; 3000]).unwrap();
+    let mut data = std::vec![0; 3000];
+    fs.read(file, 0, &mut data).unwrap();
+    assert_eq!(data, [9; 3000]);
 }
