@@ -4,7 +4,7 @@
 //! UUIDs never appear in a name. SMBIOS is not ACPI, but it is a firmware
 //! table read the same way, through [`PhysicalMemory`].
 //!
-//! Attack: pending LF-8, fuzz the firmware and disk tables
+//! Attack: `fuzz acpi_tables`
 
 use super::PhysicalMemory;
 
