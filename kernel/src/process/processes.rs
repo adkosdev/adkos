@@ -1,5 +1,10 @@
 //! The process table: a slot for each process id, so finding a process is
 //! an index instead of a walk down a tree.
+//!
+//! Attack: `mutants kernel/src/process/*.rs`,
+//! `kernel/src/process/fuzz.rs::random_system_calls_never_panic_or_leak`
+//!
+//! Size: at most 82 code lines
 
 use alloc::vec::Vec;
 
