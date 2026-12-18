@@ -191,29 +191,34 @@ fn rejects_overlapping_segments() {
     );
 }
 
+/// Parses a code segment of `code_size` bytes at 0x1000 and a data segment
+/// of `data_size` bytes at `data`, in both orders, and gives whether each
+/// order was accepted.
+fn code_and_data(code_size: u64, data: u64, data_size: u64) -> [bool; 2] {
+    let code = || load(CODE, 0x100, 0x1000, 0x10, code_size);
+    let data = || load(DATA, 0x110, data, 0, data_size);
+    [[code(), data()], [data(), code()]].map(|headers| {
+        match Executable::parse(&image(0x1000, &headers, 0x20), Machine::X86_64) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_eq!(error, Error::SegmentsOverlap);
+                false
+            }
+        }
+    })
+}
+
 #[test]
 fn rejects_segments_that_share_a_page() {
-    let bytes = image(
-        0x1000,
-        &[
-            load(CODE, 0x100, 0x1000, 0x10, 0x10),
-            load(DATA, 0x110, 0x1ff0, 0x10, 0x10),
-        ],
-        0x20,
-    );
-    assert_eq!(
-        Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
-        Error::SegmentsOverlap
-    );
-    let empty = image(
-        0x1000,
-        &[
-            load(CODE, 0x100, 0x1000, 0x10, 0x10),
-            load(DATA, 0x110, 0x1800, 0, 0),
-        ],
-        0x20,
-    );
-    assert!(Executable::parse(&empty, Machine::X86_64).is_ok());
+    assert_eq!(code_and_data(0x10, 0x1ff0, 0x10), [false; 2]);
+    assert_eq!(code_and_data(0x1001, 0x2000, 0x10), [false; 2]);
+    assert_eq!(code_and_data(0x1000, 0x2000, 0x10), [true; 2]);
+}
+
+#[test]
+fn an_empty_segment_takes_the_page_it_starts_in_unless_it_starts_a_page() {
+    assert_eq!(code_and_data(0x10, 0x1800, 0), [false; 2]);
+    assert_eq!(code_and_data(0x10, 0x2000, 0), [true; 2]);
 }
 
 #[test]
@@ -404,11 +409,11 @@ fn an_entry_point_just_past_the_code_is_rejected() {
 #[test]
 fn rejects_relocations_the_loaders_do_not_apply() {
     for (tag, value) in [
-        (17u64, 0x1040u64),
-        (22, 0),
-        (23, 0x1040),
-        (36, 0x1040),
-        (30, 4),
+        (TAG_REL, 0x1040),
+        (TAG_TEXT_RELOCATIONS, 0),
+        (TAG_PLT_RELOCATIONS, 0x1040),
+        (TAG_RELR, 0x1040),
+        (TAG_FLAGS, FLAG_TEXT_RELOCATIONS),
     ] {
         let mut bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
         bytes[0x170..0x178].copy_from_slice(&tag.to_le_bytes());
@@ -420,7 +425,7 @@ fn rejects_relocations_the_loaders_do_not_apply() {
         );
     }
     let mut bound_now = position_independent(RELOCATION_RELATIVE, 0x1080);
-    bound_now[0x170..0x178].copy_from_slice(&30u64.to_le_bytes());
+    bound_now[0x170..0x178].copy_from_slice(&TAG_FLAGS.to_le_bytes());
     bound_now[0x178..0x180].copy_from_slice(&8u64.to_le_bytes());
     assert!(Executable::parse(&bound_now, Machine::X86_64).is_ok());
 }

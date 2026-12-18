@@ -8,6 +8,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::num::NonZeroU64;
+
 const HEADER_SIZE: usize = 64;
 /// `e_type`: executable or position independent.
 const TYPE_AT: usize = 16;
@@ -41,10 +43,15 @@ const TAG_END: u64 = 0;
 const TAG_RELOCATIONS: u64 = 7;
 const TAG_RELOCATIONS_SIZE: u64 = 8;
 const TAG_RELOCATION_ENTRY: u64 = 9;
+const TAG_REL: u64 = 17;
+const TAG_TEXT_RELOCATIONS: u64 = 22;
+const TAG_PLT_RELOCATIONS: u64 = 23;
+const TAG_RELR: u64 = 36;
 /// Tags of relocations the loaders do not apply: `DT_REL`, `DT_TEXTREL`,
 /// `DT_JMPREL` and `DT_RELR`. An image that has any is refused rather than
 /// loaded with those addresses left unrelocated.
-const TAGS_NOT_APPLIED: [u64; 4] = [17, 22, 23, 36];
+const TAGS_NOT_APPLIED: [u64; 4] = [TAG_REL, TAG_TEXT_RELOCATIONS, TAG_PLT_RELOCATIONS, TAG_RELR];
+/// `DT_FLAGS`, whose [`FLAG_TEXT_RELOCATIONS`] bit also asks for relocations of code.
 const TAG_FLAGS: u64 = 30;
 /// `DF_TEXTREL` in `DT_FLAGS`: relocations write into code.
 const FLAG_TEXT_RELOCATIONS: u64 = 4;
@@ -62,12 +69,18 @@ pub enum Machine {
     X86_64 = 62,
 }
 
+/// A 4 KiB page; the `None` arm is never taken.
+const FOUR_KIB: NonZeroU64 = match NonZeroU64::new(0x1000) {
+    Some(page) => page,
+    None => NonZeroU64::MIN,
+};
+
 impl Machine {
     /// The size of the pages the loaders map an image with on this machine.
     #[must_use]
-    pub const fn page_size(self) -> u64 {
+    pub const fn page_size(self) -> NonZeroU64 {
         match self {
-            Self::X86_64 => 0x1000,
+            Self::X86_64 => FOUR_KIB,
         }
     }
 }
@@ -110,20 +123,17 @@ impl Segment<'_> {
 
     /// Whether the two segments share a page of `page` bytes: the loaders
     /// map whole pages, so one page can only take one segment's rights.
-    fn shares_a_page(&self, other: &Self, page: u64) -> bool {
+    fn shares_a_page(&self, other: &Self, page: NonZeroU64) -> bool {
         let (start, end) = self.pages(page);
         let (other_start, other_end) = other.pages(page);
         start < other_end && other_start < end
     }
 
     /// The pages the segment takes, as the first and one past the last
-    /// page number.
-    fn pages(&self, page: u64) -> (u64, u64) {
-        if self.memory_size == 0 {
-            return (0, 0);
-        }
-        let first = self.address.checked_div(page).unwrap_or(0);
-        (first, self.end().div_ceil(page))
+    /// page number. The loaders map from the page that holds the start, so
+    /// an empty segment that does not start a page still takes that page.
+    fn pages(&self, page: NonZeroU64) -> (u64, u64) {
+        (self.address / page, self.end().div_ceil(page.get()))
     }
 }
 
@@ -159,7 +169,7 @@ pub struct Executable<'a> {
     program_headers: usize,
     program_header_count: usize,
     relocations: &'a [u8],
-    page_size: u64,
+    page_size: NonZeroU64,
 }
 
 impl<'a> Executable<'a> {
