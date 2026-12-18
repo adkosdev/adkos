@@ -983,6 +983,36 @@ fn cut_file(index: usize) -> (String, String) {
 /// a sector torn in half; the property tests of `adkfs` cut there.
 pub fn survives_a_power_cut(machine: Machine, file: usize, after: Duration) -> Result {
     let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    holds_what_was_finished(machine, finished)
+}
+
+/// As [`survives_a_power_cut`], with a second cut `recovering` that long
+/// after the disk's password is typed on the boot that follows the first,
+/// while the volume mounts and recovers from the first cut: the boot after
+/// both holds what the shell had finished before the first, as if the
+/// recovery had never been cut.
+pub fn survives_a_cut_while_it_recovers(
+    machine: Machine,
+    file: usize,
+    after: Duration,
+    recovering: Duration,
+) -> Result {
+    let finished = writes_until_the_cut(machine.clone(), file, after)?;
+    let mut session = machine.clone().kept_disk().boot()?;
+    opens_the_scratch_disk(&mut session)?;
+    thread::sleep(recovering);
+    session.monitor("stop")?;
+    session.settle();
+    session.reject("panic")?;
+    session.reject("exception")?;
+    drop(session);
+    holds_what_was_finished(machine, finished)
+}
+
+/// Boots from the disk a cut left and checks that the volume mounts as it
+/// was, holds the `finished` files whole and no file out of order
+/// ([`first_misplaced`]), and writes again.
+fn holds_what_was_finished(machine: Machine, finished: usize) -> Result {
     let mut session = machine.kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
     let mounted = session.sees(MOUNTED)?;
