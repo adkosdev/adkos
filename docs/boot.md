@@ -573,8 +573,8 @@ the TLB but for global pages, without the misses that follow;
 `bhi-cycles`, the branch history clear; left out on an architecture other
 than x86-64), how many times system calls took the lock on the process
 table in the user-mode check (`user-mode-calls`; a call that blocks takes
-it again when it wakes) and how the cycles each time waited for and held
-it spread, in the same form, there and in the stress check
+it again when it wakes) and how the cycles each time waited for it (from
+asking for it, after taking the CPU's event lists) and held it spread, in the same form, there and in the stress check
 (`user-mode-lock-wait`, `user-mode-lock-hold`, `stress-lock-wait`,
 `stress-lock-hold`, `none` without calls), and how many kernel heap
 allocations each call made, from asking for the lock until its wakes and

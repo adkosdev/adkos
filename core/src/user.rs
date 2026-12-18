@@ -579,8 +579,8 @@ pub extern "sysv64" fn dispatch(
         events: Events::EMPTY,
     };
     loop {
-        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         access.events = Events::borrow();
+        let start = TIME_LOCK.load(Ordering::Relaxed).then(call_start);
         let (outcome, got) = {
             let mut system = SYSTEM.lock();
             let got = if start.is_some() {
