@@ -58,7 +58,6 @@ const FLAG_TEXT_RELOCATIONS: u64 = 4;
 /// An `Elf64_Rela`: the target address at 0, the info word at 8 (symbol in
 /// its high 32 bits, type in its low 32) and the addend at 16.
 const RELOCATION_SIZE: usize = 24;
-const RELOCATION_RELATIVE: u64 = 8;
 /// `PF_X` in `p_flags`.
 const FLAG_EXECUTE: u32 = 1;
 /// `PF_W` in `p_flags`.
@@ -81,6 +80,15 @@ impl Machine {
     pub const fn page_size(self) -> NonZeroU64 {
         match self {
             Self::X86_64 => FOUR_KIB,
+        }
+    }
+
+    /// The type of the one relocation the loaders apply: the image's base
+    /// plus the addend, `R_X86_64_RELATIVE` on x86-64.
+    #[must_use]
+    pub const fn relative_relocation(self) -> u64 {
+        match self {
+            Self::X86_64 => 8,
         }
     }
 }
@@ -169,7 +177,7 @@ pub struct Executable<'a> {
     program_headers: usize,
     program_header_count: usize,
     relocations: &'a [u8],
-    page_size: NonZeroU64,
+    machine: Machine,
 }
 
 impl<'a> Executable<'a> {
@@ -201,7 +209,7 @@ impl<'a> Executable<'a> {
             program_headers: usize_at(header, PROGRAM_HEADERS_AT)?,
             program_header_count,
             relocations: &[],
-            page_size: machine.page_size(),
+            machine,
         };
         executable.validate()?;
         if kind == TYPE_POSITION_INDEPENDENT {
@@ -279,7 +287,7 @@ impl<'a> Executable<'a> {
                 .0
                 .iter()
                 .all(|entry| {
-                    u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
+                    u64_at(entry, 8) == Ok(self.machine.relative_relocation())
                         && u64_at(entry, 0).is_ok_and(|target| {
                             writable.iter().flatten().any(|segment| {
                                 segment.contains(target)
@@ -331,7 +339,7 @@ impl<'a> Executable<'a> {
             if self
                 .segments()
                 .take(loadable)
-                .any(|earlier| earlier.shares_a_page(&segment, self.page_size))
+                .any(|earlier| earlier.shares_a_page(&segment, self.machine.page_size()))
             {
                 return Err(Error::SegmentsOverlap);
             }

@@ -332,7 +332,7 @@ fn position_independent(kind: u64, target: u64) -> Vec<u8> {
 
 #[test]
 fn reads_relative_relocations_of_position_independent_executables() {
-    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
     assert!(executable.relocatable());
     assert_eq!(
@@ -350,8 +350,8 @@ fn reads_relative_relocations_of_position_independent_executables() {
 fn rejects_other_relocations_and_targets_outside_writable_segments() {
     for (kind, target) in [
         (1, 0x1080),
-        (RELOCATION_RELATIVE, 0x10),
-        (RELOCATION_RELATIVE, 0x10fc),
+        (Machine::X86_64.relative_relocation(), 0x10),
+        (Machine::X86_64.relative_relocation(), 0x10fc),
     ] {
         assert_eq!(
             Executable::parse(&position_independent(kind, target), Machine::X86_64).unwrap_err(),
@@ -362,7 +362,7 @@ fn rejects_other_relocations_and_targets_outside_writable_segments() {
 
 #[test]
 fn finds_the_range_made_read_only_after_relocation() {
-    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
     assert_eq!(executable.read_only_after_relocation(), None);
     let mut bytes = image(
@@ -415,7 +415,7 @@ fn rejects_relocations_the_loaders_do_not_apply() {
         (TAG_RELR, 0x1040),
         (TAG_FLAGS, FLAG_TEXT_RELOCATIONS),
     ] {
-        let mut bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+        let mut bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
         bytes[0x170..0x178].copy_from_slice(&tag.to_le_bytes());
         bytes[0x178..0x180].copy_from_slice(&value.to_le_bytes());
         assert_eq!(
@@ -424,7 +424,7 @@ fn rejects_relocations_the_loaders_do_not_apply() {
             "tag {tag}"
         );
     }
-    let mut bound_now = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let mut bound_now = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     bound_now[0x170..0x178].copy_from_slice(&TAG_FLAGS.to_le_bytes());
     bound_now[0x178..0x180].copy_from_slice(&8u64.to_le_bytes());
     assert!(Executable::parse(&bound_now, Machine::X86_64).is_ok());
@@ -432,11 +432,11 @@ fn rejects_relocations_the_loaders_do_not_apply() {
 
 #[test]
 fn the_dynamic_table_ends_at_its_end_tag_and_checks_the_entry_size() {
-    let mut ended = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let mut ended = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     ended[0x140..0x148].copy_from_slice(&TAG_END.to_le_bytes());
     let executable = Executable::parse(&ended, Machine::X86_64).unwrap();
     assert_eq!(executable.relocations().count(), 0);
-    let mut narrow = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let mut narrow = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     narrow[0x168..0x170].copy_from_slice(&16u64.to_le_bytes());
     assert_eq!(
         Executable::parse(&narrow, Machine::X86_64).unwrap_err(),
