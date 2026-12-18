@@ -50,6 +50,10 @@ criteria = "safe-to-run"
 version = "2.13.2"
 criteria = "safe-to-run"
 
+[[exemptions.cc]]
+version = "1.13.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.cpufeatures]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
@@ -76,6 +80,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.ed25519-dalek]]
 version = "2.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.17"
 criteria = "safe-to-deploy"
 
 [[exemptions.generic-array]]
