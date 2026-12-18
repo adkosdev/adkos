@@ -621,7 +621,13 @@ the shared check once instead of every scenario.
   `fuzz boot_handoff`.
 - A hostile disk's or USB stick's partition table never panics its reader,
   every partition it lists lies inside the disk and outside both tables, and
-  changing a partition's attributes writes only table blocks and reads back:
+  changing a partition's attributes writes only table blocks and reads back.
+  The slots are the slot partitions listed; over the first four, which the
+  loader keeps, starting a boot picks a bootable slot of the highest
+  priority, spends one of its tries unless it booted before, leaves only it
+  on trial and keeps every other attribute bit, and the first slot on trial
+  with its token is the one booted; a boot token is never 0; and the mode
+  the loader reads is that of the first data partition:
   `fuzz gpt_table`.
 - A hostile TPM event log, changed on disk or by code that ran before the
   loader, never panics its readers, a loader passes only when its own hash

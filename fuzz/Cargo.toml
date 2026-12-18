@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-bootinfo = { path = "../libs/bootinfo" }
+adkos-bytes = { path = "../libs/bytes" }
 adkos-crypto = { path = "../libs/crypto" }
 adkos-disk = { path = "../libs/disk" }
 adkos-fs = { path = "../libs/fs" }
