@@ -11,8 +11,8 @@
 242 adkos-crypto p256::tests::small_multiples_of_the_generator
 265 adkos-crypto tests::argon2id_matches_the_reference_implementation
 193 adkos-crypto tests::xts_matches_openssl_and_round_trips
-600 adkos-crypto unproven::tests::p384_signatures_check_under_their_key_and_hash_only
-600 adkos-crypto unproven::tests::p521_signatures_check_under_their_key_and_hash_only
+575 adkos-crypto unproven::tests::p384_signatures_check_under_their_key_and_hash_only
+1017 adkos-crypto unproven::tests::p521_signatures_check_under_their_key_and_hash_only
 364 adkos-crypto verify::tests::ecdsa_signatures_check_with_their_own_hash_and_key_only
 68 adkos-crypto verify::tests::rsa_keys_outside_the_limits_fail
 123 adkos-crypto verify::tests::rsa_signatures_changed_or_out_of_range_fail
@@ -102,11 +102,10 @@
 148 adkos-sign tests::hybrid_keys_and_signatures_interoperate
 406 adkos-tpm endorsement::tests::a_credential_is_made_as_the_specification_makes_it
 600 adkos-tpm genuine::tests::a_chain_to_another_root_or_none_is_refused
-449 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
-600 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
+589 adkos-tpm genuine::tests::a_changed_or_cut_certificate_is_refused
+1183 adkos-tpm genuine::tests::a_manufacturers_ek_certificate_proves_its_key
 600 adkos-tpm genuine::tests::a_p384_or_p521_ca_is_checked_only_with_unproven_code
-600 adkos-tpm genuine::tests::an_expired_ca_of_the_same_name_hides_no_p384_chain
-600 adkos-tpm genuine::tests::unproven_code_checks_all_that_proved_code_does
+611 adkos-tpm genuine::tests::an_expired_ca_of_the_same_name_hides_no_p384_chain
 479 adkos-tpm tests::the_salt_session_key_and_mask_match_the_specification
 94 adkos-user report::tests::finds_the_reports_zone_in_the_partition_table
 90 adkos-vault account::tests::a_counter_of_the_wrong_size_is_tampering
