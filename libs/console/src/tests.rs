@@ -379,11 +379,19 @@ fn a_scroll_draws_only_the_cells_that_change() {
     for line in [&b"\nghij"[..], b"\n", b"\n\x1b[42m \x1b[0m", b"\n\n\n\n"] {
         grid.write(line, &mut screen);
         let kept: Vec<_> = (0..3)
-            .map(|row| (0..6).map(|column| grid.cell(column, row)).collect::<Vec<_>>())
+            .map(|row| {
+                (0..6)
+                    .map(|column| grid.cell(column, row))
+                    .collect::<Vec<_>>()
+            })
             .collect();
         assert_eq!(screen.cells.rows, kept, "{:?}", screen.cells.text());
     }
     screen.drawn = 0;
     grid.write(b"\n", &mut screen);
-    assert!(screen.drawn <= 4, "a blank screen redrew {} cells", screen.drawn);
+    assert!(
+        screen.drawn <= 4,
+        "a blank screen redrew {} cells",
+        screen.drawn
+    );
 }

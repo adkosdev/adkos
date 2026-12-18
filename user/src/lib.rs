@@ -774,6 +774,16 @@ impl Framebuffer {
         }
     }
 
+    /// Writes `pixels` from `x`, `y` rightwards, dropping those past the
+    /// right edge, in one copy instead of a check and a write per pixel.
+    pub fn set_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        let count = pixels.len().min(self.width.saturating_sub(x));
+        if let (Some(start), Some(pixels)) = (self.pixel(x, y), pixels.get(..count)) {
+            // SAFETY: the kernel mapped stride * height writable pixels at `base`; the row from `x` holds `count` of them, and `pixels` is ordinary memory that cannot overlap the mapping.
+            unsafe { core::ptr::copy_nonoverlapping(pixels.as_ptr(), start, count) };
+        }
+    }
+
     #[must_use]
     pub fn get(&self, x: usize, y: usize) -> Option<u32> {
         // SAFETY: the kernel mapped stride * height readable pixels at `base` for the life of the process, and the index is in bounds.

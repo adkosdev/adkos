@@ -104,6 +104,13 @@ fn framebuffer_draws_inside_its_rows() {
     assert_eq!(screen.get(3, 0), None);
     assert_eq!(screen.get(0, 3), None);
     assert_eq!(screen.get(1, 2), Some(21));
+    screen.set_row(1, 1, &[40, 41, 42, 43]);
+    assert_eq!((screen.get(1, 1), screen.get(2, 1)), (Some(40), Some(41)));
+    screen.set_row(3, 0, &[50]);
+    screen.set_row(0, 3, &[50]);
+    screen.set_row(usize::MAX, usize::MAX, &[50]);
+    screen.set_row(0, 2, &[]);
+    assert_eq!(screen.get(0, 2), Some(20));
     assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
 }
 

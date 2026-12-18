@@ -87,15 +87,18 @@ impl Screen for Cells<'_> {
         let (width, height) = (WIDTH * self.scale, HEIGHT * self.scale);
         let left = self.margin() + column * width;
         let top = self.margin() + row * height;
-        for y in 0..height {
-            for x in 0..width {
-                let shade = shades[usize::from(coverage(cell.glyph, self.scale, x, y))];
-                let color = if cursor && x < 2 * self.scale {
+        let mut line = [0; WIDTH * MAX_SCALE];
+        let line = &mut line[..width];
+        for y in (0..height).step_by(self.scale) {
+            for (x, color) in line.iter_mut().enumerate() {
+                *color = if cursor && x < 2 * self.scale {
                     bar
                 } else {
-                    shade
+                    shades[usize::from(coverage(cell.glyph, self.scale, x, y))]
                 };
-                self.framebuffer.set(left + x, top + y, color);
+            }
+            for copy in y..y + self.scale {
+                self.framebuffer.set_row(left, top + copy, line);
             }
         }
     }
@@ -205,12 +208,15 @@ fn write_line(grid: &mut Grid, cells: &mut Cells<'_>, line: usize) {
     grid.write(b"\n", cells);
 }
 
+/// The largest scale the glyphs are drawn at.
+const MAX_SCALE: usize = 2;
+
 /// 2 when the glyphs drawn at their size would make a grid larger than
 /// [`MAX_COLUMNS`] by [`MAX_ROWS`] cells, 1 otherwise.
 fn scale(framebuffer: &Framebuffer) -> usize {
     let large = framebuffer.width > WIDTH * MAX_COLUMNS + 2 * MARGIN
         || framebuffer.height > HEIGHT * MAX_ROWS + 2 * MARGIN;
-    if large { 2 } else { 1 }
+    if large { MAX_SCALE } else { 1 }
 }
 
 /// The grid of cells that fits inside the margins of `framebuffer`.
