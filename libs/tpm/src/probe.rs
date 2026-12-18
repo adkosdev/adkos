@@ -28,7 +28,7 @@ const FIRMWARE_VERSION: u32 = 0x10b;
 /// `TPM_PT_LOCKOUT_INTERVAL` and `TPM_PT_LOCKOUT_RECOVERY`.
 const LOCKOUT_COUNTER: u32 = 0x20e;
 /// The PCR banks a report names, by algorithm id.
-const BANKS: [(u16, &str); 5] = [
+const BANKS: &[(u16, &str)] = &[
     (0x0004, "sha1"),
     (0x000b, "sha256"),
     (0x000c, "sha384"),
@@ -36,10 +36,12 @@ const BANKS: [(u16, &str); 5] = [
     (0x0012, "sm3"),
 ];
 
+/// How many endorsement key certificate kinds the profile defines.
+pub const EK_CERTIFICATE_KINDS: usize = 3;
 /// The NV indices where the TCG's EK credential profile has a manufacturer
 /// store the endorsement key certificate (RSA 2048, ECC P-256, ECC P-384),
 /// with the report key that says whether each holds one.
-pub const CERTIFICATES: [(u32, &str); 3] = [
+pub const CERTIFICATES: [(u32, &str); EK_CERTIFICATE_KINDS] = [
     (0x01c0_0002, "ek-cert-rsa"),
     (0x01c0_000a, "ek-cert-p256"),
     (0x01c0_0016, "ek-cert-p384"),
@@ -69,7 +71,7 @@ pub fn questions() -> [Vec<u8>; 4] {
 /// `NV_ReadPublic` of each of [`CERTIFICATES`], in their order, which
 /// [`describe_certificates`] reads.
 #[must_use]
-pub fn certificate_questions() -> [Vec<u8>; 3] {
+pub fn certificate_questions() -> [Vec<u8>; EK_CERTIFICATE_KINDS] {
     CERTIFICATES.map(|(index, _)| Command::new(false, NV_READ_PUBLIC).u32(index).finish())
 }
 
@@ -97,7 +99,9 @@ pub fn reads_only(command: &[u8]) -> bool {
 /// the size of what it holds rounded down to [`SIZE_STEP`] bytes, each left
 /// out when its answer is missing or malformed.
 #[must_use]
-pub fn describe_certificates(answers: &[Option<Vec<u8>>; 3]) -> Vec<(&'static str, String)> {
+pub fn describe_certificates(
+    answers: &[Option<Vec<u8>>; EK_CERTIFICATE_KINDS],
+) -> Vec<(&'static str, String)> {
     CERTIFICATES
         .iter()
         .zip(answers)
