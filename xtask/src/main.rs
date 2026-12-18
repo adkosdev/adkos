@@ -99,10 +99,9 @@ commands:
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors; clippy also builds the
              kernel logic and the libraries for aarch64 and riscv64
-  size       fail if a kernel file exceeds its own line limit, and print the
-             unsafe sites; `--since <rev>` also fails when they grew since the
-             merge base with <rev>, unless a commit since then has an
-             `Unsafe: <why>` line
+  size       print the kernel's code lines and the unsafe sites; `--since <rev>`
+             fails when either grew since the merge base with <rev>, unless a
+             commit since then has a `Size: <why>` or `Unsafe: <why>` line
   fail-open  fail if production code turns a missing value into `true`
              without being listed with a reason in xtask/src/fail_open.rs
   unsafe     fail if a file's unsafe sites differ from xtask/src/unsafe_ledger.rs,

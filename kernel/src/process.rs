@@ -5,7 +5,7 @@
 //! Attack: `mutants kernel/src/process.rs`,
 //! `kernel/src/process/proofs.rs::check_grants_only_held_rights`
 //!
-//! Size: at most 779 code lines
+//! Size: at most 771 code lines
 
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
@@ -177,6 +177,8 @@ pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
     pub usage: (u64, u64),
+    /// The CPUs whose ticks `usage` counts.
+    pub cpus: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

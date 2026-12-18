@@ -204,10 +204,11 @@ impl<L: Locks> System<L> {
                     free_kib,
                     ticks,
                     usage: (busy, idle),
+                    cpus,
                 } = stats;
                 let _ = write!(
                     out,
-                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle} cpus={cpus}\n"
                 );
                 if let Some(release) = self.release {
                     let (keys, floor) = (release.keys, release.floor);

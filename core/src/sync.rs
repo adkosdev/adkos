@@ -3,7 +3,7 @@
 //!
 //! Attack: none, locks used by kernel code only
 //!
-//! Size: at most 43 code lines
+//! Size: at most 33 code lines
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
