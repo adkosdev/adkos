@@ -9,7 +9,7 @@ use core::fmt::Write;
 
 use adkos_console::{
     BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
-    WIDTH, coverage, glyph, mix,
+    Shades, WIDTH, glyph, glyph_row, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, Text, clock, display, driver, protocol, write};
@@ -79,7 +79,7 @@ impl Screen for Cells<'_> {
         let paper = cell.paper.map_or(BACKGROUND, |paper| {
             PALETTE[usize::from(paper) % PALETTE.len()]
         });
-        let mut shades = [0; LEVELS as usize + 1];
+        let mut shades: Shades = [0; LEVELS as usize + 1];
         for (level, shade) in (0..=LEVELS).zip(&mut shades) {
             *shade = pixel(self.framebuffer, mix(paper, ink, level));
         }
@@ -90,12 +90,11 @@ impl Screen for Cells<'_> {
         let mut line = [0; WIDTH * MAX_SCALE];
         let line = &mut line[..width];
         for y in (0..height).step_by(self.scale) {
-            for (x, color) in line.iter_mut().enumerate() {
-                *color = if cursor && x < 2 * self.scale {
-                    bar
-                } else {
-                    shades[usize::from(coverage(cell.glyph, self.scale, x, y))]
-                };
+            glyph_row(cell.glyph, self.scale, y, &shades, line);
+            if cursor {
+                line.iter_mut()
+                    .take(2 * self.scale)
+                    .for_each(|color| *color = bar);
             }
             for copy in y..y + self.scale {
                 self.framebuffer.set_row(left, top + copy, line);

@@ -395,3 +395,17 @@ fn a_scroll_draws_only_the_cells_that_change() {
         screen.drawn
     );
 }
+
+#[test]
+fn a_glyph_row_picks_the_shade_of_each_pixel() {
+    let shades: super::Shades = core::array::from_fn(|level| u32::try_from(level).unwrap() * 10);
+    for scale in [0, 1, 2] {
+        let mut pixels = [u32::MAX; 2 * WIDTH];
+        let y = 9 * scale.max(1);
+        super::glyph_row(glyph('A'), scale, y, &shades, &mut pixels);
+        for (x, &pixel) in pixels.iter().enumerate() {
+            assert_eq!(pixel, u32::from(coverage(glyph('A'), scale, x, y)) * 10);
+        }
+    }
+    super::glyph_row(glyph('A'), 1, 0, &shades, &mut []);
+}

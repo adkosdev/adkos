@@ -120,6 +120,21 @@ pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
     bytes[pixel / 2] >> (pixel % 2 * 4) & LEVELS
 }
 
+/// Fills `pixels` with row `y` of `glyph` drawn `scale` times as large,
+/// each pixel the shade of `shades` that its coverage picks. A `scale` of 0
+/// counts as 1.
+pub fn glyph_row(glyph: u8, scale: usize, y: usize, shades: &Shades, pixels: &mut [u32]) {
+    for (x, pixel) in pixels.iter_mut().enumerate() {
+        *pixel = shades
+            .get(usize::from(coverage(glyph, scale, x, y)))
+            .copied()
+            .unwrap_or_default();
+    }
+}
+
+/// A color for each level of coverage, from bare paper to full ink.
+pub type Shades = [u32; LEVELS as usize + 1];
+
 /// The color, as `0xRRGGBB`, of a pixel `coverage` parts in [`LEVELS`]
 /// covered by `ink` over `paper`.
 #[must_use]
