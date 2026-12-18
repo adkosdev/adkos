@@ -73,6 +73,13 @@ mod tests {
     }
 
     #[test]
+    fn stolen_time_carried_is_set_against_the_next_busy_tick() {
+        let first = split(10, 14, false);
+        let second = split(10, first.carried + 3, false);
+        assert_eq!(second, Split { own: 3, carried: 0 });
+    }
+
+    #[test]
     fn an_idle_cpu_keeps_its_time_idle_whatever_was_stolen() {
         assert_eq!(
             split(10, 8, true),

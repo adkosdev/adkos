@@ -21,6 +21,10 @@ those runners `xtask` makes the guest report QEMU's emulator signature, which
 the kernel trusts as it trusts any hypervisor, so the scenarios still run;
 the mitigations themselves are exercised only on runners that have them.
 
+The scenario `stays_idle_on_a_starved_host` needs `taskset` and `timeout`
+(util-linux and coreutils), which every Linux runner has, and holds one
+core of the runner busy for about ten seconds.
+
 The setup mounts `target/scenarios`, where the scenarios keep their machines'
 disks and TPM state, in memory, up to 6 GiB. `swtpm_setup` waits two seconds
 for a new TPM's first answer; on a runner whose disk is slow to sync that

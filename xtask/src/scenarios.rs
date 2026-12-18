@@ -1679,7 +1679,7 @@ fn no_echo(session: &Session) -> Result {
 
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
-/// stretches with a loaded host, so there the busy ticks need only stay under
+/// stretches with a loaded host, so there the busy time need only stay under
 /// three quarters of one CPU's: a busy loop keeps a whole CPU busy, wherever
 /// the scheduler moves it. Several windows, because the display may still be
 /// drawing what a long run of programs printed; a busy loop fails them all.
@@ -1709,10 +1709,10 @@ fn stays_idle(session: &mut Session) -> Result {
         windows.push(window);
         before = after;
     }
-    Err(format!("cpus stayed busy: ticks per window {windows:?}").into())
+    Err(format!("cpus stayed busy: milliseconds per window {windows:?}").into())
 }
 
-/// Busy and idle ticks of the CPUs that tick, and how many they are.
+/// Busy and idle milliseconds of the CPUs that tick, and how many they are.
 #[derive(Debug, PartialEq, Eq)]
 struct CpuUsage {
     busy: u64,
@@ -1738,7 +1738,7 @@ impl CpuUsage {
         })
     }
 
-    /// The ticks counted after `before`.
+    /// The time counted after `before`.
     fn since(&self, before: &Self) -> Self {
         Self {
             busy: self.busy.saturating_sub(before.busy),
@@ -1750,11 +1750,14 @@ impl CpuUsage {
     /// Whether the CPUs settled in this window: `MIN_IDLE_PERCENT` idle, or
     /// under emulation busy for less than three quarters of one CPU.
     fn settled(&self, emulated: bool) -> bool {
-        let ticks = self.busy + self.idle;
+        let total = self.busy + self.idle;
+        if total == 0 {
+            return false;
+        }
         if emulated {
-            self.cpus > 0 && self.busy * self.cpus * 4 < ticks * 3
+            self.cpus > 0 && self.busy * self.cpus * 4 < total * 3
         } else {
-            self.idle * 100 >= ticks * MIN_IDLE_PERCENT
+            self.idle * 100 >= total * MIN_IDLE_PERCENT
         }
     }
 }
@@ -1770,7 +1773,7 @@ fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
         return skip("only KVM reports the time it steals from a machine");
     }
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
-    session.sees("adkos: cpu time leaves out what kvm steals")?;
+    session.sees("adkos: cpu time leaves out what the hypervisor steals")?;
     session.sees("adkos: idle")?;
     opens_the_scratch_disk(&mut session)?;
     for _ in 0..SCREEN_FILLING_ASKS {
