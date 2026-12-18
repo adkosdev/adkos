@@ -3,6 +3,10 @@
 //! kernel holds no `unsafe`, so it cannot build a lock itself; it names the
 //! family of locks it is given through [`Locks`] and takes each one through
 //! [`Lock::with`], so that no guard outlives the work done under it.
+//!
+//! Attack: none, locks used by kernel code only
+//!
+//! Size: at most 7 code lines
 
 /// A lock around a value of type `T`.
 pub trait Lock<T>: Send + Sync {

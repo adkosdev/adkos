@@ -347,7 +347,11 @@ pub(crate) fn production_lines(source: &str) -> Vec<&str> {
         while gated && let Some(attribute) = lines.next_if(|next| next.trim().starts_with("#[")) {
             attributes.push(attribute.trim());
         }
-        if gated && lines.peek().is_some_and(|next| is_inline_module(next.trim())) {
+        if gated
+            && lines
+                .peek()
+                .is_some_and(|next| is_inline_module(next.trim()))
+        {
             skip_module(&mut lines);
             continue;
         }
