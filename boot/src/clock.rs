@@ -7,6 +7,8 @@
 //! shortest: `Stall` may wait longer than asked but never shorter, yet a pause at either end of
 //! every wait still makes the rate too high (see Known debt).
 //!
+//! Clocks: unpaired, `Stall` has no reading to pair with the counter (Known debt)
+//!
 //! Attack: none, times the firmware's own timers against the CPU's counter before the kernel runs
 
 use core::fmt::Write;
