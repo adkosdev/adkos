@@ -2225,6 +2225,54 @@ fn first_of(session: &mut Session, patterns: &[&str]) -> Result<String> {
     }
 }
 
+/// How many times [`opens_or_lacks_memory`] types the right password.
+const LOW_MEMORY_ATTEMPTS: usize = 3;
+/// What `users` says when it had no memory to stretch the typed secret.
+const NO_MEMORY_FOR_THE_SECRET: &str =
+    "adkos: process 18 says users had no memory to check the secret";
+
+/// Boots a machine with less memory than the 128 MiB the system is built
+/// for. Either the loader stops with an error of its own, or the shell asks
+/// for the disk's password: then, typed right [`LOW_MEMORY_ATTEMPTS`]
+/// times, it either opens the disk and the shell answers a command, or
+/// `users` says each time that it had no memory, which counts as no
+/// attempt. It is never taken for a wrong password, never makes the next
+/// attempt wait, and nothing panics or faults.
+pub fn opens_or_lacks_memory(machine: Machine) -> Result {
+    let mut session = machine.boot()?;
+    let first = first_of(&mut session, &[LOCKED_PROMPT, "adkos-boot: stopped"])?;
+    if first.contains("adkos-boot: stopped") {
+        session
+            .saw("adkos-boot: error: ")
+            .ok_or("the loader stopped without an error")?;
+        return Ok(());
+    }
+    for _ in 0..LOW_MEMORY_ATTEMPTS {
+        session.type_serial(&format!("{DISK_PASSWORD}\r"))?;
+        let answer = first_of(
+            &mut session,
+            &[
+                "adkos: process 14 says files ok disk=",
+                NO_MEMORY_FOR_THE_SECRET,
+                "says error: wrong password",
+                "says error: too many attempts",
+            ],
+        )?;
+        if answer.contains("files ok") {
+            session.sees("adkos: process 9 says shell ready")?;
+            answers_a_command(&mut session)?;
+            break;
+        }
+        if !answer.contains(NO_MEMORY_FOR_THE_SECRET) {
+            return Err(format!("the right password was answered with {answer:?}").into());
+        }
+        session.expect(LOCKED_PROMPT)?;
+    }
+    session.settle();
+    session.reject("panic")?;
+    session.reject("exception")
+}
+
 /// The CPUs settle: within a few windows of 2 seconds, they are at least
 /// `MIN_IDLE_PERCENT` idle under KVM. Under emulation the guest's fixed work
 /// stretches with a loaded host, so there the busy ticks need only stay under
