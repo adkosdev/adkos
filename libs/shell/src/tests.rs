@@ -3,7 +3,7 @@ extern crate std;
 use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Echo, Error, HELP, Host, Install, Launch, Names, Request, Verb, account,
+    Account, Command, Echo, Error, Host, Install, Launch, Names, Request, Verb, account,
     checks_the_machine, connection, install, launch, machine_problem, names,
 };
 
@@ -86,7 +86,7 @@ fn get_reads_fields_and_help_describes_paths() {
         run("get /sys/mem used", "name=mem free=512"),
         Err(Error::NoField)
     );
-    assert_eq!(run("help", "").unwrap(), HELP);
+    assert_eq!(run("help /empty", "").unwrap(), "fields:\n");
     assert_eq!(run("help /proc", PROC).unwrap(), "fields: id handles\n");
     let many = "id=1\n".repeat(super::MAX_RECORDS + 1);
     assert_eq!(run("ls", &many), Err(Error::TooManyRecords));

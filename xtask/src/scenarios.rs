@@ -342,12 +342,10 @@ const NETWORK_PROGRAM_TIME: Duration = Duration::from_secs(2);
 const CROWD_ASKS: u32 = 640;
 /// The time the runs of `crowd` add to the session.
 const CROWD_TIME: Duration = Duration::from_secs(90);
-/// How long the right password is left alone between two tries after too
-/// many wrong ones.
-const LOCKOUT_PAUSE: Duration = Duration::from_millis(500);
-/// How many tries the right password gets after too many wrong ones: the
-/// wait is a second of the machine's clock, and this is twenty of the host's.
-const LOCKOUT_TRIES: u32 = 40;
+/// How long the right password is left alone after too many wrong ones: half
+/// again the machine's wait of a second, most of it with QEMU stopped.
+const LOCKOUT_FROZEN: Duration = Duration::from_millis(1200);
+const LOCKOUT_RUNNING: Duration = Duration::from_millis(300);
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 /// The most a busy host adds to the upper limit of the sleep. The longest
 /// sleep seen on a host with fewer free cores than the machine had CPUs was
@@ -1176,15 +1174,18 @@ fn started_once(session: &Session) -> Result {
     }
 }
 
-/// The kernel's sleep of 100 ticks, from the line that announces it to the line that ends it,
-/// lasts a second of the machine's clock: the host's time, scaled by how far the timer's
-/// measured `input_hz` lies from QEMU's.
+/// The kernel's sleep of a second on its own clock, from the line that announces it to the line
+/// that ends it, lasts a second of the machine's clock: the host's time, scaled by how far the
+/// timer's measured `input_hz`, measured against the same clock, lies from QEMU's.
 fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
-    session.expect("adkos: sleeping 100 ticks")?;
+    session.expect("adkos: sleeping 1000 ms")?;
     let (asleep, waiting_before) = (Instant::now(), host_cpu_wait());
-    session.expect("adkos: woke after 100 ticks")?;
+    let woke = session.expect("adkos: woke after ")?;
     let slept = on_machine_clock(asleep.elapsed(), input_hz);
     let waited = host_cpu_wait().saturating_sub(waiting_before);
+    if !woke_after_the_sleep(&woke) {
+        return Err(format!("the kernel woke before its sleep ended: {woke:?}").into());
+    }
     if sleep_limits(waited).contains(&slept) {
         Ok(())
     } else {
@@ -1194,6 +1195,16 @@ fn sleeps_on_time(session: &mut Session, input_hz: u64) -> Result {
         )
         .into())
     }
+}
+
+/// Whether the line `adkos: woke after <n> ms` says the sleep lasted its
+/// second at least: the clock may pass it while the machine waits for its
+/// next interrupt.
+fn woke_after_the_sleep(line: &str) -> bool {
+    line.rsplit_once("woke after ")
+        .and_then(|(_, rest)| rest.strip_suffix(" ms"))
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .is_some_and(|ms| ms >= 1000)
 }
 
 fn on_machine_clock(host: Duration, input_hz: u64) -> Duration {
@@ -1477,6 +1488,19 @@ fn asks_before_destroying(session: &mut Session) -> Result {
         "process 9 says --dry: nothing changed",
     ] {
         session.expect(line)?;
+    }
+    session.type_serial("help\rhelp user\rhelp user ana hunter2\r")?;
+    for line in [
+        "rm <path>: removes a file, an empty directory, or what a * pattern matches (destructive)",
+        "process 9 says levels: normal runs at once",
+        "rm user <name>: removes it; type its name back to confirm (irreversible)",
+        "process 9 says > help user ana",
+        "process 9 says error: help takes nothing more",
+    ] {
+        session.expect(line)?;
+    }
+    if session.saw("hunter2").is_some() {
+        return Err("a word after the name in help user reached the log".into());
     }
     Ok(())
 }
@@ -2590,23 +2614,21 @@ fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
     unlocks_once_the_wait_ends(session)
 }
 
-/// Asks with ana's right password until it is taken. The machine says when
-/// the wait is over; a pause of a fixed length on the host's clock does not,
-/// on a host too busy to let the machine run.
+/// The right password for ana is taken once the wait is over on the host's
+/// clock, even when the host ran other work instead of the machine for most of
+/// it: the machine's clock counts that time too, not only the timer interrupts
+/// it got.
 fn unlocks_once_the_wait_ends(session: &mut Session) -> Result {
-    for _ in 0..LOCKOUT_TRIES {
-        thread::sleep(LOCKOUT_PAUSE);
-        session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
-        session.expect("adkos: process 9 says password for ana:")?;
-        let answer = session.expect("adkos: process 9 says ")?;
-        if answer.ends_with("says unlocked ana") {
-            return Ok(());
-        }
-        if !answer.ends_with("says error: too many attempts, wait") {
-            return Err(format!("the right password after the wait got: {answer}").into());
-        }
+    session.freeze(LOCKOUT_FROZEN)?;
+    thread::sleep(LOCKOUT_RUNNING);
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says password for ana:")?;
+    let answer = session.expect("adkos: process 9 says ")?;
+    if answer.ends_with("says unlocked ana") {
+        Ok(())
+    } else {
+        Err(format!("the right password after the wait got: {answer}").into())
     }
-    Err("the wait after three wrong passwords did not end".into())
 }
 
 /// Unlocks the first user, whom setting up the disk leaves locked, which
@@ -3674,6 +3696,21 @@ mod tests {
         assert!(on_time(4, 2));
         assert!(!on_time(10, 10));
         assert!(!sleep_limits(seconds(10)).contains(&Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_sleep_may_end_after_its_second_but_not_before() {
+        for woke in ["adkos: woke after 1000 ms", "adkos: woke after 1013 ms"] {
+            assert!(woke_after_the_sleep(woke), "{woke}");
+        }
+        for woke in [
+            "adkos: woke after 999 ms",
+            "adkos: woke after 100 ticks",
+            "adkos: woke after ms",
+            "adkos: woke after -1 ms",
+        ] {
+            assert!(!woke_after_the_sleep(woke), "{woke}");
+        }
     }
 
     #[test]
