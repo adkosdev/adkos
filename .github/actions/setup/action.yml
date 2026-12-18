@@ -15,6 +15,12 @@ inputs:
   kani:
     description: Install Kani (cached in ~/.kani)
     default: "false"
+  kani-version:
+    description: The Kani release to install; kani-sha256 changes with it
+    default: "0.68.0"
+  kani-sha256:
+    description: SHA-256 of that release's x86_64-unknown-linux-gnu bundle
+    default: 32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3
   cache-key:
     description: Cargo cache key, one per job (and matrix entry); jobs that run the same command may share one
     required: true
@@ -27,11 +33,11 @@ runs:
     # rustup reads rust-toolchain.toml; llvm-tools is for cargo-llvm-cov.
     - shell: bash
       run: |
-        rustup show active-toolchain || rustup toolchain install
-        rustup component add llvm-tools-preview
+        rustup show active-toolchain || .github/scripts/retry.sh rustup toolchain install
+        .github/scripts/retry.sh rustup component add llvm-tools-preview
     - if: inputs.nightly == 'true'
       shell: bash
-      run: rustup toolchain install nightly --profile minimal -c miri,rust-src
+      run: .github/scripts/retry.sh rustup toolchain install nightly --profile minimal -c miri,rust-src
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: ${{ inputs.cache-key }}
@@ -49,7 +55,7 @@ runs:
       run: |
         # The image's Microsoft source is not used here and sometimes answers 403.
         sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
-        sudo apt-get update -q
+        .github/scripts/retry.sh sudo apt-get update -q
         # Some runner images come without the Ubuntu archive in their apt sources.
         if ! apt-cache policy qemu-system-x86 | grep 'Candidate: [0-9]' > /dev/null; then
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
@@ -60,9 +66,9 @@ runs:
             'Components: main universe' \
             'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' |
             sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
-          sudo apt-get update -q
+          .github/scripts/retry.sh sudo apt-get update -q
         fi
-        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm swtpm-tools
+        .github/scripts/retry.sh sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm swtpm-tools
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
         code=$(find /usr/share -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' | sort -r | head -1)
@@ -86,8 +92,9 @@ runs:
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
         ls -l /dev/kvm
-    # `cargo kani setup` installs a pinned nightly with rustup and symlinks it
-    # from ~/.kani, so the cache must hold that toolchain too.
+    # `cargo kani setup` installs the nightly its release pins with rustup and
+    # symlinks it from ~/.kani, so the cache holds that toolchain too. The key
+    # is the Kani release alone: the project's toolchain does not change it.
     - if: inputs.kani == 'true'
       id: kani-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -97,10 +104,18 @@ runs:
           ~/.cargo/bin/kani
           ~/.cargo/bin/cargo-kani
           ~/.rustup/toolchains/nightly-2*
-        key: kani-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-v2
+        key: kani-${{ runner.os }}-${{ inputs.kani-version }}-v3
+    # The bundle is checked against its pinned SHA-256 before setup unpacks it.
+    # --force: the cargo cache can hold Kani's binaries when this cache misses.
     - if: inputs.kani == 'true' && steps.kani-cache.outputs.cache-hit != 'true'
       shell: bash
-      # --force: the cargo cache can hold Kani's binaries when this cache misses.
+      env:
+        VERSION: ${{ inputs.kani-version }}
+        SHA256: ${{ inputs.kani-sha256 }}
       run: |
-        cargo install --locked --force kani-verifier
-        cargo kani setup
+        .github/scripts/retry.sh cargo install --locked --force kani-verifier --version "$VERSION"
+        bundle="$RUNNER_TEMP/kani-$VERSION.tar.gz"
+        url="https://github.com/model-checking/kani/releases/download/kani-$VERSION/kani-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+        .github/scripts/retry.sh curl --silent --show-error --fail --location --max-time 600 --output "$bundle" "$url"
+        echo "$SHA256  $bundle" | sha256sum --check --quiet
+        .github/scripts/retry.sh cargo kani setup --use-local-bundle "$bundle"

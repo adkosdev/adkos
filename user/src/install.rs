@@ -140,5 +140,23 @@ pub fn sole<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<T> {
     found.next().is_none().then_some(first)
 }
 
+/// What an `install` failure means to the person who typed the line, and
+/// what to type next.
+#[must_use]
+pub const fn explain(failure: adkos_protocols::install::Failure) -> &'static str {
+    use adkos_protocols::install::Failure;
+    match failure {
+        Failure::NotFound => "no disk attached has that name; ls disk lists them",
+        Failure::Own => "that is the install image's own disk; pick another from ls disk",
+        Failure::Unconfirmed => "what was typed does not name that disk, so nothing was written",
+        Failure::Alike => {
+            "another disk has the same model and size and no serial tells them apart; detach one"
+        }
+        Failure::TooSmall => "the disk is too small for adkos's partitions",
+        Failure::Failed => "a read or write on the disk failed; nothing more is known",
+        _ => "the install service refused it for a reason newer than this shell",
+    }
+}
+
 #[cfg(test)]
 mod tests;

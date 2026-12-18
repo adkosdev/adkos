@@ -105,8 +105,12 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
         ("get dev \"a/b\" x", Refused::Slash("a/b")),
         ("ls proc \"../sys\"", Refused::Slash("../sys")),
         ("ls proc id=7", Refused::NotHere("field=value")),
-        ("ls proc --json", Refused::NotHere("an --option")),
+        ("help proc --json", Refused::NotHere("--json after help")),
         ("ls proc --all", Refused::NotHere("an --option")),
+        (
+            "ls proc --json --append > a.json",
+            Refused::NotHere("--append with --json, whose file holds one array"),
+        ),
         (
             "ls proc --dry",
             Refused::NotHere("--dry and --force only with > here"),
@@ -129,16 +133,22 @@ fn a_line_the_kernel_cannot_answer_says_what_to_type() {
 
 #[test]
 fn filters_run_over_the_kernels_records() {
-    assert_eq!(run("ls proc", PROC).unwrap(), PROC);
+    assert_eq!(
+        run("ls proc", PROC).unwrap(),
+        "id  handles\n7   2\n8   3\n9   3\n10  1\n"
+    );
     assert_eq!(
         run("ls proc | where id > 7 | sort id desc | pick id", PROC).unwrap(),
-        "id=10\nid=9\nid=8\n"
+        "id\n10\n9\n8\n"
     );
     assert_eq!(
         run("ls proc | where handles = 3 | count", PROC).unwrap(),
         "count=2\n"
     );
-    assert_eq!(run("ls proc | last 1", PROC).unwrap(), "id=10 handles=1\n");
+    assert_eq!(
+        run("ls proc | last 1", PROC).unwrap(),
+        "id  handles\n10  1\n"
+    );
 }
 
 #[test]
@@ -149,7 +159,7 @@ fn get_with_a_field_shows_only_its_value() {
     );
     assert_eq!(
         run("get sys mem", "name=mem free=1048576").unwrap(),
-        "name=mem free=1048576\n"
+        "name  free\nmem   1048576\n"
     );
     assert_eq!(
         run("get sys mem none", "name=mem free=1048576"),
@@ -162,6 +172,63 @@ fn get_with_a_field_shows_only_its_value() {
     assert_eq!(
         run("get proc 7 handles | count", "id=7 handles=2").unwrap(),
         "count=1\n"
+    );
+}
+
+#[test]
+fn json_gives_every_value_as_a_string() {
+    assert_eq!(
+        run("ls proc --json | where id > 8 | pick id", PROC).unwrap(),
+        "[\n{\"id\":\"9\"},\n{\"id\":\"10\"}\n]\n"
+    );
+    assert_eq!(run("ls proc --json | where id > 99", PROC).unwrap(), "[]\n");
+    assert_eq!(
+        run("ls proc --json | count", PROC).unwrap(),
+        "{\"count\":4}\n"
+    );
+    assert_eq!(
+        run("get sys mem free --json", "name=mem free=1048576").unwrap(),
+        "[\n\"1048576\"\n]\n"
+    );
+    assert_eq!(
+        run("get proc 7 none --json", "id=7 handles=2"),
+        Err(Error::NoField)
+    );
+    assert_eq!(
+        run("get proc 7 --json", "id=7 handles=2").unwrap(),
+        "[\n{\"id\":\"7\",\"handles\":\"2\"}\n]\n"
+    );
+    assert_eq!(run("get sys mem free --json", "").unwrap(), "[]\n");
+}
+
+#[test]
+fn a_missing_field_writes_nothing() {
+    let records = "name=mem free=1\nname=time ticks=9\n";
+    assert_eq!(run("get sys x free", records), Err(Error::NoField));
+    assert_eq!(run("get sys x free --json", records), Err(Error::NoField));
+}
+
+#[test]
+fn json_escapes_what_would_break_it_and_keeps_each_name_once() {
+    assert_eq!(
+        run("ls dev --json", "name=a\"b\\c\u{1b} kind=x kind=y").unwrap(),
+        "[\n{\"name\":\"a\\\"b\\\\c\\u001b\",\"kind\":\"x\"}\n]\n"
+    );
+    assert_eq!(
+        run("ls dev --json | pick kind kind name", "name=a kind=x").unwrap(),
+        "[\n{\"kind\":\"x\",\"name\":\"a\"}\n]\n"
+    );
+    assert_eq!(
+        run("get dev a name --json", "name=\u{7f}\u{9f}\n").unwrap(),
+        "[\n\"\\u007f\\u009f\"\n]\n"
+    );
+    assert_eq!(
+        run("get dev a name --json", "name=a\u{2028}b\u{202e}c\u{2066}").unwrap(),
+        "[\n\"a\\u2028b\\u202ec\\u2066\"\n]\n"
+    );
+    assert_eq!(
+        run("get dev a name", "name=a\u{2029}b\u{200f}").unwrap(),
+        "a\\u{2029}b\\u{200f}\n"
     );
 }
 
@@ -198,7 +265,7 @@ fn more_records_than_the_shell_holds_are_refused() {
             "{many}"
         );
     }
-    assert_eq!(run("ls proc", "id=1\n").unwrap(), "id=1\n");
+    assert_eq!(run("ls proc", "id=1\n").unwrap(), "id\n1\n");
 }
 
 #[test]

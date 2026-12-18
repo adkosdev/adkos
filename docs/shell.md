@@ -295,9 +295,10 @@ ls svc | where state = failed | restart
 ```
 
 Output is rendered as a table when it reaches the terminal and as JSON with
-`--json`, so scripts never parse the human format. A table shows the useful
-columns and readable sizes and times (`1.2G`, `3h ago`); `--all` shows
-the rest and `--json` the exact values.
+`--json`, so scripts never parse the human format. The goal is a table of
+the useful columns with readable sizes and times (`1.2G`, `3h ago`), with
+`--all` for the rest and `--json` for the exact values; what is built so
+far is under [Status](#status).
 
 ## Text
 
@@ -613,11 +614,49 @@ by kind.
 grammar: `ls proc | where id > 7`, `get sys mem free`, `get dev display
 width`, `help dev`. The kernel answers them through a namespace handle,
 and every filter runs on its records. Their answer can be saved with
-`> file`, which takes `--append`, `--dry` and `--force`; these kinds take
-no fields, other options or `with` yet, and a pipeline does not end in a
-verb. The first
+`> file`, which takes `--append`, `--dry` and `--force`. `--json` after
+`ls` or `get` writes the records as a JSON array of objects, a field's
+values as an array, and `count` as `{"count":N}`; every value is a
+string, so a field never changes type from one record to the next.
+`--json` does not take `--append`, so a saved file holds one array. Text
+the shell shows has its control characters, line separators and
+direction marks escaped. These
+kinds take no fields, other options or `with` yet, and a pipeline does not
+end in a verb. The first
 spelling (`ls /proc`, `get /sys/mem free`) still runs, followed by a note
 with the line to type instead, until it is removed.
+
+`help` lists every step built, each with its level of danger: on files,
+on `proc`, `sys` and `dev`, and the lines still in their first spelling,
+then the filters, the options and what each level asks; `help user` and
+`help disk` list the steps on accounts and disks the same way. `help` on
+`proc`, `sys`, `dev` or a path names the fields of their records, and
+`help` with anything else is refused. The table it reads lives in
+`libs/shell/src/help.rs`.
+
+Records on `proc`, `sys`, `dev` and files are shown as a table: a header
+line with the field names, in the order `pick` names them or else the order
+the records first show them, then one line per record, its columns lined
+up and `-` where a record lacks the field (a value that is `-` itself looks
+the same; `--json` tells them apart). When records are left but none has a
+field to show, a line says how many. A table holds 16 columns of at most 32 characters; a longer value
+is cut and ends in `~`, and a line under the table says when fields were
+left out, which `--json` shows whole. Control characters, direction marks,
+spaces other than the plain one and invisible characters are written
+escaped (`\u{3000}`), so no value can fake a column. A table saved with
+`>` is the same text. The first spelling still writes one `name=value` line per record.
+The columns count characters, so a wide character, such as one of Chinese,
+takes two places on the screen and shifts the columns after it.
+
+When a step fails, the shell says why in words and, where it can, what to
+type instead (`error: the directory is not empty; rm what it holds first`).
+The texts come from one `explain` per service: `user/src/file.rs` for
+`files`, `user/src/socket.rs` for the network, `user/src/install.rs` for
+disks, and the `Display` of the grammar's `Error` for a line the shell
+cannot read; a line that does not follow its command's form is answered
+with its forms from `help`. A fault of the channel to `files`, `install` or
+the kernel, which no person can act on, also names its internal cause
+after the sentence.
 
 Files follow the grammar too, answered by the `files` service (see
 [boot.md](boot.md#shell)): `ls [path]`, `get <file>`, `cd [dir]`,
@@ -649,8 +688,10 @@ must be a directory. They say so when the pattern matches nothing. A `*`
 before the last name is refused, and so is one where a single file is
 named: after `get`, `cd`, `new` and `set`, in the target of `cp` and `mv`
 and after `>`. A directory of more than 4096 entries, the most a listing
-reads, is refused as a whole. Not built yet: `~`, `cp` of a directory,
-options other than `--append`, `--dry` and `--force`, the levels of other
+reads, is refused as a whole. `ls --json` writes the entries as JSON,
+as on `proc`. Not built yet: `~`, `cp` of a directory,
+options other than `--append`, `--dry`, `--force` and `--json` on `ls`,
+readable sizes and times in the table, `--all`, the levels of other
 kinds and the current directory in the
 prompt. Paths below `/file`, `/user`, `/net`, `/proc`,
 `/sys` and `/dev` keep their first spelling for now, so `ls /file/notes`

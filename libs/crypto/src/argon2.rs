@@ -1,6 +1,5 @@
 //! Attack: pending AUD-1, replaced by audited libraries
 
-use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
@@ -164,7 +163,11 @@ pub fn argon2id(password: &[u8], salt: &[u8], cost: Cost, out: &mut [u8]) -> boo
             &0u32.to_le_bytes(),
         ],
     );
-    let mut memory: Vec<Block> = vec![[0; WORDS]; blocks];
+    let mut memory: Vec<Block> = Vec::new();
+    if memory.try_reserve_exact(blocks).is_err() {
+        return false;
+    }
+    memory.resize(blocks, [0; WORDS]);
     for (index, first) in memory.iter_mut().take(2).enumerate() {
         let mut bytes = Secret::new([0; BLOCK]);
         long_hash(

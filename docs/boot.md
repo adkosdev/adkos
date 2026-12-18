@@ -1,3 +1,4 @@
+<!-- line-limit: 2538 -->
 # Boot
 
 adkos boots through its own UEFI loader. Nothing from other boot loaders is used.
@@ -7,10 +8,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
 2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
    `\adkos\signature` and refuses to go on unless the signature verifies (see
-   "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
-   no segment may be writable and executable) and copies it to physical pages
-   the firmware picks. Kernel pages are ordinary loader data, as some
-   firmware hangs in ExitBootServices on the memory types UEFI leaves to the
+   "Signed images" below). It then checks the kernel with `libs/elf` (W^X: no
+   segment may be writable and executable; at most 64 program headers) and
+   copies it to physical pages the firmware picks. Kernel pages are ordinary
+   loader data, as some firmware hangs in ExitBootServices on the memory types UEFI leaves to the
    OS; the loader notes them and marks them as the kernel's in the map it
    hands over.
    When any step of the loader before ExitBootServices fails, it prints `adkos-boot: error: ...` and
@@ -80,13 +81,28 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
    the TSC at the rate the loader measured, when the CPU says its TSC is
    invariant or runs under a hypervisor, and prints which as `clock=acpi-pm` or
-   `clock=tsc`. The loader measures the TSC before ExitBootServices across
-   three 5 ms waits of the firmware's `Stall` service, keeps the shortest, since
-   `Stall` may wait longer but never shorter, and prints `counter hz=N`; the
-   firmware's timer sets its accuracy. The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
+   `clock=tsc`. Both rates come from readings of the two clocks taken in
+   pairs (`adkos_bootinfo::rate`): a pause of a virtual CPU while it measures
+   lets both run on and cancels out, of 16 pairs the narrowest counts, so a
+   pause inside one is dropped, and the span grows with that pair's width.
+   The loader measures the TSC before ExitBootServices the same way against
+   the ACPI PM timer for at least a hundredth of a second, or, without one, across three
+   5 ms waits of the firmware's `Stall` service, keeping the shortest, since
+   `Stall` may wait longer but never shorter; it prints `counter hz=N
+   against=pm-timer` or `against=stall`. A pause at either end of every wait
+   still makes the `Stall` measure too high (a row of
+   [Known debt](debt.md#known-debt)). The legacy PIT is never used. The kernel rejects implausible results and starts the timer at 100 Hz,
    or, with neither source, prints `no timer` and stops. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
-   crate, which sleeps one second on timer ticks to prove interrupts work.
+   crate, which sleeps one second of its clock to prove interrupts work and
+   prints `sleeping 1000 ms` and `woke after <n> ms`.
+   The kernel's clock, in milliseconds, reads the TSC at the rate the loader
+   measured, so it counts the time a CPU does not run, such as while a
+   hypervisor runs other work; timer interrupts missed then are not replayed,
+   so counting them would make every wait last longer than asked. Without a
+   plausible rate (1 MHz to 20 GHz) or on a CPU whose TSC is neither invariant
+   nor under a hypervisor it counts 10 ms timer ticks instead and prints
+   `clock counts timer ticks and loses time a cpu does not run: <reason>`.
 
 ## Signed images
 
@@ -578,7 +594,12 @@ the CPU's cycle counter (`adkos_user::measure`, x86-64's time stamp
 counter; left out on an architecture without one): the counter's rate against the system clock
 over 100 ms (`cycles-per-us`) and an empty system call (`version`) through
 the same kernel entry every program uses, timed 10,000 times, as
-`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`.
+`syscall-ns=min:<n>,avg:<n>,p90:<n>,max:<n>,near:<k>/<r>,p99:<n>,slow:<x.y>%`,
+and the key unwrap of an account unlock, timed 10 times in the same form
+(`unlock-ns`): Argon2id over a password at the cost a real account uses,
+then the unwrap, on a throwaway record `selftest` wraps itself, so no
+account is read; each try also takes and gives back Argon2id's memory, and
+the field is left out when that memory is not there.
 Every timing splits its tries, in the order they were taken, into ten
 repetitions (`r`; one a try when there are fewer than ten), each worth the
 median of its tries: `min`, `avg`, `p90` and `max` are the fastest, the
@@ -1178,8 +1199,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   and reading a sample of it back, so nothing but the background shows
   before the text. The kernel logs `adkos: driver display process=<id>` when it
   starts it. In test mode, where its argument carries the test flag, it
-  then times drawing in milliseconds of the system clock, which counts
-  10 ms timer ticks, so a time reads as a multiple of 10: the paint
+  then times drawing in milliseconds of the system clock: the paint
   above, every cell of the empty grid drawn once, and the grid scrolled 16
   times, all in the background color so nothing shows, and logs `display
   timing paint-ms=<n> redraw-ms=<n> scroll-16-ms=<n>`.
@@ -1260,7 +1280,11 @@ then keeps every IOMMU unit blocking until the kernel takes it over, as the
 list below says. It reads PCI configuration space, to find display and USB
 controllers and the bridges in front of devices, only through the ECAM regions
 that the MCFG table lists for segment 0 below the CPU's physical limit, at their
-own address as the firmware maps them, and prints `pci config=ecam`. The legacy
+own address as the firmware maps them, and prints `pci config=ecam`. A region
+is kept only where its buses' registers lie above the first MiB and outside
+every range of the UEFI memory map other than device registers and the
+firmware's reserved space, and share no bus and no address with another
+region; without a memory map no region is kept. The legacy
 `0xcf8`/`0xcfc` ports are never used. Without such a region it prints
 `pci config=none` and sees no PCI function, so every step that needs one fails
 closed: no unit is left to the display, no reserved region is mapped for a
@@ -1375,7 +1399,10 @@ At boot the kernel walks PCI configuration space (every bus, function 0 and
 the others of multi-function devices) and lists each function under `/dev`
 as `pci-BB:DD.F` with its vendor, id and class. It reaches configuration
 space only through the ECAM regions that the ACPI MCFG table lists for segment
-0 inside the first 4 GiB (up to 8, which share no bus), in the physical window, as it reaches the IOMMU
+0 inside the first 4 GiB (up to 8, which share no bus and no address, each
+above the first MiB and outside every range of the memory map that is not
+reserved, so a table that lies cannot aim configuration writes at the
+kernel's memory or at another bus), in the physical window, as it reaches the IOMMU
 registers, and prints `pci config=ecam` before its first walk. The legacy
 `0xcf8`/`0xcfc` ports are never used: without an ECAM region the kernel prints
 `pci config=none`, sees no PCI device and starts no driver (a machine without
@@ -1687,6 +1714,9 @@ tree paths take, so it cannot be formatted on a few hundred blocks. A whole
 volume put back to an older state still mounts here: the boot epoch is there
 for the TPM counter of `files` and `users` (below) to catch it. A block read
 once is checked once: the page cache marks it until a write replaces it.
+The page cache, 64 lines of eight blocks (256 KiB), is allocated whole
+when the volume mounts, so reads allocate nothing and the cache holds the
+same memory from the first read on.
 Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
 `Fs::mount_sealed` refuses them before writing anything, so an unsealed
 volume cannot stand in for a sealed one.

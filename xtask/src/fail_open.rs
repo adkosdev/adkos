@@ -97,7 +97,7 @@ const ALLOWED: [(&str, &str, &str); 34] = [
     ),
     (
         "kernel/src/process/memory.rs",
-        "let Some(process) = self.processes.get_mut(&call.id)",
+        "let Some(process) = self.processes.get_mut(call.id)",
         "a process unknown to the system has nothing left to unmap",
     ),
     (
