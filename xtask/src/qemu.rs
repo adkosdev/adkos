@@ -163,6 +163,8 @@ pub struct Machine {
     secure_boot: bool,
     /// A second disk the machine has besides the one it boots.
     other_disk: Option<PathBuf>,
+    /// An error the scratch disk returns, as QEMU's `blkdebug` serves it.
+    disk_error: Option<DiskError>,
     /// The I/O port and PC-AT line of the UART the session reads, which the
     /// SPCR table names; with the second UART, the first goes nowhere.
     console: (u16, u8),
@@ -183,6 +185,7 @@ impl Machine {
             kept: false,
             secure_boot: false,
             other_disk: None,
+            disk_error: None,
             console: FIRST_UART,
         }
     }
@@ -309,6 +312,29 @@ impl Machine {
             other_disk: Some(path),
             ..self
         }
+    }
+
+    /// Makes the scratch disk fail as `error` says.
+    pub fn disk_error(self, error: DiskError) -> Self {
+        Self {
+            disk_error: Some(error),
+            ..self
+        }
+    }
+
+    /// The scratch disk's `-drive` option: through `blkdebug` when it fails
+    /// on purpose, with the rules in a file beside the disk.
+    fn scratch_drive_option(&self) -> Result<String> {
+        let disk = escape(&self.scratch_drive()?);
+        let Some(error) = self.disk_error else {
+            return Ok(format!("if=none,id=scratch,format=raw,file={disk}"));
+        };
+        let rules = sibling(&self.esp, "disk-error.conf");
+        fs::write(&rules, error.rules())?;
+        Ok(format!(
+            "if=none,id=scratch,driver=raw,file.driver=blkdebug,file.config={},file.image.filename={disk}",
+            escape(&rules)
+        ))
     }
 
     /// Boots from the scratch disk a previous boot left, instead of a new one;
@@ -584,14 +610,33 @@ impl Machine {
             })
             .args([
                 "-drive".to_owned(),
-                format!(
-                    "if=none,id=scratch,format=raw,file={}",
-                    escape(&self.scratch_drive()?)
-                ),
+                self.scratch_drive_option()?,
                 "-device".to_owned(),
                 self.scratch_device(),
             ]);
         Ok(command)
+    }
+}
+
+/// An input/output error a disk returns for every read or every write that
+/// touches one sector: once, as a disk that recovers on a retry, or every
+/// time, as a bad sector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskError {
+    pub write: bool,
+    pub sector: u64,
+    pub once: bool,
+}
+
+impl DiskError {
+    /// The `blkdebug` rules that make the error.
+    fn rules(self) -> String {
+        format!(
+            "[inject-error]\nevent = \"none\"\niotype = \"{}\"\nsector = \"{}\"\nerrno = \"5\"\nonce = \"{}\"\n",
+            if self.write { "write" } else { "read" },
+            self.sector,
+            if self.once { "on" } else { "off" },
+        )
     }
 }
 
