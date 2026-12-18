@@ -88,8 +88,8 @@ commands:
              `--boots` says how many: CPUs, threads per core, memory, CPU
              model and whether a reset, a power cut, a second cut while the
              disk recovers, a stop, a slow disk, rotten bits or a failing
-             sector on the disk, or the network cable out interrupt a first
-             boot;
+             sector on the disk, the network cable out, or the TPM lost
+             while the disk is made interrupt a first boot;
              ends with `chaos seed=<n> scenarios=<n> failed=<n>
              skipped=<n>`, and a failed boot prints the command that boots
              its machine again
