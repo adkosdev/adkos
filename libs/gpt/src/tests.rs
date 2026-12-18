@@ -472,7 +472,10 @@ fn a_device_path_is_measured_up_to_its_end_node() {
     let path = [1, 1, 6, 0, 0, 0, 2, 1, 4, 0, 0x7f, 0xff, 4, 0];
     assert_eq!(len(|at| header_in(&path, at)), Some(10));
     assert_eq!(len(|at| header_in(&path[..12], at)), None);
-    assert_eq!(len(|at| header_in(&[1, 1, 3, 0, 0x7f, 0xff, 4, 0], at)), None);
+    assert_eq!(
+        len(|at| header_in(&[1, 1, 3, 0, 0x7f, 0xff, 4, 0], at)),
+        None
+    );
 }
 
 #[test]
@@ -491,7 +494,11 @@ fn a_device_path_may_reach_but_not_pass_the_bound() {
     let long_node = [1, 1, 0xff, 0xff];
     let jumped = len(|at| {
         asked.push(at);
-        Some(if at == 0 { long_node } else { [0x7f, 0xff, 4, 0] })
+        Some(if at == 0 {
+            long_node
+        } else {
+            [0x7f, 0xff, 4, 0]
+        })
     });
     assert_eq!((jumped, asked), (None, vec![0]));
 }
