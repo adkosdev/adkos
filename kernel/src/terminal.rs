@@ -1,17 +1,18 @@
 //! The keyboard and serial console the kernel hands to `input` and the
 //! shell at boot.
 //!
-//! Attack: none, grants fixed port ranges and reads only a firmware flag the
-//! loader already parsed
+//! Attack: none, grants the keyboard's fixed ports and the serial port
+//! `adkos_acpi::spcr`, attacked there, read, and reads only a firmware flag
+//! the loader already parsed
 //!
 //! Size: at most 60 code lines
 
-use crate::{INPUT, Platform, SHELL, process};
+use crate::{INPUT, Platform, SHELL, SerialPort, process};
 
 pub(crate) const KEYBOARD_LINE: u8 = 1;
-pub(crate) const SERIAL_LINE: u8 = 4;
 pub(crate) const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
-pub(crate) const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
+/// The 16550 registers `input` reads: data through line status.
+const SERIAL_REGISTERS: u16 = 6;
 
 /// Whether the firmware says there is a PS/2 keyboard controller, logged
 /// when it says there is none.
@@ -24,14 +25,16 @@ pub(crate) fn keyboard_controller(platform: &mut impl Platform) -> bool {
 }
 
 /// Grants `input` the PS/2 keyboard controller when the machine has one,
-/// and the serial port when it is a console, and the shell the keys and the
+/// and the serial port the SPCR table names when it is a console, and the
+/// shell the keys and the
 /// console. In place of either one `input` does not get, it gets an empty
 /// range of ports, so its handles keep their numbers.
 pub(crate) fn grant(
     system: &mut process::System,
     keys: process::Object,
     reader: process::Object,
-    [keyboard, console]: [bool; 2],
+    keyboard: bool,
+    serial: Option<SerialPort>,
 ) {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
@@ -43,12 +46,12 @@ pub(crate) fn grant(
     } else {
         system.grant(INPUT, ports((KEYBOARD_PORTS.0, 0)), both);
     }
-    if console {
-        let serial = ports(SERIAL_PORTS);
+    if let Some(port) = serial {
+        let serial = ports((port.base, SERIAL_REGISTERS));
         system.register("serial", serial);
         system.grant(INPUT, serial, Rights::READ);
     } else {
-        system.grant(INPUT, ports((SERIAL_PORTS.0, 0)), Rights::READ);
+        system.grant(INPUT, ports((0, 0)), Rights::READ);
     }
     system.grant(INPUT, keys, Rights::WRITE);
     system.grant(SHELL, reader, Rights::READ);

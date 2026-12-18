@@ -149,10 +149,6 @@ would otherwise have to do twice:
   The loader's measure across UEFI `Stall` already calibrates the local APIC
   timer when there is no usable ACPI PM timer (`clock=tsc`), and stays as the
   fallback.
-- The legacy PC hardware of [Known debt](debt.md#known-debt) removed: the
-  serial console found through the ACPI SPCR table, as an MMIO or port UART,
-  instead of COM1 at a fixed port. The PS/2 keyboard stays until another path
-  exists.
 - Every architecture prepared: the memory map constants and the DMA barriers
   moved into each architecture's layer, and [architecture](architecture.md)
   updated (the portable lint already builds for `riscv64` beside `aarch64`). The layer
