@@ -18,7 +18,7 @@ use adkos_crypto::Secret;
 use adkos_gpt::installed::Mode;
 use adkos_protocols::account::Request;
 use adkos_secure_boot::{enrol, measured, staging};
-use adkos_tpm::{Format, Hash, MODULUS, Profile, certificate, endorsement, genuine, manufacturers};
+use adkos_tpm::{Format, Hash, MODULUS, Profile, endorsement, genuine, manufacturers};
 use adkos_user::tpm::{self, PATIENCE};
 use adkos_user::{
     FOREVER, MAX_MESSAGE, Text, account, block, channel, clock, close, entropy, file, protocol,
@@ -91,10 +91,6 @@ const NO_ENDORSEMENT_KEY: Failure = "no endorsement key";
 /// A TPM that may be a chip of its own did not show, in `strict`, that its
 /// endorsement key is a manufacturer's (see [`tpm::verdict`]).
 const UNPROVEN_TPM: Failure = "tpm unproven";
-/// The TPM holds no certificate for its endorsement key.
-const NO_CERTIFICATE: Failure = "no certificate";
-/// The TPM did not give its endorsement key's certificate as asked.
-const UNREADABLE_CERTIFICATE: Failure = "certificate unreadable";
 /// Why the machine secret is withheld after the disk opened: an update
 /// raised the values the loader enforces, and the TPM's release index could
 /// not be raised to them.
@@ -441,10 +437,9 @@ impl Tpm {
         if !self.may_be_a_chip {
             return Ok(());
         }
-        let shown = self.endorsement_certificate()?.and_then(|der| {
+        let shown = tpm::read_certificate(|command| self.call(command))?.and_then(|der| {
             let checks = tpm::certificate_checks(mode);
-            let der = certificate::without_padding(&der);
-            genuine::check(der, &key.point, manufacturers::CAS, &[], checks)
+            genuine::check(&der, &key.point, manufacturers::CAS, &[], checks)
                 .map_err(tpm::refusal_reason)
         });
         self.judge(mode, shown)
@@ -471,31 +466,6 @@ impl Tpm {
                 Err(UNPROVEN_TPM)
             }
         }
-    }
-
-    /// The certificate of the endorsement key, read from the TPM in pieces
-    /// as large as it gives, or why the TPM shows none. A failure to talk to
-    /// the TPM is the outer error, so it stops the seal in either mode
-    /// rather than read as a missing certificate.
-    fn endorsement_certificate(&mut self) -> Result<Result<Vec<u8>, Failure>, Failure> {
-        let buffer = self.call(&certificate::buffer_question())?;
-        let Ok(buffer) = certificate::buffer_max(&buffer) else {
-            return Ok(Err(UNREADABLE_CERTIFICATE));
-        };
-        let size = match certificate::stored_size(&self.call(&certificate::size_question())?) {
-            Ok(Some(size)) => size,
-            Ok(None) => return Ok(Err(NO_CERTIFICATE)),
-            Err(_) => return Ok(Err(UNREADABLE_CERTIFICATE)),
-        };
-        let mut der = Vec::with_capacity(usize::from(size));
-        for (offset, len) in certificate::pieces(size, buffer) {
-            let answer = self.call(&certificate::read_piece(offset, len))?;
-            let Ok(piece) = certificate::piece(&answer, len) else {
-                return Ok(Err(UNREADABLE_CERTIFICATE));
-            };
-            der.extend_from_slice(piece);
-        }
-        Ok(Ok(der))
     }
 
     /// Makes a random credential for the endorsement key `key`, bound to

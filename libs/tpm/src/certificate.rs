@@ -34,11 +34,15 @@ pub fn buffer_question() -> Vec<u8> {
     properties(NV_BUFFER_MAX, 1)
 }
 
+/// The fewest bytes a TPM may say one `TPM2_NV_Read` gives. Real TPMs give
+/// hundreds; fewer would let one make a reader send thousands of commands.
+pub const MIN_BUFFER: u16 = 64;
+
 /// The bytes one `TPM2_NV_Read` gives, from the answer to
-/// [`buffer_question`]: at least one, and at most [`MAX_SIZE`].
+/// [`buffer_question`]: at least [`MIN_BUFFER`], and at most [`MAX_SIZE`].
 pub fn buffer_max(response: &[u8]) -> Result<u16, u32> {
     match property_values(response, NV_BUFFER_MAX).as_deref() {
-        Some(&[value]) if value > 0 => {
+        Some(&[value]) if value >= u32::from(MIN_BUFFER) => {
             Ok(u16::try_from(value).map_or(MAX_SIZE, |value| value.min(MAX_SIZE)))
         }
         _ => Err(MALFORMED),

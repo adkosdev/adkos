@@ -670,7 +670,16 @@ const FIT: &str = "adkos: records version=1\n\
 
 /// The verdict's keys and values for `log`, each value checked to fit.
 fn verdict_of(log: &str, started: Option<bool>) -> Vec<(&'static str, String)> {
-    let fields = verdict(log, started);
+    proven_verdict_of(log, started, true)
+}
+
+/// As [`verdict_of`], with whether the TPM is `proven` genuine.
+fn proven_verdict_of(
+    log: &str,
+    started: Option<bool>,
+    proven: bool,
+) -> Vec<(&'static str, String)> {
+    let fields = verdict(log, started, proven);
     assert!(fields.iter().all(|(_, value)| value.len() <= MAX_VALUE));
     fields
 }
@@ -749,7 +758,7 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             vec![],
         ),
     ] {
-        let verdict = decide(log, started);
+        let verdict = decide(log, started, true);
         let devices: Vec<String> = verdict
             .dma_refused
             .iter()
@@ -763,6 +772,29 @@ fn the_verdict_names_misses_and_refused_devices_only_when_the_iommu_misses_none(
             dma_refused: verdict.dma_refused.clone(),
         };
         assert_eq!(verdict, expected);
+    }
+}
+
+#[test]
+fn an_unproven_tpm_fails_strict_only() {
+    let no_iommu = FIT
+        .replace("units=1 active=yes", "units=0 active=no")
+        .replace("remapping=yes", "remapping=no");
+    for (log, keys_of, no_iommu_fits) in [
+        (FIT, vec!["strict", "no-iommu", "tpm"], "no"),
+        (
+            no_iommu.as_str(),
+            vec!["strict", "no-iommu", "iommu", "tpm"],
+            "yes",
+        ),
+    ] {
+        let fields = proven_verdict_of(log, Some(true), false);
+        assert_eq!(keys(&fields), keys_of);
+        assert_eq!(
+            (fields[0].1.as_str(), fields[1].1.as_str()),
+            ("no", no_iommu_fits)
+        );
+        assert!(fields.iter().any(|(_, fix)| fix.contains("ek-chain")));
     }
 }
 
