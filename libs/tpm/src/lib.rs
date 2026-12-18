@@ -1787,6 +1787,7 @@ fn split_release(values: [u8; 16]) -> Result<(u64, u64), u32> {
 
 pub mod certificate;
 pub mod endorsement;
+pub mod genuine;
 pub mod probe;
 #[cfg(kani)]
 mod proofs;
