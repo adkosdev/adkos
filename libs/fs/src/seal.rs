@@ -23,7 +23,8 @@ const PER_NODE: usize = BLOCK / TAG;
 pub(crate) const ARITY: u64 = PER_NODE as u64;
 pub(crate) const SEALED_MAGIC: [u8; 8] = *b"adkfs\0\0\x06";
 const ZERO: [u8; TAG] = [0; TAG];
-/// Verified tree nodes kept; the cache starts over when it fills.
+/// Verified tree nodes kept at most, each in the slot its place in the tree
+/// picks, so the cache is one allocation made with the tree.
 const VERIFIED: usize = 512;
 /// The length of the tag key, in bytes.
 pub(crate) const KEY_SIZE: usize = 32;
@@ -32,7 +33,7 @@ pub(crate) struct Seal {
     key: [u8; KEY_SIZE],
     /// First block and node count of each level, from the leaves up.
     levels: Vec<(u64, u64)>,
-    verified: BTreeMap<u64, [u8; BLOCK]>,
+    verified: Vec<Option<(u64, [u8; BLOCK])>>,
     /// Tree nodes that the pending blocks will change.
     pub(crate) dirty: BTreeSet<u64>,
     /// The superblock in force.
@@ -60,10 +61,12 @@ impl Seal {
             }
             nodes = nodes.div_ceil(ARITY);
         }
+        let kept = levels.iter().map(|&(_, nodes)| nodes).sum::<u64>();
+        let kept = usize::try_from(kept).map_or(VERIFIED, |kept| kept.min(VERIFIED));
         Self {
             key,
             levels,
-            verified: BTreeMap::new(),
+            verified: alloc::vec![None; kept],
             dirty: BTreeSet::new(),
             first: [0; BLOCK],
         }
@@ -125,15 +128,43 @@ impl Seal {
         superblock::epoch(&self.first)
     }
 
+    /// The slot of the verified cache that tree node `node` goes in, or
+    /// `None` outside the tree. Leaves fill the slots from the first and the
+    /// nodes above them from the last, so the few upper nodes, which every
+    /// commit changes, share no slot with the leaves next to them.
+    fn cache_slot(&self, node: u64) -> Option<usize> {
+        let &(start, leaves) = self.levels.first()?;
+        let slots = u64::try_from(self.verified.len()).ok()?;
+        let offset = node
+            .checked_sub(start)
+            .filter(|&offset| offset < self.blocks())?;
+        let slot = match offset.checked_sub(leaves) {
+            None => offset.checked_rem(slots)?,
+            Some(upper) => slots
+                .checked_sub(1)?
+                .checked_sub(upper.checked_rem(slots)?)?,
+        };
+        usize::try_from(slot).ok()
+    }
+
+    /// The content of tree node `node`, if it is in the cache.
+    fn cached(&self, node: u64) -> Option<&[u8; BLOCK]> {
+        let (held, data) = self.verified.get(self.cache_slot(node)?)?.as_ref()?;
+        (*held == node).then_some(data)
+    }
+
+    /// Keeps tree node `node`, checked or just written, in its slot.
     fn remember(&mut self, node: u64, data: &[u8; BLOCK]) {
-        if self.verified.len() >= VERIFIED {
-            self.verified.clear();
+        if let Some(slot) = self
+            .cache_slot(node)
+            .and_then(|slot| self.verified.get_mut(slot))
+        {
+            *slot = Some((node, *data));
         }
-        self.verified.insert(node, *data);
     }
 
     pub(crate) fn forget(&mut self) {
-        self.verified.clear();
+        self.verified.fill(None);
     }
 }
 
@@ -221,7 +252,7 @@ impl<D: Device> Fs<D> {
             return Err(Error::Corrupt);
         }
         let at = start.saturating_add(index);
-        if let Some(found) = seal.verified.get(&at) {
+        if let Some(found) = seal.cached(at) {
             return Ok(*found);
         }
         let above = level.saturating_add(1);
@@ -434,5 +465,56 @@ impl<D: Device> Fs<D> {
             superblock::set_epoch(&mut first, epoch);
             fs.put(0, &first)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leaves in different slots are both kept, a leaf that takes a slot
+    /// drops the one that held it, which is never handed out in its place,
+    /// and a block outside the tree is not kept.
+    #[test]
+    fn each_kept_node_answers_only_for_itself() {
+        let start = 100;
+        let mut seal = Seal::new([0; KEY_SIZE], start, ARITY * VERIFIED as u64 * 2);
+        let shared = start + VERIFIED as u64;
+        seal.remember(start, &[1; BLOCK]);
+        seal.remember(start + 1, &[2; BLOCK]);
+        assert_eq!(seal.cached(start), Some(&[1; BLOCK]));
+        assert_eq!(seal.cached(start + 1), Some(&[2; BLOCK]));
+        assert_eq!(seal.cached(shared), None);
+        seal.remember(shared, &[3; BLOCK]);
+        assert_eq!(seal.cached(start), None);
+        assert_eq!(seal.cached(shared), Some(&[3; BLOCK]));
+        let end = start + seal.blocks();
+        for outside in [start - 1, end] {
+            seal.remember(outside, &[4; BLOCK]);
+            assert_eq!(seal.cached(outside), None);
+        }
+        seal.forget();
+        assert_eq!(seal.cached(start + 1), None);
+    }
+
+    /// A tree that fits the cache keeps every node at once, and the top
+    /// node of a larger one shares no slot with the first leaf.
+    #[test]
+    fn small_trees_fit_and_the_top_stays_apart() {
+        let start = 7;
+        let mut small = Seal::new([0; KEY_SIZE], start, ARITY * 40);
+        let nodes = small.blocks();
+        for node in start..start + nodes {
+            small.remember(node, &[node.to_le_bytes()[0]; BLOCK]);
+        }
+        for node in start..start + nodes {
+            assert_eq!(small.cached(node), Some(&[node.to_le_bytes()[0]; BLOCK]));
+        }
+        let mut large = Seal::new([0; KEY_SIZE], start, ARITY * ARITY * ARITY);
+        let top = start + large.blocks() - 1;
+        large.remember(start, &[1; BLOCK]);
+        large.remember(top, &[2; BLOCK]);
+        assert_eq!(large.cached(start), Some(&[1; BLOCK]));
+        assert_eq!(large.cached(top), Some(&[2; BLOCK]));
     }
 }
