@@ -782,7 +782,7 @@ fn messages_over_one_page_are_refused() {
         ),
         Error::BadAddress.code()
     );
-    assert_eq!(system.processes[&A].messages, QUOTA.messages);
+    assert_eq!(system.processes[A].messages, QUOTA.messages);
 }
 
 /// Connects `A` to `B` on one more channel and returns `A`'s handle.
@@ -808,7 +808,7 @@ fn a_full_channel_pushes_back_and_leaves_the_senders_quota_to_its_other_channels
         Error::WouldBlock.code()
     );
     assert_eq!(
-        system.processes[&A].messages,
+        system.processes[A].messages,
         QUOTA.messages - CHANNEL_DEPTH as u64
     );
     let other = connect_again(&mut system);
@@ -829,7 +829,7 @@ fn a_sender_flooding_a_shared_end_leaves_the_other_senders_their_room() {
     const C: u32 = 9;
     let (mut system, mut user) = connected();
     assert!(system.create(C, QUOTA));
-    let Some((object, _)) = system.processes[&A].handles.get(1) else {
+    let Some((object, _)) = system.processes[A].handles.get(1) else {
         panic!("A holds its end");
     };
     let flooder = system.grant(C, object, Rights::WRITE).unwrap();
@@ -1088,7 +1088,7 @@ fn a_dma_buffer_the_iommu_cannot_map_stays_charged() {
             ),
             Error::NoMemory.code()
         );
-        assert_eq!(system.processes[&A].used, charged);
+        assert_eq!(system.processes[A].used, charged);
     }
 }
 
@@ -1253,7 +1253,7 @@ fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
 #[test]
 fn a_parent_grants_its_child_a_budget_out_of_its_own() {
     let (mut system, mut user, launcher) = launcher();
-    if let Some(parent) = system.processes.get_mut(&A) {
+    if let Some(parent) = system.processes.get_mut(A) {
         parent.budget = 100;
     }
     let name = (0x2000, 5);
@@ -1976,10 +1976,10 @@ fn launched_programs_receive_the_handles_they_are_given() {
     let started = send(&mut system, &mut user, &[given]);
     assert!(Error::decode(started).is_ok());
     assert_eq!(
-        system.processes[&A].handles.get(given),
+        system.processes[A].handles.get(given),
         Some((Object::Process { id: 0 }, Rights::ALL.without(Rights::MAP)))
     );
-    let child = &system.processes[&FIRST_LAUNCHED].handles;
+    let child = &system.processes[FIRST_LAUNCHED].handles;
     assert_eq!(child.get(0), Some((end, movable)));
     assert!(matches!(child.get(1), Some((Object::Channel { .. }, _))));
     assert_eq!(
@@ -1998,7 +1998,7 @@ fn launched_programs_receive_the_handles_they_are_given() {
         Error::NoMemory.code()
     );
     assert_eq!(
-        system.processes[&A].handles.get(kept_handle),
+        system.processes[A].handles.get(kept_handle),
         Some((kept, movable))
     );
 }
@@ -2028,9 +2028,9 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
         Error::NoMemory.code()
     );
     assert_eq!(system.live(), (1, 0));
-    assert_eq!(system.processes[&A].programs, QUOTA.programs);
+    assert_eq!(system.processes[A].programs, QUOTA.programs);
     assert_eq!(
-        system.processes[&A].handles.limit(),
+        system.processes[A].handles.limit(),
         usize::try_from(QUOTA.handles).unwrap()
     );
     user.refuse = false;
@@ -2046,15 +2046,15 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
 fn quotas_lent_to_children_return_when_they_end() {
     let (mut system, mut user, launcher) = launcher();
     let before = (
-        system.processes[&A].handles.limit(),
-        system.processes[&A].messages,
-        system.processes[&A].programs,
+        system.processes[A].handles.limit(),
+        system.processes[A].messages,
+        system.processes[A].programs,
     );
     let (process, parent) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
-    let child = &system.processes[&FIRST_LAUNCHED];
+    let child = &system.processes[FIRST_LAUNCHED];
     assert_eq!(child.programs, (QUOTA.programs - 1) / LAUNCH_SHARE);
     assert_eq!(child.messages, QUOTA.messages / LAUNCH_SHARE);
-    assert!(system.processes[&A].programs < before.2);
+    assert!(system.processes[A].programs < before.2);
     for _ in 0..child.messages {
         assert_eq!(
             call(
@@ -2097,7 +2097,7 @@ fn quotas_lent_to_children_return_when_they_end() {
     system.finish(FIRST_LAUNCHED, crate::UserRun::default());
     call(&mut system, &mut user, A, call::CLOSE, [process, 0, 0, 0]);
     call(&mut system, &mut user, A, call::CLOSE, [parent, 0, 0, 0]);
-    let after = &system.processes[&A];
+    let after = &system.processes[A];
     assert_eq!(
         (after.handles.limit(), after.messages, after.programs),
         before
@@ -2230,7 +2230,7 @@ fn explicit_quotas_and_bad_launch_options_are_checked() {
             ..Launch::default()
         },
     ));
-    let child = &system.processes[&FIRST_LAUNCHED];
+    let child = &system.processes[FIRST_LAUNCHED];
     assert_eq!(
         (
             child.budget,
@@ -2274,7 +2274,7 @@ fn messages_from_unreadable_memory_or_with_bad_handles_are_refused() {
         call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 7]),
         Error::BadHandle.code()
     );
-    assert_eq!(system.processes[&A].messages, QUOTA.messages);
+    assert_eq!(system.processes[A].messages, QUOTA.messages);
 }
 
 #[test]
@@ -2362,7 +2362,7 @@ fn expired_handles_are_revoked_and_release_their_objects() {
         call(&mut system, &mut user, B, call::RECEIVE, receive),
         Error::PeerClosed.code()
     );
-    assert_eq!(system.processes[&A].handles.held(), 1);
+    assert_eq!(system.processes[A].handles.held(), 1);
     assert_eq!(system.expiry, FOREVER);
     assert_eq!(
         user.audit,
@@ -2395,7 +2395,7 @@ fn duplicates_never_outlive_the_handle_they_come_from() {
         call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 95, 0]),
         3
     );
-    let expiry = |system: &System, slot| system.processes[&A].handles.entry(slot).map(|h| h.2);
+    let expiry = |system: &System, slot| system.processes[A].handles.entry(slot).map(|h| h.2);
     assert_eq!(expiry(&system, 2), Some(100));
     assert_eq!(expiry(&system, 3), Some(95));
     user.now = 5;
@@ -2412,7 +2412,7 @@ fn duplicates_never_outlive_the_handle_they_come_from() {
         Error::BadHandle.code()
     );
     assert_eq!(call(&mut system, &mut user, A, call::WRITE, write(0)), 1);
-    assert_eq!(system.processes[&A].handles.held(), 1);
+    assert_eq!(system.processes[A].handles.held(), 1);
 }
 
 #[test]
@@ -2437,7 +2437,7 @@ fn handles_expire_while_queued_in_a_message() {
     assert_eq!(user.memory[&0x3000], NO_HANDLE.to_le_bytes());
     assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
     assert_eq!(user.memory[&0x3000], 1_u64.to_le_bytes());
-    assert_eq!(system.processes[&B].handles.held(), 2);
+    assert_eq!(system.processes[B].handles.held(), 2);
     assert_eq!(system.expiry, 200);
     assert!(user.audit.is_empty());
 }
@@ -2479,7 +2479,7 @@ fn rights_add_and_remove_without_touching_the_rest() {
 fn every_process_gets_its_own_serial() {
     let (mut system, _) = system();
     assert!(system.create(B, QUOTA));
-    assert_ne!(system.processes[&A].serial, system.processes[&B].serial);
+    assert_ne!(system.processes[A].serial, system.processes[B].serial);
 }
 
 #[test]
@@ -2512,7 +2512,7 @@ fn a_message_of_exactly_the_inline_size_is_not_charged() {
         ),
         len
     );
-    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[A].used, 0);
 }
 
 #[test]
@@ -2639,8 +2639,8 @@ fn a_launch_lends_exactly_what_the_parent_can_spare() {
         ..Launch::default()
     };
     let (mut system, mut user, launcher) = launcher();
-    system.processes.get_mut(&A).unwrap().budget = 10;
-    let spare = (system.processes[&A].handles.spare() - 2) as u64;
+    system.processes.get_mut(A).unwrap().budget = 10;
+    let spare = (system.processes[A].handles.spare() - 2) as u64;
     for (asked, fits) in [
         (quota(11, 0, 0), false),
         (quota(1, spare + 1, 0), false),
@@ -2656,7 +2656,7 @@ fn a_launch_lends_exactly_what_the_parent_can_spare() {
 fn a_launch_charges_the_parent_for_what_it_lends() {
     let (mut system, mut user, launcher) = launcher();
     assert!(Error::decode(launch(&mut system, &mut user, launcher, (0x2000, 5), 5)).is_ok());
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!((parent.used, parent.programs), (0, 12));
 }
 
@@ -2664,7 +2664,7 @@ fn a_launch_charges_the_parent_for_what_it_lends() {
 fn moved_handles_count_toward_the_child_and_its_table() {
     let (mut system, mut user, handle) = launcher();
     user.memory.insert(0x2800, 0u64.to_le_bytes().to_vec());
-    let spare = system.processes[&A].handles.spare();
+    let spare = system.processes[A].handles.spare();
     let moving = |handles| Launch {
         handles: (0x2800, 1),
         quota: Quota {
@@ -2674,12 +2674,12 @@ fn moved_handles_count_toward_the_child_and_its_table() {
         ..Launch::default()
     };
     assert!(Error::decode(launch_with(&mut system, &mut user, handle, moving(1))).is_ok());
-    assert_eq!(system.processes[&FIRST_LAUNCHED].handles.limit(), 2);
+    assert_eq!(system.processes[FIRST_LAUNCHED].handles.limit(), 2);
     let (mut system, mut user, handle) = launcher();
     user.memory.insert(0x2800, 0u64.to_le_bytes().to_vec());
     assert!(Error::decode(launch_with(&mut system, &mut user, handle, moving(0))).is_ok());
     let shared = ((spare + 1 - 2) as u64 / LAUNCH_SHARE) as usize;
-    assert_eq!(system.processes[&FIRST_LAUNCHED].handles.limit(), shared);
+    assert_eq!(system.processes[FIRST_LAUNCHED].handles.limit(), shared);
 }
 
 fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
@@ -2786,7 +2786,7 @@ fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
         ),
         Error::PeerClosed.code()
     );
-    assert!(system.processes[&A].seen.is_empty());
+    assert!(system.processes[A].seen.is_empty());
 }
 
 #[test]
@@ -2881,7 +2881,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
         }
         let mut system = System::new();
         assert!(system.create(1, QUOTA) && system.create(2, QUOTA));
-        let (serial, messages) = (system.processes[&2].serial, system.processes[&2].messages);
+        let (serial, messages) = (system.processes[2].serial, system.processes[2].messages);
         for _ in 0..ENDS / 2 {
             system.channel();
         }
@@ -2901,7 +2901,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
                 handle: Some((object(end), Rights::ALL, FOREVER)),
                 sender: Some((2, serial)),
             });
-            system.processes.get_mut(&2).unwrap().messages -= 1;
+            system.processes.get_mut(2).unwrap().messages -= 1;
         }
         let mut reached = places.map(|place| place == 1);
         for _ in 0..ENDS {
@@ -2930,7 +2930,7 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
             queued += inbox as u64;
         }
         assert_eq!(
-            system.processes[&2].messages,
+            system.processes[2].messages,
             messages - queued,
             "{places:?}"
         );
@@ -2976,7 +2976,7 @@ fn mappings_close_when_the_handle_they_came_from_expires() {
     system.tick(B, &mut user);
     assert_eq!(user.unmapped, [(0x5000_0000, 2)]);
     assert!(!system.revoking());
-    assert_eq!(system.processes[&A].mapped.len(), 1);
+    assert_eq!(system.processes[A].mapped.len(), 1);
     assert_eq!(system.expiry, FOREVER);
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     assert!(system.freed().is_empty());
@@ -3003,7 +3003,7 @@ fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
     call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
     assert_eq!(system.freed(), [0x10_0000]);
-    assert!(system.processes[&A].mapped.is_empty());
+    assert!(system.processes[A].mapped.is_empty());
 }
 
 #[test]
@@ -3230,7 +3230,7 @@ fn freed_heap_pages_return_to_the_budget_in_any_piece_of_an_allocation() {
     }
     assert!(user.freed_heap.is_empty());
     assert_eq!(free(&mut system, &mut user, start + 0x2000, 2), 0);
-    assert_eq!(system.processes[&A].used, 6);
+    assert_eq!(system.processes[A].used, 6);
     assert_eq!(
         free(&mut system, &mut user, start + 0x3000, 1),
         Error::BadAddress.code()
@@ -3241,8 +3241,8 @@ fn freed_heap_pages_return_to_the_budget_in_any_piece_of_an_allocation() {
         user.freed_heap,
         [(start + 0x2000, 2), (start, 2), (start + 0x4000, 4)]
     );
-    assert!(system.processes[&A].heap.is_empty());
-    assert_eq!(system.processes[&A].used, 0);
+    assert!(system.processes[A].heap.is_empty());
+    assert_eq!(system.processes[A].used, 0);
 }
 
 #[test]
@@ -3254,14 +3254,14 @@ fn heap_pages_the_space_cannot_free_stay_allocated() {
         call(&mut system, &mut user, A, call::FREE, [start, 2, 0, 0]),
         Error::BadAddress.code()
     );
-    assert_eq!(system.processes[&A].used, 2);
-    assert_eq!(system.processes[&A].heap[&start], start + 0x2000);
+    assert_eq!(system.processes[A].used, 2);
+    assert_eq!(system.processes[A].heap[&start], start + 0x2000);
 }
 
 #[test]
 fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     let (mut system, mut user) = system();
-    let process = system.processes.get_mut(&A).unwrap();
+    let process = system.processes.get_mut(A).unwrap();
     process.heap.insert(QUEUE_AT, QUEUE_AT + 0x2000);
     process.used += 2;
     process.owned += 2;
@@ -3303,11 +3303,11 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
     );
     let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
     call(&mut system, &mut user, A, call::ALLOCATE, [5, 0, 0, 0]);
-    assert_eq!(system.processes[&A].used, 7);
+    assert_eq!(system.processes[A].used, 7);
     assert!(system.restart(A, true).is_some());
     user.held = 0;
-    assert_eq!(system.processes[&A].used, 2);
-    assert_eq!(system.processes[&A].messages, QUOTA.messages - 1);
+    assert_eq!(system.processes[A].used, 2);
+    assert_eq!(system.processes[A].messages, QUOTA.messages - 1);
     call(
         &mut system,
         &mut user,
@@ -3315,10 +3315,10 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
         call::RECEIVE,
         [0, 0x3000, 8, 0x4000],
     );
-    assert_eq!(system.processes[&A].messages, QUOTA.messages);
+    assert_eq!(system.processes[A].messages, QUOTA.messages);
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
-    assert_eq!(system.processes[&A].used, 0);
-    assert_eq!(system.processes[&A].lent, 0);
+    assert_eq!(system.processes[A].used, 0);
+    assert_eq!(system.processes[A].lent, 0);
 }
 
 #[test]
@@ -3333,24 +3333,24 @@ fn shared_memory_stays_charged_across_a_restart_until_it_is_freed() {
         call::DUPLICATE,
         [memory, Rights::ALL.0, FOREVER, 0],
     );
-    assert_eq!(system.processes[&A].used, 2);
+    assert_eq!(system.processes[A].used, 2);
     assert!(system.restart(A, true).is_some());
-    assert_eq!(system.processes[&A].used, 2);
+    assert_eq!(system.processes[A].used, 2);
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
-    assert_eq!(system.processes[&A].used, 2);
+    assert_eq!(system.processes[A].used, 2);
     call(&mut system, &mut user, A, call::CLOSE, [copy, 0, 0, 0]);
-    assert_eq!(system.processes[&A].used, 0);
-    assert_eq!(system.processes[&A].lent, 0);
+    assert_eq!(system.processes[A].used, 0);
+    assert_eq!(system.processes[A].lent, 0);
 }
 
 #[test]
 fn a_message_left_by_an_ended_child_stays_counted_against_its_parent() {
     let (mut system, mut user, launcher) = launcher();
-    if let Some(parent) = system.processes.get_mut(&A) {
+    if let Some(parent) = system.processes.get_mut(A) {
         parent.budget = 100;
     }
-    let before = system.processes[&A].used;
-    let messages = system.processes[&A].messages;
+    let before = system.processes[A].used;
+    let messages = system.processes[A].messages;
     let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
     let child = FIRST_LAUNCHED;
     let sent = call(
@@ -3362,7 +3362,7 @@ fn a_message_left_by_an_ended_child_stays_counted_against_its_parent() {
     );
     assert_eq!(sent, 8);
     system.finish(child, crate::UserRun::default());
-    assert_eq!(system.processes[&A].messages, messages - 1);
+    assert_eq!(system.processes[A].messages, messages - 1);
     call(
         &mut system,
         &mut user,
@@ -3370,15 +3370,15 @@ fn a_message_left_by_an_ended_child_stays_counted_against_its_parent() {
         call::RECEIVE,
         [talk, 0x3000, 8, 0x4000],
     );
-    assert_eq!(system.processes[&A].used, before);
-    assert_eq!(system.processes[&A].lent, 0);
-    assert_eq!(system.processes[&A].messages, messages);
+    assert_eq!(system.processes[A].used, before);
+    assert_eq!(system.processes[A].lent, 0);
+    assert_eq!(system.processes[A].messages, messages);
 }
 
 #[test]
 fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
     let (mut system, mut user, launcher) = launcher();
-    if let Some(parent) = system.processes.get_mut(&A) {
+    if let Some(parent) = system.processes.get_mut(A) {
         parent.budget = 100;
     }
     let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
@@ -3395,8 +3395,8 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
         1
     );
     system.finish(child, crate::UserRun::default());
-    assert_eq!(system.processes[&A].used, 3);
-    assert_eq!(system.processes[&A].lent, 3);
+    assert_eq!(system.processes[A].used, 3);
+    assert_eq!(system.processes[A].lent, 3);
     let received = call(
         &mut system,
         &mut user,
@@ -3407,8 +3407,8 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
     assert_eq!(received, 1);
     let handle = u64::from_le_bytes(user.memory[&0x4000][..8].try_into().unwrap());
     call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
-    assert_eq!(system.processes[&A].used, 0);
-    assert_eq!(system.processes[&A].lent, 0);
+    assert_eq!(system.processes[A].used, 0);
+    assert_eq!(system.processes[A].lent, 0);
 }
 
 #[test]
@@ -3455,8 +3455,8 @@ fn expired_mappings_not_yet_closed_count_against_the_limit() {
 #[test]
 fn a_bounded_parent_is_charged_the_pages_it_lends() {
     let (mut system, mut user, launcher) = launcher();
-    system.processes.get_mut(&A).unwrap().budget = 10;
-    let before = system.processes[&A].used;
+    system.processes.get_mut(A).unwrap().budget = 10;
+    let before = system.processes[A].used;
     let lend = Launch {
         quota: Quota {
             pages: 4,
@@ -3465,7 +3465,7 @@ fn a_bounded_parent_is_charged_the_pages_it_lends() {
         ..Launch::default()
     };
     assert!(Error::decode(launch_with(&mut system, &mut user, launcher, lend)).is_ok());
-    let parent = &system.processes[&A];
+    let parent = &system.processes[A];
     assert_eq!((parent.used, parent.lent), (before + 4, 4));
 }
 
@@ -3474,32 +3474,32 @@ fn a_bounded_parent_is_charged_the_pages_it_lends() {
 #[should_panic(expected = "used must be lent + owned + overhead")]
 fn a_charge_that_breaks_the_sum_is_caught() {
     let (mut system, _) = system();
-    system.processes.get_mut(&A).unwrap().used += 1;
+    system.processes.get_mut(A).unwrap().used += 1;
     system.admit(A, 0);
 }
 
 #[test]
 fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
     let (mut system, mut user) = system();
-    if let Some(process) = system.processes.get_mut(&A) {
+    if let Some(process) = system.processes.get_mut(A) {
         process.budget = 100;
     }
     assert!(!system.admit(A, 101));
     assert!(system.admit(A, 40));
-    assert_eq!(system.processes[&A].used, 40);
+    assert_eq!(system.processes[A].used, 40);
     user.held = 40 + 3;
     let allocate = |system: &mut System, user: &mut User, pages| {
         call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
     };
     assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
-    assert_eq!(system.processes[&A].used, 53);
+    assert_eq!(system.processes[A].used, 53);
     let room = 100 - 53 - tables_for(41);
     assert_eq!(
         allocate(&mut system, &mut user, room + 1),
         Error::NoMemory.code()
     );
     assert_eq!(allocate(&mut system, &mut user, room), 0x9000_0000);
-    assert_eq!(system.processes[&A].used, 53 + room);
+    assert_eq!(system.processes[A].used, 53 + room);
     assert_eq!(
         call(
             &mut system,
@@ -3510,10 +3510,10 @@ fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
         ),
         0
     );
-    assert_eq!(system.processes[&A].used, 43 + room);
+    assert_eq!(system.processes[A].used, 43 + room);
     system.supervise(A, None, 1);
     system.restart(A, true);
-    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[A].used, 0);
 }
 
 #[test]
@@ -3540,13 +3540,13 @@ fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     let room = 16 + 2 * tables_for(16);
     for (budget, mapped) in [(room - 1, false), (room, true)] {
-        if let Some(process) = system.processes.get_mut(&A) {
+        if let Some(process) = system.processes.get_mut(A) {
             process.budget = budget;
         }
         let address = call(&mut system, &mut user, A, call::MAP, [dma, 16, 0x2000, 0]);
         assert_eq!(address == 0x7000_0000, mapped);
     }
-    assert_eq!(system.processes[&A].used, 16);
+    assert_eq!(system.processes[A].used, 16);
 }
 
 #[test]
@@ -3610,7 +3610,7 @@ fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
         let (mut system, mut user) = system();
         let tables = tables_for(pages);
         let budget = pages + table_sets * tables;
-        system.processes.get_mut(&A).unwrap().budget = budget;
+        system.processes.get_mut(A).unwrap().budget = budget;
         let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
         let arguments = if number == call::MAP {
             [dma, pages, 0x2000, 0]
@@ -3624,7 +3624,7 @@ fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
         let again = call(&mut system, &mut user, A, number, arguments);
         assert_eq!(again, Error::NoMemory.code());
         assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
-        let process = &system.processes[&A];
+        let process = &system.processes[A];
         assert_eq!(
             (process.used, process.owned, process.overhead),
             (tables, 0, tables)
@@ -3636,7 +3636,7 @@ fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
 #[test]
 fn a_restart_charges_only_the_new_run() {
     let (mut system, mut user) = system();
-    system.processes.get_mut(&A).unwrap().budget = 100;
+    system.processes.get_mut(A).unwrap().budget = 100;
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
     system.supervise(A, None, 1);
     user.held = 10;
@@ -3653,13 +3653,13 @@ fn a_restart_charges_only_the_new_run() {
     }
     let heap = call(&mut system, &mut user, A, call::ALLOCATE, [79, 0, 0, 0]);
     assert_eq!(heap, 0x9000_0000);
-    let process = &system.processes[&A];
+    let process = &system.processes[A];
     assert_eq!(
         (process.used, process.owned, process.overhead),
         (94, 84, 10)
     );
     assert!(system.restart(A, true).is_some());
-    let process = &system.processes[&A];
+    let process = &system.processes[A];
     assert_eq!((process.used, process.owned, process.overhead), (0, 0, 0));
 }
 
@@ -3754,4 +3754,24 @@ fn a_blocked_dma_read_into_fewer_than_8_bytes_is_refused_and_kept() {
     user.no_iommu = true;
     let unserved = call(&mut system, &mut user, A, call::READ, [dma, 0, 0x3000, 8]);
     assert_eq!(unserved, Error::NotFound.code());
+}
+
+#[test]
+fn moving_events_appends_them_and_leaves_none_behind() {
+    let (mut system, mut user) = connected();
+    let _ = wait(&mut system, &mut user, A, &[1], FOREVER);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    let mut wakes = std::vec![7];
+    let mut freed = std::vec::Vec::new();
+    system.move_events(&mut wakes, &mut freed);
+    assert_eq!((wakes.as_slice(), freed.as_slice()), (&[7, A][..], &[][..]));
+    let mut again = std::vec::Vec::new();
+    system.move_events(&mut again, &mut freed);
+    assert!(again.is_empty());
 }
