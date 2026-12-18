@@ -1076,19 +1076,19 @@ fn shell_said(session: &mut Session) -> Result<Vec<&str>> {
         .collect())
 }
 
-/// The sectors the volume holds first, where it keeps what it reads and
-/// writes most: its superblock, journal and first directory blocks.
+/// The sectors the volume holds first: its superblock and the start of its
+/// journal, which every commit and every mount touch.
 const FIRST_HELD_SECTORS: usize = 32;
 
 /// Opens the disk, then writes and reads every cut file while the disk
 /// fails every read or every write of one sector, once or every time
 /// ([`qemu::DiskError`]). `pick` picks the sector among the first ones the
 /// volume holds or among the free ones just past them, which the new files
-/// take. Each
-/// write answers `ok` or an error; each file reads back whole or as an
-/// error, never as other content; neither the shell nor `files` is killed
-/// and nothing faults. The next boot, from a disk that no longer fails,
-/// holds whole every file whose write answered `ok`.
+/// take. Each write answers `ok` or an error; each file reads back whole or
+/// as an error, never as other content; neither the shell nor `files` is
+/// killed and nothing faults. The next boot, from a disk that no longer
+/// fails, mounts the same volume and holds whole every file whose write
+/// answered `ok`, and every other one whole or not at all.
 pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u64) -> Result {
     let image = qemu::scratch_disk(machine.esp(), false)?;
     let sector = failing_sector(&fs::read(image)?, pick)?;
@@ -1097,23 +1097,36 @@ pub fn survives_a_disk_error(machine: Machine, write: bool, once: bool, pick: u6
         sector,
         once,
     };
-    let written = writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
-        .map_err(|error| format!("with sector {sector} failing: {error}"))?;
+    writes_and_reads_through(machine.clone().kept_disk().disk_error(error))
+        .and_then(|written| holds_what_was_written(machine, &written))
+        .map_err(|error| format!("with sector {sector} failing: {error}").into())
+}
+
+/// Boots from the disk a previous boot left, which mounts as the same
+/// volume: every cut file in `written` reads back whole, and every other one
+/// whole or as an error.
+fn holds_what_was_written(machine: Machine, written: &[usize]) -> Result {
     let mut session = machine.kept_disk().boot()?;
     opens_the_scratch_disk(&mut session)?;
+    let mounted = session.sees(MOUNTED)?;
+    if !mounted.ends_with(" formatted=no") {
+        return Err(format!("the next boot lost the volume: {mounted:?}").into());
+    }
     session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
-    for &index in &written {
+    for index in 0..CUT_FILES {
         session.type_serial(&format!("get /{}\r", cut_file(index).0))?;
     }
     let said = shell_said(&mut session)?;
-    for index in written {
+    for index in 0..CUT_FILES {
         let (name, text) = cut_file(index);
-        if only_answer(&said, &format!("> get /{name}")) != Some(text.as_str()) {
+        let answer = only_answer(&said, &format!("> get /{name}"));
+        if written.contains(&index) && answer != Some(text.as_str()) {
             return Err(format!(
-                "{name} was written with sector {sector} failing, and the next boot lost it: the shell said {said:?}"
+                "{name}'s write answered ok, and the next boot lost it: the shell said {said:?}"
             )
             .into());
         }
+        whole_or_refused(&said, index)?;
     }
     lives_on(&session)
 }
@@ -4213,6 +4226,26 @@ mod tests {
         assert_eq!(kept(Some(4), Some("hole"), "whole"), None);
         assert_eq!(kept(Some(5), None, "whole"), None);
         assert_eq!(kept(Some(5), Some("who"), "whole"), None);
+    }
+
+    #[test]
+    fn fails_a_held_sector_or_one_the_new_files_take() {
+        const BLOCK: usize = adkos_fs::BLOCK;
+        let area = adkos_vault::area::SECTORS;
+        let mut image = vec![0; (area + 100) * BLOCK];
+        for sector in [0, area, area + 2, area + 40] {
+            image[sector * BLOCK + 7] = 1;
+        }
+        assert_eq!(held_sectors(&image), [area, area + 2, area + 40]);
+        let sector = |pick| failing_sector(&image, pick).unwrap();
+        assert_eq!(sector(0), u64::try_from(area).unwrap());
+        assert_eq!(sector(2 << 1), u64::try_from(area + 40).unwrap());
+        assert_eq!(sector(1), u64::try_from(area + 41).unwrap());
+        assert_eq!(
+            sector((u64::try_from(CUT_FILES).unwrap() << 1) | 1),
+            u64::try_from(area + 41).unwrap()
+        );
+        assert!(failing_sector(&vec![0; area * BLOCK], 0).is_err());
     }
 
     #[test]

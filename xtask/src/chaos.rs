@@ -142,13 +142,13 @@ impl Interruption {
                 file,
                 slowest + moment % (fastest - slowest + 1),
             )),
+            5 => Some(Self::RottenBits(
+                1 << (moment % ROTTEN_BITS_POWERS),
+                next(state),
+            )),
             6 => Some(Self::DiskError(
                 moment & 1 == 1,
                 moment & 2 == 2,
-                next(state),
-            )),
-            5 => Some(Self::RottenBits(
-                1 << (moment % ROTTEN_BITS_POWERS),
                 next(state),
             )),
             _ => Some(Self::CutWhileRecovering(
