@@ -261,7 +261,7 @@ fn random_system_calls_never_panic_or_leak() {
             }
         }
     }
-    let ids: Vec<u32> = system.processes.keys().copied().collect();
+    let ids: Vec<u32> = system.processes.keys().collect();
     for id in ids {
         system.finish(id, crate::UserRun::default());
     }
