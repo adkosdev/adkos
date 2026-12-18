@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::{String, ToString};
 
-use super::{DISKS, FILES, Help, OTHERS, QUERIES, Refused, Step, USERS, ask};
+use super::{DISKS, FILES, Help, OTHERS, QUERIES, Refused, Step, USERS, ask, forms};
 use crate::danger::Level;
 use crate::grammar::Line;
 
@@ -81,7 +81,7 @@ fn removing_is_destructive_on_a_file_and_irreversible_on_a_user() {
     assert_eq!(level(&FILES, "rm <path>"), Some(Level::Destructive));
     assert_eq!(level(&USERS, "rm user <name>"), Some(Level::Irreversible));
     assert_eq!(
-        level(&DISKS, "install disk <name>"),
+        level(&DISKS, "install disk <name> [--dry] [--no-iommu]"),
         Some(Level::Irreversible)
     );
     assert_eq!(level(&FILES, "ls [path]"), Some(Level::Normal));
@@ -97,4 +97,23 @@ fn the_levels_read_as_words() {
     assert_eq!(Level::Normal.to_string(), "normal");
     assert_eq!(Level::Destructive.to_string(), "destructive");
     assert_eq!(Level::Irreversible.to_string(), "irreversible");
+}
+
+#[test]
+fn a_line_off_its_form_is_shown_every_form_of_its_kind() {
+    let found = |part| forms(part).collect::<std::vec::Vec<_>>();
+    assert_eq!(
+        found("run "),
+        ["run <program> [number] [memory <MiB>] [with <path>]"]
+    );
+    assert_eq!(
+        found("/net/dns"),
+        ["get /net/dns/<name>", "set /net/dns <address>:<port>"]
+    );
+    assert_eq!(
+        found("install disk"),
+        ["install disk <name> [--dry] [--no-iommu]"]
+    );
+    assert_eq!(found("/user/").len(), 4);
+    assert!(found("/net/tcp/")[0].starts_with("do /net/tcp/"));
 }
