@@ -7,13 +7,11 @@
 use core::arch::x86_64::__cpuid;
 
 use adkos_kernel::speculation::family;
-use adkos_kernel::tsc::{Frequency, Rate, from_amd_p0, from_crystal, from_hypervisor};
+use adkos_kernel::tsc::{Frequency, Rate, TIMING_LEAF, from_amd_p0, from_crystal, from_hypervisor};
 
 use super::{AMD_VENDOR, HYGON_VENDOR, HYPERVISOR, read_msr};
 
 const HYPERVISOR_LEAVES: u32 = 0x4000_0000;
-/// `VMware`'s timing leaf, whose EAX gives the TSC rate in kHz.
-const HYPERVISOR_TIMING_LEAF: u32 = 0x4000_0010;
 /// Intel's core crystal leaf: the TSC's ratio to the crystal, and the crystal's rate.
 const CRYSTAL_LEAF: u32 = 0x15;
 const BASE_FREQUENCY_LEAF: u32 = 0x16;
@@ -40,7 +38,7 @@ pub fn rate(measured: Option<u64>) -> Option<Rate> {
 fn reported() -> Option<Frequency> {
     if under_hypervisor() {
         let leaf = __cpuid(HYPERVISOR_LEAVES);
-        let timing = __cpuid(HYPERVISOR_TIMING_LEAF).eax;
+        let timing = __cpuid(TIMING_LEAF).eax;
         from_hypervisor([leaf.ebx, leaf.ecx, leaf.edx], leaf.eax, timing).or_else(crystal)
     } else {
         crystal().or_else(amd_p0)

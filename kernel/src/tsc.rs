@@ -9,6 +9,8 @@
 use core::fmt;
 use core::num::{NonZeroU32, NonZeroU64};
 
+use crate::clock::RATES;
+
 /// The largest difference allowed between the reported and the measured rate,
 /// in parts per million: 1 %, the difference at which Linux stops trusting
 /// its first calibration of the TSC.
@@ -17,7 +19,8 @@ pub const MAX_DIFFERENCE_PPM: u64 = 10_000;
 /// signature in EBX, ECX and EDX of leaf 0x40000000: `VMware`'s convention,
 /// which KVM under QEMU (`vmware-cpuid-freq`) follows too.
 const TIMING_LEAF_SIGNATURES: [&[u8; 12]; 2] = [b"VMwareVMware", b"KVMKVMKVM\0\0\0"];
-const TIMING_LEAF: u32 = 0x4000_0010;
+/// The hypervisor's timing leaf, whose EAX gives the TSC rate in kHz.
+pub const TIMING_LEAF: u32 = 0x4000_0010;
 /// AMD's `TscFreqSel`, bit 24 of the hardware configuration register: the TSC
 /// runs at the P0 state's rate.
 const TSC_AT_P0: u64 = 1 << 24;
@@ -110,12 +113,14 @@ pub fn difference_ppm(reported: u64, measured: u64) -> Option<u64> {
         .checked_div(measured)
 }
 
-/// The rate to use: the reported one when nothing measured it or the measure
-/// agrees within [`MAX_DIFFERENCE_PPM`], otherwise the measure, since a
-/// reported rate can be wrong and a measured one only imprecise.
+/// The rate to use, of those in [`RATES`]: the reported one when nothing
+/// measured it or the measure agrees within [`MAX_DIFFERENCE_PPM`], otherwise
+/// the measure, since a reported rate can be wrong and a measured one only
+/// imprecise.
 #[must_use]
 pub fn choose(reported: Option<Frequency>, measured: Option<Frequency>) -> Option<Frequency> {
-    match (reported, measured) {
+    let plausible = |rate: &Frequency| RATES.contains(&rate.hz);
+    match (reported.filter(plausible), measured.filter(plausible)) {
         (Some(reported), Some(measured)) => {
             let agrees = difference_ppm(reported.hz, measured.hz)
                 .is_some_and(|ppm| ppm <= MAX_DIFFERENCE_PPM);
@@ -314,6 +319,17 @@ mod tests {
         );
         assert_eq!(choose(None, measured), measured);
         assert_eq!(choose(None, None), None);
+        assert_eq!(choose(reported(1), measured), measured, "1 Hz");
+        let hostile = reported(u64::from(u32::MAX) * 1_000);
+        assert_eq!(choose(hostile, None), None, "u32::MAX kHz");
+        let zero = Some(Frequency {
+            hz: 0,
+            source: "loader",
+        });
+        assert_eq!(
+            choose(reported(2_000_000_000), zero),
+            reported(2_000_000_000)
+        );
         assert_eq!(difference_ppm(1, 0), None);
         assert_eq!(difference_ppm(u64::MAX, 1), Some(u64::MAX));
     }

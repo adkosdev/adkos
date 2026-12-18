@@ -95,9 +95,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    hardware reports: the hypervisor's timing leaf (0x40000010, read only from
    VMware and KVM, which define it), Intel's CPUID leaf 0x15 (or 0x16 when
    0x15 names no crystal) or, on bare AMD and Hygon families 17h to 1Ah, the
-   P0 state's definition when `TscFreqSel` says the TSC runs at it. It keeps
-   the report when the loader's measure agrees within 1 %, and the measure
-   otherwise or without a report, and prints `adkos: tsc hz=<rate>
+   P0 state's definition when `TscFreqSel` says the TSC runs at it. It drops a
+   rate outside 1 MHz to 20 GHz, keeps the report when the loader's measure
+   agrees within 1 %, and the measure otherwise or without a report, and prints `adkos: tsc hz=<rate>
    source=<who> reported=<who>:<hz> measured=loader:<hz> difference-ppm=<n>`,
    with `none` for what is missing and `source=unsteady` for a TSC without one
    rate; the test-mode report gives them under `[timing]` (below). The legacy
