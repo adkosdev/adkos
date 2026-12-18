@@ -1405,7 +1405,7 @@ fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit() {
         let file = fs.create("/f", Kind::File).unwrap();
         fs.write(file, &counting()).unwrap();
         drop(fs);
-        for fail in 0.. {
+        for fail in (0..).step_by(scaled(1, 7)) {
             assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
             let mut flaky = Flaky {
                 disk: base.clone(),
