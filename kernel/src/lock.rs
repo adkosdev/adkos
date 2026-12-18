@@ -98,4 +98,10 @@ mod tests {
         let rounds = if cfg!(miri) { 20 } else { 2_000 };
         assert_eq!(count_on_threads::<Host>(4, rounds), 4 * rounds);
     }
+
+    #[test]
+    fn a_host_lock_names_itself_without_its_value() {
+        let lock = <super::host::Mutex<u64> as Lock<u64>>::new(7);
+        assert_eq!(std::format!("{lock:?}"), "Mutex");
+    }
 }
