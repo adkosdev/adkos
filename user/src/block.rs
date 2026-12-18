@@ -474,8 +474,14 @@ impl Server {
         let level = if carried {
             Some(self.session.speak(SINCE))
         } else {
-            protocol::accept(channel, &mut self.session, &header, body, (SINCE, SINCE))
-                .unwrap_or(None)
+            protocol::accept(
+                channel,
+                &mut self.session,
+                &header,
+                body,
+                protocol::Speaks::levels(SINCE, SINCE),
+            )
+            .unwrap_or(None)
         };
         let Some(level) = level else {
             return drop_moved();

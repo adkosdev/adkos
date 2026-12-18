@@ -520,7 +520,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     let level = if carried {
         Some(session.speak(socket::SINCE))
     } else {
-        let levels = (socket::SINCE, socket::SINCE);
+        let levels = protocol::Speaks::levels(socket::SINCE, socket::SINCE);
         protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
     };
     let Some(level) = level else {

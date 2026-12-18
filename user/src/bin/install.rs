@@ -110,7 +110,7 @@ fn find(count: u64, token: u64) -> Attached {
 fn serve(attached: &Attached) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
     let mut session = protocol::Session::default();
-    let levels = (install::SINCE, install::SINCE);
+    let levels = protocol::Speaks::levels(install::SINCE, install::SINCE);
     loop {
         let Ok((header, body, _)) = protocol::wait_message(SHELL, &mut buffer) else {
             return 0;

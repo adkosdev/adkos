@@ -5,7 +5,7 @@ use adkos_wire::{
     encode, reply,
 };
 
-use crate::{echo, sample};
+use crate::{echo, greeter, sample};
 
 /// Encodes `value` at `level`, checks it decodes back equal, and returns the bytes.
 fn round_trip<'a, T: Wire<'a> + PartialEq + core::fmt::Debug>(
@@ -336,4 +336,37 @@ fn events_have_no_transaction_and_their_own_level() {
     let (header, body) = message(&bytes[..len]);
     assert_eq!(Event::decode(&header, body, &[], 2), Err(Error::Method));
     assert_eq!([sample::MOVED, sample::RENAMED], [5, 6]);
+}
+
+#[test]
+fn a_named_protocol_is_served_only_to_a_hello_with_its_name() {
+    use adkos_wire::control::{Accepted, HELLO, Hello, Session, Speaks, Welcome};
+
+    let speaks = Speaks {
+        name: Some(greeter::NAME),
+        ..Speaks::levels(greeter::SINCE, greeter::SINCE)
+    };
+    let hello = Hello {
+        min: greeter::SINCE,
+        max: greeter::SINCE,
+        name: Some(Text(greeter::NAME)),
+    };
+    let (mut handles, mut storage) = ([0; 4], [0; 512]);
+    let body = round_trip(&hello, 0, &mut handles, &mut storage);
+    let mut session = Session::default();
+    assert_eq!(
+        session.accept(greeter::GREET, &[], speaks),
+        Accepted::Hello(Err(adkos_wire::status::WRONG_PROTOCOL))
+    );
+    assert_eq!(
+        session.accept(HELLO, body, speaks),
+        Accepted::Hello(Ok(Welcome {
+            level: greeter::SINCE
+        }))
+    );
+    assert_eq!(
+        session.accept(greeter::GREET, &[], speaks),
+        Accepted::Serve(greeter::SINCE)
+    );
+    assert_eq!(greeter::PROTOCOL, adkos_wire::NAMED);
 }

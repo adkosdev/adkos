@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::parse::{Decl, Field, Member, Method, Position, Protocol, Scalar, Size, Type, Variant};
 use super::rust::camel;
-use super::{Error, MAX_BODY, MAX_HANDLES, TEST_IDS};
+use super::{Error, MAX_BODY, MAX_HANDLES, MAX_PROTOCOL_NAME, NAMED, TEST_IDS};
 
 /// The longest list a generated Kani proof decodes.
 pub const PROOF_LIST: u64 = 4;
@@ -142,19 +142,61 @@ fn name(at: Position, name: &str, ok: bool, kind: &str) -> Result<(), Error> {
     }
 }
 
+/// Checks the identifier: a system protocol takes a number below `NAMED`, a
+/// test protocol one kept for tests or a name, and a name is a reverse
+/// domain, written as a capsule identifier is (`docs/naming.md`).
+fn identity(protocol: &Protocol, testing: bool) -> Result<(), Error> {
+    let at = protocol.at;
+    if let Some(named) = &protocol.named {
+        if !testing {
+            return Err(Error::at(
+                at,
+                format!(
+                    "{} takes its number from idl/registry, not a name",
+                    protocol.name
+                ),
+            ));
+        }
+        let parts: Vec<&str> = named.split('.').collect();
+        let part = |part: &&str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        if named.len() > MAX_PROTOCOL_NAME
+            || !(3..=5).contains(&parts.len())
+            || !parts.iter().all(part)
+        {
+            return Err(Error::at(
+                at,
+                format!(
+                    "{named:?} must be a reverse domain like a capsule's: 3 to 5 parts of \
+                     lowercase letters, digits and `_`, at most {MAX_PROTOCOL_NAME} bytes"
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    let id = u32::try_from(protocol.id)
+        .map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
+    let allowed = if testing { id >= TEST_IDS } else { id < NAMED };
+    if !allowed {
+        let range = if testing {
+            format!("at or above {TEST_IDS:#x}")
+        } else {
+            format!("below {NAMED:#x}")
+        };
+        return Err(Error::at(at, format!("{} must be {range}", protocol.name)));
+    }
+    Ok(())
+}
+
 /// Checks a protocol; `testing` allows only the identifiers kept for tests.
 pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
     let at = protocol.at;
     name(at, &protocol.name, is_snake(&protocol.name), "protocol")?;
-    let id = u32::try_from(protocol.id)
-        .map_err(|_| Error::at(at, "the identifier is past u32".into()))?;
-    if testing != (id >= TEST_IDS) {
-        let range = if testing { "at or above" } else { "below" };
-        return Err(Error::at(
-            at,
-            format!("{} must be {range} {TEST_IDS:#x}", protocol.name),
-        ));
-    }
+    identity(protocol, testing)?;
     let mut context = Context::default();
     let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
@@ -314,7 +356,7 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 }
 
 /// Constants every generated module already has.
-const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
+const GENERATED_CONSTANTS: [&str; 3] = ["PROTOCOL", "NAME", "SINCE"];
 
 /// Prelude names the generated code relies on, and `Self`.
 const RESERVED_NAMES: [&str; 8] = [

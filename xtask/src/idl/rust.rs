@@ -123,6 +123,12 @@ impl Writer<'_> {
             literal(protocol.id),
             protocol.since
         );
+        if let Some(named) = &protocol.named {
+            let _ = writeln!(
+                self.out,
+                "/// The name a `hello` on this protocol carries, which servers check\n/// before they serve anything.\npub const NAME: &str = {named:?};\n"
+            );
+        }
         for decl in &protocol.decls {
             match decl {
                 Decl::Const {
