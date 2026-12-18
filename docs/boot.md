@@ -972,9 +972,11 @@ kernel stack of the next thread on every switch.
 - **Programs.** User programs are position-independent ELF files (`user/`,
   built with a tiny runtime) packed into a USTAR initrd that the loader reads
   from `\adkos\initrd` and hands over in the boot information. Each segment
-  gets exactly its rights (code read and execute, data never execute) and the
-  `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
-  relocation or a relocation outside writable data is refused.
+  gets exactly its rights (code read and execute, data never execute), so no
+  two segments may share a page, and the `R_X86_64_RELATIVE` relocations are
+  applied for the chosen base; any other relocation, a relocation outside
+  writable data, or a table of relocations the loaders do not apply (`DT_REL`,
+  `DT_JMPREL`, `DT_RELR` or relocations of code) is refused.
 - **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), drawn from the kernel's `ChaCha20` pool,
   which `RDSEED`, `RDRAND` and credited TSC jitter seed and each process start

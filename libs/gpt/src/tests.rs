@@ -461,6 +461,48 @@ fn device_path_nodes_end_or_move_on() {
     }
 }
 
+/// The header at `at` of a path in `bytes`, if it fits.
+fn header_in(bytes: &[u8], at: usize) -> Option<[u8; 4]> {
+    bytes.get(at..at.checked_add(4)?)?.try_into().ok()
+}
+
+#[test]
+fn a_device_path_is_measured_up_to_its_end_node() {
+    use super::device_path::len;
+    let path = [1, 1, 6, 0, 0, 0, 2, 1, 4, 0, 0x7f, 0xff, 4, 0];
+    assert_eq!(len(|at| header_in(&path, at)), Some(10));
+    assert_eq!(len(|at| header_in(&path[..12], at)), None);
+    assert_eq!(
+        len(|at| header_in(&[1, 1, 3, 0, 0x7f, 0xff, 4, 0], at)),
+        None
+    );
+}
+
+#[test]
+fn a_device_path_may_reach_but_not_pass_the_bound() {
+    use super::device_path::{MAX_LEN, len};
+    let path_of = |nodes: usize| {
+        let mut path: Vec<u8> = (0..nodes).flat_map(|_| [1, 1, 4, 0]).collect();
+        path.extend([0x7f, 0xff, 4, 0]);
+        path
+    };
+    let at_bound = path_of(MAX_LEN / 4);
+    assert_eq!(len(|at| header_in(&at_bound, at)), Some(MAX_LEN));
+    let past = path_of(MAX_LEN / 4 + 1);
+    assert_eq!(len(|at| header_in(&past, at)), None);
+    let mut asked = Vec::new();
+    let long_node = [1, 1, 0xff, 0xff];
+    let jumped = len(|at| {
+        asked.push(at);
+        Some(if at == 0 {
+            long_node
+        } else {
+            [0x7f, 0xff, 4, 0]
+        })
+    });
+    assert_eq!((jumped, asked), (None, vec![0]));
+}
+
 #[test]
 fn the_whole_disk_is_the_longest_strict_prefix() {
     use super::device_path::whole_disk;
