@@ -146,6 +146,7 @@ fn every_crash_point_leaves_the_old_or_the_new_state() {
     fs.write(log, &[7; 3000]).unwrap();
     let before = state(&mut base);
     for budget in 0.. {
+        assert!(budget < 1000, "no write budget lets the operations finish");
         let mut disk = Disk {
             blocks: base.blocks.clone(),
             broken: false,
@@ -1405,6 +1406,7 @@ fn one_failed_write_or_flush_of_a_commit_costs_only_that_commit() {
         fs.write(file, &counting()).unwrap();
         drop(fs);
         for fail in 0.. {
+            assert!(fail < 1000, "sealed={sealed}: no step of the commit fails");
             let mut flaky = Flaky {
                 disk: base.clone(),
                 fail,
@@ -1509,4 +1511,51 @@ fn a_disk_that_keeps_failing_keeps_the_volume_failed() {
     let mut data = std::vec![0; 3000];
     fs.read(file, 0, &mut data).unwrap();
     assert_eq!(data, [9; 3000]);
+}
+
+/// A device that, after a failed write, serves an older image of a sealed
+/// volume whose superblock is damaged but whose journal still holds an
+/// older genuine commit: the replay would install that older superblock,
+/// and the recovery refuses it.
+#[test]
+fn a_failed_write_cannot_replay_an_older_journal_into_force() {
+    let mut old = uncleared_journal();
+    old.blocks[0][100] ^= 1;
+    let mut current = uncleared_journal();
+    write_f(&mut current, 9);
+    let mut device = Rollback {
+        disk: current,
+        old: Some(old),
+        fail_next: false,
+    };
+    let mut fs = Fs::mount_sealed(&mut device, SEAL).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    fs.device_mut().fail_next = true;
+    assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
+    assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
+}
+
+/// A device that, after a failed write, serves a plain volume of another
+/// geometry, one block longer with the same inodes and journal, is refused
+/// by the recovery rather than read with the geometry mounted.
+#[test]
+fn a_failed_write_cannot_swap_in_a_volume_of_another_geometry() {
+    let mut current = disk(1100);
+    let mut fs = Fs::format_with_key(&mut current, 1024, [1; 16]).unwrap();
+    fs.create("/f", Kind::File).unwrap();
+    drop(fs);
+    let mut other = disk(1100);
+    let mut fs = Fs::format_with_key(&mut other, 1025, [1; 16]).unwrap();
+    fs.create("/f", Kind::File).unwrap();
+    drop(fs);
+    let mut device = Rollback {
+        disk: current,
+        old: Some(other),
+        fail_next: false,
+    };
+    let mut fs = Fs::mount(&mut device).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    fs.device_mut().fail_next = true;
+    assert_eq!(fs.write_at(file, 0, b"x"), Err(Error::Device));
+    assert_eq!(fs.lookup("/f").err(), Some(Error::Corrupt));
 }
