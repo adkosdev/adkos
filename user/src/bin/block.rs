@@ -97,7 +97,7 @@ impl Disk {
         }
         self.queue.offer(0)?;
         let limit = deadline(if kind == FLUSH { FLUSH_LIMIT } else { LIMIT });
-        while clock() < limit {
+        loop {
             if self.queue.take().is_some() {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
                     return Err(Error::BadAddress);
@@ -107,6 +107,9 @@ impl Disk {
                 } else {
                     Err(Error::BadAddress)
                 };
+            }
+            if clock() >= limit {
+                break;
             }
             pause(self.line, PAUSE);
         }

@@ -250,11 +250,14 @@ impl Controller {
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
         let limit = deadline(wait);
-        while clock() < limit {
+        loop {
             let entry = queue.completions + usize::from(queue.head.index) * COMPLETION;
             let word = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
             let completion = Completion::read(word, queue.head.phase, self.next);
             if completion == Completion::Pending {
+                if clock() >= limit {
+                    break;
+                }
                 pause(self.line, PAUSE);
                 continue;
             }
@@ -399,8 +402,10 @@ impl driver::StrayDma for Stray {
             let shut_down = ENTRY_SIZES | ENABLE | SHUTDOWN_NORMAL;
             self.registers.write(CONFIGURATION, shut_down);
             let limit = deadline(self.timeout);
-            while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE && clock() < limit
-            {
+            while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE {
+                if clock() >= limit {
+                    break;
+                }
                 pause(None, PAUSE);
             }
         }

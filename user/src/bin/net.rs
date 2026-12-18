@@ -145,9 +145,12 @@ impl Card {
         }
         self.transmit.offer(0)?;
         let limit = deadline(LIMIT);
-        while clock() < limit {
+        loop {
             if self.transmit.take().is_some() {
                 return Ok(());
+            }
+            if clock() >= limit {
+                break;
             }
             pause(self.line, PAUSE);
         }

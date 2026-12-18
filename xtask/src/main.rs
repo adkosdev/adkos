@@ -13,6 +13,8 @@ mod build;
 mod build_time;
 mod chaos;
 mod clocks;
+#[cfg(test)]
+mod deadlines;
 mod doc_lines;
 mod fail_open;
 mod fat;
