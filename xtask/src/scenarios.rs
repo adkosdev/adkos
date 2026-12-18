@@ -1713,6 +1713,7 @@ fn stays_idle(session: &mut Session) -> Result {
 fn stays_idle_on_a_starved_host(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).cpus(2).boot()?;
     session.sees("adkos: idle")?;
+    opens_the_scratch_disk(&mut session)?;
     let _starved = session.starve(STARVED_STOPPED, STARVED_RUNNING);
     stays_idle(&mut session)
 }
