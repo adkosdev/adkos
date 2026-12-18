@@ -1,9 +1,13 @@
-//! A wait looks once more after its deadline. Code that polls with
-//! `while clock() < limit` gives up without that look when the clock jumps
-//! past the limit while the wait sleeps, as it does after the machine stood
-//! still for a while: a disk command that had already finished then counts
-//! as lost and the driver stops serving its disk. Production code polls as
-//! `loop { if done { .. } if clock() >= limit { .. } pause(..) }` instead.
+//! A wait for a device counts its time with `adkos_user::Patience`, never
+//! by comparing the clock with a deadline. When the machine stands still
+//! for a while, as when its host runs other work, the clock jumps: a wait
+//! that compares it with a deadline gives up at once, often before the
+//! device had the chance to post the answer it already holds, and a driver
+//! that gave up stops serving its device. `Patience` counts at most one
+//! step for such a jump. Every comparison of `clock()` in production code
+//! is listed below with why it is not such a wait; a new one fails until it
+//! is listed, and an entry whose line is gone fails too. A clock reading
+//! first kept in a variable is not seen: name it after what it is for.
 
 use std::fs;
 
@@ -12,13 +16,61 @@ use crate::size::{is_test_file, production_lines, rust_files};
 
 const SOURCE_ROOTS: [&str; 5] = ["boot", "core", "kernel", "libs", "user"];
 
-/// Whether `line` is a loop that checks the clock before what it waits for.
-fn checks_the_clock_first(line: &str) -> bool {
-    line.starts_with("while ") && line.contains("clock() <")
+/// The comparisons of the clock allowed: the file, a part of the line, and
+/// why it is not a wait for a device.
+const ALLOWED: [(&str, &str, &str); 7] = [
+    (
+        "user/src/bin/hello.rs",
+        "clock() >= start,",
+        "checks that the clock does not run backwards",
+    ),
+    (
+        "user/src/bin/hello.rs",
+        "clock() >= start.saturating_add(50)",
+        "checks that a sleep lasted at least its time",
+    ),
+    (
+        "user/src/bin/hello.rs",
+        "let in_time = clock() < until;",
+        "checks a lend before its own expiry, which the kernel counts on the same clock",
+    ),
+    (
+        "user/src/bin/net.rs",
+        "clock() >= wait.deadline",
+        "a client's own deadline for a socket call, which a jump of the clock did pass",
+    ),
+    (
+        "user/src/bin/selftest.rs",
+        "|| clock() >= until",
+        "stops waiting for the boot log to go quiet; it returns the log either way",
+    ),
+    (
+        "core/src/user.rs",
+        "crate::clock() < EXPIRY.load(Ordering::Relaxed)",
+        "the expiry of a lend, a moment on the clock",
+    ),
+    (
+        "kernel/src/process/ipc.rs",
+        "call.user.clock() >= deadline",
+        "a caller's own deadline for a blocking call",
+    ),
+];
+
+/// Whether `line` compares the clock with something.
+fn compares_the_clock(line: &str) -> bool {
+    ["clock() <", "clock() >", "< clock()", "> clock()"]
+        .iter()
+        .any(|form| line.contains(form))
+}
+
+fn allowed(file: &str, line: &str) -> bool {
+    ALLOWED
+        .iter()
+        .any(|(allowed, part, _)| *allowed == file && line.contains(part))
 }
 
 #[test]
-fn every_wait_looks_once_more_after_its_deadline() {
+fn every_wait_for_a_device_counts_its_own_steps() {
     let workspace = build::workspace();
     let mut found = Vec::new();
     for root in SOURCE_ROOTS {
@@ -27,27 +79,47 @@ fn every_wait_looks_once_more_after_its_deadline() {
             if is_test_file(path) {
                 continue;
             }
+            let name = path.to_string_lossy().replace('\\', "/");
             let source = fs::read_to_string(&file).expect("readable source");
             found.extend(
                 production_lines(&source)
                     .into_iter()
-                    .filter(|line| checks_the_clock_first(line))
-                    .map(|line| format!("{}: {line}", path.display())),
+                    .filter(|line| compares_the_clock(line))
+                    .map(|line| (name.clone(), line.to_owned())),
             );
         }
     }
+    let unlisted: Vec<String> = found
+        .iter()
+        .filter(|(file, line)| !allowed(file, line))
+        .map(|(file, line)| format!("{file}: {line}"))
+        .collect();
     assert!(
-        found.is_empty(),
-        "these waits give up without a last look when the clock jumps past their \
-         deadline; poll the thing first and the clock after it: {found:?}"
+        unlisted.is_empty(),
+        "these lines compare the clock: wait for a device with adkos_user::Patience, \
+         or list the line in xtask/src/deadlines.rs with why it is no such wait: {unlisted:?}"
+    );
+    let gone: Vec<&str> = ALLOWED
+        .iter()
+        .filter(|(file, part, _)| {
+            !found
+                .iter()
+                .any(|site| site.0 == *file && site.1.contains(part))
+        })
+        .map(|(_, part, _)| *part)
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "xtask/src/deadlines.rs lists lines that are gone: {gone:?}"
     );
 }
 
 #[test]
-fn finds_a_wait_that_checks_the_clock_first() {
-    assert!(checks_the_clock_first("while clock() < limit {"));
-    assert!(checks_the_clock_first(
-        "while status & DONE == 0 && clock() < limit"
-    ));
-    assert!(!checks_the_clock_first("if clock() >= limit {"));
+fn finds_every_comparison_of_the_clock() {
+    assert!(compares_the_clock("while clock() < limit {"));
+    assert!(compares_the_clock("&& clock() < limit"));
+    assert!(compares_the_clock("if clock() >= limit {"));
+    assert!(compares_the_clock("while limit > clock() {"));
+    assert!(!compares_the_clock("let now = clock();"));
+    assert!(!compares_the_clock("if patience.ran_out() {"));
 }

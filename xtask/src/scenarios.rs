@@ -1031,7 +1031,8 @@ fn writes_up_to(machine: Machine, file: usize) -> Result<Session> {
 }
 
 /// Writes [`CUT_FILES`] files and lets `mishap` strike the running machine
-/// once the shell starts the write of file number `file`. The shell then
+/// once the shell starts the write of file number `file`; the writes left
+/// and the reads get a [`READ_TIME`] each after it. The shell then
 /// finishes every write, reads every file back whole and writes again, no
 /// process is killed or restarted from the mishap on, and the machine
 /// neither faults nor restarts. The next boot, from the disk the first left,
@@ -1045,7 +1046,7 @@ pub fn writes_through(
     let mut session = writes_up_to(machine.clone(), file)?;
     let ended_before = processes_ended(&session);
     mishap(&mut session)?;
-    session.allow(READ_TIME * u32::try_from(CUT_FILES)?);
+    session.allow(2 * READ_TIME * u32::try_from(CUT_FILES)?);
     holds_every_file_whole(&mut session)?;
     session.type_serial("set /after-the-mishap text=written\rget /after-the-mishap\r")?;
     session.expect(&format!("{SHELL_SAYS}written"))?;
@@ -1084,8 +1085,11 @@ fn holds_every_file_whole(session: &mut Session) -> Result {
 pub fn throttle_the_disk(session: &Session, iops: u64) -> Result {
     session.monitor(&format!("block_set_io_throttle scratch 0 0 0 {iops} 0 0"))?;
     let block = session.monitor("info block scratch")?;
-    let throttled = block.contains("I/O throttling:");
-    if throttled == (iops > 0) && (iops == 0 || block.contains(&format!(" iops={iops} "))) {
+    let set = match iops {
+        0 => !block.contains("I/O throttling:"),
+        _ => block.contains(&format!(" iops={iops} ")),
+    };
+    if set {
         Ok(())
     } else {
         Err(format!("QEMU did not set the disk to {iops} operations a second: {block:?}").into())

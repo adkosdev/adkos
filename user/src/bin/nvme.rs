@@ -10,9 +10,9 @@ use adkos_disk::nvme::{
     ready_timeout,
 };
 use adkos_user::{
-    Dma, Error, Registers, barrier,
+    Dma, Error, Patience, Registers, barrier,
     block::{self, Bus, Identity, MODEL, SECTOR, SERIAL},
-    blocked_dma, clock, deadline,
+    blocked_dma,
     driver::{self, Failure, Step},
     pause,
 };
@@ -249,13 +249,13 @@ impl Controller {
         barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
-        let limit = deadline(wait);
+        let mut patience = Patience::new(wait);
         loop {
             let entry = queue.completions + usize::from(queue.head.index) * COMPLETION;
             let word = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
             let completion = Completion::read(word, queue.head.phase, self.next);
             if completion == Completion::Pending {
-                if clock() >= limit {
+                if patience.ran_out() {
                     break;
                 }
                 pause(self.line, PAUSE);
@@ -322,7 +322,7 @@ fn halves(value: u64) -> [u32; 2] {
 }
 
 fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> {
-    let limit = deadline(timeout);
+    let mut patience = Patience::new(timeout);
     loop {
         let status = registers.read(STATUS);
         if status & FATAL != 0 && ready == READY {
@@ -331,7 +331,7 @@ fn settle(registers: &Registers, ready: u32, timeout: u64) -> Result<(), Error> 
         if status & READY == ready {
             return Ok(());
         }
-        if clock() >= limit {
+        if patience.ran_out() {
             return Err(Error::WouldBlock);
         }
         pause(None, PAUSE);
@@ -401,9 +401,9 @@ impl driver::StrayDma for Stray {
         if self.registers.read(STATUS) & READY == READY {
             let shut_down = ENTRY_SIZES | ENABLE | SHUTDOWN_NORMAL;
             self.registers.write(CONFIGURATION, shut_down);
-            let limit = deadline(self.timeout);
+            let mut patience = Patience::new(self.timeout);
             while self.registers.read(STATUS) & SHUTDOWN_STATUS != SHUTDOWN_DONE {
-                if clock() >= limit {
+                if patience.ran_out() {
                     break;
                 }
                 pause(None, PAUSE);
