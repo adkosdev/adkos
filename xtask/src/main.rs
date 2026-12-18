@@ -767,6 +767,11 @@ fn coverage() -> Result {
     })
 }
 
+/// The longest one input may run before libFuzzer reports it as a hang.
+/// Its default, 1200 seconds, is longer than a whole run, so a loop that
+/// never ends would pass unseen.
+const FUZZ_INPUT_SECONDS: u32 = 10;
+
 /// The fuzz targets: one file each in `fuzz/fuzz_targets/`, named like the
 /// target, sorted by name. A new target needs no list to edit.
 fn fuzz_targets(fuzz: &std::path::Path) -> Result<Vec<String>> {
@@ -851,7 +856,8 @@ fn fuzz_targets_from(
         fuzz.args(["fuzz", "run", "--target", host, target])
             .args(inputs(target)?)
             .arg("--")
-            .arg(format!("-max_total_time={seconds}"));
+            .arg(format!("-max_total_time={seconds}"))
+            .arg(format!("-timeout={FUZZ_INPUT_SECONDS}"));
         run(&mut fuzz).map_err(|error| with_fuzz_hint(error.as_ref(), toolchain))?;
     }
     Ok(())
