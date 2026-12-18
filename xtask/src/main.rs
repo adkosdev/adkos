@@ -553,6 +553,15 @@ fn lint() -> Result {
         }
         run(documentation().args(package_and_target))?;
     }
+    run(build::cargo()
+        .args([
+            "check",
+            "--locked",
+            "--bins",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+        ])
+        .env("CARGO_TARGET_DIR", build::workspace().join("target")))?;
     run(&mut build::kasan_lint())
 }
 
