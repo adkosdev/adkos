@@ -331,6 +331,16 @@ fn position_independent(kind: u64, target: u64) -> Vec<u8> {
 }
 
 #[test]
+fn the_x86_64_values_are_the_abi_s() {
+    assert_eq!(
+        Machine::X86_64.relative_relocation(),
+        8,
+        "R_X86_64_RELATIVE"
+    );
+    assert_eq!(Machine::X86_64.page_size().get(), 4096);
+}
+
+#[test]
 fn reads_relative_relocations_of_position_independent_executables() {
     let bytes = position_independent(Machine::X86_64.relative_relocation(), 0x1080);
     let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
